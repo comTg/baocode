@@ -128,6 +128,8 @@ CI 会照常构建，覆盖 R2 上的文件，重新建 GitHub Release。
 
 **只想试一下构建**：Actions → Release → Run workflow。只构建、不发布，产物在这次运行的 Artifacts 里（要登录 GitHub 才能下载）。
 
+**用标签触发构建**：推送与版本号匹配的 `build-<版本>` 标签，例如 `build-1.2.0`。CI 构建标准版安装包并上传到该次运行的 Artifacts。这个触发方式可用于没有发布密钥的 fork。
+
 **打测试包给别人**：在要测的提交上打一个 `test-` 开头的标签并推送：
 
 ```sh

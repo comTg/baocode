@@ -17,6 +17,8 @@
 #                                              the channel build alone, signed
 #                                              into 1.2.0 as published; the
 #                                              standard build left as it is
+#   git tag build-1.2.0 && git push origin build-1.2.0
+#                                              build standard installers as Actions artifacts
 #   Actions → Release → Run workflow           build only, to try the build
 #                                              (the editions asked for)
 #
@@ -29,7 +31,7 @@ name: Release
 
 on:
   push:
-    tags: ['v*', 'test-*']
+    tags: ['v*', 'test-*', 'build-*']
   workflow_dispatch:
     inputs:
       editions:
@@ -96,6 +98,12 @@ jobs:
             editions='["channel"]'
           elif [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == test-* ]]; then
             share=true
+            editions='["standard"]'
+          elif [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == build-* ]]; then
+            if [ "$GITHUB_REF_NAME" != "build-$marketing" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME, but pubspec.yaml is $version: the tag has to be build-$marketing"
+              exit 1
+            fi
             editions='["standard"]'
           elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             case "$EDITIONS" in

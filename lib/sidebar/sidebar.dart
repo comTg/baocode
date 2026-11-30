@@ -215,6 +215,11 @@ class Sidebar extends StatefulWidget {
     this.updates,
     this.onUpdate,
     this.setup,
+    this.linkedDesktopTitle,
+    this.linkedDesktopOnline = false,
+    this.linkedDesktopItems = const [],
+    this.linkedConversations,
+    this.leaveLinkedDesktop,
     this.surface,
     this.atRight = false,
   });
@@ -232,6 +237,12 @@ class Sidebar extends StatefulWidget {
   final Widget? setup;
 
   final Workspace workspace;
+
+  final String? linkedDesktopTitle;
+  final bool linkedDesktopOnline;
+  final List<SidebarMenuItem> linkedDesktopItems;
+  final Widget Function(Widget switcher)? linkedConversations;
+  final VoidCallback? leaveLinkedDesktop;
 
   /// The app's updates: while one waits to be installed
   /// ([UpdateService.pending]), an Update button beside the gear, which
@@ -1106,6 +1117,37 @@ class _SidebarState extends State<Sidebar>
   }
 
   Widget _buildContent() {
+    if (widget.linkedConversations case final conversations?) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!WindowControls.drawsHeader) _buildTopBar(),
+          Expanded(
+            child: conversations(
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 6, 8, 3),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: _buildHostSwitcher(),
+                ),
+              ),
+            ),
+          ),
+          if (widget.onOpenSettings case final open?)
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: SidebarIconButton(
+                  icon: Codicons.settingsGear,
+                  tooltip: context.l10n.settingsTitle,
+                  onTap: open,
+                ),
+              ),
+            ),
+        ],
+      );
+    }
     return ListenableBuilder(
       listenable: _workspace,
       builder: (context, _) {
@@ -1239,7 +1281,7 @@ class _SidebarState extends State<Sidebar>
         children: [
           GiveWay.fill(
             minWidth: 44,
-            _workspace.sshHosts.isEmpty
+            _workspace.sshHosts.isEmpty && widget.linkedDesktopItems.isEmpty
                 ? Text(
                     context.l10n.sidebarAgents,
                     maxLines: 1,
@@ -1404,14 +1446,21 @@ class _SidebarState extends State<Sidebar>
             for (final host in _workspace.sshHosts)
               if (hosts[host].down) host,
         ];
-        final icon = _HostIcon(
-          key: _hostIconKey,
-          workspace: _workspace,
-          host: current,
-          all: all,
-          attention: _mostUrgent(elsewhere),
-        );
-        if (_renamingHost && current != null) {
+        final linked = widget.linkedDesktopTitle;
+        final icon = linked == null
+            ? _HostIcon(
+                key: _hostIconKey,
+                workspace: _workspace,
+                host: current,
+                all: all,
+                attention: _mostUrgent(elsewhere),
+              )
+            : Icon(
+                Codicons.deviceDesktop,
+                size: 14,
+                color: AppColors.textMuted,
+              );
+        if (linked == null && _renamingHost && current != null) {
           return Row(
             children: [
               icon,
@@ -1429,11 +1478,13 @@ class _SidebarState extends State<Sidebar>
             ],
           );
         }
-        final label = all
-            ? l10n.sidebarAllHosts
-            : current == null
-            ? l10n.sidebarThisMachine
-            : _workspace.hostLabel(current);
+        final label =
+            linked ??
+            (all && _workspace.sshHosts.isNotEmpty
+                ? l10n.sidebarAllHosts
+                : current == null
+                ? l10n.sidebarThisMachine
+                : _workspace.hostLabel(current));
         return SidebarMenu(
           width: 240,
           placement: (side: FloatingSide.bottom, align: FloatingAlign.start),
@@ -1443,13 +1494,17 @@ class _SidebarState extends State<Sidebar>
             builder: (context, hovered) => _RowHover(
               content: (context) => Text(
                 [
-                  if (current != null && label != current) current,
+                  if (linked == null && current != null && label != current)
+                    current,
                   for (final host in down)
                     '${_workspace.hostLabel(host)}: '
                         '${_hostStateLabel(l10n, hosts[host])}',
-                  elsewhere.isEmpty
-                      ? l10n.sidebarSwitchHost
-                      : l10n.sidebarElsewhereNeedsYou(elsewhere.length),
+                  if (linked != null)
+                    l10n.settingsSectionDevices
+                  else if (elsewhere.isEmpty)
+                    l10n.sidebarSwitchHost
+                  else
+                    l10n.sidebarElsewhereNeedsYou(elsewhere.length),
                 ].join('\n'),
               ),
               child: GestureDetector(
@@ -1480,7 +1535,16 @@ class _SidebarState extends State<Sidebar>
                           ),
                         ),
                       ),
-                      if (current != null) ...[
+                      if (linked != null) ...[
+                        const SizedBox(width: 5),
+                        Icon(
+                          Codicons.circleFilled,
+                          size: 7,
+                          color: widget.linkedDesktopOnline
+                              ? const Color(0xff61bf6b)
+                              : AppColors.textFaint,
+                        ),
+                      ] else if (current != null) ...[
                         const SizedBox(width: 5),
                         _HostDot(hosts[current]),
                       ] else if (all && down.isNotEmpty) ...[
@@ -1535,24 +1599,33 @@ class _SidebarState extends State<Sidebar>
     final open = widget.onOpenFolderOn;
     final ssh = current == null ? null : hosts[current];
     final all = _workspace.sidebarAllHosts;
+    final local = widget.linkedDesktopTitle == null;
+    void selectLocal(VoidCallback select) {
+      widget.leaveLinkedDesktop?.call();
+      select();
+    }
+
     return [
-      SidebarMenuItem(
-        l10n.sidebarAllHosts,
-        leading: _HostIcon(
-          workspace: _workspace,
-          host: null,
-          all: true,
-          attention: null,
+      if (_workspace.sshHosts.isNotEmpty)
+        SidebarMenuItem(
+          l10n.sidebarAllHosts,
+          leading: _HostIcon(
+            workspace: _workspace,
+            host: null,
+            all: true,
+            attention: null,
+          ),
+          checked: local && all,
+          onSelected: () =>
+              selectLocal(() => _workspace.sidebarAllHosts = true),
         ),
-        checked: all,
-        onSelected: () => _workspace.sidebarAllHosts = true,
-      ),
       SidebarMenuItem(
         l10n.sidebarThisMachine,
         leading: _HostIcon(workspace: _workspace, host: null, attention: null),
         detail: waiting(null),
-        checked: !all && current == null,
-        onSelected: () => _workspace.sidebarHost = null,
+        checked:
+            local && current == null && (!all || _workspace.sshHosts.isEmpty),
+        onSelected: () => selectLocal(() => _workspace.sidebarHost = null),
       ),
       for (final host in _workspace.sshHosts)
         SidebarMenuItem(
@@ -1566,18 +1639,19 @@ class _SidebarState extends State<Sidebar>
           detail: hosts[host].down
               ? _hostStateLabel(l10n, hosts[host])
               : waiting(host) ?? _hostStateLabel(l10n, hosts[host]),
-          checked: current == host,
-          onSelected: () => _workspace.sidebarHost = host,
+          checked: local && current == host,
+          onSelected: () => selectLocal(() => _workspace.sidebarHost = host),
         ),
+      ...widget.linkedDesktopItems,
       if (add != null) ...[
         const SidebarMenuItem.divider(),
         SidebarMenuItem(
           l10n.sidebarAddSshHost,
           icon: Codicons.add,
-          onSelected: add,
+          onSelected: () => selectLocal(add),
         ),
       ],
-      if (current != null && ssh != null) ...[
+      if (local && current != null && ssh != null) ...[
         const SidebarMenuItem.divider(),
         if (open != null)
           SidebarMenuItem(
