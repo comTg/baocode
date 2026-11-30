@@ -9609,11 +9609,13 @@
   "desktopLinkRunningOn": "Running on {name}",
   "@desktopLinkRunningOn": {"placeholders": {"name": {"type": "String"}}},
   "desktopLinkContinue": "Continue this conversation…",
+  "desktopLinkFirstMessage": "Write the first message…",
   "desktopLinkSend": "Send message",
   "desktopLinkApproval": "Awaiting approval",
   "desktopLinkOtherInteraction": "This conversation needs a response on {name}.",
   "@desktopLinkOtherInteraction": {"placeholders": {"name": {"type": "String"}}},
   "desktopLinkSessionError": "Unable to load this conversation.",
+  "desktopLinkNewChatError": "Unable to create a conversation on the connected computer.",
   "desktopLinkSendError": "Message not confirmed. Try sending it again.",
   "desktopLinkAnswerError": "Unable to apply this decision. The request may already have been handled."
 }

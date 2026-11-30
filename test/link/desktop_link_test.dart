@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bao_link/bao_link.dart';
 import 'package:baocode/chat/chat_history_view.dart';
@@ -17,7 +18,9 @@ import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/app_settings.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_link_platform.dart';
@@ -32,7 +35,10 @@ void main() {
   late AgentThread thread;
   late _ApprovalKernel kernel;
 
-  Future<void> setUpLinks({bool disposeClientWorkspace = true}) async {
+  Future<void> setUpLinks({
+    bool disposeClientWorkspace = true,
+    List<Project> projects = const [Project('BaoCode', '/project')],
+  }) async {
     final network = MemoryLinkNetwork();
     hostPlatform = _SharedPlatform(network, 'Studio');
     clientPlatform = _SharedPlatform(network, 'Laptop');
@@ -44,12 +50,9 @@ void main() {
       icon: Icons.bolt,
       create: (_) => kernel = _ApprovalKernel(descriptor),
     );
-    workspace = Workspace(
-      projects: const [Project('BaoCode', '/project')],
-      kernels: [descriptor],
-    );
+    workspace = Workspace(projects: projects, kernels: [descriptor]);
     clientWorkspace = Workspace(kernels: [descriptor]);
-    thread = workspace.startAgent(workspace.projects.single);
+    thread = workspace.startAgent(workspace.projects.first);
     thread.session.attach();
     thread.session.send(const ComposerMessage(text: 'Work before pairing'));
     host = LinkHost(workspace: workspace, platform: hostPlatform);
@@ -163,6 +166,96 @@ void main() {
     },
   );
 
+  testWidgets(
+    'starts a chat in a selected project on the linked computer',
+    (tester) async {
+      const emptyProject = Project('Empty project', '/other');
+      await setUpLinks(
+        disposeClientWorkspace: false,
+        projects: const [Project('BaoCode', '/project'), emptyProject],
+      );
+      await tester.pump();
+      final offer = (await host.beginDesktopPairing())!;
+      final pairing = await client.desktops.beginPairing(offer.uri);
+      host.approveDesktopPairing();
+      await client.desktops.confirmPairing(pairing);
+      final locale = AppLocale();
+      addTearDown(locale.dispose);
+      await tester.pumpWidget(
+        BaoCodeApp(
+          workspace: clientWorkspace,
+          settings: AppSettings(locale: locale, link: client),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Finder row(String title) =>
+          find.descendant(of: find.byType(Sidebar), matching: find.text(title));
+
+      expect(row(emptyProject.name), findsOneWidget);
+      await tester.tap(row('New Chat'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining(emptyProject.path));
+      await tester.pumpAndSettle();
+
+      final draft = client.desktops.session!;
+      expect(draft.ready, isTrue);
+      expect(draft.itemCount, 0);
+      expect(draft.draftProject, emptyProject.path);
+      expect(
+        client.desktops.state!.sessions.map((s) => s.id),
+        isNot(contains(draft.id)),
+      );
+      expect(workspace.current, isNull);
+      expect(find.text('New chat in Empty project'), findsOneWidget);
+      final composer = find.widgetWithText(
+        TextField,
+        'Write the first message…',
+      );
+      await tester.enterText(composer, 'First chat on Studio');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send message'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      expect(kernel.sent.single.text, 'First chat on Studio');
+      expect(workspace.threads.last.project, emptyProject);
+      expect(draft.draftProject, isNull);
+      expect(row('First chat on Studio'), findsOneWidget);
+      expect(clientWorkspace.threads, isEmpty);
+
+      final modifier = defaultTargetPlatform == TargetPlatform.macOS
+          ? LogicalKeyboardKey.metaLeft
+          : LogicalKeyboardKey.controlLeft;
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('/project'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: tester.getCenter(row('BaoCode')));
+      addTearDown(mouse.removePointer);
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('New chat in BaoCode'));
+      await tester.pumpAndSettle();
+      expect(client.desktops.session?.draftProject, '/project');
+      expect(client.desktops.session?.ready, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      client.desktops.selectHost(null);
+      unawaited(host.setDesktopEnabled(false));
+      await tester.pumpAndSettle();
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+    }),
+  );
+
   testWidgets('shows recent sessions with per-project expansion and search', (
     tester,
   ) async {
@@ -264,6 +357,29 @@ void main() {
     expect(client.desktops.session, same(selected));
     expect(selected.ready, isTrue);
 
+    expect(
+      await client.desktops.createSession(
+        client.desktops.state!.projects.single,
+      ),
+      isTrue,
+    );
+    await pumpEventQueue();
+    final draft = client.desktops.session!;
+    expect(draft.id, isNot(selected.id));
+    expect(draft.ready, isTrue);
+    await host.setDesktopEnabled(false);
+    await pumpEventQueue();
+    expect(draft.ready, isFalse);
+    await host.setDesktopEnabled(true);
+    client.desktops.reconnect();
+    await pumpEventQueue();
+    expect(client.desktops.session, same(draft));
+    expect(draft.ready, isTrue);
+    expect(
+      client.desktops.state!.sessions.map((s) => s.id),
+      isNot(contains(draft.id)),
+    );
+
     final reopened = LinkHost(
       workspace: clientWorkspace,
       platform: clientPlatform,
@@ -352,6 +468,25 @@ void main() {
       );
       expect(workspace.threads, [thread]);
       expect(host.phones, isEmpty);
+
+      final notFound = throwsA(
+        isA<LinkRemoteException>().having(
+          (error) => error.code,
+          'code',
+          LinkErrors.notFound,
+        ),
+      );
+      await expectLater(
+        desktop.call(LinkMethods.draft, {'project': '/unshared'}),
+        notFound,
+      );
+      final unlisted = workspace.startAgent(workspace.projects.single);
+      await expectLater(
+        desktop.call(LinkMethods.open, {
+          'session': WorkspaceBridge.idOf(unlisted),
+        }),
+        notFound,
+      );
     },
   );
 }

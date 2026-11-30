@@ -14450,6 +14450,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopLinkContinue => '继续此会话…';
 
   @override
+  String get desktopLinkFirstMessage => '输入第一条消息…';
+
+  @override
   String get desktopLinkSend => '发送消息';
 
   @override
@@ -14462,6 +14465,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkSessionError => '无法加载此会话。';
+
+  @override
+  String get desktopLinkNewChatError => '无法在远程电脑上新建会话。';
 
   @override
   String get desktopLinkSendError => '未收到发送确认，可以重试。';

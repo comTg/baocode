@@ -1655,6 +1655,7 @@ class LinkHost extends ChangeNotifier {
         );
         return null;
       case LinkMethods.state:
+      case LinkMethods.draft:
       case LinkMethods.open:
       case LinkMethods.earlier:
       case LinkMethods.close:

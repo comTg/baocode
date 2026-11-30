@@ -6,12 +6,14 @@ class _LinkedConversations extends StatefulWidget {
     required this.link,
     required this.workspace,
     required this.hostSwitcher,
+    this.onNewChat,
     this.onOpened,
   });
 
   final DesktopLink link;
   final Workspace workspace;
   final Widget hostSwitcher;
+  final ValueChanged<ProjectInfo?>? onNewChat;
   final VoidCallback? onOpened;
 
   @override
@@ -50,6 +52,7 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final snapshot = widget.link.state;
+    final newChat = widget.link.canCreateSession ? widget.onNewChat : null;
     final sessionsByProject = <String, List<SessionSummary>>{};
     // The host sends sessions in descending order of activity.
     for (final session in snapshot?.sessions ?? const <SessionSummary>[]) {
@@ -57,54 +60,62 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
     }
     final projects = <(ProjectInfo, List<SessionSummary>)>[];
     for (final project in snapshot?.projects ?? const <ProjectInfo>[]) {
-      final sessions = sessionsByProject[project.id];
-      if (sessions == null) continue;
-      final matches = project.name.toLowerCase().contains(_query)
-          ? sessions
-          : sessions
-                .where((s) => s.title.toLowerCase().contains(_query))
-                .toList();
-      if (matches.isNotEmpty) projects.add((project, matches));
+      final sessions =
+          sessionsByProject[project.id] ?? const <SessionSummary>[];
+      if (project.name.toLowerCase().contains(_query)) {
+        projects.add((project, sessions));
+      } else {
+        final matches = sessions
+            .where((s) => s.title.toLowerCase().contains(_query))
+            .toList();
+        if (matches.isNotEmpty) projects.add((project, matches));
+      }
     }
-    final groups = [for (final (project, _) in projects) _groupId(project)];
+    final groups = [
+      for (final (project, sessions) in projects)
+        if (sessions.isNotEmpty) _groupId(project),
+    ];
     final expand = groups.every(_workspace.isCollapsed);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.only(top: AppMetrics.contentInset),
-          child: _searching
-              ? Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: CallbackShortcuts(
-                    bindings: {
-                      const SingleActivator(LogicalKeyboardKey.escape):
-                          _closeSearch,
-                    },
-                    child: TextField(
-                      autofocus: true,
-                      style: const TextStyle(fontSize: 12.5),
-                      onChanged: _filter,
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: l10n.sidebarSearch,
-                        prefixIcon: const Icon(Codicons.search, size: 14),
-                        suffixIcon: SidebarIconButton(
-                          icon: Codicons.close,
-                          tooltip: l10n.sidePanelCloseSearch,
-                          onTap: _closeSearch,
-                        ),
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                )
-              : _NavRow(
-                  icon: Codicons.search,
-                  label: l10n.sidebarSearch,
-                  onTap: () => setState(() => _searching = true),
-                ),
+          padding: const EdgeInsets.fromLTRB(8, AppMetrics.contentInset, 8, 6),
+          child: _NewAgentButton(
+            onTap: newChat == null ? null : () => newChat(null),
+          ),
         ),
+        if (_searching)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.escape): _closeSearch,
+              },
+              child: TextField(
+                autofocus: true,
+                style: const TextStyle(fontSize: 12.5),
+                onChanged: _filter,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: l10n.sidebarSearch,
+                  prefixIcon: const Icon(Codicons.search, size: 14),
+                  suffixIcon: SidebarIconButton(
+                    icon: Codicons.close,
+                    tooltip: l10n.sidePanelCloseSearch,
+                    onTap: _closeSearch,
+                  ),
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ),
+          )
+        else
+          _NavRow(
+            icon: Codicons.search,
+            label: l10n.sidebarSearch,
+            onTap: () => setState(() => _searching = true),
+          ),
         const SizedBox(height: 4),
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 6, 6, 2),
@@ -128,7 +139,9 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
           Padding(
             padding: const EdgeInsets.all(16),
             child: Text(
-              _query.isEmpty ? l10n.desktopLinkNoSessions : l10n.findNoResults,
+              _query.isEmpty
+                  ? l10n.sidebarNoProjectsOn(widget.link.host!.name)
+                  : l10n.findNoResults,
               textAlign: TextAlign.center,
               style: TextStyle(color: AppColors.textFaint, fontSize: 12),
             ),
@@ -140,7 +153,7 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
                 controller: _scroll,
                 slivers: [
                   for (final (project, sessions) in projects)
-                    ..._projectRows(project, sessions),
+                    ..._projectRows(project, sessions, newChat),
                   const SliverToBoxAdapter(child: SizedBox(height: 12)),
                 ],
               ),
@@ -153,10 +166,12 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
   Iterable<Widget> _projectRows(
     ProjectInfo project,
     List<SessionSummary> sessions,
+    ValueChanged<ProjectInfo?>? newChat,
   ) sync* {
     final id = _groupId(project);
     final filtering = _query.isNotEmpty;
-    final collapsed = !filtering && _workspace.isCollapsed(id);
+    final collapsed =
+        sessions.isNotEmpty && !filtering && _workspace.isCollapsed(id);
     final selected = widget.link.session?.id;
     final statuses = <ThreadStatus, int>{};
     if (collapsed) {
@@ -178,7 +193,11 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
         statuses: statuses,
         located: collapsed && sessions.any((session) => session.id == selected),
         pinned: project.pinned == true,
-        onToggle: filtering ? null : () => _workspace.toggleCollapsed(id),
+        light: sessions.isEmpty,
+        onToggle: filtering || sessions.isEmpty
+            ? null
+            : () => _workspace.toggleCollapsed(id),
+        onCreate: newChat == null ? null : () => newChat(project),
         icon: SizedBox.square(
           dimension: 24,
           child: Center(
@@ -192,7 +211,7 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
         ),
       ),
     );
-    if (collapsed) return;
+    if (collapsed || sessions.isEmpty) return;
     final expanded = _workspace.isExpanded(id);
     final recent = filtering || sessions.length <= _recentSessions
         ? sessions

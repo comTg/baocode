@@ -225,6 +225,7 @@ class Sidebar extends StatefulWidget {
     this.onUpdate,
     this.setup,
     this.linkedDesktop,
+    this.onNewLinkedChat,
     this.linkedDesktopItems = const [],
     this.leaveLinkedDesktop,
     this.surface,
@@ -246,6 +247,7 @@ class Sidebar extends StatefulWidget {
   final Workspace workspace;
 
   final DesktopLink? linkedDesktop;
+  final ValueChanged<ProjectInfo?>? onNewLinkedChat;
   final List<SidebarMenuItem> linkedDesktopItems;
   final VoidCallback? leaveLinkedDesktop;
 
@@ -1130,6 +1132,7 @@ class _SidebarState extends State<Sidebar>
               link: link,
               workspace: _workspace,
               hostSwitcher: _buildHostSwitcher(),
+              onNewChat: widget.onNewLinkedChat,
               onOpened: widget.onOpened,
             ),
           ),
@@ -2985,7 +2988,7 @@ class _SelectionSlideDelegate extends FlowDelegate {
 class _NewAgentButton extends StatelessWidget {
   const _NewAgentButton({required this.onTap});
 
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -2995,7 +2998,8 @@ class _NewAgentButton extends StatelessWidget {
     // or toolbar colors are of no part of the window, and can all but
     // vanish or stand out of place. Its hover with the keys of New Agent,
     // which does the same (a folder first, without one).
-    final foreground = AppColors.text;
+    final enabled = onTap != null;
+    final foreground = enabled ? AppColors.text : AppColors.textFaint;
     final card = AppColors.code;
     final hover = Color.alphaBlend(AppColors.bubbleHover, card);
     return IdeHover(
@@ -3006,7 +3010,7 @@ class _NewAgentButton extends StatelessWidget {
       ),
       excludeFromSemantics: true,
       child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
+        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
         builder: (context, hovered) => GestureDetector(
           onTap: onTap,
           child: AnimatedContainer(
@@ -3014,7 +3018,7 @@ class _NewAgentButton extends StatelessWidget {
             height: 30,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             decoration: BoxDecoration(
-              color: hovered ? hover : card,
+              color: enabled && hovered ? hover : card,
               borderRadius: BorderRadius.circular(Islands.controlRadius),
               border: Border.all(color: Islands.border),
             ),

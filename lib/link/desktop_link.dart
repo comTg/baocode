@@ -59,8 +59,11 @@ class DesktopLink extends ChangeNotifier {
   bool connecting = false;
   bool readingEarlier = false;
   bool get connected => _peer?.isClosed == false;
+  bool get canCreateSession =>
+      connected && _creatingOn == null && state?.projects.isNotEmpty == true;
 
   LinkPeer? _peer;
+  LinkPeer? _creatingOn;
   StreamSubscription<LinkEvent>? _events;
   StreamSubscription<LinkPath>? _paths;
   Timer? _retry;
@@ -359,10 +362,14 @@ class DesktopLink extends ChangeNotifier {
   void _applyState(Map<String, Object?> data) {
     final snapshot = state = LinkState.fromJson(data);
     _stateRevision++;
-    if (session case final current?
-        when !snapshot.sessions.any((summary) => summary.id == current.id)) {
-      _unfollow(current);
-      _clearSession();
+    if (session case final current?) {
+      if (snapshot.sessions.any((summary) => summary.id == current.id)) {
+        current.draftProject = null;
+      } else if (current.draftProject == null ||
+          !snapshot.projects.any((p) => p.id == current.draftProject)) {
+        _unfollow(current);
+        _clearSession();
+      }
     }
     notifyListeners();
   }
@@ -397,11 +404,36 @@ class DesktopLink extends ChangeNotifier {
     }
   }
 
-  void openSession(String id) {
+  /// Opens a draft in [project] if the host and selection are still active.
+  Future<bool> createSession(ProjectInfo project) async {
+    final peer = _peer;
+    if (peer == null || !canCreateSession) return false;
+    final previous = session;
+    _creatingOn = peer;
+    notifyListeners();
+    try {
+      final reply = await peer.call(LinkMethods.draft, {'project': project.id});
+      if (_peer != peer || session != previous) return false;
+      if (reply case {'session': final String id} when id.isNotEmpty) {
+        _selectSession(id, draftProject: project.id);
+        return true;
+      }
+      throw const LinkClosedException('No conversation returned');
+    } finally {
+      if (_creatingOn == peer) {
+        _creatingOn = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  void openSession(String id) => _selectSession(id);
+
+  void _selectSession(String id, {String? draftProject}) {
     if (session?.id == id) return;
     if (session case final old?) _unfollow(old);
     _clearSession();
-    final current = session = DesktopSession(id);
+    final current = session = DesktopSession(id, draftProject: draftProject);
     if (_peer case final peer?) unawaited(_open(peer, current));
     notifyListeners();
   }
@@ -513,6 +545,7 @@ class DesktopLink extends ChangeNotifier {
   void _detach() {
     final peer = _peer;
     _peer = null;
+    _creatingOn = null;
     unawaited(_events?.cancel());
     unawaited(_paths?.cancel());
     _events = null;
@@ -537,9 +570,12 @@ class DesktopLink extends ChangeNotifier {
 }
 
 class DesktopSession extends ChangeNotifier implements ChatFeed {
-  DesktopSession(this.id);
+  DesktopSession(this.id, {this.draftProject});
 
   final String id;
+
+  /// The project of a new conversation until the host lists it.
+  String? draftProject;
   final List<ChatItem?> _items = [];
   List<ChatItem> _visible = const [];
   bool ready = false;

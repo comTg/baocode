@@ -48,6 +48,11 @@ class DesktopConversationView extends StatelessWidget {
         .where((summary) => summary.id == session?.id)
         .firstOrNull
         ?.title;
+    final draftProject = switch (session?.draftProject) {
+      final id? =>
+        link.state?.projects.where((project) => project.id == id).firstOrNull,
+      null => null,
+    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -92,7 +97,12 @@ class DesktopConversationView extends StatelessWidget {
                         alignment: AlignmentDirectional.centerStart,
                         child: TitleBarDragHandle(
                           child: HoverScrollText(
-                            title ?? host.name,
+                            title ??
+                                (draftProject == null
+                                    ? host.name
+                                    : l10n.sidebarNewAgentIn(
+                                        draftProject.name,
+                                      )),
                             style: TextStyle(
                               color: AppColors.textMuted,
                               fontSize: 12.5,
@@ -405,7 +415,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView> {
                           6,
                         ),
                         border: InputBorder.none,
-                        hintText: l10n.desktopLinkContinue,
+                        hintText: current.draftProject == null
+                            ? l10n.desktopLinkContinue
+                            : l10n.desktopLinkFirstMessage,
                         hintStyle: TextStyle(
                           color:
                               themeColors['agentsChatInput.placeholderForeground'],

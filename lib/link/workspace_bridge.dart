@@ -243,6 +243,9 @@ class WorkspaceBridge {
   /// are this run's alone: a phone keeps what it had of the last run's
   /// `new-0`, not to be shown as this one's.
   static final Expando<String> _ids = Expando('link id');
+  // Keep access to a requested draft across reconnects. The workspace owns
+  // the thread, so the grant goes away with the draft.
+  static final Expando<Set<String>> _desktopDrafts = Expando('desktop drafts');
   static int _nextId = 0;
   static final _run = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
 
@@ -290,11 +293,16 @@ class WorkspaceBridge {
   AgentThread _thread(Object? id) {
     if (id is String) {
       for (final thread in workspace.threads) {
-        if (idOf(thread) == id &&
-            (!desktop ||
-                (!thread.archived &&
-                    workspace.sidebarProjects.contains(thread.project) &&
-                    workspace.listsInSidebar(thread)))) {
+        if (idOf(thread) != id) continue;
+        if (!desktop) return thread;
+        if (thread.archived ||
+            !workspace.sidebarProjects.contains(thread.project)) {
+          continue;
+        }
+        final ownDraft =
+            thread.untouched &&
+            _desktopDrafts[thread]?.contains(peer.remote) == true;
+        if (ownDraft || workspace.listsInSidebar(thread)) {
           return thread;
         }
       }
@@ -883,9 +891,11 @@ class WorkspaceBridge {
           'items': [for (final item in await _extensions()) item.toJson()],
         };
       case LinkMethods.draft:
-        return {
-          'session': idOf(workspace.startAgent(_project(params['project']))),
-        };
+        final draft = workspace.startAgent(_project(params['project']));
+        if (desktop) {
+          (_desktopDrafts[draft] ??= {}).add(peer.remote);
+        }
+        return {'session': idOf(draft)};
       case LinkMethods.saveBot:
         final bots = _bots();
         final saved = bots.save(

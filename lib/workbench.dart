@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:bao_editor/textmate/textmate_syntax.dart';
+import 'package:bao_link/bao_link.dart' show ProjectInfo;
 import 'package:bao_remote/client.dart' show SshPrompt;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, listEquals;
@@ -1081,8 +1082,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// runs its own, and [_settingsCommands] besides; a chat, its own: see
   /// [ChatKeys]).
   Map<String, VoidCallback> _chatCommands() {
-    if (_desktopLink?.host != null) {
+    if (_desktopLink case final link? when link.host != null) {
       return {
+        if (link.canCreateSession) ChatCommandIds.newChat: _newLinkedChat,
         'workbench.action.toggleSidebarVisibility': _toggle,
         openSettingsCommandId: () => unawaited(openSettings()),
         openKeybindingsCommandId: () =>
@@ -1421,6 +1423,52 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     _closeCustomize();
     _focusChat(_workspace.create());
+  }
+
+  void _newLinkedChat([ProjectInfo? project]) {
+    final link = _desktopLink;
+    if (link == null || !link.canCreateSession) return;
+    final projects = link.state!.projects;
+    final host = link.host?.id;
+    if (project != null || projects.length == 1) {
+      unawaited(_createLinkedChat(link, project ?? projects.single));
+      return;
+    }
+    showQuickPick(
+      IdeQuickPick(
+        placeholder: context.l10n.newChatWorkingFolder,
+        matchOnDescription: true,
+        sortByLabel: false,
+        onDidAccept: (item) => item?.onAccept?.call(),
+        items: [
+          for (final project in projects)
+            IdeQuickPickItem(
+              label: project.name,
+              description: project.path,
+              icon: const Icon(Codicons.folder),
+              onAccept: () {
+                if (link.host?.id == host) {
+                  unawaited(_createLinkedChat(link, project));
+                }
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _createLinkedChat(DesktopLink link, ProjectInfo project) async {
+    final host = link.host?.id;
+    try {
+      if (await link.createSession(project) && mounted) _closeDrawer();
+    } on Object {
+      if (mounted && link.host?.id == host) {
+        _notifications.notify(
+          IdeSeverity.error,
+          context.l10n.desktopLinkNewChatError,
+        );
+      }
+    }
   }
 
   /// The search palette, on its agents.
@@ -2008,7 +2056,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   bool _handleKey(KeyEvent event) {
     if (event is KeyDownEvent) _noteTyping();
     if (event is KeyUpEvent ||
-        _showsIde ||
+        (_showsIde && _desktopLink?.host == null) ||
         KeyChord.fromEvent(event) == null ||
         !mounted ||
         !_hasKeyboard) {
@@ -3409,6 +3457,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final l10n = context.l10n;
     return Sidebar(
       linkedDesktop: link,
+      onNewLinkedChat: _newLinkedChat,
       linkedDesktopItems: [
         if (link != null && widget.settings!.link!.ready) ...[
           const SidebarMenuItem.divider(),
@@ -5810,7 +5859,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   @override
   void showQuickPick(IdeQuickPick pick) {
-    if (_ide case final ide? when _showsIde) {
+    if (_ide case final ide? when _showsIde && _desktopLink?.host == null) {
       ide.showQuickPick(pick);
       return;
     }

@@ -15296,6 +15296,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get desktopLinkContinue => 'Continue this conversation…';
 
   @override
+  String get desktopLinkFirstMessage => 'Write the first message…';
+
+  @override
   String get desktopLinkSend => 'Send message';
 
   @override
@@ -15308,6 +15311,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get desktopLinkSessionError => 'Unable to load this conversation.';
+
+  @override
+  String get desktopLinkNewChatError =>
+      'Unable to create a conversation on the connected computer.';
 
   @override
   String get desktopLinkSendError =>

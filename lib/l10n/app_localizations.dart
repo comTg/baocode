@@ -24775,6 +24775,12 @@ abstract class AppLocalizations {
   /// **'Continue this conversation…'**
   String get desktopLinkContinue;
 
+  /// No description provided for @desktopLinkFirstMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Write the first message…'**
+  String get desktopLinkFirstMessage;
+
   /// No description provided for @desktopLinkSend.
   ///
   /// In en, this message translates to:
@@ -24798,6 +24804,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unable to load this conversation.'**
   String get desktopLinkSessionError;
+
+  /// No description provided for @desktopLinkNewChatError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to create a conversation on the connected computer.'**
+  String get desktopLinkNewChatError;
 
   /// No description provided for @desktopLinkSendError.
   ///
