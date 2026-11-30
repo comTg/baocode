@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:bao_link/bao_link.dart'
+    show LinkSessionStatus, ProjectInfo, SessionSummary;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -19,6 +21,7 @@ import '../chat/widgets/undo_toast.dart';
 import '../forge/forge_api.dart' show ForgeState;
 import '../forge/forge_ref.dart' show ForgeItemKind;
 import '../forge/forge_view.dart' show forgeStateLook;
+import '../icons/project_icon.dart';
 import '../icons/project_icon_picker.dart';
 import '../icons/project_icon_view.dart';
 import '../ide/ide_button.dart' show IdeButtonColors;
@@ -32,6 +35,7 @@ import '../keybindings/chat_keybindings.dart';
 import '../keybindings/default_keybindings.dart' show openSettingsCommandId;
 import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
+import '../link/desktop_link.dart';
 import '../models/model_provider.dart' show parseModelRef;
 import '../models/model_providers.dart';
 import '../remote/remote_location.dart';
@@ -52,6 +56,8 @@ import 'sidebar_attention.dart';
 import 'sidebar_menu.dart';
 import 'sidebar_times.dart';
 import '../theme/svg_icons.dart';
+
+part 'linked_conversations.dart';
 
 enum SidebarGrouping {
   project('Project', Icons.folder_outlined),
@@ -115,6 +121,9 @@ class _Group {
 }
 
 const _pinnedGroup = 'pinned';
+
+/// The recent sessions a project shows before expanding its list.
+const _recentSessions = 5;
 
 /// How much further in an aside's row is than the one it was asked
 /// beside (see [Workspace.askBeside]).
@@ -215,10 +224,8 @@ class Sidebar extends StatefulWidget {
     this.updates,
     this.onUpdate,
     this.setup,
-    this.linkedDesktopTitle,
-    this.linkedDesktopOnline = false,
+    this.linkedDesktop,
     this.linkedDesktopItems = const [],
-    this.linkedConversations,
     this.leaveLinkedDesktop,
     this.surface,
     this.atRight = false,
@@ -238,10 +245,8 @@ class Sidebar extends StatefulWidget {
 
   final Workspace workspace;
 
-  final String? linkedDesktopTitle;
-  final bool linkedDesktopOnline;
+  final DesktopLink? linkedDesktop;
   final List<SidebarMenuItem> linkedDesktopItems;
-  final Widget Function(Widget switcher)? linkedConversations;
   final VoidCallback? leaveLinkedDesktop;
 
   /// The app's updates: while one waits to be installed
@@ -330,9 +335,6 @@ class _SidebarState extends State<Sidebar>
   static const _selectionSlideMaxExtraMs = 70.0;
   static const _selectionSlideMaxStepMs = 32.0;
   static final Listenable _neverNotify = ChangeNotifier();
-
-  /// The agents a project shows until asked for more (pinned ones apart).
-  static const _recent = 5;
 
   AgentThread? _renaming;
 
@@ -578,7 +580,7 @@ class _SidebarState extends State<Sidebar>
   _Rows _rows(_Group group) {
     if (_collapsed(group)) return (threads: const [], more: 0, less: false);
     final all = group.threads;
-    if (group.project == null || all.length <= _recent) {
+    if (group.project == null || all.length <= _recentSessions) {
       return (threads: all, more: 0, less: false);
     }
     if (_workspace.isExpanded(group.id)) {
@@ -587,7 +589,7 @@ class _SidebarState extends State<Sidebar>
     final current = _current;
     final shown = [
       for (final (i, thread) in all.indexed)
-        if (i < _recent ||
+        if (i < _recentSessions ||
             identical(thread, current) ||
             _statusOf(thread).index <= ThreadStatus.running.index)
           thread,
@@ -1117,34 +1119,21 @@ class _SidebarState extends State<Sidebar>
   }
 
   Widget _buildContent() {
-    if (widget.linkedConversations case final conversations?) {
+    if (widget.linkedDesktop case final link? when link.host != null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (!WindowControls.drawsHeader) _buildTopBar(),
           Expanded(
-            child: conversations(
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 6, 8, 3),
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: _buildHostSwitcher(),
-                ),
-              ),
+            child: _LinkedConversations(
+              key: ValueKey(link.host!.id),
+              link: link,
+              workspace: _workspace,
+              hostSwitcher: _buildHostSwitcher(),
+              onOpened: widget.onOpened,
             ),
           ),
-          if (widget.onOpenSettings case final open?)
-            Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: Padding(
-                padding: const EdgeInsets.all(6),
-                child: SidebarIconButton(
-                  icon: Codicons.settingsGear,
-                  tooltip: context.l10n.settingsTitle,
-                  onTap: open,
-                ),
-              ),
-            ),
+          _buildFooter(linked: true),
         ],
       );
     }
@@ -1412,15 +1401,9 @@ class _SidebarState extends State<Sidebar>
     ];
     if (groups.length < 2) return null;
     final expand = groups.every(_workspace.isCollapsed);
-    final l10n = context.l10n;
-    return Padding(
-      padding: const EdgeInsets.only(right: 2),
-      child: SidebarIconButton(
-        icon: expand ? SvgIcons.expandAll : SvgIcons.collapseAll,
-        tooltip: expand ? l10n.sidebarExpandAll : l10n.sidebarCollapseAll,
-        size: 20,
-        onTap: () => _workspace.setCollapsed(groups, !expand),
-      ),
+    return _CollapseGroupsButton(
+      expand: expand,
+      onTap: () => _workspace.setCollapsed(groups, !expand),
     );
   }
 
@@ -1446,7 +1429,7 @@ class _SidebarState extends State<Sidebar>
             for (final host in _workspace.sshHosts)
               if (hosts[host].down) host,
         ];
-        final linked = widget.linkedDesktopTitle;
+        final linked = widget.linkedDesktop?.host?.name;
         final icon = linked == null
             ? _HostIcon(
                 key: _hostIconKey,
@@ -1540,7 +1523,7 @@ class _SidebarState extends State<Sidebar>
                         Icon(
                           Codicons.circleFilled,
                           size: 7,
-                          color: widget.linkedDesktopOnline
+                          color: widget.linkedDesktop?.connected == true
                               ? const Color(0xff61bf6b)
                               : AppColors.textFaint,
                         ),
@@ -1599,7 +1582,7 @@ class _SidebarState extends State<Sidebar>
     final open = widget.onOpenFolderOn;
     final ssh = current == null ? null : hosts[current];
     final all = _workspace.sidebarAllHosts;
-    final local = widget.linkedDesktopTitle == null;
+    final local = widget.linkedDesktop?.host == null;
     void selectLocal(VoidCallback select) {
       widget.leaveLinkedDesktop?.call();
       select();
@@ -2228,7 +2211,9 @@ class _SidebarState extends State<Sidebar>
     final project = group.project;
     final collapsible = _collapsible(group);
     final header = _GroupHeader(
-      group: group,
+      label: group.label,
+      count: group.threads.length,
+      project: project,
       // Every host's together: how each remote project's host is, which
       // the heading does not say then.
       host: switch (project?.host) {
@@ -2792,27 +2777,28 @@ class _SidebarState extends State<Sidebar>
 
   /// The archived toggle, when there are archived agents, an update's
   /// button, and the settings' gear.
-  Widget _buildFooter() {
+  Widget _buildFooter({bool linked = false}) {
     final updates = widget.updates;
     final onUpdate = widget.onUpdate;
-    if (updates == null || onUpdate == null) return _buildFooterRow(null);
+    if (updates == null || onUpdate == null) {
+      return _buildFooterRow(null, linked: linked);
+    }
     return ListenableBuilder(
       listenable: updates,
       builder: (context, _) => _buildFooterRow(
         updates.pending
             ? _UpdateButton(updates: updates, onTap: onUpdate)
             : null,
+        linked: linked,
       ),
     );
   }
 
-  Widget _buildFooterRow(Widget? update) {
-    final count = _archivedCount;
+  Widget _buildFooterRow(Widget? update, {required bool linked}) {
+    final count = linked ? 0 : _archivedCount;
+    final setup = linked ? null : widget.setup;
     final settings = widget.onOpenSettings;
-    if (count == 0 &&
-        settings == null &&
-        update == null &&
-        widget.setup == null) {
+    if (count == 0 && settings == null && update == null && setup == null) {
       return const SizedBox.shrink();
     }
     // No line over it: the list fades out above it instead. Its buttons'
@@ -2827,7 +2813,7 @@ class _SidebarState extends State<Sidebar>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [?widget.setup, _buildFooterButtons(count, settings, update)],
+        children: [?setup, _buildFooterButtons(count, settings, update)],
       ),
     );
   }
@@ -3149,9 +3135,12 @@ class _NavRow extends StatelessWidget {
 
 class _GroupHeader extends StatelessWidget {
   const _GroupHeader({
-    required this.group,
+    required this.label,
+    required this.count,
     required this.collapsed,
     required this.onToggle,
+    this.project,
+    this.projectPath,
     this.host,
     this.statuses = const {},
     this.light = false,
@@ -3167,8 +3156,13 @@ class _GroupHeader extends StatelessWidget {
     this.added = const [],
   });
 
-  final _Group group;
+  final String label;
+  final int count;
+  final Project? project;
+  final String? projectPath;
   final bool collapsed;
+
+  bool get _isProject => project != null || projectPath != null;
 
   /// The remote project's host, where the heading does not say how it is
   /// (All): its dot after the name while it is not connected, the name
@@ -3246,7 +3240,6 @@ class _GroupHeader extends StatelessWidget {
   }
 
   Widget _build(BuildContext context, SidebarMenuState? menu) {
-    final project = group.project;
     final header = HoverBuilder(
       cursor: onToggle == null ? MouseCursor.defer : SystemMouseCursors.click,
       builder: (context, hovered) {
@@ -3262,7 +3255,7 @@ class _GroupHeader extends StatelessWidget {
             margin: const EdgeInsets.only(top: 6),
             padding: EdgeInsets.only(left: light ? 6 : 4, right: 2),
             decoration: BoxDecoration(
-              color: (active || dragged || located) && project != null
+              color: (active || dragged || located) && _isProject
                   ? AppColors.hover
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(5),
@@ -3296,9 +3289,9 @@ class _GroupHeader extends StatelessWidget {
                               opacity: host.down ? 0.55 : 1,
                               child: child,
                             ),
-                            child: _label(project),
+                            child: _label(),
                           ),
-                          null => _label(project),
+                          null => _label(),
                         },
                       ),
                       if (host case final host?)
@@ -3333,11 +3326,11 @@ class _GroupHeader extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (collapsed && !light && group.threads.isNotEmpty)
+                if (collapsed && !light && count > 0)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
                     child: Text(
-                      '${group.threads.length}',
+                      '$count',
                       style: TextStyle(
                         color: AppColors.textFaint,
                         fontSize: 11,
@@ -3355,7 +3348,7 @@ class _GroupHeader extends StatelessWidget {
                   _newDragged(
                     SidebarIconButton(
                       icon: Icons.add_rounded,
-                      tooltip: context.l10n.sidebarNewAgentIn(group.label),
+                      tooltip: context.l10n.sidebarNewAgentIn(label),
                       size: 20,
                       onTap: onCreate,
                     ),
@@ -3409,18 +3402,24 @@ class _GroupHeader extends StatelessWidget {
     );
   }
 
-  Widget _label(Project? project) {
+  Widget _label() {
+    final project = this.project;
     final label = Text.rich(
-      ideSpeedSpan(group.label, speedMatch ?? const []),
+      ideSpeedSpan(this.label, speedMatch ?? const []),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        color: project != null ? AppColors.text : AppColors.textMuted,
-        fontSize: project != null ? 12.5 : 11.5,
+        color: _isProject ? AppColors.text : AppColors.textMuted,
+        fontSize: _isProject ? 12.5 : 11.5,
         fontWeight: FontWeight.w500,
       ),
     );
-    if (project == null) return label;
+    if (project == null) {
+      final path = projectPath;
+      return path == null
+          ? label
+          : _RowHover(content: (context) => Text(path), child: label);
+    }
     if (folders case final folders?) {
       // A workspace: how many folders after its name, which they are over
       // it.
@@ -3825,6 +3824,26 @@ class _SlotState extends State<_Slot> {
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+class _CollapseGroupsButton extends StatelessWidget {
+  const _CollapseGroupsButton({required this.expand, required this.onTap});
+
+  final bool expand;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(right: 2),
+    child: SidebarIconButton(
+      icon: expand ? SvgIcons.expandAll : SvgIcons.collapseAll,
+      tooltip: expand
+          ? context.l10n.sidebarExpandAll
+          : context.l10n.sidebarCollapseAll,
+      size: 20,
+      onTap: onTap,
+    ),
+  );
 }
 
 /// Under a project's most recent agents: the rest, or fewer again.

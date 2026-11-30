@@ -1,8 +1,12 @@
 import 'dart:async';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
+import 'package:baocode/chat/chat_width.dart';
+import 'package:baocode/chat/composer/composer_surface.dart';
+import 'package:baocode/chat/widgets/chat_minimap.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -11,6 +15,7 @@ import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/app_settings.dart';
+import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -104,6 +109,19 @@ void main() {
       await tester.tap(find.text(title));
       await tester.pumpAndSettle();
       expect(find.text('Running on Studio'), findsOneWidget);
+      final historyView = tester.widget<ChatHistoryView>(
+        find.byType(ChatHistoryView),
+      );
+      expect(historyView.maxContentWidth, ChatWidth.current.value);
+      expect(historyView.minimap, ChatMinimap.enabled.value);
+      final composer = find.widgetWithText(
+        TextField,
+        'Continue this conversation…',
+      );
+      expect(
+        find.ancestor(of: composer, matching: find.byType(ComposerSurface)),
+        findsOneWidget,
+      );
       final remote = client.desktops.session!;
       expect(remote.ready, isTrue);
       expect(remote.itemCount, greaterThan(0));
@@ -119,10 +137,7 @@ void main() {
         contains('Already worked here.'),
       );
 
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Continue this conversation…'),
-        'Continue on Studio',
-      );
+      await tester.enterText(composer, 'Continue on Studio');
       await tester.pump();
       await tester.tap(find.byTooltip('Send message'));
       await tester.pump();
@@ -147,6 +162,73 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('shows recent sessions with per-project expansion and search', (
+    tester,
+  ) async {
+    await setUpLinks(disposeClientWorkspace: false);
+    await tester.pump();
+    final project = workspace.projects.single;
+    final now = DateTime.now();
+    for (var i = 1; i <= 7; i++) {
+      final session = workspace.startAgent(project);
+      workspace.rename(session, 'Hosted session $i');
+      session.updatedAt = now.subtract(Duration(days: i));
+    }
+
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Finder row(String title) =>
+        find.descendant(of: find.byType(Sidebar), matching: find.text(title));
+
+    expect(row('Hosted session 4'), findsOneWidget);
+    expect(row('Hosted session 5'), findsNothing);
+    expect(row('Hosted session 7'), findsNothing);
+    await tester.tap(row('Show more (3)'));
+    await tester.pumpAndSettle();
+    expect(row('Hosted session 7'), findsOneWidget);
+    await tester.tap(row('Hosted session 7'));
+    await tester.pumpAndSettle();
+    await tester.tap(row('Show less'));
+    await tester.pumpAndSettle();
+    expect(row('Hosted session 7'), findsOneWidget);
+    expect(row('Hosted session 5'), findsNothing);
+    expect(row('Show more (2)'), findsOneWidget);
+
+    await tester.tap(row(project.name));
+    await tester.pumpAndSettle();
+    expect(row('Hosted session 7'), findsNothing);
+    await tester.tap(row('Search'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField).first, 'session 5');
+    await tester.pumpAndSettle();
+    expect(row('Hosted session 5'), findsOneWidget);
+    expect(row('Hosted session 7'), findsNothing);
+    await tester.tap(find.bySemanticsLabel('Close the search'));
+    await tester.pumpAndSettle();
+    expect(row('Hosted session 5'), findsNothing);
+    await tester.tap(row(project.name));
+    await tester.pumpAndSettle();
+    expect(row('Hosted session 7'), findsOneWidget);
+    expect(row('Show more (2)'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
 
   test('persists a directional pairing, reconnects the selected session and revokes access', () async {
     await setUpLinks();

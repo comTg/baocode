@@ -3024,10 +3024,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     // An IDE window has its folder's alone.
     if (_ideWindow) return _buildIde(folder, _ideSpace(folder), shown: true);
     if (_desktopLink case final link? when link.host != null) {
+      final sidebarHidden = narrow || !_sidebarDocked;
       final body = DesktopConversationView(
         link: link,
         host: link.host!,
-        onShowSidebar: narrow || !_sidebarDocked ? _toggle : null,
+        sidebarToggle: sidebarHidden ? _showSidebarButton() : null,
+        sidebarAtRight: _sidebarAtRight,
+        titleBarInset: sidebarHidden || _sidebarAtRight
+            ? AppMetrics.trafficLightsWidth + 8
+            : 12,
+        titleBarEnd: _titleBarEnd,
       );
       return narrow ? _buildNarrow(body: body) : _buildWide(body: body);
     }
@@ -3402,8 +3408,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final desktop = link?.host;
     final l10n = context.l10n;
     return Sidebar(
-      linkedDesktopTitle: desktop?.name,
-      linkedDesktopOnline: link?.connected ?? false,
+      linkedDesktop: link,
       linkedDesktopItems: [
         if (link != null && widget.settings!.link!.ready) ...[
           const SidebarMenuItem.divider(),
@@ -3425,14 +3430,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ),
         ],
       ],
-      linkedConversations: desktop == null
-          ? null
-          : (switcher) => DesktopConversationList(
-              key: ValueKey(desktop.id),
-              link: link!,
-              switcher: switcher,
-              onOpened: onOpened,
-            ),
       leaveLinkedDesktop: desktop == null ? null : () => link!.selectHost(null),
       surface: onWindow ? Colors.transparent : null,
       atRight: _sidebarAtRight,

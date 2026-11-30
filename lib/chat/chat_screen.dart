@@ -1367,7 +1367,7 @@ class _ChatScreenState extends State<ChatScreen>
               // bar's right items) is told how wide it is.
               SizedBox(
                 height: footer,
-                child: _ConversationColumn(
+                child: ConversationColumn(
                   maxWidth: _maxContentWidth,
                   minimap: false,
                   inset: Islands.inset,
@@ -1514,7 +1514,7 @@ class _ChatScreenState extends State<ChatScreen>
                         alignment: Alignment.bottomCenter,
                         child: SingleChildScrollView(
                           // No minimap yet: nothing to scroll.
-                          child: _ConversationColumn(
+                          child: ConversationColumn(
                             maxWidth: _maxContentWidth,
                             minimap: false,
                             child: build(context, const SizedBox.shrink()),
@@ -1553,7 +1553,7 @@ class _ChatScreenState extends State<ChatScreen>
         // for the width: a pane being resized does not build the
         // composer anew. The minimap stays beside the history, over
         // it: no room left for it here.
-        builder: (context, _) => _ConversationColumn(
+        builder: (context, _) => ConversationColumn(
           maxWidth: _maxContentWidth,
           minimap: false,
           // On a card, as far from its sides as from its foot; the row
@@ -1940,8 +1940,9 @@ class _TitleBarLayout extends MultiChildLayoutDelegate {
 /// [child] across the conversation's column (see [_columnWidth]), level
 /// with the history's text, with 12 under it at any width. Worked out as it
 /// is laid out, so a new width only lays [child] out again.
-class _ConversationColumn extends SingleChildRenderObjectWidget {
-  const _ConversationColumn({
+class ConversationColumn extends SingleChildRenderObjectWidget {
+  const ConversationColumn({
+    super.key,
     required this.maxWidth,
     required this.minimap,
     this.bottom = 12,
@@ -1961,15 +1962,12 @@ class _ConversationColumn extends SingleChildRenderObjectWidget {
   final double? inset;
 
   @override
-  _RenderConversationColumn createRenderObject(BuildContext context) =>
+  RenderShiftedBox createRenderObject(BuildContext context) =>
       _RenderConversationColumn(maxWidth, minimap, bottom, inset);
 
   @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderConversationColumn renderObject,
-  ) {
-    renderObject
+  void updateRenderObject(BuildContext context, RenderShiftedBox renderObject) {
+    (renderObject as _RenderConversationColumn)
       ..maxWidth = maxWidth
       ..minimap = minimap
       ..bottom = bottom

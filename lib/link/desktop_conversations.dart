@@ -4,179 +4,41 @@ import 'package:bao_link/bao_link.dart';
 import 'package:flutter/material.dart';
 
 import '../chat/chat_history_view.dart';
+import '../chat/chat_screen.dart' show ChatScreen, ConversationColumn;
+import '../chat/chat_width.dart';
+import '../chat/composer/composer.dart' show ComposerSendButton;
+import '../chat/composer/composer_surface.dart';
+import '../chat/widgets/chat_minimap.dart';
+import '../chat/widgets/hover_scroll_text.dart';
 import '../ide/ide_button.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/workbench_theme.dart' show themeColors;
+import '../workspace/islands.dart';
+import '../workspace/title_bar_double_click.dart';
+import '../workspace/window_controls.dart';
 import 'desktop_link.dart';
 import 'desktop_pairing_dialog.dart';
-
-class DesktopConversationList extends StatefulWidget {
-  const DesktopConversationList({
-    super.key,
-    required this.link,
-    required this.switcher,
-    this.onOpened,
-  });
-
-  final DesktopLink link;
-  final Widget switcher;
-  final VoidCallback? onOpened;
-
-  @override
-  State<DesktopConversationList> createState() =>
-      _DesktopConversationListState();
-}
-
-class _DesktopConversationListState extends State<DesktopConversationList> {
-  String _query = '';
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final link = widget.link;
-    final snapshot = link.state;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
-          child: TextField(
-            onChanged: (query) =>
-                setState(() => _query = query.trim().toLowerCase()),
-            style: const TextStyle(fontSize: 13),
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: l10n.sidebarSearch,
-              prefixIcon: const Icon(Codicons.search, size: 14),
-              prefixIconConstraints: const BoxConstraints(minWidth: 28),
-              border: const OutlineInputBorder(),
-            ),
-          ),
-        ),
-        widget.switcher,
-        if (snapshot != null && snapshot.sessions.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Text(
-              l10n.desktopLinkNoSessions,
-              style: TextStyle(color: AppColors.textMuted),
-            ),
-          ),
-        if (snapshot != null)
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
-              children: [
-                for (final project in snapshot.projects)
-                  ..._projectRows(context, project, snapshot.sessions),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-
-  Iterable<Widget> _projectRows(
-    BuildContext context,
-    ProjectInfo project,
-    List<SessionSummary> sessions,
-  ) sync* {
-    final matchesProject = project.name.toLowerCase().contains(_query);
-    final shown = sessions
-        .where(
-          (session) =>
-              session.project == project.id &&
-              (matchesProject || session.title.toLowerCase().contains(_query)),
-        )
-        .toList();
-    if (shown.isEmpty) return;
-    yield Padding(
-      padding: const EdgeInsets.fromLTRB(8, 10, 8, 5),
-      child: Row(
-        children: [
-          Icon(Codicons.folderOpened, size: 15, color: AppColors.accent),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              project.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
-    );
-    for (final session in shown) {
-      final selected = session.id == widget.link.session?.id;
-      final attention = session.status == LinkSessionStatus.needsInput;
-      final running = session.status == LinkSessionStatus.running;
-      yield Semantics(
-        selected: selected,
-        button: true,
-        child: InkWell(
-          onTap: () {
-            widget.link.openSession(session.id);
-            widget.onOpened?.call();
-          },
-          borderRadius: BorderRadius.circular(6),
-          child: Ink(
-            decoration: BoxDecoration(
-              color: selected ? AppColors.hover : null,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
-              child: Row(
-                children: [
-                  if (attention || running)
-                    Icon(
-                      Codicons.circleFilled,
-                      size: 9,
-                      color: attention ? AppColors.accent : AppColors.textMuted,
-                      semanticLabel: attention
-                          ? context.l10n.desktopLinkApproval
-                          : null,
-                    )
-                  else
-                    Icon(
-                      Codicons.comment,
-                      size: 14,
-                      color: AppColors.textMuted,
-                    ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      session.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: selected ? AppColors.text : AppColors.textMuted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-  }
-}
 
 class DesktopConversationView extends StatelessWidget {
   const DesktopConversationView({
     super.key,
     required this.link,
     required this.host,
-    this.onShowSidebar,
+    this.sidebarToggle,
+    this.sidebarAtRight = false,
+    this.titleBarInset = Islands.inset,
+    this.titleBarEnd = 8,
   });
 
   final DesktopLink link;
   final LinkedDesktop host;
-  final VoidCallback? onShowSidebar;
+  final Widget? sidebarToggle;
+  final bool sidebarAtRight;
+  final double titleBarInset;
+  final double titleBarEnd;
 
   @override
   Widget build(BuildContext context) {
@@ -186,6 +48,106 @@ class DesktopConversationView extends StatelessWidget {
         .where((summary) => summary.id == session?.id)
         .firstOrNull
         ?.title;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!WindowControls.drawsHeader)
+          TitleBarDoubleClick(
+            windowStart: titleBarInset >= AppMetrics.trafficLightsWidth
+                ? titleBarInset
+                : 0,
+            child: SizedBox(
+              height: AppMetrics.titleBarHeight,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  left: titleBarInset,
+                  right: titleBarEnd,
+                ),
+                child: Row(
+                  children: [
+                    if (sidebarToggle case final toggle? when !sidebarAtRight)
+                      TitleBarControls(child: toggle),
+                    const Spacer(),
+                    if (sidebarToggle case final toggle? when sidebarAtRight)
+                      TitleBarControls(child: toggle),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        Expanded(
+          child: Island(
+            color: AppColors.conversationSurface,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TitleBarDoubleClick(
+                  child: SizedBox(
+                    height: ChatScreen.cardHeaderHeight,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Islands.inset,
+                      ),
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TitleBarDragHandle(
+                          child: HoverScrollText(
+                            title ?? host.name,
+                            style: TextStyle(
+                              color: AppColors.textMuted,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (link.connectionError case final error?)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Islands.inset,
+                    ),
+                    child: Text(
+                      desktopLinkError(l10n, error),
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: session == null
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(
+                              link.state?.sessions.isEmpty == true
+                                  ? l10n.desktopLinkNoSessions
+                                  : l10n.desktopLinkSelectSession,
+                              style: TextStyle(color: AppColors.textMuted),
+                            ),
+                          ),
+                        )
+                      : _DesktopSessionView(
+                          key: ObjectKey(session),
+                          link: link,
+                          session: session,
+                          host: host,
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        _connectionStatus(context),
+      ],
+    );
+  }
+
+  Widget _connectionStatus(BuildContext context) {
+    final l10n = context.l10n;
     final status = link.connecting
         ? l10n.sidebarHostConnecting
         : link.connected
@@ -199,109 +161,39 @@ class DesktopConversationView extends StatelessWidget {
             LinkPathKind.none => null,
           }
         : null;
-    return Material(
-      color: AppColors.conversationSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: AppColors.bubbleBorder()),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: Row(
-              children: [
-                if (onShowSidebar != null)
-                  IconButton(
-                    onPressed: onShowSidebar,
-                    icon: const Icon(Codicons.layoutSidebarLeft, size: 17),
-                    tooltip: l10n.windowShowSidebar,
-                  ),
-                Expanded(
-                  child: Text(
-                    title ?? host.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: AppColors.text,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 16,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(7),
-                border: Border.all(color: AppColors.bubbleBorder()),
+    return SizedBox(
+      height: Islands.belowHeight,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: Islands.inset),
+        child: DefaultTextStyle.merge(
+          style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+          child: Row(
+            children: [
+              Icon(
+                Codicons.circleFilled,
+                size: 7,
+                color: link.connected
+                    ? const Color(0xff61bf6b)
+                    : AppColors.textFaint,
               ),
-              child: Row(
-                children: [
-                  Icon(
-                    Codicons.circleFilled,
-                    size: 8,
-                    color: link.connected
-                        ? const Color(0xff61bf6b)
-                        : AppColors.textFaint,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      status,
-                      style: TextStyle(color: AppColors.textMuted),
-                    ),
-                  ),
-                  if (path != null)
-                    Text(path, style: TextStyle(color: AppColors.textMuted)),
-                  if (!link.connected && !link.connecting)
-                    IdeButton(
-                      label: l10n.remoteRetry,
-                      onPressed: link.reconnect,
-                      secondary: true,
-                    ),
-                ],
-              ),
-            ),
-          ),
-          if (link.connectionError case final error?)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 3, 14, 4),
-              child: Text(
-                desktopLinkError(l10n, error),
-                style: TextStyle(color: AppColors.textMuted),
-              ),
-            ),
-          if (session == null)
-            Expanded(
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    link.state?.sessions.isEmpty == true
-                        ? l10n.desktopLinkNoSessions
-                        : l10n.desktopLinkSelectSession,
-                    style: TextStyle(color: AppColors.textMuted),
-                  ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-            )
-          else
-            Expanded(
-              child: _DesktopSessionView(
-                key: ObjectKey(session),
-                link: link,
-                session: session,
-                host: host,
-              ),
-            ),
-        ],
+              if (path != null) Text(path),
+              if (!link.connected && !link.connecting)
+                IdeButton(
+                  label: l10n.remoteRetry,
+                  onPressed: link.reconnect,
+                  secondary: true,
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -325,6 +217,7 @@ class _DesktopSessionView extends StatefulWidget {
 
 class _DesktopSessionViewState extends State<_DesktopSessionView> {
   final _draft = TextEditingController();
+  final _inputFocus = FocusNode();
   bool _sending = false;
   String? _sendId;
   String? _pendingText;
@@ -386,13 +279,20 @@ class _DesktopSessionViewState extends State<_DesktopSessionView> {
   @override
   void dispose() {
     _draft.dispose();
+    _inputFocus.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([ChatWidth.current, ChatMinimap.enabled]),
+    builder: (context, _) => _buildSession(context),
+  );
+
+  Widget _buildSession(BuildContext context) {
     final l10n = context.l10n;
     final current = widget.session;
+    final width = ChatWidth.current.value;
     final link = widget.link;
     final enabled = link.connected && current.ready;
     final interaction = current.interaction;
@@ -434,80 +334,105 @@ class _DesktopSessionViewState extends State<_DesktopSessionView> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                 )
-              : ChatHistoryView(feed: current),
-        ),
-        if (interaction case {'t': 'approval', 'id': final String request}
-            when _answered != request)
-          _DesktopApproval(
-            request: interaction,
-            enabled: enabled && _answering == null,
-            onAnswer: (decision) => unawaited(_answer(request, decision)),
-          )
-        else if (interaction case {'t': 'question'})
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            child: Text(l10n.desktopLinkOtherInteraction(widget.host.name)),
-          ),
-        if (_error case final error?)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 14, 2),
-            child: Text(
-              error,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: AppColors.bubbleFill,
-                  border: Border.all(color: AppColors.bubbleBorder()),
-                  borderRadius: BorderRadius.circular(10),
+              : ChatHistoryView(
+                  feed: current,
+                  underTitle: true,
+                  maxContentWidth: width,
+                  minimap: ChatMinimap.enabled.value,
                 ),
-                child: Padding(
+        ),
+        ConversationColumn(
+          maxWidth: width,
+          minimap: false,
+          inset: Islands.inset,
+          bottom: Islands.inset,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (interaction case {'t': 'approval', 'id': final String request}
+                  when _answered != request)
+                _DesktopApproval(
+                  request: interaction,
+                  enabled: enabled && _answering == null,
+                  onAnswer: (decision) => unawaited(_answer(request, decision)),
+                )
+              else if (interaction case {'t': 'question'})
+                Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 4,
+                    horizontal: 8,
+                    vertical: 6,
                   ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _draft,
-                          enabled: enabled,
-                          minLines: 1,
-                          maxLines: 4,
-                          decoration: InputDecoration(
-                            isDense: true,
-                            border: InputBorder.none,
-                            hintText: l10n.desktopLinkContinue,
+                  child: Text(
+                    l10n.desktopLinkOtherInteraction(widget.host.name),
+                  ),
+                ),
+              if (_error case final error?)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+                  child: Text(
+                    error,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              ListenableBuilder(
+                listenable: _inputFocus,
+                builder: (context, child) => ComposerSurface(
+                  focused: _inputFocus.hasFocus,
+                  child: child!,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      controller: _draft,
+                      focusNode: _inputFocus,
+                      enabled: enabled,
+                      minLines: 2,
+                      maxLines: 4,
+                      style: TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 13.5,
+                      ),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding: const EdgeInsets.fromLTRB(
+                          12,
+                          10,
+                          12,
+                          6,
+                        ),
+                        border: InputBorder.none,
+                        hintText: l10n.desktopLinkContinue,
+                        hintStyle: TextStyle(
+                          color:
+                              themeColors['agentsChatInput.placeholderForeground'],
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: ValueListenableBuilder(
+                          valueListenable: _draft,
+                          builder: (context, draft, _) => ComposerSendButton(
+                            enabled:
+                                enabled &&
+                                !_sending &&
+                                draft.text.trim().isNotEmpty,
+                            onSend: () => unawaited(_send()),
+                            tooltip: l10n.desktopLinkSend,
                           ),
                         ),
                       ),
-                      ValueListenableBuilder(
-                        valueListenable: _draft,
-                        builder: (context, draft, _) => IconButton.filled(
-                          onPressed:
-                              !enabled || _sending || draft.text.trim().isEmpty
-                              ? null
-                              : () => unawaited(_send()),
-                          tooltip: l10n.desktopLinkSend,
-                          icon: const Icon(Codicons.arrowRight, size: 16),
-                          style: IconButton.styleFrom(
-                            backgroundColor: IdeButtonColors.background,
-                            foregroundColor: IdeButtonColors.foreground,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-            ),
+            ],
           ),
         ),
       ],
@@ -546,95 +471,87 @@ class _DesktopApproval extends StatelessWidget {
       _ => null,
     };
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
-      child: Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 760),
-          width: double.infinity,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: AppColors.surface,
-            border: Border.all(color: AppColors.bubbleBorder()),
-            borderRadius: BorderRadius.circular(9),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(Codicons.shield, size: 16, color: AppColors.accent),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      l10n.desktopLinkApproval,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-              ),
-              for (final line in <String>{
-                if (request['title'] case final String title
-                    when title.isNotEmpty)
-                  title,
-                if (request['tool'] case final String tool when tool.isNotEmpty)
-                  tool,
-                if (request['reason'] case final String reason
-                    when reason.isNotEmpty)
-                  reason,
-                if (preview case {'description': final String description}
-                    when description.isNotEmpty)
-                  description,
-              })
-                Padding(
-                  padding: const EdgeInsets.only(top: 5),
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          border: Border.all(color: AppColors.bubbleBorder()),
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Codicons.shield, size: 16, color: AppColors.accent),
+                const SizedBox(width: 8),
+                Expanded(
                   child: Text(
-                    line,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
+                    l10n.desktopLinkApproval,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
-              if (details != null && details.isNotEmpty)
-                Container(
-                  margin: const EdgeInsets.only(top: 8),
-                  padding: const EdgeInsets.all(8),
-                  constraints: const BoxConstraints(maxHeight: 105),
-                  decoration: BoxDecoration(
-                    color: AppColors.code,
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      details,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                      ),
+              ],
+            ),
+            for (final line in <String>{
+              if (request['title'] case final String title
+                  when title.isNotEmpty)
+                title,
+              if (request['tool'] case final String tool when tool.isNotEmpty)
+                tool,
+              if (request['reason'] case final String reason
+                  when reason.isNotEmpty)
+                reason,
+              if (preview case {'description': final String description}
+                  when description.isNotEmpty)
+                description,
+            })
+              Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: Text(line, maxLines: 3, overflow: TextOverflow.ellipsis),
+              ),
+            if (details != null && details.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.all(8),
+                constraints: const BoxConstraints(maxHeight: 105),
+                decoration: BoxDecoration(
+                  color: AppColors.code,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    details,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
                     ),
                   ),
                 ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                alignment: WrapAlignment.end,
-                children: [
-                  IdeButton(
-                    label: l10n.interactionDeny,
-                    secondary: true,
-                    onPressed: enabled
-                        ? () => onAnswer(ApprovalDecision.deny)
-                        : null,
-                  ),
-                  IdeButton(
-                    label: l10n.interactionAllowOnce,
-                    onPressed: enabled
-                        ? () => onAnswer(ApprovalDecision.allowOnce)
-                        : null,
-                  ),
-                ],
               ),
-            ],
-          ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.end,
+              children: [
+                IdeButton(
+                  label: l10n.interactionDeny,
+                  secondary: true,
+                  onPressed: enabled
+                      ? () => onAnswer(ApprovalDecision.deny)
+                      : null,
+                ),
+                IdeButton(
+                  label: l10n.interactionAllowOnce,
+                  onPressed: enabled
+                      ? () => onAnswer(ApprovalDecision.allowOnce)
+                      : null,
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
