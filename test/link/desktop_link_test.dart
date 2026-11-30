@@ -68,7 +68,7 @@ void main() {
   }
 
   testWidgets(
-    'paste a link from the sidebar, continue the hosted chat, then approve',
+    'paste a link, continue the hosted chat with Enter, then approve',
     (tester) async {
       await setUpLinks(disposeClientWorkspace: false);
       await tester.pump();
@@ -140,9 +140,27 @@ void main() {
         contains('Already worked here.'),
       );
 
-      await tester.enterText(composer, 'Continue on Studio');
+      await tester.showKeyboard(composer);
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'nihao',
+          selection: TextSelection.collapsed(offset: 5),
+          composing: TextRange(start: 0, end: 5),
+        ),
+      );
       await tester.pump();
-      await tester.tap(find.byTooltip('Send message'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(kernel.sent, hasLength(1));
+
+      await tester.enterText(composer, 'Continue on Studio');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(kernel.sent, hasLength(1));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
@@ -214,7 +232,7 @@ void main() {
       );
       await tester.enterText(composer, 'First chat on Studio');
       await tester.pump();
-      await tester.tap(find.byTooltip('Send message'));
+      await tester.tap(find.byTooltip('Send message (Enter)'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pumpAndSettle();

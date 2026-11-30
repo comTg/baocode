@@ -4,6 +4,7 @@ import 'package:bao_link/bao_link.dart';
 import 'package:flutter/material.dart';
 
 import '../chat/chat_history_view.dart';
+import '../chat/chat_keys.dart';
 import '../chat/chat_screen.dart' show ChatScreen, ConversationColumn;
 import '../chat/chat_width.dart';
 import '../chat/composer/composer.dart' show ComposerSendButton;
@@ -12,6 +13,7 @@ import '../chat/widgets/chat_minimap.dart';
 import '../chat/widgets/hover_scroll_text.dart';
 import '../ide/ide_button.dart';
 import '../kernel/kernel_types.dart';
+import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
@@ -225,7 +227,8 @@ class _DesktopSessionView extends StatefulWidget {
   State<_DesktopSessionView> createState() => _DesktopSessionViewState();
 }
 
-class _DesktopSessionViewState extends State<_DesktopSessionView> {
+class _DesktopSessionViewState extends State<_DesktopSessionView>
+    with ChatKeyTarget<_DesktopSessionView> {
   final _draft = TextEditingController();
   final _inputFocus = FocusNode();
   bool _sending = false;
@@ -235,9 +238,23 @@ class _DesktopSessionViewState extends State<_DesktopSessionView> {
   String? _answered;
   String? _error;
 
+  bool get _ready => widget.link.connected && widget.session.ready;
+
+  @override
+  Object? chatContextKey(String key) => switch (key) {
+    ChatContextKeys.inChatInput => _inputFocus.hasFocus,
+    ChatContextKeys.inputHasText => _draft.text.trim().isNotEmpty,
+    _ => null,
+  };
+
+  @override
+  Map<String, VoidCallback> get chatCommands => {
+    if (_inputFocus.hasFocus) ChatCommandIds.submit: () => unawaited(_send()),
+  };
+
   Future<void> _send() async {
     final text = _draft.text.trim();
-    if (_sending || text.isEmpty || !widget.session.ready) return;
+    if (_sending || text.isEmpty || !_ready) return;
     if (_pendingText != text) {
       _sendId = encodeKey(randomBytes(16));
       _pendingText = text;
@@ -304,7 +321,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView> {
     final current = widget.session;
     final width = ChatWidth.current.value;
     final link = widget.link;
-    final enabled = link.connected && current.ready;
+    final enabled = _ready;
     final interaction = current.interaction;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -389,9 +406,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView> {
                 ),
               ListenableBuilder(
                 listenable: _inputFocus,
-                builder: (context, child) => ComposerSurface(
-                  focused: _inputFocus.hasFocus,
-                  child: child!,
+                builder: (context, child) => Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: (_, event) =>
+                      ChatKeys.dispatch(event) ?? KeyEventResult.ignored,
+                  child: ComposerSurface(
+                    focused: _inputFocus.hasFocus,
+                    child: child!,
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -436,7 +459,14 @@ class _DesktopSessionViewState extends State<_DesktopSessionView> {
                                 !_sending &&
                                 draft.text.trim().isNotEmpty,
                             onSend: () => unawaited(_send()),
-                            tooltip: l10n.desktopLinkSend,
+                            tooltip: ChatKeys.titleWithKey(
+                              l10n.desktopLinkSend,
+                              ChatCommandIds.submit,
+                              const {
+                                ChatContextKeys.inChatInput: true,
+                                ChatContextKeys.inputHasText: true,
+                              },
+                            ),
                           ),
                         ),
                       ),
