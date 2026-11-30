@@ -19,6 +19,8 @@
 
 正式发布需要 GitHub Actions 的 `release` 环境提供 `UPDATE_SIGNING_KEY`。CI 使用它为标准版和渠道版的更新包生成签名，打包后的客户端使用 `lib/update/update_signature.dart` 内的 fork 公钥校验。测试版和组件发布各自使用独立标签。测试清单可通过 `BAOCODE_UPDATE_URL` 环境变量指定。
 
+Release 复用在 `main` 上生成的 `bao_iroh` 预编译缓存。GitHub 默认禁用 fork 中的这条工作流，首次使用时可在 Actions 启用它，再从 `main` 运行一次。`Linux release build images` 工作流在镜像配置变更时更新预装依赖的 GHCR 镜像，也可以手动运行。Release 按镜像配方、应用版型和架构查找镜像，找到后按摘要拉取，缺少镜像时使用相同 Ubuntu 基础镜像并安装依赖。
+
 手机版依赖有权限访问的独立源码仓库和 Android 签名配置。可用仓库变量 `MOBILE_REPOSITORY` 指定手机版源码。配置仓库变量 `IOS_DEVELOPMENT_TEAM` 及 iOS 证书和描述文件后，工作流会把 App Store 签名的 IPA 作为附件保存。
 
 ## 上游原有发布文档
@@ -198,7 +200,8 @@ dart run tool/build_macos.dart --remote-release              # macOS 同理
 | --- | --- | --- |
 | `check` | Ubuntu | pubspec.yaml 和 `version.dart` 一致；版本是 `x.y.z+build`；标签是 `v<x.y.z>`；不比 `dl.baocode.dev` 上已发布的版本旧（一样就是重新发布，给个提示） |
 | `remote` | | 调用 `remote.yml`（推 `server-*` 标签时它也单独运行并发布，见第 3 节），下面两步 |
-| `remote` › `build` | macOS 15 | 下载和 Flutter 同版本的 x64 Dart SDK → 编译远程服务端（`--all`：Linux x64/arm64 交叉编译；macOS arm64 用本机的 dart，macOS x64 用 x64 的 dart 经 Rosetta，`dart compile exe` 只能在 Mac 上、按 dart 自己的架构编 macOS 版）→ `tool/test_remote_server_macos.sh`：在这台 Mac 上把两份 macOS 版各跑一遍 → 上传 `remote`（`VERSION`、`servers.json`、`.gz`）和 `remote-linux`（Linux 的两个二进制）两个产物 |
+| `remote` › `windows`、`macos`、`linux-build` | Windows、macOS 15、Ubuntu | 并行生成远程服务端二进制。Windows 在对应架构的 Runner 上编译并试运行。macOS x64 经 Rosetta 使用 x64 Dart SDK 编译，随后试运行 x64 和 arm64 两份。Linux 交叉编译 x64、arm64、riscv64。 |
+| `remote` › `build` | Ubuntu | 汇总七份二进制，用 `--assemble-only` 生成 `VERSION`、`servers.json` 和 `.gz`，然后上传 `remote` 和供 Linux 启动测试使用的 `remote-linux` 产物。 |
 | `remote` › `linux` | Ubuntu | `tool/test_remote_server.sh`：在 Docker 里的 Ubuntu 20.04 / 24.04、Debian 12、Rocky Linux 8 上，两种架构各跑一遍（arm64 用 QEMU 模拟），要能启动、回答 `initialize`、列出目录 |
 | `macos` | macOS 15 | 有证书就导入临时钥匙串 → `tool/build_macos.dart --build-only`：构建 universal 的 .app → 等 `remote` 产物传上来 → `tool/build_macos.dart --skip-build`：**检查是 universal**（每个可执行文件都有 arm64 和 x86_64）→ 放进 `remote` 任务的 `servers.json` → 用 `ditto --arch` 拆成 Apple silicon（arm64）和 Intel（x64）两个应用，各自检查只剩一种架构，下面每个各做一遍：→ 签名（有证书用 Developer ID，带 hardened runtime；没有就 ad hoc，**不带** hardened runtime，否则系统拒绝加载应用自己的框架、一启动就崩；总要重签，因为放进去的文件要包进签名）→ 做 dmg → 有证书时签 dmg、公证、钉票据 → 打更新用的 zip → **把两个 zip 解开各真正启动一次**（Intel 版经 Rosetta），15 秒内退出就不发 |
 | `windows` | Windows（x64 在 `windows-latest`，arm64 在 `windows-11-arm`） | 装 Inno Setup → `tool/build_windows.dart --build-only --arch <x64\|arm64>` 构建 → 等 `remote` 产物传上来 → `--skip-build --remote-built` 放进 `servers.json`、打安装包。Flutter 只能给本机架构构建，所以 arm64 在 Arm 机器上编；Flutter 的 Windows 压缩包里是 x64 的 Dart，arm64 改为按标签 clone Flutter。arm64 没有打过补丁的引擎（`tool/engine/`），用 Flutter 自带的；OpenSSH 用 `OpenSSH-ARM64.zip`。安装包 `BaoCode-<版本>-setup-arm64.exe`，和 x64 同一个 AppId，互相覆盖安装 |
@@ -357,7 +360,7 @@ releases/
 | `check` 失败：版本不一致 / 标签不对 | 按报错改，删掉远端标签（`git push origin :refs/tags/v1.2.0`），重新打标签推送 |
 | `check` 失败：比已发布的旧 | `tool/bump_version.dart` 加到比已发布的新 |
 | `remote` › `linux` 失败：Docker 里跑不起来 | 日志里有每个系统、每种架构的结果和服务端的输出。在本机用 `dart run tool/build_remote_server.dart && tool/test_remote_server.sh` 复现（需要 Docker） |
-| `remote` › `build` 失败：macOS 版没编出来或跑不起来 | 多半是下载 x64 Dart SDK 失败（Flutter 带的 Dart 版本在 dart-archive 上没有对应的包），或 Rosetta 没装上。在 Apple silicon 的 Mac 上用 `dart run tool/build_remote_server.dart --all --macos-x64-dart <x64 sdk>/bin/dart && tool/test_remote_server_macos.sh` 复现 |
+| `remote` › `macos` 失败：macOS 版没编出来或跑不起来 | 检查 x64 Dart SDK 下载及 Rosetta。在 Apple silicon 的 Mac 上用 `dart run tool/build_remote_server.dart --only darwin-x64,darwin-arm64 --macos-x64-dart <x64 sdk>/bin/dart` 编译，再运行 `bash tool/test_remote_server_macos.sh build/remote <pubspec.yaml 的 version>`。 |
 | `macos` 失败：Not universal | 某个框架只编了一种架构，日志里列出了是哪个。拆出来的某个包会少这个框架的代码，在用到它时崩溃，所以不发 |
 | `macos` 公证失败 | 日志里有 Apple 返回的详细原因（哪个文件、什么问题）。常见原因：某个二进制没开 hardened runtime、没有时间戳 |
 | `publish` 在上传 `latest.json` 之前失败 | 用户什么都看不到。修好后按第 3 节重新发布同一个版本即可 |

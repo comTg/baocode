@@ -1,0 +1,6 @@
+[
+  {"arch": "x64", "edition": "standard", "ubuntu": "20.04", "runner": "ubuntu-22.04"},
+  {"arch": "arm64", "edition": "standard", "ubuntu": "20.04", "runner": "ubuntu-22.04-arm"},
+  {"arch": "x64", "edition": "channel", "ubuntu": "22.04", "runner": "ubuntu-22.04"},
+  {"arch": "arm64", "edition": "channel", "ubuntu": "22.04", "runner": "ubuntu-22.04-arm"}
+]

@@ -16,6 +16,9 @@
 //                     those of other machines; may be given more than once
 //   dart run tool/build_remote_server.dart --all        fail unless all seven
 //                                                       are built (CI)
+//   dart run tool/build_remote_server.dart --assemble-only --from <dir>
+//                     require all seven in the inputs and write the release
+//                     manifest and archives without compiling any of them
 //
 // `dart compile exe` cross-compiles the Linux builds from any machine, but
 // builds for macOS only on a Mac and for Windows only on Windows, for the
@@ -80,6 +83,10 @@ Future<void> main(List<String> arguments) async {
   if (only != null && only.any((platform) => !_platforms.contains(platform))) {
     _fail('--only takes some of ${_platforms.join(', ')}.');
   }
+  final assembleOnly = arguments.contains('--assemble-only');
+  if (assembleOnly && only != null) {
+    _fail('--assemble-only requires all platforms and cannot use --only.');
+  }
   final from = [
     for (final (i, argument) in arguments.indexed)
       if (argument == '--from' && i + 1 < arguments.length) arguments[i + 1],
@@ -105,6 +112,9 @@ Future<void> main(List<String> arguments) async {
       digests.addAll(sha256.convert(File(output).readAsBytesSync()).bytes);
       built.add(platform);
       continue;
+    }
+    if (assembleOnly) {
+      _fail('Missing baocode-server-$platform in --from inputs.');
     }
     final dart = os == 'linux' || platform == host
         ? Platform.resolvedExecutable

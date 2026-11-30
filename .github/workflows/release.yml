@@ -36,12 +36,16 @@ jobs:
   check:
     name: Check the version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     environment: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !endsWith(github.ref_name, '-channel') && 'release' || '' }}
     outputs:
       marketing: ${{ steps.version.outputs.marketing }}
       publish: ${{ steps.version.outputs.publish }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       editions: ${{ steps.version.outputs.editions }}
+      linux-builds: ${{ steps.linux-builds.outputs.matrix }}
     steps:
       - uses: actions/checkout@v5
       - id: version
@@ -126,6 +130,39 @@ jobs:
             echo "::error::$GITHUB_REF_NAME is older than published release $published"
             exit 1
           fi
+      - name: Select Linux build images
+        id: linux-builds
+        env:
+          EDITIONS: ${{ steps.version.outputs.editions }}
+          GHCR_TOKEN: ${{ github.token }}
+          RECIPE: ${{ hashFiles('.github/images/linux-release/**') }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-linux-release"
+          logged_in=false
+          if printf '%s' "$GHCR_TOKEN" | timeout 10s docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin; then
+            logged_in=true
+          fi
+          targets=$(jq -c --argjson editions "$EDITIONS" \
+            '.[] | select(.edition as $edition | $editions | index($edition))' \
+            .github/images/linux-release/matrix.json)
+          rows=$(
+            while IFS= read -r target; do
+              tag=$(jq -r '"\(.edition)-\(.arch)"' <<< "$target")
+              digest=''
+              if [ "$logged_in" = true ]; then
+                digest=$(timeout 8s docker buildx imagetools inspect "$image:$RECIPE-$tag" \
+                  --format '{{json .Manifest}}' 2>/dev/null | jq -r '.digest // empty') || digest=''
+              fi
+              if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                jq -c --arg image "$image@$digest" '. + {image: $image, prebuilt: true}' <<< "$target"
+              else
+                jq -c '. + {image: ("ubuntu:" + .ubuntu), prebuilt: false}' <<< "$target"
+              fi
+            done <<< "$targets"
+          )
+          matrix=$(jq -cs . <<< "$rows")
+          echo "$matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # Both editions include the same manifest with the URLs and hashes.
   remote:
@@ -343,8 +380,15 @@ jobs:
     # Kylin V10's and UOS 20's (#851); the channel build's login window needs
     # WebKitGTK 4.1, which only 22.04 has.
     runs-on: ${{ matrix.runner }}
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     container:
-      image: ${{ matrix.edition == 'channel' && 'ubuntu:22.04' || 'ubuntu:20.04' }}
+      image: ${{ matrix.image }}
+      credentials:
+        username: ${{ matrix.prebuilt && github.actor || '' }}
+        password: ${{ matrix.prebuilt && secrets.GITHUB_TOKEN || '' }}
       # Public resolvers: the runners' own, as Docker hands it the container,
       # lost Ubuntu's mirrors (2026-11-11, every Linux build, both arches:
       # "Could not resolve 'azure.archive.ubuntu.com'"), the host's fine.
@@ -353,46 +397,24 @@ jobs:
       # One edition failing leaves the other building, to be re-run alone.
       fail-fast: false
       matrix:
-        arch: [x64, arm64]
-        edition: ${{ fromJSON(needs.check.outputs.editions) }}
-        include:
-          - arch: x64
-            runner: ubuntu-22.04
-          - arch: arm64
-            runner: ubuntu-22.04-arm
+        include: ${{ fromJSON(needs.check.outputs.linux-builds) }}
     env:
       SUFFIX: ${{ matrix.edition == 'channel' && '-channel' || '' }}
       # The channel build's login window is WebKitGTK's
       # (linux/runner/CMakeLists.txt).
       BAOCODE_CHANNEL: ${{ matrix.edition == 'channel' && 'true' || '' }}
     steps:
-      # The bare image has none of the runner's tools: git first, for the
-      # checkout to be a repository. zstd, for bao_iroh.yml's cache to be
-      # found (it is saved with it). Root in it, so no sudo.
+      # The first checkout uses the REST archive on bare Ubuntu. Once git
+      # is installed, the regular checkout below restores the repository.
+      - uses: actions/checkout@v5
+        if: ${{ !matrix.prebuilt }}
+        with:
+          persist-credentials: false
       - name: Install the build's tools
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          # The mirror the runners use (an x64 image's; an Arm one's is
-          # ports.ubuntu.com), and again where a fetch failed: apt-get
-          # update only warns of it.
-          sed -i 's#http://\(archive\|security\)\.ubuntu\.com#http://azure.archive.ubuntu.com#' \
-            /etc/apt/sources.list
-          for attempt in 1 2 3 4 5; do
-            apt-get -o Acquire::Retries=5 update 2>&1 | tee "$RUNNER_TEMP/apt.log" || true
-            grep -q '^[WE]: Failed to fetch' "$RUNNER_TEMP/apt.log" || break
-            [ "$attempt" = 5 ] && exit 1
-            sleep 15
-          done
-          apt-get -o Acquire::Retries=5 install -y build-essential ca-certificates curl git jq unzip \
-            xz-utils zip file clang cmake ninja-build pkg-config libgtk-3-dev \
-            libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxtst-dev libxrandr-dev \
-            liblzma-dev python3 procps xvfb xauth dbus-x11 zstd
-          if [ "$BAOCODE_CHANNEL" = true ]; then
-            apt-get install -y libwebkit2gtk-4.1-dev libstdc++-12-dev
-          fi
-          # The checkout and Flutter's SDK are another user's than root.
-          git config --global --add safe.directory '*'
+        if: ${{ !matrix.prebuilt }}
+        run: bash .github/images/linux-release/install-tools.sh '${{ matrix.edition }}'
+      - name: Allow git in mounted workspaces
+        run: git config --global --add safe.directory '*'
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         if: matrix.arch == 'x64'
