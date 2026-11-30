@@ -1,0 +1,56 @@
+name: Publish to GitHub Releases
+description: Attach the completed build to the release for the current tag.
+inputs:
+  title:
+    description: Release title
+    required: true
+  assets:
+    description: Directory containing the release assets
+    required: true
+  notes-file:
+    description: Release notes file, when available
+    default: ''
+  prerelease:
+    description: Whether this is a prerelease
+    default: 'false'
+  latest:
+    description: Whether this becomes the repository's latest release
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Publish release assets
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TITLE: ${{ inputs.title }}
+        ASSETS: ${{ inputs.assets }}
+        NOTES_FILE: ${{ inputs.notes-file }}
+        PRERELEASE: ${{ inputs.prerelease }}
+        LATEST: ${{ inputs.latest }}
+      run: |
+        set -euo pipefail
+        if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF_TYPE" != tag ]]; then
+          echo "::error::GitHub Releases are published only on a tag push"
+          exit 1
+        fi
+        shopt -s nullglob
+        assets=("$ASSETS"/*)
+        if (( ${#assets[@]} == 0 )); then
+          echo "::error::No release assets in $ASSETS"
+          exit 1
+        fi
+        if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          notes=(--notes '')
+          if [[ -f "$NOTES_FILE" ]]; then
+            notes=(--notes-file "$NOTES_FILE")
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+            --title "$TITLE" "${notes[@]}"
+        fi
+        gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+        gh release edit "$GITHUB_REF_NAME" --draft=false \
+          --prerelease="$PRERELEASE" --latest="$LATEST"
+        url=$(gh release view "$GITHUB_REF_NAME" --json url --jq .url)
+        printf '## [%s](%s)\n' "$TITLE" "$url" >> "$GITHUB_STEP_SUMMARY"

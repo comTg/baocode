@@ -11,6 +11,7 @@ import '../../update/update_controller.dart';
 import '../../update/update_service.dart';
 import '../../update/update_settings.dart';
 import '../../update/version.dart';
+import '../../workspace/editor_launcher.dart' show openExternal;
 import '../user_settings.dart';
 import 'data_dir_page.dart';
 import 'diagnostics_dialog.dart';
@@ -125,14 +126,23 @@ class _UpdatesSettingsPageState extends State<UpdatesSettingsPage> {
                   null => l10n.updateUnsupported,
                 },
               ].join(' · '),
-              trailing: IdeButton(
-                label: l10n.updateCheckNow,
-                icon: Codicons.refresh,
-                secondary: true,
-                onPressed: service == null || busy || mode == UpdateMode.none
-                    ? null
-                    : () => unawaited(_check()),
-              ),
+              trailing: service == null
+                  ? IdeButton(
+                      label: l10n.updateOpenDownloadPage,
+                      icon: Codicons.cloudDownload,
+                      secondary: true,
+                      onPressed: () => unawaited(
+                        openExternal('${ManualUpdateRequired.downloadPage}'),
+                      ),
+                    )
+                  : IdeButton(
+                      label: l10n.updateCheckNow,
+                      icon: Codicons.refresh,
+                      secondary: true,
+                      onPressed: busy || mode == UpdateMode.none
+                          ? null
+                          : () => unawaited(_check()),
+                    ),
             ),
             ?(service == null ? null : _status(context, service)),
           ],

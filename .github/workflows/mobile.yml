@@ -1,22 +1,11 @@
-# Builds the phone app: Android (APK), put on dl.baocode.dev, where
-# baocode.dev/download links to it (/dl/android); iOS, uploaded to
-# TestFlight, and a release's given to its public testers (/dl/ios).
-# docs/release.md, 10.
-#
-#   git tag mobile-v0.1.0 && git push origin mobile-v0.1.0
-#                           build and publish 0.1.0 (the version of the
-#                           phone app's pubspec.yaml, on its main branch)
-#   git tag mobile-test-foo && git push origin mobile-test-foo
-#                           build, and put the APK at dl.baocode.dev/test/…,
-#                           to send to testers (iOS to TestFlight all the same)
-#
-# The phone app is checked out from baocode-dev/mobile beside this one
-# (its pubspec.yaml takes bao_link and bao_editor from ../monad).
+# Builds the Android APKs and, when configured, an App Store-signed IPA.
+# mobile-v<version> and mobile-test-* publish to GitHub Releases.
+# The mobile source is checked out beside the desktop repository.
 name: Mobile
 
 on:
   push:
-    tags: ['mobile-*']
+    tags: ['mobile-v*', 'mobile-test-*']
 
 permissions:
   contents: read
@@ -32,18 +21,16 @@ jobs:
   check:
     name: Check the version
     runs-on: ubuntu-latest
-    # The deploy key that reads baocode-dev/mobile is the release
+    # The deploy key for the mobile source is the release
     # environment's, for mobile-* tags.
     environment: release
     outputs:
-      version: ${{ steps.version.outputs.version }}
       marketing: ${{ steps.version.outputs.marketing }}
       commit: ${{ steps.version.outputs.commit }}
-      publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@v5
         with:
-          repository: baocode-dev/mobile
+          repository: ${{ vars.MOBILE_REPOSITORY || 'baocode-dev/mobile' }}
           ssh-key: ${{ secrets.MOBILE_DEPLOY_KEY }}
           path: mobile
       - id: version
@@ -57,20 +44,16 @@ jobs:
             echo "::error::$version is not x.y.z+build"
             exit 1
           fi
-          publish=false
           if [[ "$GITHUB_REF_NAME" == mobile-v* ]]; then
             if [ "$GITHUB_REF_NAME" != "mobile-v$marketing" ]; then
               echo "::error::Tag $GITHUB_REF_NAME, but the phone app is $version: the tag has to be mobile-v$marketing"
               exit 1
             fi
-            publish=true
           fi
           {
-            echo "version=$version"
             echo "marketing=$marketing"
             # Both builds take this commit, not whatever main is by then.
             echo "commit=$(git rev-parse HEAD)"
-            echo "publish=$publish"
           } >> "$GITHUB_OUTPUT"
 
   android:
@@ -86,7 +69,7 @@ jobs:
           path: monad
       - uses: actions/checkout@v5
         with:
-          repository: baocode-dev/mobile
+          repository: ${{ vars.MOBILE_REPOSITORY || 'baocode-dev/mobile' }}
           ref: ${{ needs.check.outputs.commit }}
           ssh-key: ${{ secrets.MOBILE_DEPLOY_KEY }}
           path: mobile
@@ -175,33 +158,25 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
 
-  # iOS goes to TestFlight, not dl.baocode.dev: signed for the App Store
-  # (Apple Distribution certificate, App Store profile) and uploaded, every
-  # tag, mobile-test-* too. Its build number is this workflow's run number,
-  # each upload's own (TestFlight refuses one it has had).
   ios:
-    name: Build for iOS, to TestFlight
+    name: Build the signed iOS IPA
     needs: check
-    # App Store Connect takes only apps built with the iOS 26 SDK or later
-    # (Xcode 26): macos-15's Xcode 16 builds are refused at upload.
+    if: vars.IOS_DEVELOPMENT_TEAM != ''
     runs-on: macos-26
     environment: release
     env:
       MARKETING: ${{ needs.check.outputs.marketing }}
+      IOS_DEVELOPMENT_TEAM: ${{ vars.IOS_DEVELOPMENT_TEAM }}
       IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
       IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
       IOS_PROFILE: ${{ secrets.IOS_PROFILE }}
-      # The App Store Connect API key macOS is notarised with uploads too.
-      ASC_KEY: ${{ secrets.NOTARY_KEY }}
-      ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-      ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
     steps:
       - uses: actions/checkout@v5
         with:
           path: monad
       - uses: actions/checkout@v5
         with:
-          repository: baocode-dev/mobile
+          repository: ${{ vars.MOBILE_REPOSITORY || 'baocode-dev/mobile' }}
           ref: ${{ needs.check.outputs.commit }}
           ssh-key: ${{ secrets.MOBILE_DEPLOY_KEY }}
           path: mobile
@@ -245,9 +220,6 @@ jobs:
             cp "$profile" "$dir/$uuid.mobileprovision"
           done
           echo "IOS_PROFILE_NAME=$name" >> "$GITHUB_ENV"
-
-          mkdir -p "$HOME/.appstoreconnect/private_keys"
-          echo "$ASC_KEY" > "$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
       - name: Sign the app manually, for the App Store
         working-directory: mobile
         run: |
@@ -259,7 +231,7 @@ jobs:
             runner = project.targets.find { |t| t.name == "Runner" }
             runner.build_configurations.find { |c| c.name == "Release" }.build_settings.merge!(
               "CODE_SIGN_STYLE" => "Manual",
-              "DEVELOPMENT_TEAM" => "77SLP2NCVR",
+              "DEVELOPMENT_TEAM" => ENV.fetch("IOS_DEVELOPMENT_TEAM"),
               "CODE_SIGN_IDENTITY" => "Apple Distribution",
               "CODE_SIGN_IDENTITY[sdk=iphoneos*]" => "Apple Distribution",
               "PROVISIONING_PROFILE_SPECIFIER" => ENV.fetch("IOS_PROFILE_NAME"),
@@ -272,7 +244,7 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>method</key><string>app-store-connect</string>
-            <key>teamID</key><string>77SLP2NCVR</string>
+            <key>teamID</key><string>$IOS_DEVELOPMENT_TEAM</string>
             <key>signingStyle</key><string>manual</string>
             <key>provisioningProfiles</key>
             <dict><key>dev.baocode.mobile</key><string>$IOS_PROFILE_NAME</string></dict>
@@ -289,15 +261,11 @@ jobs:
             --export-options-plist "$RUNNER_TEMP/ExportOptions.plist"
           mkdir -p ../out
           cp build/ios/ipa/*.ipa "../out/BaoCode-$MARKETING-ios.ipa"
-      - name: Upload to TestFlight
-        run: |
-          xcrun altool --upload-app --type ios --file "out/BaoCode-$MARKETING-ios.ipa" \
-            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER"
-          {
-            echo "## iOS: $MARKETING ($GITHUB_RUN_NUMBER) uploaded to TestFlight"
-            echo
-            echo "Apple processes it for a few minutes before testers see it (App Store Connect → BaoCode → TestFlight)."
-          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ios
+          if-no-files-found: error
+          path: out/BaoCode-*-ios.ipa
       - uses: actions/upload-artifact@v6
         with:
           name: symbols-ios
@@ -307,193 +275,31 @@ jobs:
         if: always()
         run: |
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
-          rm -rf "$HOME/.appstoreconnect/private_keys"
-
-  share:
-    name: Put it at dl.baocode.dev/test/ for testers
-    needs: [check, android, ios]
-    if: needs.check.outputs.publish != 'true'
-    runs-on: ubuntu-latest
-    environment: release
-    env:
-      MARKETING: ${{ needs.check.outputs.marketing }}
-      R2_BUCKET: ${{ vars.R2_BUCKET }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: auto
-      AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
-      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Upload
-        run: |
-          # The APK alone: iOS is in TestFlight.
-          content_type() {
-            case ${1##*.} in
-              apk) echo application/vnd.android.package-archive ;;
-              *)   echo application/octet-stream ;;
-            esac
-          }
-          name=$(printf '%s' "${GITHUB_REF_NAME#mobile-test-}" | tr -c 'A-Za-z0-9.-' '-' | sed 's/-*$//')
-          dir="test/mobile-$MARKETING-$name-$GITHUB_RUN_NUMBER"
-          {
-            echo "## For testers: the phone app $MARKETING, \`$GITHUB_REF_NAME\`"
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-          for file in dist/BaoCode-*; do
-            name=$(basename "$file")
-            aws s3 cp "$file" "s3://$R2_BUCKET/$dir/$name" --cache-control 'public, max-age=86400' \
-              --content-type "$(content_type "$name")"
-            url="https://dl.baocode.dev/$dir/$name"
-            served=$(curl -fsSI "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }')
-            [ "$served" = "$(stat -c %s "$file")" ] || { echo "::error::$url is not served as uploaded"; exit 1; }
-            echo "- [$name]($url)" >> "$GITHUB_STEP_SUMMARY"
-          done
-          cat "$GITHUB_STEP_SUMMARY"
 
   publish:
-    name: Publish to dl.baocode.dev
+    name: Publish mobile packages to GitHub Releases
     needs: [check, android, ios]
-    if: needs.check.outputs.publish == 'true'
+    if: >-
+      ${{ !cancelled() && needs.android.result == 'success' &&
+          (needs.ios.result == 'success' || needs.ios.result == 'skipped') }}
     runs-on: ubuntu-latest
-    environment: release
-    env:
-      VERSION: ${{ needs.check.outputs.version }}
-      MARKETING: ${{ needs.check.outputs.marketing }}
-      R2_BUCKET: ${{ vars.R2_BUCKET }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: auto
-      AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
-      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    permissions:
+      contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
+          name: android
           path: dist
-          merge-multiple: true
-      - name: Upload the builds
-        run: |
-          # As in the share job: the type R2 has to be told.
-          content_type() {
-            case ${1##*.} in
-              apk) echo application/vnd.android.package-archive ;;
-              *)   echo application/octet-stream ;;
-            esac
-          }
-          for file in dist/BaoCode-*; do
-            aws s3 cp "$file" "s3://$R2_BUCKET/releases/mobile/$MARKETING/$(basename "$file")" \
-              --cache-control 'public, max-age=31536000, immutable' \
-              --content-type "$(content_type "$file")"
-          done
-      - name: Write the manifest, and check the downloads are served
-        run: |
-          # A 0.x version is a beta: the download page says so.
-          beta=false
-          [[ "$MARKETING" == 0.* ]] && beta=true
-          entry() {
-            local file=$1 sha size
-            sha=$(sha256sum "$file" | cut -d' ' -f1)
-            size=$(stat -c %s "$file")
-            jq -n --arg url "https://dl.baocode.dev/releases/mobile/$MARKETING/$(basename "$file")?sha256=${sha:0:16}" \
-              --arg sha "$sha" --argjson size "$size" '{url: $url, size: $size, sha256: $sha}'
-          }
-          # The phone app looks here for its updates (lib/update/): the
-          # build, to tell one from another of a version; the arm64 APK,
-          # the smaller one most phones fetch; and, set as the repository's
-          # MOBILE_MIN_BUILD, the oldest build the desktops still talk to,
-          # the update pressed on any older. The iPhone's in TestFlight as
-          # it was (the testflight job's), until its public testers have
-          # this one.
-          ios=$(curl -fsS "https://dl.baocode.dev/releases/mobile/latest.json?$GITHUB_RUN_ID" | jq -c '.ios // null' || echo null)
-          jq -n --arg version "$MARKETING" --argjson build "${VERSION##*+}" \
-            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson beta "$beta" \
-            --arg minBuild "$MIN_BUILD" \
-            --argjson android "$(entry dist/BaoCode-$MARKETING-android.apk)" \
-            --argjson arm64 "$(entry dist/BaoCode-$MARKETING-android-arm64.apk)" \
-            --argjson ios "${ios:-null}" \
-            '{version: $version, build: $build, pubDate: $date, beta: $beta}
-             + (if $minBuild == "" then {} else {minBuild: ($minBuild | tonumber)} end)
-             + {downloads: {android: $android, androidArm64: $arm64}}
-             + (if $ios == null then {} else {ios: $ios} end)' > latest.json
-          cat latest.json
-          jq -r '.downloads[] | "\(.url) \(.size)"' latest.json | while read -r url expected; do
-            served=$(curl -fsSI "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }')
-            echo "$url: $served bytes (expected $expected)"
-            [ "$served" = "$expected" ] || { echo "::error::$url is not served as uploaded"; exit 1; }
-          done
-      - name: Upload latest.json, last
-        run: |
-          aws s3 cp latest.json "s3://$R2_BUCKET/releases/mobile/latest.json" \
-            --cache-control 'public, max-age=300' --content-type application/json
-          curl -fsS "https://dl.baocode.dev/releases/mobile/latest.json?$GITHUB_RUN_ID" | jq .
-
-  # A release's iPhone build to TestFlight's public testers (the public
-  # link, /dl/ios), as internal ones have each build at once: once Apple
-  # has processed it, what to test is written for it (the phone app's
-  # release-notes/<version>.<zh|en>.md), it joins the Public beta group
-  # and goes to Beta App Review (tool/testflight.mjs). Once the testers
-  # have it, latest.json tells the iPhones of it (lib/update/ in the phone
-  # app: a line over the chats, a tap opening TestFlight). Review takes
-  # hours at worst: waited for here, on a runner that costs nothing; run
-  # again to look again if it took longer.
-  testflight:
-    name: Give the iPhone's to TestFlight's public testers
-    needs: [check, ios, publish]
-    if: needs.check.outputs.publish == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    environment: release
-    env:
-      MARKETING: ${{ needs.check.outputs.marketing }}
-      # The ios job's build number.
-      IOS_BUILD: ${{ github.run_number }}
-      # As site-worker/index.js's TESTFLIGHT.
-      TESTFLIGHT: https://testflight.apple.com/join/KWwGgyhv
-      ASC_KEY: ${{ secrets.NOTARY_KEY }}
-      ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-      ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
-      R2_BUCKET: ${{ vars.R2_BUCKET }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: auto
-      AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
-      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-    steps:
-      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        if: needs.ios.result == 'success'
         with:
-          path: monad
-      - uses: actions/checkout@v5
+          name: ios
+          path: dist
+      - uses: ./.github/actions/publish-github-release
         with:
-          repository: baocode-dev/mobile
-          ref: ${{ needs.check.outputs.commit }}
-          ssh-key: ${{ secrets.MOBILE_DEPLOY_KEY }}
-          path: mobile
-      - name: To the public testers, and wait until they have it
-        run: |
-          notes=()
-          for lang in zh en; do
-            file="mobile/release-notes/$MARKETING.$lang.md"
-            [ -f "$file" ] && notes+=("--notes-$lang" "$file")
-          done
-          node monad/tool/testflight.mjs --version "$MARKETING" --build "$IOS_BUILD" \
-            "${notes[@]}" --wait --out ios.json
-      - name: Tell the iPhones in latest.json
-        run: |
-          aws s3 cp "s3://$R2_BUCKET/releases/mobile/latest.json" latest.json
-          jq --slurpfile ios ios.json --arg url "$TESTFLIGHT" \
-            '.ios = ($ios[0] + {url: $url})' latest.json > next.json
-          cat next.json
-          aws s3 cp next.json "s3://$R2_BUCKET/releases/mobile/latest.json" \
-            --cache-control 'public, max-age=300' --content-type application/json
-          curl -fsS "https://dl.baocode.dev/releases/mobile/latest.json?$GITHUB_RUN_ID" | jq -e '.ios'
-          {
-            echo "## iOS: $MARKETING ($IOS_BUILD) with TestFlight's public testers"
-            echo
-            echo "latest.json tells the iPhones of it."
-          } >> "$GITHUB_STEP_SUMMARY"
+          title: BaoCode mobile ${{ startsWith(github.ref_name, 'mobile-test-') && github.ref_name || needs.check.outputs.marketing }}
+          assets: dist
+          prerelease: ${{ startsWith(github.ref_name, 'mobile-test-') }}

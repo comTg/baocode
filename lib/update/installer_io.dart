@@ -18,9 +18,10 @@ PlatformUpdates? platformUpdates({required String updatesDirectory}) {
   final environment = Platform.environment;
   final override = environment[manifestUrlVariable]?.trim() ?? '';
   if (!kReleaseMode && override.isEmpty) return null;
-  final manifestUrl = Uri.tryParse(
-    override.isEmpty ? defaultManifestUrl : override,
-  );
+  const configured = String.fromEnvironment('BAOCODE_UPDATE_MANIFEST_URL');
+  final source = override.isEmpty ? configured : override;
+  if (source.isEmpty) return null;
+  final manifestUrl = Uri.tryParse(source);
   if (manifestUrl == null) return null;
   final executable = Platform.resolvedExecutable;
   final UpdateInstaller installer;

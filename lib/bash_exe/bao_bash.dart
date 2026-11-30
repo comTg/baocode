@@ -7,7 +7,7 @@ import 'package:bao_agent/bao_agent.dart' show Shell;
 import '../tips/feature_tip.dart' show TipStorage;
 import 'bao_bash_stub.dart' if (dart.library.io) 'bao_bash_io.dart' as platform;
 
-/// The build of BaoCode Bash `latest.json` names for this machine
+/// The build of BaoCode Bash `bash-exe.json` names for this machine
 /// (.github/workflows/bash-exe.yml publishes them): `bash.exe` gzipped,
 /// the size and SHA-256 (lowercase hex) of the download, and its size
 /// unpacked.
@@ -20,12 +20,7 @@ class BaoBashRelease {
     this.unpacked,
   });
 
-  /// Where the builds are named.
-  static final latestUrl = Uri.parse(
-    'https://dl.baocode.dev/tools/bash-exe/latest.json',
-  );
-
-  /// The build for [arch] (`x64`, `arm64`) in [json], `latest.json`; null
+  /// The build for [arch] (`x64`, `arm64`) in [json], `bash-exe.json`; null
   /// when it names none, or its version could not name a folder.
   static BaoBashRelease? parse(Object? json, String arch) {
     if (json
@@ -109,7 +104,7 @@ abstract interface class ShellSettings implements Listenable {
 }
 
 /// Where BaoCode Bash is installed, and what fetches it: the data
-/// directory's `tools/bash-exe/` and dl.baocode.dev (bao_bash_io.dart);
+/// directory's `tools/bash-exe/` and GitHub Releases (bao_bash_io.dart);
 /// replaceable under test. It also finds the other shells to pick from.
 abstract interface class BaoBashHost {
   /// This machine's architecture as the builds are named (`x64`,
@@ -119,7 +114,7 @@ abstract interface class BaoBashHost {
   /// What is installed; null for none.
   BaoBashInstall? installed();
 
-  /// `latest.json`, decoded.
+  /// `bash-exe.json`, decoded.
   Future<Object?> fetchLatest();
 
   /// Downloads [release], checks it is the one named, and installs it in
@@ -348,7 +343,7 @@ class BaoBash extends ChangeNotifier {
     try {
       _latest = BaoBashRelease.parse(await host.fetchLatest(), host.arch!);
     } on Object catch (error) {
-      debugPrint('BaoCode Bash: no latest.json: $error');
+      debugPrint('BaoCode Bash: no published release manifest: $error');
     }
     _notify();
   }
@@ -364,7 +359,9 @@ class BaoBash extends ChangeNotifier {
       if (_latest == null) await check(force: true);
       final release = _latest;
       if (release == null) {
-        throw StateError('dl.baocode.dev could not be reached');
+        throw StateError(
+          'No BaoCode Bash build is available on GitHub Releases',
+        );
       }
       _installed = await host.install(release, (done) {
         _progress = done;

@@ -1,5 +1,28 @@
 # 版本与发布
 
+## comTg/baocode 的发布流程
+
+产物统一上传到 [comTg/baocode 的 GitHub Releases](https://github.com/comTg/baocode/releases)。Actions 使用当前仓库的 `GITHUB_TOKEN` 上传附件，桌面发布的下载页也指向该仓库。
+
+| Git 标签或触发方式 | 产物 |
+| --- | --- |
+| `v<版本>` | 正式 Release，含标准版和渠道版的安装包、压缩包和远程服务端 |
+| `v<版本>-channel`、`test-*`、`test-channel-*` | Prerelease，渠道专用标签只构建渠道版 |
+| `build-<版本>`、手动运行桌面工作流 | Actions Artifacts |
+| `server-*`、`bash-exe-<版本>` | 对应组件的 Release |
+| `extension-v<版本>`、`extension-test-*` | 扩展 ZIP，测试标签创建 Prerelease |
+| `mobile-v<版本>`、`mobile-test-*` | Android APK 和已配置签名的 iOS IPA，测试标签创建 Prerelease |
+
+桌面 Release 内置的 SSH 服务端清单指向同一个标签下的附件。Actions 构建用于验证编译和打包。需要可公开下载的服务端时，使用发布标签，或用 `--remote-release [RELEASE_TAG]` 从已发布的附件打包。
+
+桌面安装包从 Releases 手动下载更新。自动更新使用签名清单，构建时可通过 `BAOCODE_UPDATE_MANIFEST_URL` Dart define 启用。测试清单可通过 `BAOCODE_UPDATE_URL` 环境变量指定。
+
+手机版依赖有权限访问的独立源码仓库和 Android 签名配置。可用仓库变量 `MOBILE_REPOSITORY` 指定手机版源码。配置仓库变量 `IOS_DEVELOPMENT_TEAM` 及 iOS 证书和描述文件后，工作流会把 App Store 签名的 IPA 作为附件保存。
+
+## 上游原有发布文档
+
+以下各节记录 BaoCode 上游的发布和更新配置，适用于维护上游网站及旧版客户端的场景。
+
 BaoCode 的版本号怎么定、一个版本怎么发出去、发到哪里、已安装的应用怎么拿到它，以及第一次发布前要准备什么。应用这一侧怎么检查、下载、校验、安装，见 [auto-update.md](auto-update.md)。
 
 - 下载与更新：`https://dl.baocode.dev`（Cloudflare R2）

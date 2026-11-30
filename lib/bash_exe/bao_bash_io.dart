@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 
 import '../network/network_proxy_io.dart';
 import '../platform/data_dir.dart';
+import '../platform/release_assets_io.dart';
 import 'bao_bash.dart';
 
 /// Windows': in the data directory's `tools/bash-exe/`.
@@ -76,7 +77,14 @@ class IoBaoBashHost implements BaoBashHost {
   Future<Object?> fetchLatest() async {
     final client = _client()..connectionTimeout = timeout;
     try {
-      final request = await client.getUrl(BaoBashRelease.latestUrl);
+      final url = await findReleaseAsset(
+        client,
+        tagMatches: (tag) => tag.startsWith('bash-exe-'),
+        assetMatches: (name) => name == 'bash-exe.json',
+        timeout: timeout,
+      );
+      if (url == null) return null;
+      final request = await client.getUrl(url).timeout(timeout);
       final response = await request.close().timeout(timeout);
       if (response.statusCode != HttpStatus.ok) {
         throw HttpException('${response.statusCode}', uri: request.uri);

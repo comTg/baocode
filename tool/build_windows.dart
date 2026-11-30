@@ -10,10 +10,10 @@
 //                                                  already in build\remote\
 //                                                  (CI builds it once, for
 //                                                  both apps)
-//   dart run tool/build_windows.dart --remote-release [VERSION]
+//   dart run tool/build_windows.dart --remote-release [RELEASE_TAG]
 //                                                  take the remote server
 //                                                  published (the newest
-//                                                  without VERSION; tool/
+//                                                  without a tag; tool/
 //                                                  fetch_remote_server.dart)
 //                                                  instead of building one
 //   dart run tool/build_windows.dart --patched-engine
@@ -284,22 +284,11 @@ Future<void> main(List<String> arguments) async {
     final mb = (file.lengthSync() / (1024 * 1024)).toStringAsFixed(1);
     stdout.writeln('  ${file.path}  ($mb MB)');
   }
-  if (servers.isEmpty) {
-    stdout
-      ..writeln()
-      ..writeln('The app downloads the remote server published:')
-      ..writeln('  https://dl.baocode.dev/releases/remote/$remoteVersion/');
-  } else {
-    stdout
-      ..writeln()
-      ..writeln('Upload the remote server\'s builds, which the app downloads')
-      ..writeln('(their folder is named by the build: the macOS one\'s, if it')
-      ..writeln('differs, goes beside it; or publish them with a server-* tag')
-      ..writeln('and package with --remote-release):')
-      ..writeln(
-        '  ${downloads.path}\\*  ->  '
-        'https://dl.baocode.dev/releases/remote/$remoteVersion/',
-      );
+  if (servers.isNotEmpty) {
+    stdout.writeln(
+      'Attach the remote server builds to the GitHub Release named in '
+      '${remote.path}/servers.json.',
+    );
   }
   stdout.writeln();
   stdout.writeln(

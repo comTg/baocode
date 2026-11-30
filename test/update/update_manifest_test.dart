@@ -190,6 +190,32 @@ void main() {
       }
     });
 
+    test('allows GitHub assets from the BaoCode fork releases', () {
+      const policy = UpdateUrlPolicy();
+      expect(
+        policy.allows(
+          Uri.parse(
+            'https://github.com/comTg/baocode/releases/download/v2.1.0/setup.exe',
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        policy.allows(
+          Uri.parse(
+            'https://github.com/another/baocode/releases/download/v2.1.0/setup.exe',
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        policy.allows(
+          Uri.parse('https://github.com/comTg/baocode/raw/main/setup.exe'),
+        ),
+        isFalse,
+      );
+    });
+
     test("a manifest from elsewhere may link to its own origin", () {
       final policy = UpdateUrlPolicy.forManifest(
         Uri.parse('http://127.0.0.1:8080/latest.json'),

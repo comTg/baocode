@@ -31,10 +31,6 @@ class VirtualDisplayDriverPackage {
             'e24210692b442b39af763536330ce78b423f19342b7a7792c26de3944e418b3a',
         urls: [
           Uri.parse(
-            'https://dl.baocode.dev/deps/vdd/$version/'
-            'VirtualDisplayDriver-x86.Driver.Only.zip',
-          ),
-          Uri.parse(
             'https://github.com/VirtualDrivers/Virtual-Display-Driver/'
             'releases/download/$version/'
             'VirtualDisplayDriver-x86.Driver.Only.zip',
@@ -49,10 +45,6 @@ class VirtualDisplayDriverPackage {
         sha256:
             'dcd487161469c726bab60f174a7e7f70ee02afd437cad0d5c0e6755953de5a25',
         urls: [
-          Uri.parse(
-            'https://dl.baocode.dev/deps/vdd/$version/'
-            'VirtualDisplayDriver-ARM64.Driver.Only.zip',
-          ),
           Uri.parse(
             'https://github.com/VirtualDrivers/Virtual-Display-Driver/'
             'releases/download/$version/'

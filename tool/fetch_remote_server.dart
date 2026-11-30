@@ -1,20 +1,12 @@
-// Takes a remote server build already published at dl.baocode.dev (by
-// .github/workflows/remote.yml's server-* tags, or with a release) instead
-// of building one: its VERSION and servers.json, all the installers carry.
-// An app packaged with them downloads the builds CI made, not ones only
-// this machine has. Run from anywhere in the repository:
+// Downloads the remote server manifest and VERSION from a GitHub Release.
 //
-//   dart run tool/fetch_remote_server.dart                the newest
-//   dart run tool/fetch_remote_server.dart <VERSION>      that one
-//   dart run tool/fetch_remote_server.dart ... --out <dir>
-//                                     into <dir> (build/remote-release/)
+//   dart run tool/fetch_remote_server.dart [latest|RELEASE_TAG] [--out <dir>]
 //
-// tool/build_windows.dart and tool/build_macos.dart run it with
-// --remote-release [VERSION].
 import 'dart:convert';
 import 'dart:io';
 
-const _base = 'https://dl.baocode.dev/releases/remote';
+import 'package:baocode/platform/release_assets_io.dart';
+import 'package:baocode/platform/release_repository.dart';
 
 Future<void> main(List<String> arguments) async {
   final root = File.fromUri(Platform.script).parent.parent.absolute;
@@ -31,24 +23,31 @@ Future<void> main(List<String> arguments) async {
   ];
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
   try {
-    var version = named.firstOrNull ?? 'latest';
-    if (version == 'latest') {
-      _step('Finding the newest remote server');
-      final latest = await _getJson(client, Uri.parse('$_base/latest.json'));
-      version = '${latest['version']}';
-      stdout.writeln('  $version (${latest['tag']}, ${latest['commit']})');
+    final tag = named.firstOrNull ?? 'latest';
+    final Uri? url;
+    if (tag == 'latest') {
+      _step('Finding the newest remote server release');
+      url = await findReleaseAsset(
+        client,
+        tagMatches: (tag) =>
+            tag.startsWith('server-') ||
+            RegExp(r'^v\d+\.\d+\.\d+$').hasMatch(tag),
+        assetMatches: (name) => name == 'servers.json',
+        timeout: const Duration(seconds: 30),
+      );
+    } else {
+      url = Uri.parse(
+        '$releasePageUrl/download/${Uri.encodeComponent(tag)}/servers.json',
+      );
     }
-    if (version.contains(RegExp(r'[^A-Za-z0-9._+-]'))) {
-      _fail('$version is not a remote server version.');
-    }
+    if (url == null) _fail('No remote server manifest at $releasePageUrl.');
 
-    _step('Taking servers.json of $version');
-    final servers = await _getJson(
-      client,
-      Uri.parse('$_base/$version/servers.json'),
-    );
-    if (servers['version'] != version) {
-      _fail('$_base/$version/servers.json is for ${servers['version']}.');
+    _step('Taking $url');
+    final servers = await _getJson(client, url);
+    final version = servers['version'];
+    if (version is! String ||
+        !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._+-]*$').hasMatch(version)) {
+      _fail('$url does not identify a valid remote server version.');
     }
     final files = servers['files'] as Map<String, Object?>;
     for (final MapEntry(key: platform, :value) in files.entries) {

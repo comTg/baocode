@@ -1,19 +1,6 @@
-# Builds the remote server (baocode-server, the app's side on an SSH host)
-# for Linux, macOS and Windows, x64 and arm64 (and Linux riscv64), and runs it
-# on each. docs/ssh-remote.md
-# (9.3) has where the builds go and how the app finds them.
-#
-#   git tag server-foo && git push origin server-foo
-#                                      build, and publish the builds at
-#                                      dl.baocode.dev/releases/remote/
-#                                      <VERSION>/, latest.json there naming
-#                                      them: for apps packaged locally with
-#                                      --remote-release (tool/build_*.dart)
-#   Actions → Remote server → Run workflow
-#                                      build only, to try the build
-#
-# Release (release.yml) calls it too, for the builds both apps name; it
-# publishes them itself, with the release.
+# Builds and tests baocode-server for Linux, macOS and Windows.
+# server-* tags publish to GitHub Releases. The desktop workflow publishes
+# the same assets with its own release. Manual runs produce Actions artifacts.
 name: Remote server
 
 on:
@@ -21,6 +8,11 @@ on:
     tags: ['server-*']
   workflow_dispatch:
   workflow_call:
+    inputs:
+      release-tag:
+        description: Release tag for the URLs embedded in servers.json
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -109,9 +101,9 @@ jobs:
           pattern: remote-windows-*
           merge-multiple: true
           path: build/remote-windows
-      # Once, for both apps: they carry its servers.json, and download the
-      # build a host needs from dl.baocode.dev (docs/ssh-remote.md, 9.3).
       - name: Build for Linux and macOS, x64 and arm64, Linux riscv64, with Windows'
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: |
           dart run tool/build_remote_server.dart --out build/remote --all \
             --macos-x64-dart "$RUNNER_TEMP/dart-x64/dart-sdk/bin/dart" \
@@ -157,57 +149,21 @@ jobs:
           tool/test_remote_server.sh build/remote
 
   publish:
-    name: Publish to dl.baocode.dev/releases/remote/
+    name: Publish the remote server to GitHub Releases
     needs: [build, linux]
-    # Its own server-* tag only: called by Release, the release publishes.
     if: github.event_name == 'push' && startsWith(github.ref_name, 'server-')
     runs-on: ubuntu-latest
-    # The release environment's R2 token (it has to let server-* tags in).
-    environment: release
-    concurrency:
-      group: remote-publish
-      cancel-in-progress: false
-    env:
-      VERSION: ${{ needs.build.outputs.version }}
-      R2_BUCKET: ${{ vars.R2_BUCKET }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: auto
-      AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
-      # R2 does not take every checksum newer AWS CLIs send by default.
-      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    permissions:
+      contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           name: remote
-          path: dist/remote
-      - name: Upload the builds and their servers.json
-        run: |
-          # Named by what was built, so never changed once there.
-          aws s3 cp dist/remote "s3://$R2_BUCKET/releases/remote/$VERSION/" \
-            --recursive --cache-control 'public, max-age=31536000, immutable'
-      - name: Check they are served
-        run: |
-          jq -r '.files[] | "\(.url) \(.size)"' dist/remote/servers.json |
-          while read -r url expected; do
-            served=$(curl -fsSI "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }')
-            echo "$url: $served bytes (expected $expected)"
-            [ "$served" = "$expected" ] || { echo "::error::$url is not served as uploaded"; exit 1; }
-          done
-      - name: Name them in latest.json, last
-        run: |
-          jq -n --arg version "$VERSION" --arg tag "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" \
-            '{version: $version, tag: $tag, commit: $commit}' > latest.json
-          aws s3 cp latest.json "s3://$R2_BUCKET/releases/remote/latest.json" \
-            --cache-control 'public, max-age=60' --content-type application/json
-          {
-            echo "## Remote server \`$VERSION\` (\`$GITHUB_REF_NAME\`, ${GITHUB_SHA::7})"
-            echo
-            echo "Package an app that downloads it:"
-            echo
-            echo '```'
-            echo "dart run tool/build_windows.dart --remote-release $VERSION"
-            echo "dart run tool/build_macos.dart --remote-release $VERSION"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          path: dist
+      - uses: ./.github/actions/publish-github-release
+        with:
+          title: BaoCode remote server ${{ needs.build.outputs.version }}
+          assets: dist

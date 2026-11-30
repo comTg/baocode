@@ -100,7 +100,8 @@ Map<String, Object?> _latest(String version) => {
   'commit': 'abc',
   'files': {
     'x64': {
-      'url': 'https://dl.baocode.dev/tools/bash-exe/$version/x64.exe.gz',
+      'url':
+          'https://github.com/comTg/baocode/releases/download/bash-exe-$version/bash-windows-x64.exe.gz',
       'size': 13 * 1024 * 1024,
       'sha256': 'AB' * 32,
       'unpacked': 31 * 1024 * 1024,
@@ -233,7 +234,7 @@ void main() {
     final bash = BaoBash(host: _Host());
     await bash.install();
     expect(bash.installed, isNull);
-    expect(bash.error, contains('dl.baocode.dev'));
+    expect(bash.error, contains('GitHub Releases'));
     expect(bash.busy, isFalse);
   });
 

@@ -2,11 +2,11 @@
 
 import 'dart:convert';
 
+import '../platform/release_repository.dart';
 import 'version.dart';
 
-/// Where the app looks for its next version: the release manifest
-/// dl.baocode.dev serves (docs/auto-update.md has its format).
-const defaultManifestUrl = 'https://dl.baocode.dev/releases/latest.json';
+/// The default location for an optional signed update manifest.
+const defaultManifestUrl = '$releasePageUrl/latest/download/latest.json';
 
 /// The environment variable that points the app at another manifest, to
 /// try a release before it is published (a local server's, say).
@@ -50,10 +50,13 @@ class UpdateUrlPolicy {
       return true;
     }
     final host = url.host.toLowerCase();
+    final releasePath = '/$releaseRepository/releases/download/';
     return url.scheme == 'https' &&
         !url.hasPort &&
         url.userInfo.isEmpty &&
-        (host == domain || host.endsWith('.$domain'));
+        (host == domain ||
+            host.endsWith('.$domain') ||
+            host == 'github.com' && url.path.startsWith(releasePath));
   }
 }
 

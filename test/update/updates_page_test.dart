@@ -66,7 +66,9 @@ void main() {
 
   Finder button(String label) => find.widgetWithText(IdeButton, label);
 
-  testWidgets('a build without updates says so', (tester) async {
+  testWidgets('a build without automatic updates links to downloads', (
+    tester,
+  ) async {
     await show(tester, UpdatesSettingsPage(settings: settings));
     expect(find.text(l10n.updatesSettingsTitle), findsOneWidget);
     expect(
@@ -74,8 +76,8 @@ void main() {
       findsOneWidget,
     );
     expect(
-      tester.widget<IdeButton>(button(l10n.updateCheckNow)).onPressed,
-      isNull,
+      tester.widget<IdeButton>(button(l10n.updateOpenDownloadPage)).onPressed,
+      isNotNull,
     );
   });
 

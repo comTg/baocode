@@ -17,10 +17,10 @@
 //   dart run tool/build_macos.dart --channel      the channel build
 //                                                (BAOCODE_CHANNEL; lib/channel/),
 //                                                its files named -channel
-//   dart run tool/build_macos.dart --remote-release [VERSION]
+//   dart run tool/build_macos.dart --remote-release [RELEASE_TAG]
 //                                                take the remote server
 //                                                published (the newest
-//                                                without VERSION; tool/
+//                                                without a tag; tool/
 //                                                fetch_remote_server.dart)
 //                                                instead of building one
 //
@@ -315,19 +315,11 @@ Future<void> main(List<String> arguments) async {
   }
   final base = '${installers.path}/BaoCode-${version.marketing}';
   stdout.writeln();
-  if (servers.isEmpty) {
-    stdout
-      ..writeln('The app downloads the remote server published:')
-      ..writeln('  https://dl.baocode.dev/releases/remote/$remoteVersion/');
-  } else {
-    stdout
-      ..writeln('Upload the remote server\'s builds, which the app downloads')
-      ..writeln('(or publish them with a server-* tag and package with')
-      ..writeln('--remote-release):')
-      ..writeln(
-        '  ${downloads.path}/*  ->  '
-        'https://dl.baocode.dev/releases/remote/$remoteVersion/',
-      );
+  if (servers.isNotEmpty) {
+    stdout.writeln(
+      'Attach the remote server builds to the GitHub Release named in '
+      '${remote.path}/servers.json.',
+    );
   }
   stdout
     ..writeln()
