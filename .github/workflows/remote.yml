@@ -66,8 +66,10 @@ jobs:
 
   macos:
     name: Build the remote server for macOS
-    runs-on: macos-15
+    runs-on: ${{ vars.BAOCODE_MACOS_RUNNER || (github.run_attempt == 1 && 'macos-15' || 'macos-26') }}
     steps:
+      - name: Check Apple Silicon
+        run: test "$(uname -m)" = arm64
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:

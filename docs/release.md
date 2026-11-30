@@ -21,6 +21,8 @@
 
 Release 复用在 `main` 上生成的 `bao_iroh` 预编译缓存。GitHub 默认禁用 fork 中的这条工作流，首次使用时可在 Actions 启用它，再从 `main` 运行一次。`Linux release build images` 工作流在镜像配置变更时更新预装依赖的 GHCR 镜像，也可以手动运行。Release 按镜像配方、应用版型和架构查找镜像，找到后按摘要拉取，缺少镜像时使用相同 Ubuntu 基础镜像并安装依赖。
 
+桌面发布首轮在 `macos-15` 的 Apple Silicon runner 上构建应用和 macOS 服务端。GitHub 因容量取消 macOS 作业，或 macOS 作业运行失败导致 Release 失败时，CI 会用 `macos-26` 重跑一次未完成的作业，复用已构建的产物。也可以在仓库的 Actions 变量中设置 `BAOCODE_MACOS_RUNNER`，指定受信任的专用 Apple Silicon runner 标签。
+
 手机版依赖有权限访问的独立源码仓库和 Android 签名配置。可用仓库变量 `MOBILE_REPOSITORY` 指定手机版源码。配置仓库变量 `IOS_DEVELOPMENT_TEAM` 及 iOS 证书和描述文件后，工作流会把 App Store 签名的 IPA 作为附件保存。
 
 ## 上游原有发布文档

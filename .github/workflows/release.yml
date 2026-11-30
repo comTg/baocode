@@ -181,7 +181,9 @@ jobs:
     # Not after the remote server: its artifact is waited for once the app
     # is built (wait-for-artifact), the two built side by side.
     needs: check
-    runs-on: macos-15
+    # Keep both smoke tests on Apple Silicon. A rerun tries the other
+    # hosted image unless the repository specifies a dedicated Mac runner.
+    runs-on: ${{ vars.BAOCODE_MACOS_RUNNER || (github.run_attempt == 1 && 'macos-15' || 'macos-26') }}
     strategy:
       # One edition failing leaves the other building, to be re-run alone.
       fail-fast: false
@@ -199,6 +201,8 @@ jobs:
       NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
       SUFFIX: ${{ matrix.edition == 'channel' && '-channel' || '' }}
     steps:
+      - name: Check Apple Silicon
+        run: test "$(uname -m)" = arm64
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
