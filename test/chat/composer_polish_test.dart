@@ -115,21 +115,26 @@ void main() {
 
     test('the agent\'s last turn goes before the message, its end only '
         'past the limit', () async {
+      String? systemPrompt;
       final prompts = <String>[];
       composerPolishAsker =
           (system, prompt, {cancel, model, exact = false, location}) async {
+            systemPrompt = system;
             prompts.add(prompt);
             return 'Do option 2.';
           };
-      await polishComposerText(
-        composerPolishText('do 2'),
-        reply: 'Option 1 or option 2?',
-      );
+      final tail = 'b' * 4000;
+      final reply = 'Option 1 or option 2? $tail';
+      await polishComposerText(composerPolishText('do 2'), reply: reply);
       expect(
         prompts.last,
-        '<agent_reply>\nOption 1 or option 2?\n</agent_reply>\n\n'
+        '<agent_reply>\n$reply\n</agent_reply>\n\n'
         '<message>\ndo 2\n</message>',
       );
+      expect(systemPrompt, isNot(contains('\n')));
+      expect(systemPrompt, contains('not the language of <agent_reply>'));
+      expect(systemPrompt, contains('in the language of <message>'));
+      expect(systemPrompt, contains('do not pad, invent extra requirements'));
 
       await polishComposerText(
         composerPolishText('do 2'),
