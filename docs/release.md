@@ -15,7 +15,9 @@
 
 桌面 Release 内置的 SSH 服务端清单指向同一个标签下的附件。Actions 构建用于验证编译和打包。需要可公开下载的服务端时，使用发布标签，或用 `--remote-release [RELEASE_TAG]` 从已发布的附件打包。
 
-桌面安装包从 Releases 手动下载更新。自动更新使用签名清单，构建时可通过 `BAOCODE_UPDATE_MANIFEST_URL` Dart define 启用。测试清单可通过 `BAOCODE_UPDATE_URL` 环境变量指定。
+从 v2.1.1 开始，桌面版会检查本仓库最新正式 Release 的 `latest.json`。默认更新模式会下载并校验对应的安装包，用户选择「立即重启更新」后安装。已经使用 v2.1.0 或上游版本的用户先手动下载并覆盖安装 v2.1.1 或更新版本。
+
+正式发布需要 GitHub Actions 的 `release` 环境提供 `UPDATE_SIGNING_KEY`。CI 使用它为标准版和渠道版的更新包生成签名，打包后的客户端使用 `lib/update/update_signature.dart` 内的 fork 公钥校验。测试版和组件发布各自使用独立标签。测试清单可通过 `BAOCODE_UPDATE_URL` 环境变量指定。
 
 手机版依赖有权限访问的独立源码仓库和 Android 签名配置。可用仓库变量 `MOBILE_REPOSITORY` 指定手机版源码。配置仓库变量 `IOS_DEVELOPMENT_TEAM` 及 iOS 证书和描述文件后，工作流会把 App Store 签名的 IPA 作为附件保存。
 

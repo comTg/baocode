@@ -70,7 +70,7 @@ void main() {
     test("a wrong entry for this platform is a failed check", () async {
       final backend = FakeBackend(
         manifestOf('1.2.0').replaceFirst(
-          'https://baocode.dev/releases/1.2.0/windows-x64.bin',
+          'https://github.com/comTg/baocode/releases/download/v1.2.0/windows-x64.bin',
           'https://evil.example/windows-x64.bin',
         ),
       );

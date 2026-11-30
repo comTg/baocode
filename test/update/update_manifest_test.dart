@@ -7,7 +7,7 @@ import 'package:baocode/update/version.dart';
 final _signature = base64.encode(List.filled(64, 7));
 
 Map<String, Object?> _asset({
-  String url = 'https://baocode.dev/releases/1.2.0/BaoCode-1.2.0-setup.exe',
+  String url = 'https://github.com/comTg/baocode/releases/download/v1.2.0/BaoCode-1.2.0-setup.exe',
   Object? size = 1000,
   Object? sha256,
   Object? signature,
@@ -33,7 +33,7 @@ String _manifest({
       {
         'windows-x64': _asset(),
         'macos-arm64': _asset(
-          url: 'https://baocode.dev/releases/1.2.0/BaoCode-1.2.0-mac.zip',
+          url: 'https://github.com/comTg/baocode/releases/download/v1.2.0/BaoCode-1.2.0-mac.zip',
         ),
       },
 });
@@ -65,23 +65,23 @@ void main() {
     });
 
     test('names a download by its path, whatever its query', () {
-      // tool/release_manifest.dart ends links in the file's hash, so a
-      // release redone is not served from the CDN's cache of the old one;
-      // and adds `downloads`, for the site, which the app has no use for.
       final text = jsonEncode({
         ...jsonDecode(
           _manifest(
             platforms: {
               'windows-x64': _asset(
                 url:
-                    'https://dl.baocode.dev/releases/1.2.0/'
+                    'https://github.com/comTg/baocode/releases/download/v1.2.0/'
                     'BaoCode-1.2.0-setup.exe?sha256=0123456789abcdef',
               ),
             },
           ),
         ),
         'downloads': {
-          'macos': {'url': 'https://dl.baocode.dev/x.dmg', 'size': 1},
+          'macos': {
+            'url': 'https://github.com/comTg/baocode/releases/download/v1.2.0/x.dmg',
+            'size': 1,
+          },
         },
       });
       final asset = UpdateManifest.parse(text).assetFor('windows-x64')!;
@@ -131,7 +131,7 @@ void main() {
           platforms: {
             'windows-x64': _asset(size: null),
             'macos-arm64': _asset(
-              url: 'https://baocode.dev/releases/1.2.0/BaoCode-1.2.0-mac.zip',
+              url: 'https://github.com/comTg/baocode/releases/download/v1.2.0/BaoCode-1.2.0-mac.zip',
             ),
           },
         ),
@@ -160,60 +160,29 @@ void main() {
       }
     });
 
-    test('downloads have to be https links on baocode.dev', () {
-      UpdateManifest at(String url) => UpdateManifest.parse(
-        _manifest(platforms: {'windows-x64': _asset(url: url)}),
-      );
+    test('download links are limited to this repository’s GitHub Releases', () {
+      const policy = UpdateUrlPolicy();
+      const asset = '/comTg/baocode/releases/download/v2.1.1/setup.exe';
+      expect(policy.allows(Uri.parse('https://github.com$asset')), isTrue);
       for (final url in [
-        'http://baocode.dev/releases/x.exe',
-        'https://evil.example/x.exe',
-        'https://baocode.dev.evil.example/x.exe',
-        'https://notbaocode.dev/x.exe',
-        'https://baocode.dev:8443/x.exe',
-        'https://user@baocode.dev/x.exe',
-        'ftp://baocode.dev/x.exe',
-        'file:///tmp/x.exe',
-        '/releases/x.exe',
+        'http://github.com$asset',
+        'https://github.com.evil.example$asset',
+        'https://github.com:8443$asset',
+        'https://user@github.com$asset',
+        'ftp://github.com$asset',
+        'https://github.com/another/baocode/releases/download/v2.1.1/setup.exe',
+        'https://github.com/comTg/baocode/raw/main/setup.exe',
+        'https://dl.baocode.dev/releases/2.1.0/setup.exe',
       ]) {
+        expect(policy.allows(Uri.parse(url)), isFalse, reason: url);
         expect(
-          () => at(url).assetFor('windows-x64'),
+          () => UpdateManifest.parse(
+            _manifest(platforms: {'windows-x64': _asset(url: url)}),
+          ).assetFor('windows-x64'),
           _invalid('https'),
           reason: url,
         );
       }
-      for (final url in [
-        'https://baocode.dev/releases/x.exe',
-        'https://BAOCODE.dev/releases/x.exe',
-        'https://cdn.baocode.dev/x.exe',
-      ]) {
-        expect(at(url).assetFor('windows-x64'), isNotNull, reason: url);
-      }
-    });
-
-    test('allows GitHub assets from the BaoCode fork releases', () {
-      const policy = UpdateUrlPolicy();
-      expect(
-        policy.allows(
-          Uri.parse(
-            'https://github.com/comTg/baocode/releases/download/v2.1.0/setup.exe',
-          ),
-        ),
-        isTrue,
-      );
-      expect(
-        policy.allows(
-          Uri.parse(
-            'https://github.com/another/baocode/releases/download/v2.1.0/setup.exe',
-          ),
-        ),
-        isFalse,
-      );
-      expect(
-        policy.allows(
-          Uri.parse('https://github.com/comTg/baocode/raw/main/setup.exe'),
-        ),
-        isFalse,
-      );
     });
 
     test("a manifest from elsewhere may link to its own origin", () {
@@ -229,7 +198,8 @@ void main() {
         isNotNull,
       );
       expect(
-        at('https://baocode.dev/x.exe').assetFor('windows-x64'),
+        at('https://github.com/comTg/baocode/releases/download/v1.2.0/x.exe')
+            .assetFor('windows-x64'),
         isNotNull,
       );
       expect(

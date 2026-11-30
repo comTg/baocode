@@ -12948,7 +12948,7 @@ abstract class AppLocalizations {
   /// No description provided for @updateManual.
   ///
   /// In en, this message translates to:
-  /// **'BaoCode can\'t update itself here ({reason}). Download the new version from baocode.dev.'**
+  /// **'BaoCode can\'t update itself here ({reason}). Download the new version from GitHub Releases.'**
   String updateManual(String reason);
 
   /// No description provided for @updateOpenDownloadPage.

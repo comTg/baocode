@@ -7996,7 +7996,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String updateManual(String reason) {
-    return 'BaoCode can\'t update itself here ($reason). Download the new version from baocode.dev.';
+    return 'BaoCode can\'t update itself here ($reason). Download the new version from GitHub Releases.';
   }
 
   @override

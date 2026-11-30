@@ -5,15 +5,15 @@ import 'dart:convert';
 import '../platform/release_repository.dart';
 import 'version.dart';
 
-/// The default location for an optional signed update manifest.
+/// The manifest attached to the repository's latest stable desktop release.
 const defaultManifestUrl = '$releasePageUrl/latest/download/latest.json';
 
 /// The environment variable that points the app at another manifest, to
 /// try a release before it is published (a local server's, say).
 const manifestUrlVariable = 'BAOCODE_UPDATE_URL';
 
-/// A manifest that cannot be used: not JSON, a field missing or wrong, a
-/// download not on baocode.dev.
+/// A manifest that cannot be used: invalid JSON, an invalid field, or an
+/// asset outside the update source.
 class UpdateManifestException implements Exception {
   const UpdateManifestException(this.message);
 
@@ -23,10 +23,8 @@ class UpdateManifestException implements Exception {
   String toString() => 'Invalid update manifest: $message';
 }
 
-/// Which download links a manifest may give: https on baocode.dev (or a
-/// subdomain of it), and [extraOrigins] besides — the origin of a manifest
-/// [manifestUrlVariable] points at, so a release can be tried from where it
-/// is served before it is published.
+/// Allows GitHub Release assets from this repository and the origin of an
+/// explicitly configured manifest, for testing before release.
 class UpdateUrlPolicy {
   const UpdateUrlPolicy({this.extraOrigins = const {}});
 
@@ -37,8 +35,6 @@ class UpdateUrlPolicy {
           !(manifest.scheme == 'http' || manifest.scheme == 'https')
       ? const UpdateUrlPolicy()
       : UpdateUrlPolicy(extraOrigins: {manifest.origin});
-
-  static const domain = 'baocode.dev';
 
   final Set<String> extraOrigins;
 
@@ -54,9 +50,8 @@ class UpdateUrlPolicy {
     return url.scheme == 'https' &&
         !url.hasPort &&
         url.userInfo.isEmpty &&
-        (host == domain ||
-            host.endsWith('.$domain') ||
-            host == 'github.com' && url.path.startsWith(releasePath));
+        host == 'github.com' &&
+        url.path.startsWith(releasePath);
   }
 }
 
@@ -223,7 +218,7 @@ class UpdateManifest {
     if (url == null) throw const UpdateManifestException('"url" is missing');
     if (!policy.allows(url)) {
       throw UpdateManifestException(
-        '"$url" is not an https link on ${UpdateUrlPolicy.domain}',
+        '"$url" is not an allowed https update link',
       );
     }
     final size = json['size'];
