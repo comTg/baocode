@@ -9551,6 +9551,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get generalSettingsComposerSendCtrlEnter => 'Ctrl+Enter';
 
   @override
+  String get generalSettingsComposerSendCmdEnter => '⌘Enter';
+
+  @override
   String get generalSettingsComposerPolish => '提示词增强按钮';
 
   @override

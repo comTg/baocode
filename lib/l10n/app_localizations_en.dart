@@ -10089,6 +10089,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get generalSettingsComposerSendCtrlEnter => 'Ctrl+Enter';
 
   @override
+  String get generalSettingsComposerSendCmdEnter => '⌘Enter';
+
+  @override
   String get generalSettingsComposerPolish => 'Enhance Prompt button';
 
   @override
