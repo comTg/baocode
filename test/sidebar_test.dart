@@ -8,6 +8,7 @@ import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/composer/session_model_picker.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
@@ -203,6 +204,50 @@ void main() {
       );
       expect((logo.bytesLoader as SvgAssetLoader).assetName, asset);
     }
+  });
+
+  testWidgets('switches between Codex and Claude chats from the sidebar', (
+    tester,
+  ) async {
+    final workspace = await pumpApp(tester);
+    final codex = threadNamed(workspace, 'Rewrite the agents quickstart');
+    final claude = threadNamed(workspace, 'Rate limit per API key');
+    final defaultModel = workspace.newAgentModel;
+    final picker = find.byType(SessionModelPicker);
+    ChatSession? shownSession() =>
+        tester.widget<ChatScreen>(find.byType(ChatScreen)).session;
+
+    await clickChat(tester, codex.title);
+    await tester.pump();
+    expect(chatTitle(tester), codex.title);
+    expect(shownSession(), same(codex.session));
+    expect(codex.session.models?.selected.id, 'gpt-5.5-codex');
+    expect(find.textContaining('GPT-5.5 Codex'), findsOneWidget);
+
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('GPT-5.5 mini'));
+    await tester.pumpAndSettle();
+    expect(codex.session.models?.selected.id, 'gpt-5.5-mini');
+    expect(workspace.newAgentModel, defaultModel);
+
+    await clickChat(tester, claude.title);
+    await tester.pump();
+    expect(chatTitle(tester), claude.title);
+    expect(shownSession(), same(claude.session));
+    expect(find.textContaining('GPT-5.5'), findsNothing);
+
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Haiku 4.5'));
+    await tester.pumpAndSettle();
+    expect(claude.session.models?.selected.id, 'haiku');
+
+    await clickChat(tester, codex.title);
+    await tester.pump();
+    expect(chatTitle(tester), codex.title);
+    expect(shownSession(), same(codex.session));
+    expect(find.textContaining('GPT-5.5 mini'), findsOneWidget);
   });
 
   testWidgets('lists agents by project and opens the one clicked', (

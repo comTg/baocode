@@ -13,30 +13,75 @@ import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+/// Codex on [_Server], its requests noted in [requests].
+KernelDescriptor _codex(List<Map<String, Object?>> requests) {
+  Future<AcpTransport> start(String? cwd) async => _Server(requests);
+  late final KernelDescriptor codex;
+  codex = KernelDescriptor(
+    id: 'codex',
+    label: 'Codex',
+    icon: Icons.data_object_rounded,
+    description: '',
+    create: (context) => CodexKernel(codex, context, start: start),
+    catalog: CodexCatalog(start: start),
+  );
+  return codex;
+}
+
 void main() {
+  test('a permission older builds kept from Codex as the shared one is '
+      'Codex\'s again: Claude Code\'s is its own', () async {
+    final codex = _codex([]);
+    final workspace = Workspace(
+      kernels: [MockKernels.claudeCode, codex],
+      preferences: MemoryPreferenceStore({
+        'settings': {'mode': 'agent', 'permission': 'full-access'},
+        'agents': {
+          'native-id': {'permission': 'full-access'},
+        },
+      }),
+    );
+    addTearDown(workspace.dispose);
+    await workspace.load();
+    expect(workspace.selected.kernel, MockKernels.claudeCode);
+    expect(workspace.selected.session.kernelContext.settings, {
+      'mode': 'agent',
+      kernelSettingKey(KernelChoiceKind.permission, codex.id): 'full-access',
+    });
+    // A new agent on Codex starts with it.
+    final session = workspace.selected.session;
+    session.kernelChoice!.onSelected(
+      session.kernelChoice!.options.firstWhere((o) => o.id == codex.id),
+    );
+    expect(session.permissions?.selected.id, 'full-access');
+  });
+
   test(
     'terminal Codex history is listed once, read in order and resumed',
     () async {
       final requests = <Map<String, Object?>>[];
-      Future<AcpTransport> start(String? cwd) async => _Server(requests);
-
-      late final KernelDescriptor codex;
-      codex = KernelDescriptor(
-        id: 'codex',
-        label: 'Codex',
-        icon: Icons.data_object_rounded,
-        description: '',
-        create: (context) => CodexKernel(codex, context, start: start),
-        catalog: CodexCatalog(start: start),
-      );
+      final codex = _codex(requests);
       final workspace = Workspace(
         kernels: [MockKernels.claudeCode, codex],
         preferences: MemoryPreferenceStore({
-          'settings': {'permission': 'full-access'},
+          'settings': {
+            'permission': 'full-access',
+            'model': 'gpt-test',
+            'effort': 'high',
+            'effort@gpt-test': 'high',
+          },
+          'agents': {
+            'native-id': {'model': 'gpt-test', 'effort': 'high'},
+          },
         }),
       );
       addTearDown(workspace.dispose);
       await workspace.load();
+      expect(workspace.selected.kernel, MockKernels.claudeCode);
+      expect(workspace.newAgentModel, isNull);
+      expect(workspace.selected.session.kernelContext.settings, {
+        'permission': 'full-access',
+      });
       await workspace.refresh();
       final thread = workspace.threads
           .where((thread) => thread.id == 'native-id')
@@ -84,6 +129,7 @@ void main() {
       expect(effort.options.map((option) => option.id), ['low', 'high']);
       effort.onSelected(effort.options.first);
       expect(session.selected(KernelChoiceKind.effort), 'low');
+      expect(workspace.newAgentModel, isNull);
       expect(
         session.send(const ComposerMessage(text: 'Continue here')),
         isNotNull,

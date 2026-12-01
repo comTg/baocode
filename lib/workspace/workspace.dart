@@ -410,6 +410,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         }
       }
     }
+    _separateLegacyCodexChoices();
     // Listed though nothing was asked there yet, nor is its folder opened.
     for (final workspace in _workspaces.values) {
       _project(workspace.path);
@@ -889,8 +890,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
                 // A Codex thread first opened here uses the standard approval
                 // policy unless a choice was saved for that thread.
                 for (final entry in _preferredSettings.entries)
-                  if (kernel.id != 'codex' ||
-                      entry.key != KernelChoiceKind.permission.name)
+                  if (kernel.id != _codexKernel ||
+                      (entry.key != KernelChoiceKind.permission.name &&
+                          entry.key != _permissionKey(_codexKernel)))
                     entry.key: entry.value,
                 ...?_agentSettings[session.id],
               }),
@@ -1467,9 +1469,21 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   KernelDescriptor get preferredKernel => _preferredKernel;
   KernelDescriptor _preferredKernel;
 
-  /// The mode, model, context and effort a new agent starts with: the
-  /// last ones picked.
+  /// The mode, model, context, effort and permission a new agent starts
+  /// with: the last ones picked (Codex's permission apart, see
+  /// [_permissionKey]).
   Map<String, String> get _preferredSettings => Map.unmodifiable(_settings);
+
+  /// Native Codex's kernel, whose models and permissions are not Claude
+  /// Code's: what is picked on one is not for the other.
+  static const _codexKernel = 'codex';
+
+  /// Where the permission a new agent on [kernel] starts with is kept:
+  /// Claude Code's under the shared key, as it always was; native Codex's
+  /// apart (its options are others), for neither to undo the other's.
+  static String _permissionKey(String kernel) => kernel == _codexKernel
+      ? kernelSettingKey(KernelChoiceKind.permission, kernel)
+      : KernelChoiceKind.permission.name;
 
   /// The model a new agent starts on: Settings → Models' pick, else the
   /// one last picked; null for its kernel's own.
@@ -1477,6 +1491,36 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       ModelProviders.current.defaultModel ??
       _settings[KernelChoiceKind.model.name];
   final Map<String, String> _settings = {};
+
+  /// Older builds kept native Codex's model and permission as the shared
+  /// ones, Claude Code's. Kept sessions tell them apart, not their names:
+  /// its model is let go (Codex has its own), its permission kept as
+  /// Codex's (see [_permissionKey]).
+  void _separateLegacyCodexChoices() {
+    // [kind]'s shared value, when only Codex sessions were kept with it.
+    String? codexOnly(KernelChoiceKind kind) {
+      final value = _settings[kind.name];
+      if (value == null) return null;
+      final matches = _threads.where(
+        (thread) => keptChoice(thread, kind) == value,
+      );
+      if (!matches.any((thread) => thread.kernel.id == _codexKernel) ||
+          matches.any((thread) => thread.kernel.id != _codexKernel)) {
+        return null;
+      }
+      return value;
+    }
+
+    if (codexOnly(KernelChoiceKind.model) case final model?) {
+      _settings.remove(KernelChoiceKind.model.name);
+      _settings.remove(KernelChoiceKind.effort.name);
+      _settings.remove(modelSettingKey(KernelChoiceKind.effort, model));
+    }
+    if (codexOnly(KernelChoiceKind.permission) case final permission?) {
+      _settings.remove(KernelChoiceKind.permission.name);
+      _settings.putIfAbsent(_permissionKey(_codexKernel), () => permission);
+    }
+  }
 
   /// Language servers the Fast Ide is not to recommend installing again.
   Set<String> get ignoredServerRecommendations =>
@@ -3527,41 +3571,56 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     var changed = _keepChoices(thread, snapshot);
     // Picked for an agent of the app's own (a bot's): its alone.
     if (before != null && !isAppFolder(thread.project.path)) {
-      // Picked for this agent: the next new one starts with it too.
-      if (before.kernel != snapshot.kernel) {
-        _preferredKernel = thread.kernel;
-        changed = true;
-      }
-      void remember(KernelChoiceKind kind, String? was, String? now) {
+      void remember(String key, String? was, String? now) {
         if (now != null && was != null && now != was) {
-          _settings[kind.name] = now;
+          _settings[key] = now;
           changed = true;
         }
       }
 
-      remember(KernelChoiceKind.mode, before.mode, snapshot.mode);
-      remember(
-        KernelChoiceKind.permission,
-        before.permission,
-        snapshot.permission,
-      );
-      remember(KernelChoiceKind.model, before.model, snapshot.model);
-      remember(KernelChoiceKind.effort, before.effort, snapshot.effort);
-      remember(KernelChoiceKind.context, before.context, snapshot.context);
-      // And each model's own, for it to go back to (see modelSettingKey):
-      // its context only as picked with it, not as it came with a switch
-      // to it (its upstream's, else another model's), for it to follow its
-      // upstream until one is (#914).
-      if (snapshot.model case final model?) {
-        for (final (kind, value) in [
-          (KernelChoiceKind.effort, snapshot.effort),
-          if (before.model == model)
-            (KernelChoiceKind.context, snapshot.context),
-        ]) {
-          final key = modelSettingKey(kind, model);
-          if (value != null && _settings[key] != value) {
-            _settings[key] = value;
-            changed = true;
+      // Picked for this agent: the next new one starts with it too.
+      if (before.kernel != snapshot.kernel) {
+        _preferredKernel = thread.kernel;
+        changed = true;
+        // Its choices changed with it, to the other kernel's own: not
+        // picked, nor to undo what was picked on either.
+      } else {
+        remember(KernelChoiceKind.mode.name, before.mode, snapshot.mode);
+        remember(
+          _permissionKey(snapshot.kernel),
+          before.permission,
+          snapshot.permission,
+        );
+        // Native Codex gets its models and their defaults from App Server.
+        // The default model and its settings here are for Claude Code.
+        if (thread.kernel.id != _codexKernel) {
+          remember(KernelChoiceKind.model.name, before.model, snapshot.model);
+          remember(
+            KernelChoiceKind.effort.name,
+            before.effort,
+            snapshot.effort,
+          );
+          remember(
+            KernelChoiceKind.context.name,
+            before.context,
+            snapshot.context,
+          );
+          // And each model's own, for it to go back to (see
+          // modelSettingKey): its context only as picked with it, not as it
+          // came with a switch to it (its upstream's, else another model's),
+          // for it to follow its upstream until one is (#914).
+          if (snapshot.model case final model?) {
+            for (final (kind, value) in [
+              (KernelChoiceKind.effort, snapshot.effort),
+              if (before.model == model)
+                (KernelChoiceKind.context, snapshot.context),
+            ]) {
+              final key = modelSettingKey(kind, model);
+              if (value != null && _settings[key] != value) {
+                _settings[key] = value;
+                changed = true;
+              }
+            }
           }
         }
       }

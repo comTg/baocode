@@ -74,13 +74,14 @@ class CodexKernel
 
   late final _permission = LocalChoice(
     _permissions,
-    selected: _permissions
-        .where(
-          (option) =>
-              option.id == _context.settings[KernelChoiceKind.permission.name],
-        )
-        .firstOrNull
-        ?.id,
+    selected: [
+      _context.settings[KernelChoiceKind.permission.name],
+      // A new agent's shared one is Claude Code's: else, as last picked here.
+      _context.settings[kernelSettingKey(
+        KernelChoiceKind.permission,
+        descriptor.id,
+      )],
+    ].where((id) => _permissions.any((option) => option.id == id)).firstOrNull,
     onChanged: (_) => emitInfoChanged(),
   );
 

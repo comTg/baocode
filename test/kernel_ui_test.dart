@@ -556,6 +556,12 @@ void main() {
     expect(picker('Claude Code'), findsOneWidget);
     expect(picker('Opus 5.5'), findsNothing);
     expect(picker('Auto'), findsOneWidget);
+    // Its approvals picked: Codex's, picked after, are not to undo them.
+    final claudeApprovals = workspace.selected.session.permissions!;
+    claudeApprovals.onSelected(
+      claudeApprovals.options.firstWhere((p) => p.id == 'acceptEdits'),
+    );
+    await tester.pump();
 
     await tester.tap(picker('Claude Code'));
     await tester.pump(const Duration(milliseconds: 300));
@@ -622,8 +628,34 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(workspace.selected, isNot(thread));
-    expect(workspace.selected.kernel, MockKernels.codex);
+    final next = workspace.selected;
+    expect(next, isNot(thread));
+    expect(next.kernel, MockKernels.codex);
+    // With Codex's approval as picked last; Claude Code's kept apart.
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(picker('Full access'), findsOneWidget);
+    expect(
+      next.session.kernelContext.settings[KernelChoiceKind.permission.name],
+      'acceptEdits',
+    );
+
+    // Switched to Claude Code: its own approvals, as picked last there.
+    await tester.tap(picker('Codex'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Claude Code').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(next.kernel, MockKernels.claudeCode);
+    expect(next.session.selected(KernelChoiceKind.permission), 'acceptEdits');
+
+    // And back on Codex, Codex's: switching undid neither.
+    await tester.tap(picker('Claude Code'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Codex').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(next.kernel, MockKernels.codex);
+    expect(picker('Full access'), findsOneWidget);
 
     thread.session.stop();
     await tester.pump(const Duration(seconds: 1));

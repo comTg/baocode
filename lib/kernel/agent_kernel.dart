@@ -219,6 +219,12 @@ abstract interface class ModelSetting {
 String modelSettingKey(KernelChoiceKind kind, String model) =>
     '${kind.name}@$model';
 
+/// The key a choice of [kind] last picked on the kernel [kernel] (by id) is
+/// kept under for new agents, where its options are not those of the
+/// shared one (its name): `<kernel>.permission`. Neither undoes the other.
+String kernelSettingKey(KernelChoiceKind kind, String kernel) =>
+    '$kernel.${kind.name}';
+
 /// How much the model thinks before it answers.
 abstract interface class SelectsEffort {
   ModelSetting get effort;

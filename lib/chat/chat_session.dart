@@ -369,7 +369,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// A view shows the conversation: the kernel gets ready.
   void attach() {
     _views++;
-    _kernel.prepare();
+    // A view can attach during build. Preparing may synchronously notify
+    // widgets above it through the workspace.
+    scheduleMicrotask(() {
+      if (_views > 0 && !_disposed) _kernel.prepare();
+    });
     _startReview();
   }
 
