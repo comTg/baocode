@@ -1,0 +1,8 @@
+# Flutter regenerates these plugin registrant files with LF line endings.
+# Check them out as LF too, so a Windows checkout (core.autocrlf=true) does
+# not show them as modified after every `flutter pub get` or build.
+linux/flutter/generated_plugin_registrant.* text eol=lf
+linux/flutter/generated_plugins.cmake text eol=lf
+windows/flutter/generated_plugin_registrant.* text eol=lf
+windows/flutter/generated_plugins.cmake text eol=lf
+macos/Flutter/GeneratedPluginRegistrant.swift text eol=lf
