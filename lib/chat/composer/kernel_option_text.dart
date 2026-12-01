@@ -32,6 +32,26 @@ KernelOption localizedKernelOption(
       l10n.composerApprovalFullAccess,
       l10n.composerApprovalFullAccessDetail,
     ),
+    ('codex', KernelChoiceKind.permission, 'on-request') => (
+      l10n.codexApprovalOnRequest,
+      l10n.codexApprovalOnRequestDetail,
+    ),
+    ('codex', KernelChoiceKind.permission, 'untrusted') => (
+      l10n.codexApprovalUntrusted,
+      l10n.codexApprovalUntrustedDetail,
+    ),
+    ('codex', KernelChoiceKind.permission, 'auto-review') => (
+      l10n.composerApprovalAuto,
+      l10n.codexApprovalAutoDetail,
+    ),
+    ('codex', KernelChoiceKind.permission, 'sandbox-only') => (
+      l10n.codexApprovalSandboxOnly,
+      l10n.codexApprovalSandboxOnlyDetail,
+    ),
+    ('codex', KernelChoiceKind.permission, 'full-access') => (
+      l10n.composerApprovalFullAccess,
+      l10n.codexApprovalFullAccessDetail,
+    ),
     _ => null,
   };
   if (text == null) return option;

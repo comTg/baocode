@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../chat/chat_models.dart';
 import '../../chat/composer/paste_store.dart';
+import '../../models/model_provider.dart' show effortLabel;
 import '../agent_kernel.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
@@ -17,7 +18,9 @@ class CodexKernel
     implements
         AgentKernel,
         SelectsModel,
+        SelectsEffort,
         SelectsMode,
+        SelectsPermission,
         ReportsContext,
         LoadsHistory,
         AcceptsImages {
@@ -41,6 +44,10 @@ class CodexKernel
   bool _needsLogin = false;
   String? _provider;
   String? _selectedModel;
+  final _modelEfforts =
+      <String, ({List<KernelOption> options, String? defaultEffort})>{};
+  final _pickedEfforts = <String, String>{};
+  final _reportedEfforts = <String, String>{};
   String? _historyCursor;
   bool _historyLoaded = false;
   Future<void>? _earlier;
@@ -56,11 +63,32 @@ class CodexKernel
   );
 
   @override
+  late final ModelSetting effort = _CodexEffort(this);
+
+  @override
   late final KernelChoiceSource mode = LocalChoice(
     _modes,
     selected: _context.settings[KernelChoiceKind.mode.name],
     onChanged: (_) => emitInfoChanged(),
   );
+
+  late final _permission = LocalChoice(
+    _permissions,
+    selected: _permissions
+        .where(
+          (option) =>
+              option.id == _context.settings[KernelChoiceKind.permission.name],
+        )
+        .firstOrNull
+        ?.id,
+    onChanged: (_) => emitInfoChanged(),
+  );
+
+  final _readOnlyPermission = LocalChoice(const []);
+
+  @override
+  KernelChoiceSource get permission =>
+      mode.selected == 'ask' ? _readOnlyPermission : _permission;
 
   @override
   KernelHealth get health => _health;
@@ -169,7 +197,8 @@ class CodexKernel
         _provider = thread['modelProvider'] as String?;
         await _prependHistory(opened, id);
         _historyLoaded = true;
-        model.reported = thread['model'] as String?;
+        _reportEffort(thread);
+        model.reported = _selectedModel ?? thread['model'] as String?;
       }
       final account = await opened.request('account/read');
       _needsLogin =
@@ -181,6 +210,7 @@ class CodexKernel
       });
       final choices = <KernelOption>[];
       String? defaultModel;
+      _modelEfforts.clear();
       for (final entry in models['data'] as List<Object?>? ?? const []) {
         if (entry case {
           'model': final String id,
@@ -195,12 +225,28 @@ class CodexKernel
             ),
           );
           if (entry['isDefault'] == true) defaultModel = id;
+          _modelEfforts[id] = (
+            options: [
+              for (final raw
+                  in entry['supportedReasoningEfforts'] as List? ?? const [])
+                if (raw case {'reasoningEffort': final String level}
+                    when level.isNotEmpty)
+                  KernelOption(
+                    level,
+                    effortLabel(level),
+                    Icons.speed_rounded,
+                    raw['description'] as String? ?? '',
+                  ),
+            ],
+            defaultEffort: entry['defaultReasoningEffort'] as String?,
+          );
         }
       }
+      final selected = _selectedModel ?? model.selected;
       model.options = choices;
-      if (!choices.any((option) => option.id == model.selected)) {
-        model.reported = defaultModel;
-      }
+      model.reported = choices.any((option) => option.id == selected)
+          ? selected
+          : defaultModel;
       if (_needsLogin) {
         _fail(
           const AcpError(
@@ -221,6 +267,15 @@ class CodexKernel
     }
   }
 
+  void _reportEffort(Map<Object?, Object?> settings) {
+    if (settings case {
+      'model': final String model,
+      'reasoningEffort': final String level,
+    }) {
+      _reportedEfforts[model] = level;
+    }
+  }
+
   void _disconnect() {
     final opening = _opening;
     final client = _client;
@@ -237,19 +292,53 @@ class CodexKernel
     }
   }
 
-  /// Modes are its approval and sandbox policies.
+  /// Ask stays read-only. Agent can use the chosen approval policy.
   static const _modes = [
     KernelOption(
       'agent',
       'Agent',
       Icons.all_inclusive_rounded,
-      'Edit the workspace, ask before commands',
+      'Work in the project with the selected approval policy',
     ),
     KernelOption(
       'ask',
       'Ask',
       Icons.chat_bubble_outline_rounded,
       'Read-only: answer questions',
+    ),
+  ];
+
+  static const _permissions = [
+    KernelOption(
+      'on-request',
+      'Ask on request',
+      Icons.edit_note_rounded,
+      'Work in the sandbox and ask when more access is needed',
+    ),
+    KernelOption(
+      'untrusted',
+      'Ask for untrusted commands',
+      Icons.pan_tool_outlined,
+      'Only trusted commands run without asking',
+    ),
+    KernelOption(
+      'auto-review',
+      'Approve for me',
+      Icons.shield_outlined,
+      'Have Codex review supported approval requests',
+    ),
+    KernelOption(
+      'sandbox-only',
+      'Sandbox only',
+      Icons.remove_circle_outline_rounded,
+      'Run within the sandbox without requesting more access',
+    ),
+    KernelOption(
+      'full-access',
+      'Full access',
+      Icons.gpp_maybe_outlined,
+      'Run outside the sandbox without asking',
+      caution: true,
     ),
   ];
 
@@ -316,7 +405,21 @@ class CodexKernel
       }
       if (_cancelRequested) return _endTurn(turn.id, interrupted: true);
       final readOnly = mode.selected == 'ask';
-      final approval = readOnly ? 'never' : 'on-request';
+      final chosenPermission = _permission.selected;
+      final fullAccess = !readOnly && chosenPermission == 'full-access';
+      final approval = switch ((readOnly, chosenPermission)) {
+        (true, _) || (_, 'sandbox-only' || 'full-access') => 'never',
+        (_, 'untrusted') => 'untrusted',
+        _ => 'on-request',
+      };
+      final reviewer = !readOnly && chosenPermission == 'auto-review'
+          ? 'auto_review'
+          : 'user';
+      final (sandbox, sandboxType) = switch ((readOnly, fullAccess)) {
+        (true, _) => ('read-only', 'readOnly'),
+        (_, true) => ('danger-full-access', 'dangerFullAccess'),
+        _ => ('workspace-write', 'workspaceWrite'),
+      };
       if (!_threadLoaded) {
         final id = _threadId;
         final response = await client.request(
@@ -327,13 +430,15 @@ class CodexKernel
             if (_provider != null) 'modelProvider': _provider,
             if (_selectedModel != null) 'model': _selectedModel,
             'approvalPolicy': approval,
-            'sandbox': readOnly ? 'read-only' : 'workspace-write',
+            'approvalsReviewer': reviewer,
+            'sandbox': sandbox,
           },
         );
         if (_disposed || _turn != turn.id) return;
         _threadId = (response['thread'] as Map)['id'] as String;
         _provider = response['modelProvider'] as String? ?? _provider;
         _threadLoaded = true;
+        if (_selectedModel == null) _reportEffort(response);
         if (response['model'] case final String id
             when _selectedModel == null &&
                 model.options.any((option) => option.id == id)) {
@@ -359,8 +464,10 @@ class CodexKernel
         'threadId': _threadId,
         'input': input,
         if (_selectedModel != null) 'model': _selectedModel,
+        if (_selectedModel case final id?) 'effort': ?effort.selectedFor(id),
         'approvalPolicy': approval,
-        'sandboxPolicy': {'type': readOnly ? 'readOnly' : 'workspaceWrite'},
+        'approvalsReviewer': reviewer,
+        'sandboxPolicy': {'type': sandboxType},
       });
       if (_turn != turn.id) return;
       _serverTurn ??= (started['turn'] as Map)['id'] as String;
@@ -1015,5 +1122,51 @@ class CodexKernel
       ),
     );
     scheduleMicrotask(_releaseIfIdle);
+  }
+}
+
+class _CodexEffort implements ModelSetting {
+  _CodexEffort(this._kernel);
+
+  final CodexKernel _kernel;
+
+  @override
+  bool get toggle => false;
+
+  @override
+  List<KernelOption> optionsFor(String model) =>
+      _kernel._modelEfforts[model]?.options ?? const [];
+
+  @override
+  String? get selected => switch (_kernel.model.selected) {
+    final model? => selectedFor(model),
+    null => null,
+  };
+
+  @override
+  String? selectedFor(String model) {
+    final options = optionsFor(model);
+    for (final level in [
+      _kernel._pickedEfforts[model],
+      _kernel._reportedEfforts[model],
+      _kernel._modelEfforts[model]?.defaultEffort,
+    ]) {
+      if (options.any((option) => option.id == level)) return level;
+    }
+    return null;
+  }
+
+  @override
+  void select(String model, String id) {
+    if (!optionsFor(model).any((option) => option.id == id)) return;
+    _kernel._pickedEfforts[model] = id;
+    // An effort is valid only for its model. Name the model even if the
+    // picker already shows it as the default.
+    if (_kernel.model.selected == model) {
+      _kernel._selectedModel = model;
+      _kernel.emitInfoChanged();
+    } else {
+      _kernel.model.select(model);
+    }
   }
 }

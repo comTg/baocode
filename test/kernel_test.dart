@@ -8950,6 +8950,46 @@ exec /usr/bin/env "\$@"
       expect(kernel, isNot(isA<RevertsChanges>()));
       expect(kernel, isA<SelectsMode>());
     });
+
+    test(
+      'applies the selected Codex approval and sandbox on each turn',
+      () async {
+        for (final (mode, choice, approval, reviewer, sandboxType) in const [
+          ('agent', 'full-access', 'never', 'user', 'dangerFullAccess'),
+          ('ask', null, 'never', 'user', 'readOnly'),
+          (
+            'agent',
+            'auto-review',
+            'on-request',
+            'auto_review',
+            'workspaceWrite',
+          ),
+          ('agent', 'untrusted', 'untrusted', 'user', 'workspaceWrite'),
+          ('agent', 'sandbox-only', 'never', 'user', 'workspaceWrite'),
+          ('agent', 'on-request', 'on-request', 'user', 'workspaceWrite'),
+        ]) {
+          kernel.mode.select(mode);
+          if (choice != null) kernel.permission.select(choice);
+          kernel.send(KernelTurn(id: '$mode-$choice', text: 'hi'));
+          await pumpEventQueue();
+          final params = server.written.last['params'] as Map;
+          expect(server.written.last['method'], 'turn/start');
+          expect(params['approvalPolicy'], approval);
+          expect(params['approvalsReviewer'], reviewer);
+          expect(params['sandboxPolicy'], {'type': sandboxType});
+          notify('turn/completed', {
+            'turn': {'id': 'st1', 'status': 'completed'},
+          });
+        }
+        final start =
+            server.written.singleWhere(
+                  (message) => message['method'] == 'thread/start',
+                )['params']
+                as Map;
+        expect(start['approvalPolicy'], 'never');
+        expect(start['sandbox'], 'danger-full-access');
+      },
+    );
   });
 }
 

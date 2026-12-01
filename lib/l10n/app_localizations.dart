@@ -5414,6 +5414,54 @@ abstract class AppLocalizations {
   /// **'No checks: edits and commands run without asking'**
   String get composerApprovalFullAccessDetail;
 
+  /// No description provided for @codexApprovalOnRequest.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask on request'**
+  String get codexApprovalOnRequest;
+
+  /// No description provided for @codexApprovalOnRequestDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Work in the sandbox and ask when more access is needed'**
+  String get codexApprovalOnRequestDetail;
+
+  /// No description provided for @codexApprovalUntrusted.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask for untrusted commands'**
+  String get codexApprovalUntrusted;
+
+  /// No description provided for @codexApprovalUntrustedDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Only trusted commands run without asking'**
+  String get codexApprovalUntrustedDetail;
+
+  /// No description provided for @codexApprovalAutoDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Have Codex review supported approval requests'**
+  String get codexApprovalAutoDetail;
+
+  /// No description provided for @codexApprovalSandboxOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Sandbox only'**
+  String get codexApprovalSandboxOnly;
+
+  /// No description provided for @codexApprovalSandboxOnlyDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Run within the sandbox without requesting more access'**
+  String get codexApprovalSandboxOnlyDetail;
+
+  /// No description provided for @codexApprovalFullAccessDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Run outside the sandbox without asking'**
+  String get codexApprovalFullAccessDetail;
+
   /// No description provided for @composerContextUsage.
   ///
   /// In en, this message translates to:

@@ -3127,6 +3127,35 @@ class AppLocalizationsEn extends AppLocalizations {
       'No checks: edits and commands run without asking';
 
   @override
+  String get codexApprovalOnRequest => 'Ask on request';
+
+  @override
+  String get codexApprovalOnRequestDetail =>
+      'Work in the sandbox and ask when more access is needed';
+
+  @override
+  String get codexApprovalUntrusted => 'Ask for untrusted commands';
+
+  @override
+  String get codexApprovalUntrustedDetail =>
+      'Only trusted commands run without asking';
+
+  @override
+  String get codexApprovalAutoDetail =>
+      'Have Codex review supported approval requests';
+
+  @override
+  String get codexApprovalSandboxOnly => 'Sandbox only';
+
+  @override
+  String get codexApprovalSandboxOnlyDetail =>
+      'Run within the sandbox without requesting more access';
+
+  @override
+  String get codexApprovalFullAccessDetail =>
+      'Run outside the sandbox without asking';
+
+  @override
   String get composerContextUsage => 'Context usage';
 
   @override

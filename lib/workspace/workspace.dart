@@ -886,7 +886,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
               resume: session,
               // As it was left, or as a new agent starts.
               settings: _setUp(session.cwd, {
-                ..._preferredSettings,
+                // A Codex thread first opened here uses the standard approval
+                // policy unless a choice was saved for that thread.
+                for (final entry in _preferredSettings.entries)
+                  if (kernel.id != 'codex' ||
+                      entry.key != KernelChoiceKind.permission.name)
+                    entry.key: entry.value,
                 ...?_agentSettings[session.id],
               }),
               workspace: () => _kernelWorkspace(session.cwd),
@@ -3402,24 +3407,27 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   bool _keepChoices(AgentThread thread, _Snapshot snapshot) {
     final id = thread.isOpen ? thread.session.sessionId : thread.record?.id;
     if (id == null) return false;
+    final kept = _agentSettings[id];
     final choices = {
       for (final (kind, value) in [
         (KernelChoiceKind.mode, snapshot.mode),
-        (KernelChoiceKind.permission, snapshot.permission),
+        (
+          KernelChoiceKind.permission,
+          snapshot.permission ?? kept?[KernelChoiceKind.permission.name],
+        ),
         (KernelChoiceKind.model, snapshot.model),
         (KernelChoiceKind.effort, snapshot.effort),
         (KernelChoiceKind.context, snapshot.context),
         (KernelChoiceKind.fast, snapshot.fast),
       ])
         kind.name: ?value,
-      for (final entry
-          in _agentSettings[id]?.entries ?? <String, String>{}.entries)
+      for (final entry in kept?.entries ?? <String, String>{}.entries)
         if (entry.key.startsWith('${KernelChoiceKind.fast.name}@'))
           entry.key: entry.value,
       if (snapshot.model case final model? when snapshot.fast != null)
         modelSettingKey(KernelChoiceKind.fast, model): snapshot.fast!,
     };
-    if (choices.isEmpty || mapEquals(choices, _agentSettings[id])) {
+    if (choices.isEmpty || mapEquals(choices, kept)) {
       return false;
     }
     // The most recent last, the oldest dropped.

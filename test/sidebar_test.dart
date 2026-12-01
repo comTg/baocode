@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
@@ -177,6 +178,33 @@ Future<void> runUntilQuestion(WidgetTester tester, ChatSession session) async {
 }
 
 void main() {
+  testWidgets('history rows show their kernel logo and name', (tester) async {
+    await pumpApp(tester);
+
+    for (final (title, label, asset) in const [
+      (
+        'Optimize virtual list scrolling',
+        'Claude Code',
+        'assets/model_icons/claudecode.svg',
+      ),
+      (
+        'Rewrite the agents quickstart',
+        'Codex',
+        'assets/provider_logos/codex.svg',
+      ),
+    ]) {
+      final row = find.ancestor(
+        of: inSidebar(find.text(title)),
+        matching: find.byType(IdeListRow),
+      );
+      final tooltip = find.descendant(of: row, matching: find.byTooltip(label));
+      final logo = tester.widget<SvgPicture>(
+        find.descendant(of: tooltip, matching: find.byType(SvgPicture)),
+      );
+      expect((logo.bytesLoader as SvgAssetLoader).assetName, asset);
+    }
+  });
+
   testWidgets('lists agents by project and opens the one clicked', (
     tester,
   ) async {
@@ -713,8 +741,6 @@ void main() {
     final workspace = await pumpApp(tester);
     final thread = threadNamed(workspace, 'Rate limit per API key');
     Finder row() => inSidebar(find.textContaining(thread.title));
-    // No kernel mark on the rows.
-    expect(inSidebar(find.byIcon(thread.kernel.icon)), findsNothing);
 
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     addTearDown(mouse.removePointer);

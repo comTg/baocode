@@ -565,15 +565,49 @@ void main() {
     final thread = workspace.selected;
     expect(thread.kernel, MockKernels.codex);
     expect(picker('Codex'), findsOneWidget);
-    expect(picker('GPT-5.5 Codex'), findsOneWidget);
+    expect(picker('GPT-5.5 Codex · Medium'), findsOneWidget);
+
+    Future<void> settlePicker() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+    }
+
+    await tester.tap(picker('GPT-5.5 Codex · Medium'));
+    await settlePicker();
+    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.text('GPT-5.5')));
+    await tester.pump();
+    expect(find.text('Effort'), findsOneWidget);
+    expect(find.text('X-High'), findsNothing);
+    await tester.tap(find.text('High'));
+    await settlePicker();
+    expect(picker('GPT-5.5 · High'), findsOneWidget);
+
+    await tester.tap(picker('Ask on request'));
+    await settlePicker();
+    expect(find.text('How should Codex get approval?'), findsOneWidget);
+    expect(find.text('Sandbox only'), findsOneWidget);
+    await tester.tap(find.text('Full access'));
+    await settlePicker();
+    expect(picker('Full access'), findsOneWidget);
 
     // Codex has no Plan mode.
     await tester.tap(picker('Agent'));
-    await tester.pump(const Duration(milliseconds: 300));
+    await settlePicker();
     expect(find.text('Read-only: answer questions'), findsOneWidget);
     expect(find.text('Plan'), findsNothing);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Ask'));
+    await settlePicker();
+    expect(picker('Ask'), findsOneWidget);
+    expect(picker('Full access'), findsNothing);
+    await tester.tap(picker('Ask'));
+    await settlePicker();
+    await tester.tap(find.text('Agent'));
+    await settlePicker();
+    expect(picker('Full access'), findsOneWidget);
 
     // Started, the kernel is fixed: no longer offered.
     thread.session.send(const ComposerMessage(text: '看一下输入框'));

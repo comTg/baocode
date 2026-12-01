@@ -59,12 +59,40 @@ class MockCodexTransport implements AcpTransport {
       case 'model/list':
         _respond(id, {
           'data': [
-            for (final (model, name, description) in const [
-              ('gpt-5.5-codex', 'GPT-5.5 Codex', 'Tuned for coding'),
-              ('gpt-5.5', 'GPT-5.5', 'General purpose'),
-              ('gpt-5.5-mini', 'GPT-5.5 mini', 'Fastest'),
-            ])
-              {'model': model, 'displayName': name, 'description': description},
+            for (final (model, name, description, defaultEffort, levels)
+                in const [
+                  (
+                    'gpt-5.5-codex',
+                    'GPT-5.5 Codex',
+                    'Tuned for coding',
+                    'medium',
+                    ['low', 'medium', 'high', 'xhigh'],
+                  ),
+                  (
+                    'gpt-5.5',
+                    'GPT-5.5',
+                    'General purpose',
+                    'low',
+                    ['low', 'high'],
+                  ),
+                  (
+                    'gpt-5.5-mini',
+                    'GPT-5.5 mini',
+                    'Fastest',
+                    'none',
+                    <String>[],
+                  ),
+                ])
+              {
+                'model': model,
+                'displayName': name,
+                'description': description,
+                'defaultReasoningEffort': defaultEffort,
+                'supportedReasoningEfforts': [
+                  for (final level in levels)
+                    {'reasoningEffort': level, 'description': ''},
+                ],
+              },
           ],
         });
       case 'thread/start':

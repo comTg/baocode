@@ -7,6 +7,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/codex/codex_catalog.dart';
 import 'package:baocode/kernel/codex/codex_kernel.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
@@ -28,7 +29,12 @@ void main() {
         create: (context) => CodexKernel(codex, context, start: start),
         catalog: CodexCatalog(start: start),
       );
-      final workspace = Workspace(kernels: [MockKernels.claudeCode, codex]);
+      final workspace = Workspace(
+        kernels: [MockKernels.claudeCode, codex],
+        preferences: MemoryPreferenceStore({
+          'settings': {'permission': 'full-access'},
+        }),
+      );
       addTearDown(workspace.dispose);
       await workspace.load();
       await workspace.refresh();
@@ -58,6 +64,9 @@ void main() {
       await pumpEventQueue();
       expect(session.kernelChoice, isNull);
       expect(session.sessionId, 'native-id');
+      expect(session.permissions?.selected.id, 'on-request');
+      expect(session.models?.selected.id, 'gpt-test');
+      expect(session.selected(KernelChoiceKind.effort), 'high');
       expect(session.itemCount, 2);
       expect((session.itemAt(0) as UserMessageItem).text, 'Terminal prompt');
       expect(session.hasEarlierHistory, isTrue);
@@ -71,6 +80,10 @@ void main() {
       expect((session.itemAt(0) as UserMessageItem).text, 'Earlier prompt');
       expect((session.itemAt(3) as AssistantTextItem).text, 'Terminal reply');
 
+      final effort = session.modelSettings('gpt-test').single;
+      expect(effort.options.map((option) => option.id), ['low', 'high']);
+      effort.onSelected(effort.options.first);
+      expect(session.selected(KernelChoiceKind.effort), 'low');
       expect(
         session.send(const ComposerMessage(text: 'Continue here')),
         isNotNull,
@@ -84,6 +97,11 @@ void main() {
             .single;
         expect(request['params'], containsPair('threadId', 'native-id'));
       }
+      final turnStart = requests.singleWhere(
+        (request) => request['method'] == 'turn/start',
+      )['params'];
+      expect(turnStart, containsPair('model', 'gpt-test'));
+      expect(turnStart, containsPair('effort', 'low'));
       expect(
         requests.where((request) => request['method'] == 'thread/start'),
         isEmpty,
@@ -161,7 +179,25 @@ class _Server implements AcpTransport {
         ],
       },
       'thread/read' => {
-        'thread': {'id': 'native-id', 'modelProvider': 'openai'},
+        'thread': {
+          'id': 'native-id',
+          'modelProvider': 'openai',
+          'model': 'gpt-test',
+          'reasoningEffort': 'high',
+        },
+      },
+      'model/list' => {
+        'data': [
+          {
+            'model': 'gpt-test',
+            'displayName': 'GPT Test',
+            'defaultReasoningEffort': 'low',
+            'supportedReasoningEfforts': [
+              {'reasoningEffort': 'low'},
+              {'reasoningEffort': 'high'},
+            ],
+          },
+        ],
       },
       'thread/turns/list' =>
         params['cursor'] == 'earlier'

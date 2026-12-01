@@ -3033,6 +3033,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerApprovalFullAccessDetail => '不做任何检查，编辑和命令直接执行';
 
   @override
+  String get codexApprovalOnRequest => '按需批准';
+
+  @override
+  String get codexApprovalOnRequestDetail => '在沙箱内工作，需要额外权限时询问';
+
+  @override
+  String get codexApprovalUntrusted => '审批未信任命令';
+
+  @override
+  String get codexApprovalUntrustedDetail => '只有受信任的命令可以直接运行';
+
+  @override
+  String get codexApprovalAutoDetail => '由 Codex 审核支持自动审批的请求';
+
+  @override
+  String get codexApprovalSandboxOnly => '仅限沙箱';
+
+  @override
+  String get codexApprovalSandboxOnlyDetail => '在沙箱内运行，不申请额外权限';
+
+  @override
+  String get codexApprovalFullAccessDetail => '在沙箱外运行，无需询问';
+
+  @override
   String get composerContextUsage => '上下文用量';
 
   @override

@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../base/give_way_row.dart';
 import '../base/smooth_scroll.dart';
@@ -21,6 +22,7 @@ import '../chat/widgets/undo_toast.dart';
 import '../forge/forge_api.dart' show ForgeState;
 import '../forge/forge_ref.dart' show ForgeItemKind;
 import '../forge/forge_view.dart' show forgeStateLook;
+import '../icons/brand_logos.dart' show BrandLogo;
 import '../icons/project_icon.dart';
 import '../icons/project_icon_picker.dart';
 import '../icons/project_icon_view.dart';
@@ -4088,6 +4090,7 @@ class _ThreadRow extends StatelessWidget {
         },
         builder: (context, hovered) {
           final active = hovered || menu.isOpen;
+          const logoSize = 14.0;
           final foreground = selected
               ? IdeListColors.activeSelectionForeground
               : hovered
@@ -4128,21 +4131,32 @@ class _ThreadRow extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (thread.kernel.id == 'codex')
-                      GiveWay(
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: Tooltip(
-                            message: thread.kernel.label,
-                            child: Icon(
+                    GiveWay(
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: Tooltip(
+                          message: thread.kernel.label,
+                          child: switch (thread.kernel.id) {
+                            'codex' => SvgPicture.asset(
+                              'assets/provider_logos/codex.svg',
+                              width: logoSize,
+                              height: logoSize,
+                            ),
+                            'claude-code' => const BrandLogo(
+                              'claudecode',
+                              size: logoSize,
+                              color: AppColors.claude,
+                            ),
+                            _ => Icon(
                               thread.kernel.icon,
-                              size: 14,
+                              size: logoSize,
                               color: foreground,
                             ),
-                          ),
+                          },
                         ),
-                        priority: 0,
                       ),
+                      priority: 0,
+                    ),
                     GiveWay.fill(
                       minWidth: renaming ? 0 : _titleMinWidth,
                       renaming
@@ -4201,6 +4215,7 @@ class _ThreadRow extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 2),
+          Text(thread.kernel.label, style: faint),
           Text(thread.project.path, style: faint),
           if (model() case final model?)
             Text(
