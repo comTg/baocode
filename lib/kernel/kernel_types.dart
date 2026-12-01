@@ -518,6 +518,7 @@ class KernelHealth {
     this.missingFolder,
     this.noModel = false,
     this.noModelNote,
+    this.canSend = true,
   });
 
   static const idle = KernelHealth(KernelHealthStatus.idle);
@@ -542,6 +543,9 @@ class KernelHealth {
   /// With [noModel]: said in place of the usual offer, for the user (the
   /// welcome demo's: that it is one).
   final String? noModelNote;
+
+  /// Whether the composer can submit while the runtime is in this state.
+  final bool canSend;
 }
 
 /// A task the kernel runs beside the conversation: a background command, a

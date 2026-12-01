@@ -1,0 +1,204 @@
+import 'dart:async';
+
+import 'package:bao_remote/acp.dart' show AcpExit, AcpTransport;
+import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/codex/codex_catalog.dart';
+import 'package:baocode/kernel/codex/codex_kernel.dart';
+import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/material.dart' show Icons;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+void main() {
+  test(
+    'terminal Codex history is listed once, read in order and resumed',
+    () async {
+      final requests = <Map<String, Object?>>[];
+      Future<AcpTransport> start(String? cwd) async => _Server(requests);
+
+      late final KernelDescriptor codex;
+      codex = KernelDescriptor(
+        id: 'codex',
+        label: 'Codex',
+        icon: Icons.data_object_rounded,
+        description: '',
+        create: (context) => CodexKernel(codex, context, start: start),
+        catalog: CodexCatalog(start: start),
+      );
+      final workspace = Workspace(kernels: [MockKernels.claudeCode, codex]);
+      addTearDown(workspace.dispose);
+      await workspace.load();
+      await workspace.refresh();
+      final thread = workspace.threads
+          .where((thread) => thread.id == 'native-id')
+          .single;
+      expect(thread.title, 'Terminal Codex chat');
+      expect(thread.kernel, codex);
+      expect(thread.project.path, p.normalize('/repo'));
+      expect(
+        workspace.threads.where((thread) => thread.id == 'baocode-id'),
+        hasLength(1),
+      );
+      expect(
+        workspace.threads.where((thread) => thread.id == 'editor-id'),
+        isEmpty,
+      );
+      expect(
+        requests.firstWhere(
+          (request) => request['method'] == 'thread/list',
+        )['params'],
+        containsPair('sourceKinds', containsAll(['cli', 'vscode'])),
+      );
+
+      workspace.select(thread);
+      final session = thread.session..attach();
+      await pumpEventQueue();
+      expect(session.kernelChoice, isNull);
+      expect(session.sessionId, 'native-id');
+      expect(session.itemCount, 2);
+      expect((session.itemAt(0) as UserMessageItem).text, 'Terminal prompt');
+      expect(session.hasEarlierHistory, isTrue);
+      expect(
+        requests.where((request) => request['method'] == 'thread/resume'),
+        isEmpty,
+      );
+
+      await session.loadEarlier();
+      expect(session.hasEarlierHistory, isFalse);
+      expect((session.itemAt(0) as UserMessageItem).text, 'Earlier prompt');
+      expect((session.itemAt(3) as AssistantTextItem).text, 'Terminal reply');
+
+      expect(
+        session.send(const ComposerMessage(text: 'Continue here')),
+        isNotNull,
+      );
+      await pumpEventQueue();
+      expect(session.isStreaming, isFalse);
+      expect((session.itemAt(5) as AssistantTextItem).text, 'Continued');
+      for (final method in ['thread/resume', 'turn/start']) {
+        final request = requests
+            .where((request) => request['method'] == method)
+            .single;
+        expect(request['params'], containsPair('threadId', 'native-id'));
+      }
+      expect(
+        requests.where((request) => request['method'] == 'thread/start'),
+        isEmpty,
+      );
+      await workspace.refresh();
+      expect(
+        workspace.threads.where((thread) => thread.id == 'native-id'),
+        hasLength(1),
+      );
+    },
+  );
+}
+
+class _Server implements AcpTransport {
+  _Server(this.requests);
+
+  final List<Map<String, Object?>> requests;
+  final _messages = StreamController<Map<String, Object?>>.broadcast(
+    sync: true,
+  );
+
+  @override
+  Stream<Map<String, Object?>> get messages => _messages.stream;
+
+  @override
+  Future<AcpExit> get exited => _messages.done.then((_) => const AcpExit(0));
+
+  @override
+  void close() => unawaited(_messages.close());
+
+  static Map<String, Object?> _turn(String id, String prompt, String reply) => {
+    'id': id,
+    'status': 'completed',
+    'items': [
+      {
+        'type': 'userMessage',
+        'id': 'p',
+        'content': [
+          {'type': 'text', 'text': prompt},
+        ],
+      },
+      {'type': 'agentMessage', 'id': 'r', 'text': reply},
+    ],
+  };
+
+  @override
+  void write(Map<String, Object?> message) {
+    requests.add(message);
+    final id = message['id'];
+    if (id == null) return;
+    final params = message['params'] as Map;
+    final result = switch (message['method']) {
+      'thread/list' => {
+        'data': [
+          {
+            'id': 'native-id',
+            'preview': 'Terminal Codex chat',
+            'cwd': '/repo',
+            'updatedAt': 1,
+            'source': 'cli',
+          },
+          if ((params['sourceKinds'] as List).contains('vscode'))
+            for (final (id, originator) in const [
+              ('baocode-id', 'baocode'),
+              ('editor-id', 'codex_vscode'),
+            ])
+              {
+                'id': id,
+                'preview': 'App-created chat',
+                'cwd': '/repo',
+                'updatedAt': 1,
+                'source': 'vscode',
+                'originator': originator,
+              },
+        ],
+      },
+      'thread/read' => {
+        'thread': {'id': 'native-id', 'modelProvider': 'openai'},
+      },
+      'thread/turns/list' =>
+        params['cursor'] == 'earlier'
+            ? {
+                'data': [_turn('older', 'Earlier prompt', 'Earlier reply')],
+              }
+            : {
+                'data': [_turn('latest', 'Terminal prompt', 'Terminal reply')],
+                'nextCursor': 'earlier',
+              },
+      'thread/resume' => {
+        'thread': {'id': 'native-id'},
+      },
+      'turn/start' => {
+        'turn': {'id': 'follow-up'},
+      },
+      _ => <String, Object?>{},
+    };
+    _messages.add({'id': id, 'result': result});
+    if (message['method'] != 'turn/start') return;
+    _messages.add({
+      'method': 'item/completed',
+      'params': {
+        'threadId': 'native-id',
+        'item': {
+          'type': 'agentMessage',
+          'id': 'follow-up-reply',
+          'text': 'Continued',
+        },
+      },
+    });
+    _messages.add({
+      'method': 'turn/completed',
+      'params': {
+        'threadId': 'native-id',
+        'turn': {'id': 'follow-up', 'status': 'completed'},
+      },
+    });
+  }
+}

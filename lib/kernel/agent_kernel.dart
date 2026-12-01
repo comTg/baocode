@@ -475,6 +475,7 @@ class KernelDescriptor {
     required this.description,
     required this.create,
     this.catalog,
+    this.availableIn,
   });
 
   final String id;
@@ -482,6 +483,9 @@ class KernelDescriptor {
   final IconData icon;
   final String description;
   final AgentKernel Function(KernelContext context) create;
+
+  /// Whether this kernel can run in the project's execution environment.
+  final bool Function(String? cwd)? availableIn;
 
   /// Its kept sessions, when it keeps any.
   final SessionCatalog? catalog;

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart' show ChangeNotifier, Icons;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:bao_remote/acp.dart' show AcpExit, AcpTransport;
 import 'package:bao_remote/claude.dart'
     show ClaudeHistoryPage, ClaudeNotInstalled;
 import 'package:baocode/chat/chat_models.dart';
@@ -31,7 +32,6 @@ import 'package:baocode/kernel/claude_code/cli_locator.dart';
 import 'package:baocode/kernel/claude_code/control_channel.dart';
 import 'package:baocode/kernel/claude_code/turn_stats.dart';
 import 'package:baocode/kernel/codex/codex_kernel.dart';
-import 'package:baocode/kernel/codex/codex_transport.dart';
 import 'package:baocode/kernel/commit_attribution.dart';
 import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/kernel/kernel_event.dart';
@@ -8803,11 +8803,18 @@ exec /usr/bin/env "\$@"
 
     setUp(() {
       server = _FakeServer();
-      kernel = CodexKernel(MockKernels.codex, server);
+      kernel = CodexKernel(
+        MockKernels.codex,
+        const KernelContext(),
+        start: (_) async => server,
+      );
       events = [];
       kernel.events.listen(events.add);
     });
-    tearDown(() => kernel.dispose());
+    tearDown(() async {
+      kernel.dispose();
+      await kernel.stopped;
+    });
 
     void notify(String method, Map<String, Object?> params) =>
         server.push({'method': method, 'params': params});
@@ -8819,6 +8826,9 @@ exec /usr/bin/env "\$@"
       await pumpEventQueue();
       expect(server.written.map((m) => m['method']), [
         'initialize',
+        'initialized',
+        'account/read',
+        'model/list',
         'thread/start',
         'turn/start',
       ]);
@@ -8858,10 +8868,11 @@ exec /usr/bin/env "\$@"
       expect((approval.preview as CommandPreview).command, 'flutter test');
       kernel
         ..answer(
-          'approval:7',
+          approval.id,
           const ApprovalAnswer(ApprovalDecision.allowAlways),
         )
-        ..answer('approval:7', const ApprovalAnswer(ApprovalDecision.deny));
+        ..answer(approval.id, const ApprovalAnswer(ApprovalDecision.deny));
+      await pumpEventQueue();
       final replies = server.written.where((m) => m['id'] == 7).toList();
       expect(replies.single['result'], {'decision': 'acceptForSession'});
 
@@ -8924,6 +8935,7 @@ exec /usr/bin/env "\$@"
       expect((running as TerminalItem).status, CommandStatus.running);
 
       kernel.cancel();
+      await pumpEventQueue();
       final stopped = events
           .whereType<ItemUpserted>()
           .lastWhere((e) => e.id == 'c1')
@@ -8942,7 +8954,7 @@ exec /usr/bin/env "\$@"
 }
 
 /// Answers Codex requests the way the app server does.
-class _FakeServer implements CodexTransport {
+class _FakeServer implements AcpTransport {
   final StreamController<Map<String, Object?>> _out =
       StreamController.broadcast(sync: true);
   final List<Map<String, Object?>> written = [];
@@ -8950,11 +8962,15 @@ class _FakeServer implements CodexTransport {
   @override
   Stream<Map<String, Object?>> get messages => _out.stream;
 
+  @override
+  Future<AcpExit> get exited => _out.done.then((_) => const AcpExit(0));
+
   void push(Map<String, Object?> message) => _out.add(message);
 
   @override
   void write(Map<String, Object?> message) {
     written.add(message);
+    if (message['id'] == null) return;
     final result = switch (message['method']) {
       'thread/start' => {
         'thread': {'id': 'th'},
@@ -8966,6 +8982,14 @@ class _FakeServer implements CodexTransport {
       _ => <String, Object?>{},
     };
     if (result != null) push({'id': message['id'], 'result': result});
+    if (message['method'] == 'turn/interrupt') {
+      push({
+        'method': 'turn/completed',
+        'params': {
+          'turn': {'id': 'st1', 'status': 'interrupted'},
+        },
+      });
+    }
   }
 
   @override

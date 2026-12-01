@@ -1,18 +1,22 @@
 import 'dart:async';
 
+import 'package:bao_remote/acp.dart' show AcpExit, AcpTransport;
+
 import '../mock/mock_script.dart';
-import 'codex_transport.dart';
 
 /// Plays [MockScript] as `codex app-server` would: a thread, turns, items
 /// that start, stream and complete, and an approval before running a
 /// command. Not the server: shapes follow its protocol closely enough to
 /// drive the adapter.
-class MockCodexTransport implements CodexTransport {
+class MockCodexTransport implements AcpTransport {
   final StreamController<Map<String, Object?>> _out =
       StreamController.broadcast(sync: true);
 
   @override
   Stream<Map<String, Object?>> get messages => _out.stream;
+
+  @override
+  Future<AcpExit> get exited => _out.done.then((_) => const AcpExit(0));
 
   static const _threadId = 'thr_mock';
   static const _contextWindow = 272000;
@@ -50,11 +54,24 @@ class MockCodexTransport implements CodexTransport {
     switch (method) {
       case 'initialize':
         _respond(id, {'userAgent': 'codex-mock'});
+      case 'account/read':
+        _respond(id, {'requiresOpenaiAuth': false});
+      case 'model/list':
+        _respond(id, {
+          'data': [
+            for (final (model, name, description) in const [
+              ('gpt-5.5-codex', 'GPT-5.5 Codex', 'Tuned for coding'),
+              ('gpt-5.5', 'GPT-5.5', 'General purpose'),
+              ('gpt-5.5-mini', 'GPT-5.5 mini', 'Fastest'),
+            ])
+              {'model': model, 'displayName': name, 'description': description},
+          ],
+        });
       case 'thread/start':
         _respond(id, {
           'thread': {'id': _threadId},
         });
-      case 'thread/rollback':
+      case 'thread/resume':
         _respond(id, {
           'thread': {'id': _threadId},
         });

@@ -156,7 +156,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       queuedInPlace: _queuedInPlace,
     );
     draft.addListener(_draftChanged);
-    _connect(kernel ?? this.kernels.first);
+    _connect(
+      kernel != null && _available(kernel) ? kernel : _availableKernels.first,
+    );
   }
 
   /// Whether its messages sent while the agent works show where they
@@ -385,23 +387,35 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool get kernelLocked =>
       _transcript.length > 0 || kernelContext.resume != null;
 
+  bool _available(KernelDescriptor descriptor) =>
+      descriptor.availableIn?.call(kernelContext.cwd) ?? true;
+
+  late final List<KernelDescriptor> _availableKernels = kernels
+      .where(_available)
+      .toList();
+
   late final List<KernelOption> _kernelOptions = [
-    for (final descriptor in kernels) descriptor.option,
+    for (final descriptor in _availableKernels) descriptor.option,
   ];
 
   /// Null once locked, or with nothing to choose from.
   KernelChoice? get kernelChoice {
-    if (kernelLocked || kernels.length < 2) return null;
+    if (kernelLocked || _availableKernels.length < 2) return null;
     return KernelChoice(
       options: _kernelOptions,
-      selected: _kernelOptions[kernels.indexOf(kernel)],
-      onSelected: (option) =>
-          setKernel(kernels.firstWhere((k) => k.id == option.id)),
+      selected: _kernelOptions.firstWhere((option) => option.id == kernel.id),
+      onSelected: (option) => setKernel(
+        _availableKernels.firstWhere(
+          (descriptor) => descriptor.id == option.id,
+        ),
+      ),
     );
   }
 
   void setKernel(KernelDescriptor descriptor) {
-    if (kernelLocked || descriptor.id == kernel.id) return;
+    if (kernelLocked || descriptor.id == kernel.id || !_available(descriptor)) {
+      return;
+    }
     unawaited(_subscription?.cancel());
     _kernel.dispose();
     _transcript = Transcript(
@@ -409,6 +423,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       queuedInPlace: _queuedInPlace,
     );
     _connect(descriptor);
+    if (_views > 0) _kernel.prepare();
     notifyListeners();
   }
 
@@ -692,7 +707,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool get isUnprompted => _transcript.activeTurnUnprompted;
 
   /// Whether the composer may send now.
-  bool get canSend => !isStreaming || canQueue;
+  bool get canSend => health.canSend && (!isStreaming || canQueue);
 
   InteractionRequest? get pendingInteraction => _transcript.pendingInteraction;
 

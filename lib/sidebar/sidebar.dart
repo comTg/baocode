@@ -4128,6 +4128,21 @@ class _ThreadRow extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (thread.kernel.id == 'codex')
+                      GiveWay(
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Tooltip(
+                            message: thread.kernel.label,
+                            child: Icon(
+                              thread.kernel.icon,
+                              size: 14,
+                              color: foreground,
+                            ),
+                          ),
+                        ),
+                        priority: 0,
+                      ),
                     GiveWay.fill(
                       minWidth: renaming ? 0 : _titleMinWidth,
                       renaming

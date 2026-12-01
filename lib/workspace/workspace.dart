@@ -590,7 +590,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             ..insert(0, project);
         }
         for (final session in record.sessions) {
-          if (_noteGoneOn(session)) goneOn = true;
+          if (_noteGoneOn(kernel, project, session)) goneOn = true;
           _addKept(kernel, project, session);
         }
       }
@@ -646,10 +646,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Notes the conversation of [record] that was talked in elsewhere since
   /// it was read here (see [AgentThread.goneOnElsewhere]); whether one
   /// newly was.
-  bool _noteGoneOn(SessionRecord record) {
+  bool _noteGoneOn(
+    KernelDescriptor kernel,
+    Project project,
+    SessionRecord record,
+  ) {
     var noted = false;
     for (final thread in _threads) {
-      if (thread.record?.id != record.id || thread._goneOnElsewhere) continue;
+      if (thread.kernel.id != kernel.id ||
+          thread.project.host != project.host ||
+          thread.record?.id != record.id ||
+          thread._goneOnElsewhere) {
+        continue;
+      }
       final quiet = thread._quietSince;
       if (thread.isOpen &&
           quiet != null &&
@@ -845,8 +854,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     // Listed already, or it is an agent of this run.
     if (_threads.any(
       (thread) =>
-          thread.record?.id == session.id ||
-          (thread.isOpen && thread.session.sessionId == session.id),
+          thread.kernel.id == kernel.id &&
+          thread.project.host == project.host &&
+          thread.id == session.id,
     )) {
       return;
     }

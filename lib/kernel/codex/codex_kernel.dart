@@ -1,77 +1,241 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:bao_remote/acp.dart' show AcpError;
 import 'package:flutter/material.dart';
 
 import '../../chat/chat_models.dart';
+import '../../chat/composer/paste_store.dart';
 import '../agent_kernel.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
-import 'codex_transport.dart';
+import 'codex_client.dart';
 
-/// Adapts `codex app-server` to [AgentKernel]. Codex keeps no background
-/// commands and cannot put files back, so it does not declare
-/// [RunsBackgroundTasks] or [RevertsChanges]: those parts of the UI are not
-/// shown for it.
+/// Adapts a local `codex app-server` and its stored threads to [AgentKernel].
 class CodexKernel
     with KernelEventSource
     implements
         AgentKernel,
         SelectsModel,
         SelectsMode,
-        ProvidesCommands,
         ReportsContext,
-        RewindsConversation,
+        LoadsHistory,
         AcceptsImages {
-  CodexKernel(this.descriptor, this._transport) {
-    _subscription = _transport.messages.listen(_receive);
-  }
+  CodexKernel(this.descriptor, this._context, {required StartCodex start})
+    : _startTransport = start,
+      _threadId = _context.resume?.id;
 
   @override
   final KernelDescriptor descriptor;
-  final CodexTransport _transport;
-  late final StreamSubscription<Map<String, Object?>> _subscription;
+  final KernelContext _context;
+  final StartCodex _startTransport;
+  Future<CodexClient>? _opening;
+  CodexClient? _client;
+  Future<void> _stopped = Future.value();
+  bool _disposed = false;
+  bool _releaseWhenIdle = false;
+  bool _threadLoaded = false;
+  bool _cancelRequested = false;
+  bool _startingTurn = false;
+  bool _interrupting = false;
+  bool _needsLogin = false;
+  String? _provider;
+  String? _selectedModel;
+  String? _historyCursor;
+  bool _historyLoaded = false;
+  Future<void>? _earlier;
+  final Set<String> _historyIds = {};
 
   @override
-  late final KernelChoiceSource model = LocalChoice(
-    _models,
-    onChanged: (_) => emitInfoChanged(),
+  late final LocalChoice model = LocalChoice(
+    [],
+    onChanged: (id) {
+      _selectedModel = id;
+      emitInfoChanged();
+    },
   );
 
   @override
   late final KernelChoiceSource mode = LocalChoice(
     _modes,
+    selected: _context.settings[KernelChoiceKind.mode.name],
     onChanged: (_) => emitInfoChanged(),
   );
 
   @override
-  KernelHealth get health => KernelHealth.ready;
+  KernelHealth get health => _health;
+  KernelHealth _health = KernelHealth.idle;
 
   @override
-  String? get sessionId => null;
+  String? get sessionId => _threadId;
 
   @override
-  Future<void> get stopped => Future.value();
+  Future<void> get stopped => _stopped;
 
   @override
-  void prepare() {}
+  void prepare() {
+    _releaseWhenIdle = false;
+    unawaited(_ready().then<void>((_) {}, onError: (Object _) {}));
+  }
 
   @override
-  void release() {}
+  void release() {
+    _releaseWhenIdle = true;
+    _releaseIfIdle();
+  }
 
   @override
-  void restart() {}
+  void restart() {
+    if (_turn != null || _disposed) return;
+    _disconnect();
+    prepare();
+  }
 
-  static const _models = [
-    KernelOption(
-      'gpt-5.5-codex',
-      'GPT-5.5 Codex',
-      Icons.bolt_rounded,
-      'Tuned for coding',
-    ),
-    KernelOption('gpt-5.5', 'GPT-5.5', Icons.bolt_rounded, 'General purpose'),
-    KernelOption('gpt-5.5-mini', 'GPT-5.5 mini', Icons.bolt_rounded, 'Fastest'),
-  ];
+  void _releaseIfIdle() {
+    if (_releaseWhenIdle &&
+        _turn == null &&
+        _earlier == null &&
+        health.status != KernelHealthStatus.starting) {
+      _disconnect();
+      _setHealth(KernelHealth.idle);
+    }
+  }
+
+  void _setHealth(KernelHealth value) {
+    if (_disposed) return;
+    _health = value;
+    emitInfoChanged();
+  }
+
+  void _fail(Object error) {
+    _setHealth(switch (error) {
+      AcpError(:final message) => KernelHealth(
+        KernelHealthStatus.failed,
+        message: message,
+        canSend: false,
+      ),
+      _ => KernelHealth(
+        KernelHealthStatus.failed,
+        message: 'Could not run Codex CLI',
+        detail: '$error',
+        canSend: false,
+      ),
+    });
+  }
+
+  Future<CodexClient> _ready() => _opening ??= _open();
+
+  Future<CodexClient> _open() async {
+    _setHealth(const KernelHealth(KernelHealthStatus.starting, canSend: false));
+    CodexClient? client;
+    try {
+      await _stopped;
+      if (_disposed) throw const AcpError(AcpError.closedCode, 'Codex stopped');
+      final transport = await _startTransport(_context.cwd);
+      if (transport == null) {
+        throw const AcpError(
+          -32603,
+          'Install Codex CLI and make it available on your PATH.',
+        );
+      }
+      final opened = client = CodexClient(
+        transport,
+        onNotification: _receive,
+        onRequest: _serverRequest,
+      );
+      if (_disposed) throw const AcpError(AcpError.closedCode, 'Codex stopped');
+      _client = opened;
+      unawaited(
+        opened.exited.then((exit) {
+          if (_disposed || !identical(_client, opened)) return;
+          _client = null;
+          _opening = null;
+          _threadLoaded = false;
+          _setHealth(
+            KernelHealth(
+              KernelHealthStatus.failed,
+              message: 'Codex CLI exited (${exit.code})',
+              detail: exit.stderr,
+              canSend: false,
+            ),
+          );
+          if (_turn case final turn?) _endTurn(turn, interrupted: true);
+        }),
+      );
+      await opened.initialize();
+      if (_threadId case final id? when !_historyLoaded) {
+        final stored = await opened.request('thread/read', {'threadId': id});
+        final thread = stored['thread'] as Map;
+        _provider = thread['modelProvider'] as String?;
+        await _prependHistory(opened, id);
+        _historyLoaded = true;
+        model.reported = thread['model'] as String?;
+      }
+      final account = await opened.request('account/read');
+      _needsLogin =
+          account['requiresOpenaiAuth'] == true && account['account'] == null;
+      // A configuration can supply a custom model even when the picker is empty.
+      final models = await opened.request('model/list', {
+        'limit': 100,
+        if (_provider != null) 'modelProvider': _provider,
+      });
+      final choices = <KernelOption>[];
+      String? defaultModel;
+      for (final entry in models['data'] as List<Object?>? ?? const []) {
+        if (entry case {
+          'model': final String id,
+          'displayName': final String name,
+        }) {
+          choices.add(
+            KernelOption(
+              id,
+              name,
+              Icons.bolt_rounded,
+              entry['description'] as String? ?? '',
+            ),
+          );
+          if (entry['isDefault'] == true) defaultModel = id;
+        }
+      }
+      model.options = choices;
+      if (!choices.any((option) => option.id == model.selected)) {
+        model.reported = defaultModel;
+      }
+      if (_needsLogin) {
+        _fail(
+          const AcpError(
+            -32603,
+            'Run `codex login` in a terminal, then retry.',
+          ),
+        );
+      } else {
+        _setHealth(KernelHealth.ready);
+      }
+      scheduleMicrotask(_releaseIfIdle);
+      return opened;
+    } on Object catch (error) {
+      if (identical(_client, client)) _client = null;
+      await client?.close();
+      _fail(error);
+      rethrow;
+    }
+  }
+
+  void _disconnect() {
+    final opening = _opening;
+    final client = _client;
+    _opening = null;
+    _client = null;
+    _threadLoaded = false;
+    if (client != null) {
+      _stopped = client.close();
+    } else if (opening != null) {
+      _stopped = opening.then<void>(
+        (client) => client.close(),
+        onError: (Object _) {},
+      );
+    }
+  }
 
   /// Modes are its approval and sandbox policies.
   static const _modes = [
@@ -90,32 +254,9 @@ class CodexKernel
   ];
 
   @override
-  final List<KernelCommand> commands = const [
-    KernelCommand(
-      'review',
-      'Review uncommitted changes',
-      Icons.rate_review_outlined,
-    ),
-    KernelCommand(
-      'compact',
-      'Summarize the conversation',
-      Icons.compress_rounded,
-    ),
-    KernelCommand(
-      'init',
-      'Write an AGENTS.md for this project',
-      Icons.description_outlined,
-    ),
-    KernelCommand('diff', 'Show the git diff', Icons.difference_outlined),
-    KernelCommand('new', 'Start a new chat', Icons.add_comment_outlined),
-  ];
+  int get contextWindow => _contextWindow;
+  int _contextWindow = 0;
 
-  @override
-  int get contextWindow => 272000;
-
-  int _requests = 0;
-  final Map<Object, Completer<Map<String, Object?>>> _responses = {};
-  bool _initialized = false;
   String? _threadId;
 
   /// Ours, and the server's for the same turn once it says.
@@ -137,26 +278,16 @@ class CodexKernel
   /// Commands started and not completed yet, as they started.
   final Map<String, Map<String, Object?>> _commands = {};
 
-  /// Pending approvals: our request id → the server's JSON-RPC id.
-  final Map<String, Object?> _approvals = {};
+  int _interactions = 0;
+  final Map<String, Completer<InteractionAnswer?>> _pending = {};
 
   // --- Commands -------------------------------------------------------------
 
-  Future<Map<String, Object?>> _request(
-    String method,
-    Map<String, Object?> params,
-  ) {
-    final id = ++_requests;
-    final response = Completer<Map<String, Object?>>();
-    _responses[id] = response;
-    _transport.write({'id': id, 'method': method, 'params': params});
-    return response.future;
-  }
-
   @override
   void send(KernelTurn turn) {
-    if (!_sentTurns.add(turn.id)) return;
+    if (_turn != null || _disposed || !_sentTurns.add(turn.id)) return;
     _turn = turn.id;
+    _cancelRequested = false;
     _turnStarted = DateTime.now();
     emit(TurnStarted(nextSeq, turn.id));
     emit(
@@ -174,118 +305,349 @@ class CodexKernel
   }
 
   Future<void> _start(KernelTurn turn) async {
-    if (!_initialized) {
-      _initialized = true;
-      await _request('initialize', {
-        'clientInfo': {'name': 'baocode', 'version': '1.0.0'},
+    try {
+      final client = await _ready();
+      if (_turn != turn.id || _disposed) return;
+      if (_needsLogin) {
+        throw const AcpError(
+          -32603,
+          'Run `codex login` in a terminal, then retry.',
+        );
+      }
+      if (_cancelRequested) return _endTurn(turn.id, interrupted: true);
+      final readOnly = mode.selected == 'ask';
+      final approval = readOnly ? 'never' : 'on-request';
+      if (!_threadLoaded) {
+        final id = _threadId;
+        final response = await client.request(
+          id == null ? 'thread/start' : 'thread/resume',
+          {
+            if (id != null) ...{'threadId': id, 'excludeTurns': true},
+            if (_context.cwd != null) 'cwd': _context.cwd,
+            if (_provider != null) 'modelProvider': _provider,
+            if (_selectedModel != null) 'model': _selectedModel,
+            'approvalPolicy': approval,
+            'sandbox': readOnly ? 'read-only' : 'workspace-write',
+          },
+        );
+        if (_disposed || _turn != turn.id) return;
+        _threadId = (response['thread'] as Map)['id'] as String;
+        _provider = response['modelProvider'] as String? ?? _provider;
+        _threadLoaded = true;
+        if (response['model'] case final String id
+            when _selectedModel == null &&
+                model.options.any((option) => option.id == id)) {
+          model.reported = id;
+        }
+        emitInfoChanged();
+      }
+      if (_cancelRequested) return _endTurn(turn.id, interrupted: true);
+      final input = <Map<String, Object?>>[
+        {'type': 'text', 'text': turn.text, 'text_elements': []},
+        for (final note in turn.notes)
+          {'type': 'text', 'text': note, 'text_elements': []},
+      ];
+      for (final image in turn.images) {
+        final path = PasteStore.saveImage(image.bytes, image.mediaType);
+        if (path == null) {
+          throw const AcpError(-32603, 'Could not attach a Codex input image.');
+        }
+        input.add({'type': 'localImage', 'path': path});
+      }
+      _startingTurn = true;
+      final started = await client.request('turn/start', {
+        'threadId': _threadId,
+        'input': input,
+        if (_selectedModel != null) 'model': _selectedModel,
+        'approvalPolicy': approval,
+        'sandboxPolicy': {'type': readOnly ? 'readOnly' : 'workspaceWrite'},
       });
+      if (_turn != turn.id) return;
+      _serverTurn ??= (started['turn'] as Map)['id'] as String;
+      if (_cancelRequested) await _interrupt(client, turn.id);
+    } on Object catch (error) {
+      if (_turn != turn.id) return;
+      _fail(error);
+      _endTurn(turn.id, interrupted: true);
     }
-    if (_threadId == null) {
-      final started = await _request('thread/start', {'model': model.selected});
-      _threadId = (started['thread'] as Map)['id'] as String;
-    }
-    final readOnly = mode.selected == 'ask';
-    final started = await _request('turn/start', {
-      'threadId': _threadId,
-      'input': [
-        {'type': 'text', 'text': turn.text},
-        for (final note in turn.notes) {'type': 'text', 'text': note},
-      ],
-      'model': model.selected,
-      'approvalPolicy': readOnly ? 'never' : 'on-request',
-      'sandboxPolicy': {'type': readOnly ? 'readOnly' : 'workspaceWrite'},
-    });
-    _serverTurn ??= (started['turn'] as Map)['id'] as String;
-    // Stopped before the server knew the turn: stop it there too.
-    if (_turn != turn.id) _interrupt();
   }
 
-  void _interrupt() {
+  Future<void> _interrupt(CodexClient client, String turn) async {
     final serverTurn = _serverTurn;
-    if (serverTurn == null || _threadId == null) return;
-    unawaited(
-      _request('turn/interrupt', {'threadId': _threadId, 'turnId': serverTurn}),
-    );
+    if (serverTurn == null || _interrupting) return;
+    _interrupting = true;
+    try {
+      await client.request('turn/interrupt', {
+        'threadId': _threadId,
+        'turnId': serverTurn,
+      });
+    } on Object catch (error) {
+      if (_turn != turn) return;
+      _fail(error);
+      _disconnect();
+      _endTurn(turn, interrupted: true);
+    }
   }
 
   @override
   void answer(String requestId, InteractionAnswer answer) {
-    if (!_approvals.containsKey(requestId)) return;
-    final rpcId = _approvals.remove(requestId);
+    final request = _pending.remove(requestId);
+    if (request == null) return;
     emit(InteractionResolved(nextSeq, requestId));
-    final decision = switch (answer) {
-      ApprovalAnswer(decision: ApprovalDecision.allowOnce) => 'accept',
-      ApprovalAnswer(decision: ApprovalDecision.allowAlways) =>
-        'acceptForSession',
-      _ => 'decline',
-    };
-    _transport.write({
-      'id': rpcId,
-      'result': {'decision': decision},
-    });
+    request.complete(answer);
   }
 
   @override
   void cancel() {
     final turn = _turn;
-    if (turn == null) return;
-    _interrupt();
-    _endTurn(turn, interrupted: true);
-  }
-
-  @override
-  Future<bool> rewind({
-    required String itemId,
-    required int index,
-    required int turns,
-    String? lastSeen,
-  }) async {
-    if (_threadId case final threadId? when turns > 0) {
-      unawaited(
-        _request('thread/rollback', {'threadId': threadId, 'numTurns': turns}),
-      );
+    if (turn == null || _cancelRequested) return;
+    _cancelRequested = true;
+    if (_client case final client? when _serverTurn != null) {
+      unawaited(_interrupt(client, turn));
     }
-    emit(Rewound(nextSeq, itemId: itemId, index: index));
-    return true;
   }
 
   @override
   void dispose() {
-    unawaited(_subscription.cancel());
-    _transport.close();
+    if (_disposed) return;
+    _disposed = true;
+    _turn = null;
+    for (final pending in _pending.values) {
+      pending.complete(null);
+    }
+    _pending.clear();
+    _disconnect();
     closeEvents();
+  }
+
+  // --- Stored turns -----------------------------------------------------------
+
+  @override
+  bool get loadingHistory =>
+      _context.resume != null &&
+      !_historyLoaded &&
+      health.status != KernelHealthStatus.failed;
+
+  @override
+  bool get hasEarlierHistory => _historyCursor != null;
+
+  @override
+  bool get loadingEarlier => _earlier != null;
+
+  Future<Map<String, Object?>> _historyPage(
+    CodexClient client,
+    String threadId,
+    String? cursor,
+  ) => client.request('thread/turns/list', {
+    'threadId': threadId,
+    'limit': 12,
+    'sortDirection': 'desc',
+    'itemsView': 'full',
+    'cursor': ?cursor,
+  });
+
+  Future<void> _prependHistory(CodexClient client, String threadId) async {
+    final cursor = _historyCursor;
+    final page = await _historyPage(client, threadId, cursor);
+    if (_disposed || !identical(_client, client)) return;
+    final items = [
+      for (final turn in (page['data'] as List<Object?>).reversed)
+        if (turn is Map) ..._historyItems(turn),
+    ];
+    final next = page['nextCursor'] as String?;
+    _historyCursor = next == cursor ? null : next;
+    _historyIds.addAll(items.map((item) => item.$1));
+    if (items.isNotEmpty) emit(HistoryPrepended(nextSeq, items));
+  }
+
+  @override
+  Future<void> loadEarlier() async {
+    if (_earlier case final pending?) return pending;
+    if (_threadId == null || !hasEarlierHistory) return;
+    final page = _earlier = _loadEarlier();
+    emitInfoChanged();
+    try {
+      await page;
+    } on Object catch (error) {
+      _fail(error);
+    } finally {
+      _earlier = null;
+      emitInfoChanged();
+      _releaseIfIdle();
+    }
+  }
+
+  Future<void> _loadEarlier() async =>
+      _prependHistory(await _ready(), _threadId!);
+
+  @override
+  Future<void> loadUntil(String promptUuid) async {
+    while (hasEarlierHistory && !_historyIds.contains(promptUuid)) {
+      final cursor = _historyCursor;
+      await loadEarlier();
+      if (cursor == _historyCursor) return;
+    }
+  }
+
+  @override
+  Future<List<({String promptUuid, int occurrences})>> searchEarlier(
+    RegExp pattern,
+  ) async {
+    final id = _threadId;
+    var cursor = _historyCursor;
+    if (id == null || cursor == null) return const [];
+    final matches = <({String promptUuid, int occurrences})>[];
+    final seen = <String>{};
+    try {
+      final client = await _ready();
+      while (cursor != null && seen.add(cursor) && !_disposed) {
+        final page = await _historyPage(client, id, cursor);
+        for (final raw in page['data'] as List<Object?>) {
+          if (raw is! Map) continue;
+          String? prompt;
+          var occurrences = 0;
+          for (final (id, item) in _historyItems(raw)) {
+            if (item is UserMessageItem) prompt ??= id;
+            final text = switch (item) {
+              UserMessageItem(:final text) ||
+              AssistantTextItem(:final text) ||
+              ThinkingItem(:final text) => text,
+              TerminalItem(:final command, :final output) =>
+                '$command\n$output',
+              _ => '',
+            };
+            occurrences += pattern.allMatches(text).length;
+          }
+          if (prompt != null && occurrences > 0) {
+            matches.add((promptUuid: prompt, occurrences: occurrences));
+          }
+        }
+        cursor = page['nextCursor'] as String?;
+      }
+    } on Object catch (error) {
+      _fail(error);
+    }
+    return matches.reversed.toList();
+  }
+
+  Iterable<(String, ChatItem)> _historyItems(Map turn) sync* {
+    for (final raw in turn['items'] as List<Object?>? ?? const []) {
+      if (raw case final Map<String, Object?> item) {
+        final id = '${turn['id']}/${item['id']}';
+        final at = _storedTime(item['startedAtMs'], turn['startedAt']);
+        switch (item['type']) {
+          case 'userMessage':
+            final content = item['content'] as List<Object?>? ?? const [];
+            final text = [
+              for (final input in content)
+                if (input case {'type': 'text', 'text': final String text})
+                  text,
+            ].join('\n');
+            final images = [
+              for (final input in content)
+                if (input case {
+                  'type': 'localImage',
+                  'path': final String path,
+                })
+                  if (PasteStore.readImageNow(path) case final bytes?)
+                    ImageAttachment(bytes: bytes, mediaType: 'image/png'),
+            ];
+            final duration = turn['durationMs'] as int?;
+            yield (
+              id,
+              UserMessageItem(
+                text: text,
+                images: images,
+                sentAt: at,
+                finishedAt: _storedTime(null, turn['completedAt']),
+                worked: duration == null
+                    ? null
+                    : Duration(milliseconds: duration),
+                stopped: turn['status'] == 'interrupted',
+              ),
+            );
+          case 'agentMessage':
+            yield (
+              id,
+              AssistantTextItem(item['text'] as String? ?? '', at: at),
+            );
+          case 'reasoning':
+            final text = (item['summary'] as List<Object?>? ?? const [])
+                .whereType<String>()
+                .join('\n\n');
+            if (text.isNotEmpty) {
+              final end = _storedTime(item['completedAtMs'], null);
+              yield (
+                id,
+                ThinkingItem(
+                  text: text,
+                  tokens: 0,
+                  startedAt: at,
+                  seconds: at != null && end != null
+                      ? end.difference(at).inSeconds
+                      : 0,
+                ),
+              );
+            }
+          case 'commandExecution':
+            yield (id, _commandItem(item, startedAt: at));
+          case 'fileChange':
+            for (final (index, change) in _fileChanges(item).indexed) {
+              final (path, diff, _) = change;
+              yield ('$id:$index', _diffItem(path, diff).$1);
+            }
+        }
+      }
+    }
+  }
+
+  DateTime? _storedTime(Object? ms, Object? seconds) {
+    final timestamp = ms is int
+        ? ms
+        : seconds is int
+        ? seconds * 1000
+        : null;
+    return timestamp == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(timestamp);
   }
 
   // --- Translation ------------------------------------------------------------
 
-  void _receive(Map<String, Object?> message) {
-    final method = message['method'] as String?;
-    final params = (message['params'] as Map?)?.cast<String, Object?>();
-    if (method == null) {
-      final result = (message['result'] as Map?)?.cast<String, Object?>();
-      _responses.remove(message['id'])?.complete(result ?? const {});
+  void _receive(String method, Map<String, Object?> params) {
+    if (_disposed ||
+        (params['threadId'] != null && params['threadId'] != _threadId)) {
       return;
     }
-    if (message.containsKey('id')) {
-      _serverRequest(message['id'], method, params ?? const {});
+    if (!_startingTurn &&
+        method != 'thread/tokenUsage/updated' &&
+        method != 'thread/name/updated') {
       return;
     }
     switch (method) {
       case 'turn/started':
-        _serverTurn = (params!['turn'] as Map)['id'] as String;
+        _serverTurn = (params['turn'] as Map)['id'] as String;
       case 'turn/completed':
-        final turn = params!['turn'] as Map;
-        if (turn['id'] != _serverTurn) return;
-        _serverTurn = null;
+        final turn = params['turn'] as Map;
+        if (_serverTurn != null && turn['id'] != _serverTurn) return;
         if (_turn case final ours?) {
-          _endTurn(ours, interrupted: turn['status'] == 'interrupted');
+          if (turn['status'] == 'failed') {
+            _fail(
+              AcpError(
+                -32603,
+                (turn['error'] as Map?)?['message'] as String? ??
+                    'Codex turn failed',
+              ),
+            );
+          }
+          _endTurn(ours, interrupted: turn['status'] != 'completed');
         }
       case 'item/started':
-        _itemStarted((params!['item'] as Map).cast<String, Object?>());
+        _itemStarted((params['item'] as Map).cast<String, Object?>());
       case 'item/completed':
-        _itemCompleted((params!['item'] as Map).cast<String, Object?>());
+        _itemCompleted((params['item'] as Map).cast<String, Object?>());
       case 'item/reasoning/summaryTextDelta':
-        final id = params!['itemId'] as String;
+        final id = params['itemId'] as String;
         final buffer = _reasoning[id];
         if (buffer == null) return;
         // Each part of the summary (its own bold title and text) apart from
@@ -299,57 +661,133 @@ class CodexKernel
         buffer.write(delta);
         emit(TextDelta(nextSeq, id, offset, delta, tokens: buffer.length));
       case 'item/agentMessage/delta':
-        final id = params!['itemId'] as String;
+        final id = params['itemId'] as String;
         final offset = _textLength[id];
         if (offset == null) return;
         final delta = params['delta'] as String;
         _textLength[id] = offset + delta.length;
         emit(TextDelta(nextSeq, id, offset, delta));
       case 'thread/tokenUsage/updated':
-        final usage = params!['tokenUsage'] as Map;
+        final usage = params['tokenUsage'] as Map;
+        _contextWindow = usage['modelContextWindow'] as int? ?? _contextWindow;
         emit(
           UsageReported(
             nextSeq,
             ContextUsage(
-              window: usage['modelContextWindow'] as int? ?? contextWindow,
+              window: contextWindow,
               // The last request's, which is what the context holds; the
               // total adds up every request, and never drops on compacting.
               used: (usage['last'] as Map)['totalTokens'] as int,
             ),
           ),
         );
+      case 'thread/name/updated':
+        if (params['threadName'] case final String title
+            when title.isNotEmpty) {
+          emit(SessionRenamed(nextSeq, title));
+        }
     }
   }
 
-  void _serverRequest(
-    Object? rpcId,
+  Future<Object?> _serverRequest(
     String method,
     Map<String, Object?> params,
-  ) {
+  ) async {
+    final id = 'codex:${++_interactions}';
+    if (method == 'item/tool/requestUserInput') {
+      final questions = [
+        for (final raw in params['questions'] as List<Object?>? ?? const [])
+          if (raw case {
+            'id': final String key,
+            'question': final String prompt,
+          })
+            (
+              key,
+              Question(
+                prompt: prompt,
+                header: raw['header'] as String? ?? '',
+                options: [
+                  for (final option
+                      in raw['options'] as List<Object?>? ?? const [])
+                    if (option case {'label': final String label})
+                      QuestionOption(
+                        label,
+                        description: option['description'] as String? ?? '',
+                      ),
+                ],
+                allowOther: raw['isOther'] == true,
+              ),
+            ),
+      ];
+      final answer = await _ask(
+        QuestionRequest(
+          id: id,
+          title: 'Codex has a question',
+          questions: [for (final (_, question) in questions) question],
+        ),
+      );
+      return {
+        'answers': {
+          if (answer case QuestionAnswer(:final picks, skipped: false))
+            for (final (index, (key, _)) in questions.indexed)
+              if (index < picks.length) key: {'answers': picks[index]},
+        },
+      };
+    }
     final (title, preview) = switch (method) {
       'item/commandExecution/requestApproval' => (
         'Run command',
-        CommandPreview('${params['command']}') as ApprovalPreview?,
+        switch (params['command']) {
+          final String command => CommandPreview(command),
+          _ => null,
+        },
       ),
       'item/fileChange/requestApproval' => ('Apply changes', null),
+      'item/permissions/requestApproval' => (
+        'Grant additional permissions',
+        TextPreview('${params['permissions']}'),
+      ),
       _ => (null, null),
     };
-    if (title == null) return;
-    final id = 'approval:$rpcId';
-    _approvals[id] = rpcId;
-    emit(
-      InteractionRequested(
-        nextSeq,
-        ApprovalRequest(
-          id: id,
-          title: title,
-          toolName: method.split('/')[1],
-          reason: params['reason'] as String?,
-          preview: preview,
-          alwaysAllowLabel: 'Approve for this session',
-        ),
+    if (title == null) {
+      throw AcpError(-32601, 'Unsupported Codex request: $method');
+    }
+    final answer = await _ask(
+      ApprovalRequest(
+        id: id,
+        title: title,
+        toolName: method.split('/')[1],
+        reason: params['reason'] as String?,
+        preview: preview,
+        alwaysAllowLabel: 'Approve for this session',
       ),
     );
+    final decision = answer is ApprovalAnswer
+        ? answer.decision
+        : ApprovalDecision.deny;
+    if (method == 'item/permissions/requestApproval') {
+      return {
+        'permissions': decision == ApprovalDecision.deny
+            ? <String, Object?>{}
+            : params['permissions'],
+        'scope': decision == ApprovalDecision.allowAlways ? 'session' : 'turn',
+      };
+    }
+    return {
+      'decision': switch (decision) {
+        ApprovalDecision.allowOnce => 'accept',
+        ApprovalDecision.allowAlways => 'acceptForSession',
+        ApprovalDecision.deny => 'decline',
+      },
+    };
+  }
+
+  Future<InteractionAnswer?> _ask(InteractionRequest request) async {
+    if (_disposed || _turn == null || _cancelRequested) return null;
+    final answer = Completer<InteractionAnswer?>();
+    _pending[request.id] = answer;
+    emit(InteractionRequested(nextSeq, request));
+    return answer.future;
   }
 
   void _itemStarted(Map<String, Object?> item) {
@@ -421,29 +859,24 @@ class CodexKernel
         _startedAt.remove(id);
         _commands.remove(id);
       case 'fileChange':
-        final changes = item['changes'] as List<Object?>;
-        for (final (index, raw) in changes.indexed) {
-          final change = raw as Map;
-          _fileChange(
-            '$id:$index',
-            change['path'] as String,
-            change['diff'] as String,
-            kind: (change['kind'] as Map?)?['type'] as String?,
-          );
+        for (final (index, (path, diff, kind)) in _fileChanges(item).indexed) {
+          _fileChange('$id:$index', path, diff, kind: kind);
         }
     }
   }
 
   /// A command as the history shows it: reads and searches as tool rows,
   /// anything else as a terminal.
-  ChatItem _commandItem(Map<String, Object?> item) {
+  ChatItem _commandItem(Map<String, Object?> item, {DateTime? startedAt}) {
     final actions = [
       for (final action in item['commandActions'] as List<Object?>? ?? const [])
         (action as Map).cast<String, Object?>(),
     ];
     final output = item['aggregatedOutput'] as String?;
-    final done = item['status'] == 'completed' || item['status'] == 'failed';
-    if (actions.isNotEmpty && actions.every((a) => a['type'] == 'read')) {
+    final done = item['status'] != 'inProgress';
+    if (actions.isNotEmpty &&
+        actions.every((a) => a['type'] == 'read') &&
+        actions.first['path'] is String) {
       final path = actions.first['path'] as String;
       return ToolCallItem(
         kind: ToolKind.read,
@@ -458,7 +891,7 @@ class CodexKernel
       ];
       return ToolCallItem(
         kind: ToolKind.grep,
-        target: actions.first['query'] as String,
+        target: actions.first['query'] as String? ?? item['command'] as String,
         detail: done ? '${matches.length} results' : null,
         results: matches,
       );
@@ -471,13 +904,39 @@ class CodexKernel
           : item['exitCode'] == 0
           ? CommandStatus.succeeded
           : CommandStatus.failed,
-      startedAt: _startedAt[item['id']],
+      startedAt: startedAt ?? _startedAt[item['id']],
     );
+  }
+
+  Iterable<(String, String, String?)> _fileChanges(
+    Map<String, Object?> item,
+  ) sync* {
+    for (final raw in item['changes'] as List<Object?>? ?? const []) {
+      if (raw case {'path': final String path, 'diff': final String diff}) {
+        yield (path, diff, (raw['kind'] as Map?)?['type'] as String?);
+      }
+    }
   }
 
   /// A unified diff as a diff card and a pending change. A file added or
   /// deleted ([kind]) has its whole text for a diff.
   void _fileChange(String id, String path, String diff, {String? kind}) {
+    final (item, added, removed) = _diffItem(path, diff);
+    emit(ItemUpserted(nextSeq, id, item));
+    emit(
+      FileEdited(
+        nextSeq,
+        FileChange(path: path, added: added, removed: removed),
+        original: switch (kind) {
+          'add' => const OriginalText(null),
+          'delete' => OriginalText(diff),
+          _ => OriginalByPatch(diff),
+        },
+      ),
+    );
+  }
+
+  (CodeDiffItem, int, int) _diffItem(String path, String diff) {
     final lines = <DiffLine>[];
     var added = 0;
     var removed = 0;
@@ -490,7 +949,13 @@ class CodexKernel
         newLine = int.parse(match.group(2)!);
         continue;
       }
-      if (line.isEmpty) continue;
+      if (line.isEmpty ||
+          line.startsWith('--- ') ||
+          line.startsWith('+++ ') ||
+          line.startsWith(r'\') ||
+          !' +-'.contains(line[0])) {
+        continue;
+      }
       final text = line.substring(1);
       switch (line[0]) {
         case '+':
@@ -505,32 +970,22 @@ class CodexKernel
       }
     }
     final slash = path.lastIndexOf(RegExp(r'[/\\]'));
-    emit(
-      ItemUpserted(
-        nextSeq,
-        id,
-        CodeDiffItem(
-          fileName: path.substring(slash + 1),
-          directory: slash < 0 ? '' : path.substring(0, slash),
-          lines: lines,
-        ),
+    return (
+      CodeDiffItem(
+        fileName: path.substring(slash + 1),
+        directory: slash < 0 ? '' : path.substring(0, slash),
+        lines: lines,
       ),
-    );
-    emit(
-      FileEdited(
-        nextSeq,
-        FileChange(path: path, added: added, removed: removed),
-        original: switch (kind) {
-          'add' => const OriginalText(null),
-          'delete' => OriginalText(diff),
-          _ => OriginalByPatch(diff),
-        },
-      ),
+      added,
+      removed,
     );
   }
 
   void _endTurn(String turn, {required bool interrupted}) {
     _turn = null;
+    _serverTurn = null;
+    _startingTurn = false;
+    _interrupting = false;
     for (final id in [..._reasoning.keys]) {
       _itemCompleted({'type': 'reasoning', 'id': id});
     }
@@ -542,10 +997,11 @@ class CodexKernel
     for (final item in [..._commands.values]) {
       _itemCompleted({...item, 'status': 'failed'});
     }
-    for (final id in _approvals.keys) {
-      emit(InteractionResolved(nextSeq, id));
+    for (final entry in _pending.entries) {
+      entry.value.complete(null);
+      emit(InteractionResolved(nextSeq, entry.key));
     }
-    _approvals.clear();
+    _pending.clear();
     emit(
       TurnEnded(
         nextSeq,
@@ -558,5 +1014,6 @@ class CodexKernel
         finishedAt: DateTime.now(),
       ),
     );
+    scheduleMicrotask(_releaseIfIdle);
   }
 }

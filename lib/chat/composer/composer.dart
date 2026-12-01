@@ -1715,11 +1715,12 @@ class ChatComposerState extends State<ChatComposer>
       onSubmit(message);
       return;
     }
-    widget.session.send(
+    final turn = widget.session.send(
       message,
       editor: widget.openEditor,
       from: UserPlace.computer,
     );
+    if (turn == null) return;
     _pool = {};
     _controller.clear();
     _leaveHistory();
@@ -2269,7 +2270,9 @@ class ChatComposerState extends State<ChatComposer>
               const SizedBox(width: 2),
               ComposerSendButton(
                 streaming: _showsStop,
-                enabled: _canSend,
+                enabled:
+                    _canSend &&
+                    (widget.onSubmit != null || session.health.canSend),
                 onSend: _submit,
                 onStop: () => stopTurn(this.context, session),
               ),
