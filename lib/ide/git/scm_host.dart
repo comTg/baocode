@@ -38,10 +38,14 @@ abstract interface class IdeScmHost {
 }
 
 /// [text] with [lines] after it on lines of their own, ending with a line
-/// break.
+/// break, each of the kind [text] has.
 String ideAppendLines(String text, String lines) {
+  final eol = text.contains('\r\n') ? '\r\n' : '\n';
   final lastLine = text.substring(text.lastIndexOf('\n') + 1);
-  return lastLine.trim().isEmpty ? '$text$lines\n' : '$text\n$lines\n';
+  final added = lines.replaceAll(RegExp(r'\r?\n'), eol);
+  return lastLine.trim().isEmpty
+      ? '$text$added$eol'
+      : '$text$eol$added$eol';
 }
 
 /// [ideAppendLines] on the file at [path] in [files], made when missing.

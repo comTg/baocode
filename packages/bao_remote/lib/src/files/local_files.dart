@@ -114,7 +114,6 @@ class LocalFiles {
           resolved,
           bytes,
           text,
-          RegExp(r'\r\n|\n|\r').firstMatch(text)?.group(0) ?? '\n',
           bytes.length >= 3 &&
               bytes[0] == 0xef &&
               bytes[1] == 0xbb &&
@@ -132,17 +131,18 @@ class LocalFiles {
         }
         final resolved = await _regularFile(path);
         if (snapshot.path != resolved ||
-            (expectedText != null && _lf(expectedText) != _lf(snapshot.text))) {
+            (expectedText != null && expectedText != snapshot.text)) {
           throw IdeFileConflictException(path);
         }
-        // A no-op preserves even mixed line endings byte for byte. Otherwise,
-        // retain the original BOM and newline convention, regardless of the
-        // line endings emitted by the editor.
-        final bytes = _lf(text) == _lf(snapshot.text)
+        // A no-op preserves the original bytes unchanged (including mixed line
+        // endings or lossy-decoded bytes). Otherwise keep the BOM and encode
+        // [text] verbatim, so explicit line-ending changes (LF <-> CRLF) are
+        // written to disk.
+        final bytes = text == snapshot.text
             ? snapshot.bytes
             : Uint8List.fromList([
                 if (snapshot.hasBom) ...[0xef, 0xbb, 0xbf],
-                ...utf8.encode(_lf(text).replaceAll('\n', snapshot.lineEnding)),
+                ...utf8.encode(text),
               ]);
         if (!snapshot.forced) {
           _checkSize(path, bytes.length);
@@ -170,7 +170,6 @@ class LocalFiles {
             resolved,
             bytes,
             text,
-            snapshot.lineEnding,
             snapshot.hasBom,
             forced: snapshot.forced,
           );
@@ -329,8 +328,6 @@ class LocalFiles {
 
   static String _key(String path) => p.normalize(p.absolute(path));
 
-  static String _lf(String text) => text.replaceAll(RegExp(r'\r\n?'), '\n');
-
   static void _checkSize(
     String path,
     int length, {
@@ -365,7 +362,6 @@ class _FileSnapshot {
     this.path,
     this.bytes,
     this.text,
-    this.lineEnding,
     this.hasBom, {
     this.forced = false,
   });
@@ -373,7 +369,6 @@ class _FileSnapshot {
   final String path;
   final Uint8List bytes;
   final String text;
-  final String lineEnding;
   final bool hasBom;
 
   /// Opened anyway: saved without the binary and size checks.
