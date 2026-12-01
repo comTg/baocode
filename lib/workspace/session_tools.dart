@@ -147,14 +147,14 @@ abstract final class SessionTools {
         if (!thread.archived &&
             !workspace.isAppFolder(thread.project.path) &&
             workspace.listsInSidebar(thread) &&
-            !_isCaller(thread, call))
+            !_isCaller(workspace, thread, call))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
     AgentThread chat(Object? id, ClaudeSdkCall call) {
       for (final thread in workspace.threads) {
         if (thread.id != id && BotTools.idOf(thread) != id) continue;
-        if (_isCaller(thread, call)) {
+        if (_isCaller(workspace, thread, call)) {
           throw ArgumentError('That is this conversation.');
         }
         if (workspace.isAppFolder(thread.project.path)) break;
@@ -999,19 +999,19 @@ abstract final class SessionTools {
     return trimmed.length > max ? '${trimmed.substring(0, max)}…' : trimmed;
   }
 
-  static bool _isCaller(AgentThread thread, ClaudeSdkCall call) =>
-      call.sessionId != null && thread.id == call.sessionId;
+  /// Whether [thread] is the one asking: its agent's session is the
+  /// caller's, which in a mixed chat need not be the conversation's id.
+  static bool _isCaller(
+    Workspace workspace,
+    AgentThread thread,
+    ClaudeSdkCall call,
+  ) => switch (call.sessionId) {
+    final id? => workspace.holdsSession(thread, id),
+    null => false,
+  };
 
   static AgentThread? _callerOf(Workspace workspace, ClaudeSdkCall call) =>
-      _threadWithId(workspace, call.sessionId);
-
-  static AgentThread? _threadWithId(Workspace workspace, String? id) {
-    if (id == null) return null;
-    for (final thread in workspace.threads) {
-      if (thread.id == id) return thread;
-    }
-    return null;
-  }
+      workspace.threadOfSession(call.sessionId);
 }
 
 /// How a conversation handed work stands, as its reports go.
@@ -1130,7 +1130,7 @@ class _Reports {
   void _deliver() {
     for (final report in [..._undelivered]) {
       final (to, from, (:text, :note)) = report;
-      final agent = SessionTools._threadWithId(workspace, to);
+      final agent = workspace.threadOfSession(to);
       if (agent == null || agent.archived) {
         _undelivered.remove(report);
         continue;

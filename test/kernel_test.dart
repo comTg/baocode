@@ -8938,7 +8938,7 @@ exec /usr/bin/env "\$@"
       await pumpEventQueue();
       final stopped = events
           .whereType<ItemUpserted>()
-          .lastWhere((e) => e.id == 'c1')
+          .lastWhere((e) => e.id == 't1/c1')
           .item;
       expect((stopped as TerminalItem).status, CommandStatus.failed);
       expect(stopped.command, 'sleep 9');

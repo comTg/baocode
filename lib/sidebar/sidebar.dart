@@ -4052,9 +4052,9 @@ class _ThreadRow extends StatelessWidget {
           icon: Codicons.repoForked,
           onSelected: onFork,
         ),
-      // Claude Code finds the conversation by it (none before the first
-      // message).
-      if (thread.id case final id?)
+      // Its CLI finds the conversation by it (none before the first
+      // message): in a mixed chat, the agent's in use.
+      if (thread.nativeId case final id?)
         SidebarMenuItem(
           l10n.sidebarCopySessionId,
           icon: Icons.content_copy_rounded,

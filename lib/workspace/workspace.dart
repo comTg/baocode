@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
+import '../chat/kernel_handoff.dart';
 import '../chat/composer/composer_draft.dart';
 import '../chat/composer/composer_embeds.dart' show composerContentFromOps;
 import '../chat/mock_conversation.dart';
@@ -126,6 +127,7 @@ class AgentThread {
     required this._open,
     required this.updatedAt,
     this.record,
+    this._selectedKernel,
     this._title = '',
     this.pinned = false,
     this.archived = false,
@@ -141,6 +143,7 @@ class AgentThread {
   final SessionRecord? record;
 
   final KernelDescriptor _kernel;
+  final KernelDescriptor? _selectedKernel;
   final ChatSession Function() _open;
   ChatSession? _session;
   void Function(AgentThread thread)? _onOpened;
@@ -166,9 +169,21 @@ class AgentThread {
   /// session after that is said elsewhere. Null while it runs.
   DateTime? _quietSince;
 
-  /// Its session's id: none for a new agent until its first message.
-  String? get id => (isOpen ? session.sessionId : null) ?? record?.id;
+  /// Its session's id: none for a new agent until its first message. In a
+  /// mixed chat, the first agent's, whichever runs it now (see [nativeId]).
+  String? get id => (isOpen ? session.conversationId : null) ?? record?.id;
   String? get _id => id;
+
+  /// The id the agent in use keeps its session under, as its CLI resumes
+  /// it: in a mixed chat, that agent's own rather than [id], once it has
+  /// one.
+  String? get nativeId =>
+      (isOpen ? session.sessionId : null) ??
+      _handoffOf?.call(this)?.ids[kernel.id] ??
+      id;
+
+  /// The mixed chat it is, as the workspace keeps it while it is closed.
+  KernelHandoff? Function(AgentThread thread)? _handoffOf;
 
   /// A new agent of this run that nothing was sent to, nor named.
   bool get untouched =>
@@ -226,7 +241,7 @@ class AgentThread {
 
   void _markSeen() => _seenSeq = _session?.lastTurnEndSeq ?? 0;
 
-  KernelDescriptor get kernel => _session?.kernel ?? _kernel;
+  KernelDescriptor get kernel => _session?.kernel ?? _selectedKernel ?? _kernel;
 
   ThreadStatus get status {
     final session = _session;
@@ -392,12 +407,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     await (_restoring = _restore());
     var complete = true;
     final listed = <String>{};
+    // The native sessions listed, by kernel and id; the kernels that listed
+    // some (a CLI not found lists none, and does not fail).
+    final listedSessions = <(String, String)>{};
+    final listing = <String>{};
     for (final kernel in kernels) {
       final catalog = kernel.catalog;
       if (catalog == null) continue;
       List<ProjectRecord> records;
       try {
         records = await catalog.projects();
+        if (records.any((record) => record.sessions.isNotEmpty)) {
+          listing.add(kernel.id);
+        }
       } on Object {
         records = const [];
         complete = false;
@@ -406,10 +428,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         listed.add(record.path);
         final project = _project(record.path);
         for (final session in record.sessions) {
+          listedSessions.add((kernel.id, session.id));
           _addKept(kernel, project, session);
         }
       }
     }
+    _keepHandoffs(listedSessions, listing);
     _separateLegacyCodexChoices();
     // Listed though nothing was asked there yet, nor is its folder opened.
     for (final workspace in _workspaces.values) {
@@ -503,7 +527,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final folder = _welcomeDemo?.folder ?? await welcome.folder();
       final at = DateTime.now();
       _welcomeDemo = (folder: folder, at: at);
-      _removed.remove(WelcomeDemo.sessionId);
+      _removed.remove((
+        folder,
+        KernelRegistry.claudeCode.id,
+        WelcomeDemo.sessionId,
+      ));
       _openProject(folder);
       _save();
       demo = await _addDemo(welcome, folder, at);
@@ -524,7 +552,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final kernel = kernels
         .where((kernel) => kernel.id == KernelRegistry.claudeCode.id)
         .firstOrNull;
-    if (kernel == null || _removed.contains(WelcomeDemo.sessionId)) {
+    if (kernel == null ||
+        _removed.contains((folder, kernel.id, WelcomeDemo.sessionId))) {
       return null;
     }
     final demo = await welcome.demo(folder, l10n().localeName);
@@ -611,7 +640,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// When each open conversation's kept file was last seen changed (see
   /// [refreshIfChanged]).
-  final Expando<DateTime> _seenModified = Expando();
+  final Expando<Map<String, DateTime>> _seenModified = Expando();
 
   /// [refresh], only once an open conversation's kept file changed since it
   /// was last looked at and since its agent went quiet, as [modified] tells
@@ -624,13 +653,22 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_loading) return;
     var changed = false;
     for (final thread in [..._threads]) {
-      final path = thread.record?.path;
       final quiet = thread._quietSince;
-      if (path == null || !thread.isOpen || quiet == null) continue;
-      final at = await modified(path);
-      if (at == null || at == _seenModified[thread]) continue;
-      _seenModified[thread] = at;
-      if (at.isAfter(quiet.add(_ownMessageLag))) changed = true;
+      if (!thread.isOpen || quiet == null) continue;
+      final paths = {
+        ?thread.record?.path,
+        for (final record
+            in thread.session.handoff?.records.values ??
+                const <SessionRecord>[])
+          ?record.path,
+      };
+      final seen = _seenModified[thread] ??= {};
+      for (final path in paths) {
+        final at = await modified(path);
+        if (at == null || at == seen[path]) continue;
+        seen[path] = at;
+        if (at.isAfter(quiet.add(_ownMessageLag))) changed = true;
+      }
     }
     if (changed) {
       await refresh();
@@ -654,9 +692,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   ) {
     var noted = false;
     for (final thread in _threads) {
-      if (thread.kernel.id != kernel.id ||
+      final history = _handoffOf(thread);
+      final matches = history == null
+          ? thread.kernel.id == kernel.id && thread.record?.id == record.id
+          : history.ids[kernel.id] == record.id && history.cwd == project.path;
+      if (!matches ||
           thread.project.host != project.host ||
-          thread.record?.id != record.id ||
           thread._goneOnElsewhere) {
         continue;
       }
@@ -675,10 +716,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// agent is at work or waits on the user, what they would lose.
   bool canReload(AgentThread thread) =>
       !_disposed &&
-      thread.record != null &&
+      (thread.record != null || _handoffOf(thread) != null) &&
       thread.isOpen &&
       _threads.contains(thread) &&
       !thread.session.isStreaming &&
+      thread.session.queued.isEmpty &&
+      !thread.runsInBackground &&
       thread.session.pendingInteraction == null;
 
   /// Reads [thread]'s kept session anew, in its place: what was said in it
@@ -698,8 +741,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     thread._session = null;
     thread._goneOnElsewhere = false;
-    // Opened anew, and listened to (see [_listen]).
-    thread.session;
+    // A mixed chat may have started empty here, then picked another root.
+    if (was.handoff case final history?) {
+      final root = kernels.firstWhere((d) => d.id == history.root);
+      thread._session = _openKept(root, history.recordFor(history.root)!);
+      _listen(thread);
+    } else {
+      thread.session;
+    }
     was
       ..stop()
       ..dispose();
@@ -845,17 +894,127 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
   }
 
+  final _handoffs = <KernelHandoff>{};
+  final _nativeChats = <(String, String, String), KernelHandoff>{};
+  final _savedHandoffs = Expando<int>();
+
+  KernelHandoff? _handoffOf(AgentThread thread) => thread.isOpen
+      ? thread.session.handoff
+      : _nativeChats[(
+          thread.project.path,
+          thread._kernel.id,
+          thread.record?.id,
+        )];
+
+  /// Whether [thread] holds the native session [id]: its own, or in a
+  /// mixed chat any of its agents' ([AgentThread.id] is the root's).
+  bool holdsSession(AgentThread thread, String id) =>
+      thread.id == id ||
+      (thread.isOpen && thread.session.sessionId == id) ||
+      (_handoffOf(thread)?.ids.containsValue(id) ?? false);
+
+  /// The conversation holding the native session [id], an agent's own (see
+  /// [holdsSession]); null for none.
+  AgentThread? threadOfSession(String? id) {
+    if (id == null) return null;
+    final listed = threads;
+    return listed.where((thread) => thread.id == id).firstOrNull ??
+        listed.where((thread) => holdsSession(thread, id)).firstOrNull;
+  }
+
+  /// Lists the mixed chats whose root no catalog did, from what is kept of
+  /// them: a CLI may be unavailable while the other still lists its side.
+  /// Forgets those none of whose sessions are kept any more, as far as
+  /// the catalogs that listed some ([listing], by kernel) tell: [listed],
+  /// the sessions they did, by kernel and id.
+  void _keepHandoffs(Set<(String, String)> listed, Set<String> listing) {
+    var forgot = false;
+    for (final history in [..._handoffs]) {
+      final kept = history.ids.entries.any(
+        (e) => !listing.contains(e.key) || listed.contains((e.key, e.value)),
+      );
+      if (!kept) {
+        _handoffs.remove(history);
+        _nativeChats.removeWhere((_, value) => identical(value, history));
+        forgot = true;
+        continue;
+      }
+      final root = kernels.where((d) => d.id == history.root).firstOrNull;
+      if (root == null ||
+          _threads.any(
+            (t) => t.id == history.id && t.project.path == history.cwd,
+          )) {
+        continue;
+      }
+      _addKept(root, _project(history.cwd), history.recordFor(history.root)!);
+    }
+    if (forgot) _save();
+  }
+
+  void _indexHandoff(KernelHandoff history) {
+    _handoffs.add(history);
+    for (final e in history.ids.entries) {
+      _nativeChats[(history.cwd, e.key, e.value)] = history;
+    }
+    _savedHandoffs[history] = history.revision;
+  }
+
+  Map<String, String> _branchSettings(String cwd, String kernel, String? id) =>
+      _setUp(cwd, {
+        for (final entry in _preferredSettings.entries)
+          if (id == null ||
+              kernel != _codexKernel ||
+              (entry.key != KernelChoiceKind.permission.name &&
+                  entry.key != _permissionKey(_codexKernel)))
+            entry.key: entry.value,
+        if (id == null && kernel != _codexKernel)
+          KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+        ...?_agentSettings[id],
+      });
+
+  ChatSession _openKept(KernelDescriptor kernel, SessionRecord session) =>
+      ChatSession(
+        kernel: kernel,
+        kernels: kernels,
+        handoff: _nativeChats[(session.cwd, kernel.id, session.id)],
+        allowHandoff:
+            session.id != WelcomeDemo.sessionId && !isAppFolder(session.cwd),
+        settingsForKernel: (k, id) => _branchSettings(session.cwd, k, id),
+        kernelContext: KernelContext(
+          cwd: session.cwd,
+          resume: session,
+          settings: _branchSettings(session.cwd, kernel.id, session.id),
+          workspace: () => _kernelWorkspace(session.cwd),
+        ),
+        historyCount: 0,
+      );
+
   void _addKept(
     KernelDescriptor kernel,
     Project project,
     SessionRecord session, {
     void Function(ChatSession session)? opened,
   }) {
-    if (_removed.contains(session.id)) return;
+    if (_removed.contains((project.path, kernel.id, session.id))) return;
+    final history = _nativeChats[(project.path, kernel.id, session.id)];
+    if (history != null) {
+      history.records[kernel.id] = session;
+      if (kernel.id != history.root) {
+        final thread = _threads
+            .where((t) => t.id == history.id && t.project == project)
+            .firstOrNull;
+        if (thread != null &&
+            !thread.isOpen &&
+            session.updatedAt.isAfter(thread.updatedAt)) {
+          thread.updatedAt = session.updatedAt;
+        }
+        return;
+      }
+    }
     // Listed already, or it is an agent of this run.
     if (_threads.any(
       (thread) =>
-          thread.kernel.id == kernel.id &&
+          (thread.kernel.id == kernel.id || history?.root == kernel.id) &&
           thread.project.host == project.host &&
           thread.id == session.id,
     )) {
@@ -872,34 +1031,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         project: project,
         kernel: kernel,
         record: session,
+        selectedKernel: kernels
+            .where((d) => d.id == history?.selected)
+            .firstOrNull,
         title:
             _names[id] ??
+            (history?.title.isNotEmpty == true ? history!.title : null) ??
             (session.title.isEmpty ? l10n().agentImageUntitled : session.title),
-        updatedAt: session.updatedAt,
+        updatedAt:
+            history?.records.values.fold<DateTime>(
+              session.updatedAt,
+              (latest, record) =>
+                  record.updatedAt.isAfter(latest) ? record.updatedAt : latest,
+            ) ??
+            session.updatedAt,
         pinned: _pinned.contains(id),
         archived: _archived.contains(id),
         open: () {
-          final chat = ChatSession(
-            kernel: kernel,
-            kernels: kernels,
-            kernelContext: KernelContext(
-              cwd: session.cwd,
-              resume: session,
-              // As it was left, or as a new agent starts.
-              settings: _setUp(session.cwd, {
-                // A Codex thread first opened here uses the standard approval
-                // policy unless a choice was saved for that thread.
-                for (final entry in _preferredSettings.entries)
-                  if (kernel.id != _codexKernel ||
-                      (entry.key != KernelChoiceKind.permission.name &&
-                          entry.key != _permissionKey(_codexKernel)))
-                    entry.key: entry.value,
-                ...?_agentSettings[session.id],
-              }),
-              workspace: () => _kernelWorkspace(session.cwd),
-            ),
-            historyCount: 0,
-          );
+          final chat = _openKept(kernel, session);
           opened?.call(chat);
           return chat;
         },
@@ -1501,13 +1650,20 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     String? codexOnly(KernelChoiceKind kind) {
       final value = _settings[kind.name];
       if (value == null) return null;
-      final matches = _threads.where(
-        (thread) => keptChoice(thread, kind) == value,
-      );
-      if (!matches.any((thread) => thread.kernel.id == _codexKernel) ||
-          matches.any((thread) => thread.kernel.id != _codexKernel)) {
-        return null;
+      final matches = <String>{};
+      for (final thread in _threads) {
+        final history = _handoffOf(thread);
+        if (history == null) {
+          if (keptChoice(thread, kind) == value) matches.add(thread.kernel.id);
+        } else {
+          for (final entry in history.ids.entries) {
+            if (_agentSettings[entry.value]?[kind.name] == value) {
+              matches.add(entry.key);
+            }
+          }
+        }
       }
+      if (matches.length != 1 || !matches.contains(_codexKernel)) return null;
       return value;
     }
 
@@ -1539,8 +1695,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// [thread]'s choice of [kind] as kept for when it opens again (the
   /// model it runs on, say); null when none is.
-  String? keptChoice(AgentThread thread, KernelChoiceKind kind) =>
-      _agentSettings[thread.id]?[kind.name];
+  String? keptChoice(AgentThread thread, KernelChoiceKind kind) {
+    final history = _handoffOf(thread);
+    // Not the root's in a mixed chat: the agent in use may have none yet.
+    final id =
+        (thread.isOpen ? thread.session.sessionId : null) ??
+        (history == null ? thread.id : history.ids[thread.kernel.id]);
+    return _agentSettings[id]?[kind.name];
+  }
 
   /// Agents' choices kept, the most recent ones.
   static const _keptAgents = 500;
@@ -2932,7 +3094,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     _draftKeys[thread] = key;
     // Its things are no space.
-    final empty = draft.content!.trim().isEmpty;
+    final empty = draft.content!.trim().isEmpty && draft.images.isEmpty;
     if (empty) {
       if (_drafts.remove(key) == null) return;
     } else {
@@ -3143,6 +3305,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final store = _store;
     if (store == null) return;
     final kept = await store.read();
+    if (kept['handoffs'] case final List histories) {
+      for (final raw in histories) {
+        if (KernelHandoff.read(raw) case final history?) _indexHandoff(history);
+      }
+    }
     Map<String, String> strings(Object? raw) => {
       if (raw is Map)
         for (final MapEntry(:key, :value) in raw.entries)
@@ -3353,6 +3520,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'settings': _settings,
       'contextPicks': 1,
       'agents': _agentSettings,
+      if (_handoffs.isNotEmpty)
+        'handoffs': [for (final history in _handoffs) history.toJson()],
       'ignoredRecommendations': [..._ignoredRecommendations],
       if (_welcomed) 'welcomed': true,
       if (_welcomeDemo case (:final folder, :final at))
@@ -3488,7 +3657,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Sessions taken off the list this run: a refresh does not bring them
   /// back.
-  final Set<String> _removed = {};
+  final _removed = <(String, String, String)>{};
 
   final Map<AgentThread, VoidCallback> _listeners = {};
   final Map<AgentThread, _Snapshot> _snapshots = {};
@@ -3496,6 +3665,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   void _add(AgentThread thread) {
     _threads.add(thread);
     thread._onOpened = _listen;
+    thread._handoffOf = _handoffOf;
     if (thread.isOpen) _listen(thread);
     _snapshots[thread] = thread._snapshot;
   }
@@ -3567,8 +3737,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _keepAside(thread);
     final before = _snapshots[thread];
     final snapshot = thread._snapshot;
-    if (snapshot == before) return;
-    var changed = _keepChoices(thread, snapshot);
+    final history = session.handoff;
+    final handoffChanged =
+        history != null &&
+        (_savedHandoffs[history] != history.revision ||
+            history.title != thread.title);
+    if (handoffChanged) {
+      history.title = thread.title;
+      _indexHandoff(history);
+    }
+    if (snapshot == before && !handoffChanged) return;
+    var changed = _keepChoices(thread, snapshot) || handoffChanged;
     // Picked for an agent of the app's own (a bot's): its alone.
     if (before != null && !isAppFolder(thread.project.path)) {
       void remember(String key, String? was, String? now) {
@@ -3578,10 +3757,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         }
       }
 
-      // Picked for this agent: the next new one starts with it too.
+      // Picked for this agent: the next new one starts with it too. Not
+      // one handed to the other agent midway, for a while.
       if (before.kernel != snapshot.kernel) {
-        _preferredKernel = thread.kernel;
-        changed = true;
+        if (history == null) {
+          _preferredKernel = thread.kernel;
+          changed = true;
+        }
         // Its choices changed with it, to the other kernel's own: not
         // picked, nor to undo what was picked on either.
       } else {
@@ -4042,6 +4224,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       open: () => ChatSession(
         kernel: kernel,
         kernels: kernels,
+        allowHandoff: !isAppFolder(cwd),
+        settingsForKernel: (k, id) => _branchSettings(cwd, k, id),
         kernelContext: KernelContext(
           cwd: cwd,
           settings: settings,
@@ -4116,20 +4300,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       record: record,
       title: title,
       updatedAt: record.updatedAt,
-      open: () => ChatSession(
-        kernel: kernel,
-        kernels: kernels,
-        kernelContext: KernelContext(
-          cwd: record.cwd,
-          resume: record,
-          settings: _setUp(record.cwd, {
-            ..._preferredSettings,
-            ...?_agentSettings[record.id],
-          }),
-          workspace: () => _kernelWorkspace(record.cwd),
-        ),
-        historyCount: 0,
-      ),
+      open: () => _openKept(kernel, record),
     );
     _add(forked);
     _save();
@@ -4652,14 +4823,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   bool _delete(AgentThread thread, {bool leave = true, bool save = true}) {
     if (!_threads.contains(thread)) return false;
-    final id =
-        thread.record?.id ?? (thread.isOpen ? thread.session.sessionId : null);
+    final id = thread.id;
+    final history = _handoffOf(thread);
+    if (history != null) {
+      _handoffs.remove(history);
+      _nativeChats.removeWhere((_, value) => identical(value, history));
+      for (final entry in history.ids.entries) {
+        _removed.add((history.cwd, entry.key, entry.value));
+      }
+      if (save) _save();
+    }
     if (id == WelcomeDemo.sessionId && _welcomeDemo != null) {
       _welcomeDemo = null;
       if (save) _save();
     }
     if (id != null) {
-      _removed.add(id);
+      if (history == null) {
+        _removed.add((thread.project.path, thread.kernel.id, id));
+      }
       _forgetDraft(id);
       resumes.remove(id);
       final kept = [_pinned.remove(id), _archived.remove(id)];
@@ -4688,7 +4869,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         ..dispose();
       stopped = thread.session.stopped;
     }
-    if ((catalog, id) case (final catalog?, final id?)) {
+    if (history != null) {
+      for (final descriptor in kernels) {
+        if ((descriptor.catalog, history.ids[descriptor.id]) case (
+          final catalog?,
+          final nativeId?,
+        )) {
+          unawaited(
+            stopped.then((_) => catalog.delete(nativeId)).catchError((_) {}),
+          );
+        }
+      }
+    } else if ((catalog, id) case (final catalog?, final id?)) {
       unawaited(stopped.then((_) => catalog.delete(id)).catchError((_) {}));
     }
     return true;

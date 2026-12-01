@@ -1807,6 +1807,17 @@
   "@noticeCompactedTokens": {"placeholders": {"tokens": {"type": "String"}}},
   "noticeCompactedFromTo": "{before} → {after} tokens",
   "@noticeCompactedFromTo": {"placeholders": {"before": {"type": "String"}, "after": {"type": "String"}}},
+  "composerSwitchKernel": "Switch",
+  "composerSwitchKernelTitle": "Switch to {target}?",
+  "@composerSwitchKernelTitle": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "composerSwitchKernelDetail": "Your history and draft stay here. Your next message will include recent conversation from the other agent.",
+  "composerSwitchKernelIdle": "Switch agents when the conversation is idle.",
   "noticeKernelSwitch": "Context seamlessly handed off to {target}",
   "@noticeKernelSwitch": {
     "description": "Shown on the inline divider when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).",

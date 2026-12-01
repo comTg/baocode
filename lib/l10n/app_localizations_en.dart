@@ -3009,6 +3009,22 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get composerSwitchKernel => 'Switch';
+
+  @override
+  String composerSwitchKernelTitle(String target) {
+    return 'Switch to $target?';
+  }
+
+  @override
+  String get composerSwitchKernelDetail =>
+      'Your history and draft stay here. Your next message will include recent conversation from the other agent.';
+
+  @override
+  String get composerSwitchKernelIdle =>
+      'Switch agents when the conversation is idle.';
+
+  @override
   String noticeKernelSwitch(String target) {
     return 'Context seamlessly handed off to $target';
   }

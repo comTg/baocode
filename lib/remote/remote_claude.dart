@@ -113,13 +113,34 @@ Future<bool> rejectTooOldClaude(String cwd, String executable) async {
   return rejectTooOldClaudeProcess(executable);
 }
 
+// A chat created in this run can have its native id before the sidebar
+// next lists the file. Resolve that id in its own project on an early reload.
+final _locatedClaudeSessions = Expando<SessionRecord>();
+
+Future<SessionRecord> _locateClaudeSession(SessionRecord session) async {
+  if (session.path != null || RemoteLocation.isRemote(session.cwd)) {
+    return session;
+  }
+  if (_locatedClaudeSessions[session] case final found?) return found;
+  final sessions = await const ClaudeStorage().sessionsIn(session.cwd);
+  for (final found in sessions) {
+    if (found.id == session.id && found.path != null) {
+      _locatedClaudeSessions[session] = found;
+      return found;
+    }
+  }
+  return session;
+}
+
 /// [session]'s conversation, read where it was kept.
 Future<List<Map<String, Object?>>> readClaudeHistory(
   SessionRecord session,
 ) async {
   final host = RemoteLocation.hostOf(session.cwd);
   final path = session.path;
-  if (host == null || path == null) return ClaudeStorage.read(session);
+  if (host == null || path == null) {
+    return ClaudeStorage.read(await _locateClaudeSession(session));
+  }
   final client = await SshHosts.instance[host].ready;
   return client.claudeHistory(path);
 }
@@ -136,7 +157,7 @@ Future<ClaudeHistoryPage> readClaudeHistoryPage(
   final path = session.path;
   if (host == null || path == null) {
     return ClaudeStorage.readPage(
-      session,
+      await _locateClaudeSession(session),
       turns: turns,
       before: before,
       until: until,
@@ -155,10 +176,9 @@ Future<List<IndexedTurnHit>> searchClaudeEarlierHistory(
   String? before,
 }) async {
   final host = RemoteLocation.hostOf(session.cwd);
-  final path = session.path;
-  if (host != null || path == null) return const [];
+  if (host != null) return const [];
   return ClaudeStorage.searchEarlier(
-    session,
+    await _locateClaudeSession(session),
     patternSource,
     caseSensitive: caseSensitive,
     before: before,

@@ -47,6 +47,7 @@ import 'kernel_option_text.dart';
 import 'file_drop.dart';
 import 'suggestion_menu.dart';
 import '../../ide/ide_hover.dart';
+import '../../ide/ide_dialog.dart';
 import '../../ide/ide_spinning.dart';
 import '../../theme/codicons.dart';
 import '../../ide/file_service.dart'
@@ -1838,8 +1839,11 @@ class ChatComposerState extends State<ChatComposer>
       themeColors,
       _hovers,
       session.kernel,
+      session.started,
+      session.offersHandoff,
       _showsStop,
       session.health.noModel,
+      session.canSend,
       session.context?.fraction,
       for (final choice in [
         session.kernelChoice,
@@ -2144,9 +2148,35 @@ class ChatComposerState extends State<ChatComposer>
     return session.root;
   }
 
+  Future<void> _pickKernel(
+    ChatSession session,
+    KernelChoice choice,
+    KernelOption option,
+  ) async {
+    if (option.id == session.kernel.id) return;
+    if (session.started) {
+      final previous = session.kernel;
+      final l10n = context.l10n;
+      final picked = await showIdeDialog(
+        context,
+        type: IdeDialogType.question,
+        message: l10n.composerSwitchKernelTitle(option.label),
+        detail: l10n.composerSwitchKernelDetail,
+        buttons: [l10n.composerSwitchKernel],
+      );
+      if (picked != 0 ||
+          !mounted ||
+          widget.session != session ||
+          session.kernel != previous) {
+        return;
+      }
+    }
+    choice.onSelected(option);
+  }
+
   Widget _buildToolbar() {
     final session = widget.session;
-    // Only the dock's composer picks the kernel, and only until it starts.
+    // An inline reply editor always belongs to the original message.
     final kernel = widget.onSubmit == null ? session.kernelChoice : null;
     final mode = session.modes;
     final permission = session.permissions;
@@ -2189,7 +2219,29 @@ class ChatComposerState extends State<ChatComposer>
                             selected: kernel.selected,
                             tapRegionGroupId: widget.tapRegionGroupId,
                             focusNode: _focusNode,
-                            onSelected: kernel.onSelected,
+                            onSelected: (option) =>
+                                _pickKernel(session, kernel, option),
+                          ),
+                          const SizedBox(width: 2),
+                        ],
+                        if (kernel == null &&
+                            widget.onSubmit == null &&
+                            session.started &&
+                            session.offersHandoff) ...[
+                          IdeHover(
+                            message: l10n.composerSwitchKernelIdle,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Text(
+                                session.kernel.label,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textFaint,
+                                ),
+                              ),
+                            ),
                           ),
                           const SizedBox(width: 2),
                         ],
@@ -2271,8 +2323,7 @@ class ChatComposerState extends State<ChatComposer>
               ComposerSendButton(
                 streaming: _showsStop,
                 enabled:
-                    _canSend &&
-                    (widget.onSubmit != null || session.health.canSend),
+                    _canSend && (widget.onSubmit != null || session.canSend),
                 onSend: _submit,
                 onStop: () => stopTurn(this.context, session),
               ),

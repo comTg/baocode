@@ -14,6 +14,13 @@ sealed class KernelEvent {
   final int seq;
 }
 
+/// The native CLI assigned its own persistent id to a turn sent by the app.
+final class TurnIdentified extends KernelEvent {
+  const TurnIdentified(super.seq, this.prompt, this.stored);
+  final String prompt;
+  final String stored;
+}
+
 final class TurnStarted extends KernelEvent {
   const TurnStarted(super.seq, this.turnId, {this.unprompted = false});
 

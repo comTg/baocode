@@ -254,7 +254,7 @@ class Transcript {
       case StatsReported(stats: final reported):
         stats = reported;
       // The session's, not the conversation's (see ChatSession.takeRenamed).
-      case KernelInfoChanged() || SessionRenamed():
+      case KernelInfoChanged() || SessionRenamed() || TurnIdentified():
         return false;
     }
     version++;

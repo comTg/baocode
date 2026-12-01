@@ -78,6 +78,13 @@ class KernelSwitchEndpoint {
     color: AppColors.claude,
   );
 
+  static final KernelSwitchEndpoint codex = KernelSwitchEndpoint.brand(
+    id: 'codex',
+    name: 'Codex',
+    brand: 'openai',
+    color: const Color(0xFF5898E3),
+  );
+
   /// Antigravity ACP (`agy` multicolor mark).
   static final KernelSwitchEndpoint antigravity = KernelSwitchEndpoint.asset(
     id: 'antigravity-acp',
@@ -89,6 +96,7 @@ class KernelSwitchEndpoint {
   /// Built-in endpoints indexed by [id].
   static final Map<String, KernelSwitchEndpoint> known = {
     claudeCode.id: claudeCode,
+    codex.id: codex,
     antigravity.id: antigravity,
   };
 

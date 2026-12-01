@@ -265,17 +265,14 @@ Future<void> main(List<String> arguments) async {
     return location == null ? null : RemoteLocation.hostOf(location);
   };
   // The conversations' titles and projects, kept with their calls.
-  UsageLedger.titleOf = (session) => switch (workspace.threads
-      .where((thread) => thread.id == session)
-      .firstOrNull) {
-    final thread? when thread.titled => thread.title,
-    _ => null,
-  };
-  UsageLedger.projectOf = (session) => workspace.threads
-      .where((thread) => thread.id == session)
-      .firstOrNull
-      ?.project
-      .name;
+  // By any of its agents' sessions, in a mixed chat.
+  UsageLedger.titleOf = (session) =>
+      switch (workspace.threadOfSession(session)) {
+        final thread? when thread.titled => thread.title,
+        _ => null,
+      };
+  UsageLedger.projectOf = (session) =>
+      workspace.threadOfSession(session)?.project.name;
   // Claude Code's skills, agents, commands, rules, servers, hooks and
   // plugins: the Customize view beside the chat, and Settings → Customize.
   final customizations = CustomizationStore();

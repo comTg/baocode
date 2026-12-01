@@ -1771,7 +1771,7 @@ class _ChatScreenState extends State<ChatScreen>
   /// The usage limit the agent stopped at, while it holds and the agent is
   /// to go on once it resets: when. Nothing with the setting off.
   Widget? _buildLimitPanel() {
-    final (at, id) = (_session.usageLimitResetsAt, _session.sessionId);
+    final (at, id) = (_session.usageLimitResetsAt, _session.conversationId);
     if (at == null || id == null) return null;
     final resumes = ResumeAfterReset.current;
     if (!resumes.enabled || resumes[id] == null) return null;

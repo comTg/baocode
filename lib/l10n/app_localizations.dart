@@ -5240,6 +5240,30 @@ abstract class AppLocalizations {
   /// **'{before} → {after} tokens'**
   String noticeCompactedFromTo(String before, String after);
 
+  /// No description provided for @composerSwitchKernel.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch'**
+  String get composerSwitchKernel;
+
+  /// No description provided for @composerSwitchKernelTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch to {target}?'**
+  String composerSwitchKernelTitle(String target);
+
+  /// No description provided for @composerSwitchKernelDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Your history and draft stay here. Your next message will include recent conversation from the other agent.'**
+  String get composerSwitchKernelDetail;
+
+  /// No description provided for @composerSwitchKernelIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch agents when the conversation is idle.'**
+  String get composerSwitchKernelIdle;
+
   /// Shown on the inline divider when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).
   ///
   /// In en, this message translates to:

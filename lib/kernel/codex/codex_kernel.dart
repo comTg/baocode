@@ -126,7 +126,9 @@ class CodexKernel
         _earlier == null &&
         health.status != KernelHealthStatus.starting) {
       _disconnect();
-      _setHealth(KernelHealth.idle);
+      if (health.status != KernelHealthStatus.failed) {
+        _setHealth(KernelHealth.idle);
+      }
     }
   }
 
@@ -439,6 +441,7 @@ class CodexKernel
         _threadId = (response['thread'] as Map)['id'] as String;
         _provider = response['modelProvider'] as String? ?? _provider;
         _threadLoaded = true;
+        _historyLoaded = true;
         if (_selectedModel == null) _reportEffort(response);
         if (response['model'] case final String id
             when _selectedModel == null &&
@@ -471,7 +474,7 @@ class CodexKernel
         'sandboxPolicy': {'type': sandboxType},
       });
       if (_turn != turn.id) return;
-      _serverTurn ??= (started['turn'] as Map)['id'] as String;
+      _identifyTurn((started['turn'] as Map)['id'] as String);
       if (_cancelRequested) await _interrupt(client, turn.id);
     } on Object catch (error) {
       if (_turn != turn.id) return;
@@ -639,6 +642,7 @@ class CodexKernel
   }
 
   Iterable<(String, ChatItem)> _historyItems(Map turn) sync* {
+    var firstPrompt = true;
     for (final raw in turn['items'] as List<Object?>? ?? const []) {
       if (raw case final Map<String, Object?> item) {
         final id = '${turn['id']}/${item['id']}';
@@ -646,10 +650,15 @@ class CodexKernel
         switch (item['type']) {
           case 'userMessage':
             final content = item['content'] as List<Object?>? ?? const [];
-            final text = [
+            final texts = [
               for (final input in content)
                 if (input case {'type': 'text', 'text': final String text})
                   text,
+            ];
+            // The app sends its private notes after the user's own text.
+            final text = [
+              for (final (i, part) in texts.indexed)
+                if (i == 0 || !part.startsWith('<system-reminder>')) part,
             ].join('\n');
             final images = [
               for (final input in content)
@@ -661,8 +670,10 @@ class CodexKernel
                     ImageAttachment(bytes: bytes, mediaType: 'image/png'),
             ];
             final duration = turn['durationMs'] as int?;
+            final promptId = firstPrompt ? turn['id'] as String : id;
+            firstPrompt = false;
             yield (
-              id,
+              promptId,
               UserMessageItem(
                 text: text,
                 images: images,
@@ -722,6 +733,21 @@ class CodexKernel
 
   // --- Translation ------------------------------------------------------------
 
+  void _identifyTurn(String id) {
+    if (_serverTurn == id || _turn == null) return;
+    _serverTurn = id;
+    emit(TurnIdentified(nextSeq, _turn!, id));
+  }
+
+  // Item ids can repeat in later turns. Scope live updates just like the
+  // turn/item keys used when reading the saved transcript.
+  String _liveId(Object? id) => '$_turn/$id';
+
+  Map<String, Object?> _liveItem(Map item) => {
+    ...item.cast<String, Object?>(),
+    'id': _liveId(item['id']),
+  };
+
   void _receive(String method, Map<String, Object?> params) {
     if (_disposed ||
         (params['threadId'] != null && params['threadId'] != _threadId)) {
@@ -734,11 +760,12 @@ class CodexKernel
     }
     switch (method) {
       case 'turn/started':
-        _serverTurn = (params['turn'] as Map)['id'] as String;
+        _identifyTurn((params['turn'] as Map)['id'] as String);
       case 'turn/completed':
         final turn = params['turn'] as Map;
         if (_serverTurn != null && turn['id'] != _serverTurn) return;
         if (_turn case final ours?) {
+          _identifyTurn(turn['id'] as String);
           if (turn['status'] == 'failed') {
             _fail(
               AcpError(
@@ -751,11 +778,11 @@ class CodexKernel
           _endTurn(ours, interrupted: turn['status'] != 'completed');
         }
       case 'item/started':
-        _itemStarted((params['item'] as Map).cast<String, Object?>());
+        _itemStarted(_liveItem(params['item'] as Map));
       case 'item/completed':
-        _itemCompleted((params['item'] as Map).cast<String, Object?>());
+        _itemCompleted(_liveItem(params['item'] as Map));
       case 'item/reasoning/summaryTextDelta':
-        final id = params['itemId'] as String;
+        final id = _liveId(params['itemId']);
         final buffer = _reasoning[id];
         if (buffer == null) return;
         // Each part of the summary (its own bold title and text) apart from
@@ -769,7 +796,7 @@ class CodexKernel
         buffer.write(delta);
         emit(TextDelta(nextSeq, id, offset, delta, tokens: buffer.length));
       case 'item/agentMessage/delta':
-        final id = params['itemId'] as String;
+        final id = _liveId(params['itemId']);
         final offset = _textLength[id];
         if (offset == null) return;
         final delta = params['delta'] as String;

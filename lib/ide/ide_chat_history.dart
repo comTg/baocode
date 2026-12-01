@@ -58,9 +58,9 @@ List<IdeMenuAction> ideAgentMenuActions(
     ],
     if (canFork)
       IdeMenuAction(l10n.sidebarFork, onSelected: () => onFork(thread)),
-    // Claude Code finds the conversation by it (none before the first
-    // message).
-    if (thread.id case final id?)
+    // Its CLI finds the conversation by it (none before the first
+    // message): in a mixed chat, the agent's in use.
+    if (thread.nativeId case final id?)
       IdeMenuAction(
         l10n.sidebarCopySessionId,
         onSelected: () => unawaited(Clipboard.setData(ClipboardData(text: id))),

@@ -107,7 +107,7 @@ void main() {
       workspace.select(thread);
       final session = thread.session..attach();
       await pumpEventQueue();
-      expect(session.kernelChoice, isNull);
+      expect(session.kernelChoice!.selected.id, codex.id);
       expect(session.sessionId, 'native-id');
       expect(session.permissions?.selected.id, 'on-request');
       expect(session.models?.selected.id, 'gpt-test');
@@ -152,6 +152,17 @@ void main() {
         requests.where((request) => request['method'] == 'thread/start'),
         isEmpty,
       );
+      // App Server item ids are local to their turn. A repeated reply id
+      // must append to the shared timeline instead of replacing a past answer.
+      expect(
+        session.send(const ComposerMessage(text: 'Another turn')),
+        isNotNull,
+      );
+      await pumpEventQueue();
+      expect(session.itemCount, 8);
+      expect((session.itemAt(5) as AssistantTextItem).text, 'Continued');
+      expect((session.itemAt(6) as UserMessageItem).text, 'Another turn');
+      expect((session.itemAt(7) as AssistantTextItem).text, 'Continued');
       await workspace.refresh();
       expect(
         workspace.threads.where((thread) => thread.id == 'native-id'),

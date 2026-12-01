@@ -537,7 +537,7 @@ void main() {
     expect(find.textContaining('hello again'), findsWidgets);
   });
 
-  testWidgets('a new agent picks its kernel until it starts', (tester) async {
+  testWidgets('a started chat confirms a kernel switch', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -615,7 +615,7 @@ void main() {
     await settlePicker();
     expect(picker('Full access'), findsOneWidget);
 
-    // Started, the kernel is fixed: no longer offered.
+    // Its active turn must finish before handing the conversation over.
     thread.session.send(const ComposerMessage(text: '看一下输入框'));
     await tester.pump();
     expect(picker('Codex'), findsNothing);
@@ -658,7 +658,38 @@ void main() {
     expect(picker('Full access'), findsOneWidget);
 
     thread.session.stop();
-    await tester.pump(const Duration(seconds: 1));
+    await runWhile(tester, () => thread.session.isStreaming);
+    workspace.select(thread);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final draft = thread.session.draft;
+    draft.save(
+      'work in progress',
+      const TextSelection.collapsed(offset: 4),
+      const [],
+    );
+    await tester.pump();
+    Future<void> chooseClaude() async {
+      await tester.tap(picker('Codex'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Claude Code').last);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Switch to Claude Code?'), findsOneWidget);
+    }
+
+    await chooseClaude();
+    await tester.tap(find.text('Cancel'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(thread.kernel, MockKernels.codex);
+    await chooseClaude();
+    await tester.tap(find.text('Switch'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(thread.kernel, MockKernels.claudeCode);
+    expect(workspace.selected, thread);
+    expect(draft.content, 'work in progress');
+    expect(draft.selection.extentOffset, 4);
+    expect((thread.session.itemAt(0) as UserMessageItem).text, '看一下输入框');
   });
 
   testWidgets('a Codex agent asks leave, and has no undo or tasks', (

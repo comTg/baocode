@@ -17,6 +17,7 @@ import 'chat_feed.dart';
 import 'chat_models.dart';
 import 'composer/composer_draft.dart';
 import 'composer/paste_store.dart';
+import 'kernel_handoff.dart';
 import 'mock_conversation.dart';
 import 'open_editor.dart';
 import 'reply_suggestions.dart';
@@ -145,10 +146,14 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     ContextUsage? usage,
     this.quietAfterText = const Duration(seconds: 5),
     ChangeReviewOpener? openReview,
-  }) : kernels = kernels ?? KernelRegistry.all,
+    KernelHandoff? handoff,
+    this.settingsForKernel,
+    this.allowHandoff = true,
+  }) : _handoff = handoff,
+       kernels = kernels ?? KernelRegistry.all,
        _openReview =
            openReview ?? (reviewSupported ? ChangeReview.open : null) {
-    _transcript = Transcript(
+    final transcript = Transcript(
       historyCount: historyCount,
       history: historyCount > 0 ? MockConversation.itemAt : null,
       changes: changes,
@@ -156,9 +161,34 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       queuedInPlace: _queuedInPlace,
     );
     draft.addListener(_draftChanged);
-    _connect(
-      kernel != null && _available(kernel) ? kernel : _availableKernels.first,
-    );
+    final initial = kernel != null && _available(kernel)
+        ? kernel
+        : _availableKernels.first;
+    _active = _connect(initial, transcript, kernelContext);
+    if (handoff != null) {
+      for (final descriptor in _availableKernels) {
+        if (descriptor.id != initial.id &&
+            (handoff.ids.containsKey(descriptor.id) ||
+                descriptor.id == handoff.selected)) {
+          _connect(
+            descriptor,
+            Transcript(queuedInPlace: _queuedInPlace),
+            _contextFor(descriptor),
+          );
+        }
+      }
+      _active = _bindings[handoff.selected] ?? _active;
+      // Codex opens its read-only history through App Server. Claude reads
+      // its file in its constructor; preparing it would start an unused CLI.
+      for (final binding in _bindings.values) {
+        if (binding.kernel case LoadsHistory(loadingHistory: true)
+            when binding.kernel.descriptor.id == 'codex') {
+          scheduleMicrotask(() {
+            if (!_disposed) binding.kernel.prepare();
+          });
+        }
+      }
+    }
   }
 
   /// Whether its messages sent while the agent works show where they
@@ -166,7 +196,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool get _queuedInPlace =>
       kernelContext.workspace?.call()?.queuedInPlace ?? false;
 
-  /// Kernels this session may switch to before its first message.
+  /// Kernels available for this conversation.
   final List<KernelDescriptor> kernels;
 
   /// Where its kernel works, and the session it continues.
@@ -188,41 +218,170 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// outermost first): shown again when the view comes back to it.
   List<String> openAgents = const [];
 
-  late AgentKernel _kernel;
-  StreamSubscription<KernelEvent>? _subscription;
-  late Transcript _transcript;
+  /// Dedicated agents (e.g. bots) stay on their configured runtime.
+  final bool allowHandoff;
+  final Map<String, String> Function(String kernel, String? nativeId)?
+  settingsForKernel;
+  KernelHandoff? _handoff;
+  KernelHandoff? get handoff => _handoff;
+  final _bindings = <String, _KernelBinding>{};
+  late _KernelBinding _active;
+  AgentKernel get _kernel => _active.kernel;
+  Transcript get _transcript => _active.transcript;
+  int get _keptSeq => _active.keptSeq;
+  set _keptSeq(int value) => _active.keptSeq = value;
+  Map<String, int> get _keptPaths => _active.keptPaths;
 
-  /// Changes reported at or below this sequence were kept.
-  int _keptSeq = -1;
+  /// The sidebar and draft keep this id while the active native session changes.
+  String? get conversationId =>
+      _handoff?.id ?? sessionId ?? kernelContext.resume?.id;
+  HandoffHistory? _layout;
+  HandoffHistory? get _history => _handoff == null
+      ? null
+      : _layout ??= HandoffHistory(_handoff!, {
+          for (final e in _bindings.entries) e.key: e.value.transcript,
+        });
+  int get _historyCount => _history?.length ?? _transcript.length;
 
-  /// Changes kept file by file: those to a path reported at or below its
-  /// sequence.
-  final Map<String, int> _keptPaths = {};
-
-  void _connect(KernelDescriptor descriptor) {
-    _kernel = descriptor.create(kernelContext);
-    if ((_kernel, _openReview, kernelContext.cwd) case (
-      final WatchesEdits kernel,
-      _?,
-      _?,
-    )) {
-      kernel.editWatch = _ReviewWatch(this);
-    }
-    _subscription = _kernel.events.listen(_apply);
+  KernelContext _contextFor(KernelDescriptor descriptor) {
+    final kept = _handoff;
+    final id = kept?.ids[descriptor.id];
+    return KernelContext(
+      cwd: kernelContext.cwd,
+      workspace: kernelContext.workspace,
+      resume: kept?.recordFor(descriptor.id),
+      settings:
+          settingsForKernel?.call(descriptor.id, id) ?? kernelContext.settings,
+    );
   }
 
-  void _apply(KernelEvent event) {
+  _KernelBinding _connect(
+    KernelDescriptor descriptor,
+    Transcript transcript,
+    KernelContext context,
+  ) {
+    final kernel = descriptor.create(context);
+    final binding = _bindings[descriptor.id] = _KernelBinding(
+      kernel,
+      transcript,
+    );
+    if (kernel case final WatchesEdits watcher
+        when _openReview != null && context.cwd != null) {
+      watcher.editWatch = _ReviewWatch(this);
+    }
+    binding.subscription = kernel.events.listen(
+      (event) => _apply(binding, event),
+    );
+    return binding;
+  }
+
+  /// The other agent's work sent with each turn not ended yet, by its id:
+  /// the agent it went to, and the last span it told of.
+  final _pendingContext = <String, ({String kernel, int through})>{};
+
+  /// The last span [kernel]'s agent was told of: in a turn that ended, or
+  /// in one still to (a message queued behind it is not told it again).
+  int _toldThrough(String kernel) {
+    var through = _handoff?.seen[kernel] ?? -1;
+    for (final pending in _pendingContext.values) {
+      if (pending.kernel == kernel && pending.through > through) {
+        through = pending.through;
+      }
+    }
+    return through;
+  }
+
+  int _lastEnd = 0;
+  bool _lastInterrupted = false;
+  bool _lastUnprompted = false;
+  void _apply(_KernelBinding binding, KernelEvent event) {
+    if (_disposed) return;
+    final active = identical(binding, _active);
+    final kept = _handoff;
+    final source = binding.kernel.descriptor.id;
+    final length = binding.transcript.length;
+    if (kept != null) {
+      if (binding.kernel.sessionId case final id?
+          when !kept.ids.containsKey(source) &&
+              kept.spans.any((s) => s.kernel == source)) {
+        kept.ids[source] = id;
+        kept.revision++;
+      }
+      if (event case TurnIdentified(:final prompt, :final stored)) {
+        kept.identified(source, prompt, stored);
+      }
+    }
+    if (event case TurnEnded(:final turnId, :final interrupted)) {
+      final pending = _pendingContext.remove(turnId);
+      if (kept != null &&
+          pending != null &&
+          !interrupted &&
+          pending.through > (kept.seen[pending.kernel] ?? -1)) {
+        kept.seen[pending.kernel] = pending.through;
+        kept.revision++;
+      }
+    }
+    // Where the newest items were, before the history read puts more.
+    final laidOut = event is HistoryPrepended ? _historyCount : null;
     if (event case SessionRenamed(:final title)) {
-      _renamed = title;
-      notifyListeners();
+      if (active) _renamed = title;
+    } else if (event is! KernelInfoChanged &&
+        event is! TurnIdentified &&
+        !binding.transcript.apply(event)) {
       return;
     }
-    if (event is KernelInfoChanged || _transcript.apply(event)) {
-      _cache.clear();
+    if (length != binding.transcript.length || event is TurnIdentified) {
+      _layout = null;
+    }
+    if (laidOut != null) {
+      _prepended += math.max(0, _historyCount - laidOut);
+    }
+    _cache.clear();
+    if (active) {
+      if (event is TurnEnded) {
+        _lastEnd = math.max(_lastEnd + 1, event.seq);
+        _lastInterrupted = event.interrupted;
+        _lastUnprompted = binding.transcript.lastTurnUnprompted;
+      }
       _timeQuiet();
       _reviewEvent(event);
-      notifyListeners();
     }
+    if (binding.kernel case final LoadsHistory pager
+        when kept != null &&
+            !binding.checkedBoundaries &&
+            !pager.loadingHistory) {
+      if (binding.kernel.health.status == KernelHealthStatus.failed) {
+        // Checked once it is tried again. The other agent's CLI, started
+        // only to read its history, is not kept running meanwhile.
+        if (!active) binding.kernel.release();
+        notifyListeners();
+        return;
+      }
+      binding.checkedBoundaries = true;
+      // Leave only the root's older pages to load on scroll. A second
+      // session started here; its first handoff is its first native turn.
+      final spans = kept.spans.where((s) => s.kernel == source);
+      final anchor =
+          (source == kept.root ? spans.skip(1) : spans).firstOrNull?.stored;
+      binding.readingBoundary =
+          anchor != null &&
+          pager.hasEarlierHistory &&
+          binding.transcript.indexOf(anchor) == null;
+      scheduleMicrotask(() async {
+        if (_disposed) return;
+        try {
+          if (binding.readingBoundary) await pager.loadUntil(anchor!);
+        } finally {
+          final read = binding.readingBoundary;
+          binding.readingBoundary = false;
+          if (!_disposed) {
+            if (binding != _active) binding.kernel.release();
+            if (read) notifyListeners();
+          }
+        }
+      });
+    }
+    notifyListeners();
   }
 
   // --- The review of its changes ----------------------------------------------
@@ -255,7 +414,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         return null;
       }
       _review = review
-        ..session = sessionId
+        ..session = conversationId
         ..addListener(_reviewChanged);
       notifyListeners();
       return review;
@@ -269,7 +428,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   void _reviewEvent(KernelEvent event) {
     final review = _review;
     if (review == null) return;
-    review.session = sessionId;
+    review.session = conversationId;
     switch (event) {
       case TurnEnded():
         unawaited(review.look());
@@ -312,57 +471,117 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   KernelHealth Function(KernelHealth health)? healthAs;
 
   /// Whether the conversation it continues is still being read.
-  bool get loadingHistory => switch (_kernel) {
+  Iterable<LoadsHistory> get _pagers =>
+      _bindings.values.map((b) => b.kernel).whereType<LoadsHistory>();
+  bool get loadingHistory => _pagers.any((p) => p.loadingHistory);
+  bool get hasEarlierHistory => _pagers.any((p) => p.hasEarlierHistory);
+
+  /// How many items were put before those there were, in all: what their
+  /// indexes moved by (see [Transcript.prepended]). In a mixed chat, what
+  /// the newest of them moved by: a boundary read lays the slices out
+  /// anew, not all its items going first.
+  int get prependedCount => _prepended;
+  int _prepended = 0;
+
+  bool get loadingEarlier =>
+      _pagers.any((p) => p.loadingEarlier) ||
+      _bindings.values.any((b) => b.readingBoundary);
+  Future<void> loadEarlier() async {
+    await Future.wait([
+      for (final pager in _pagers)
+        if (pager.hasEarlierHistory) pager.loadEarlier(),
+    ]);
+  }
+
+  /// Whether [binding]'s agent still reads the history it continues.
+  static bool _reading(_KernelBinding binding) => switch (binding.kernel) {
     LoadsHistory(:final loadingHistory) => loadingHistory,
     _ => false,
   };
 
-  /// Whether there is more of that conversation before what was read.
-  bool get hasEarlierHistory => switch (_kernel) {
-    LoadsHistory(:final hasEarlierHistory) => hasEarlierHistory,
-    _ => false,
-  };
+  /// Whether a mixed chat's history is still being put in order, which
+  /// sending and switching wait for: the read of the agent in use, a
+  /// boundary read, or the other agent's read while it holds work the
+  /// agent in use was not told of. Not older pages read on scrolling up.
+  bool get _settling {
+    final kept = _handoff;
+    if (kept == null) return false;
+    final told = _toldThrough(kernel.id);
+    for (final binding in _bindings.values) {
+      if (binding.readingBoundary) return true;
+      if (!_reading(binding)) continue;
+      if (identical(binding, _active)) return true;
+      final source = binding.kernel.descriptor.id;
+      for (var i = kept.spans.length - 1; i > told; i--) {
+        if (kept.spans[i].kernel == source) return true;
+      }
+    }
+    return false;
+  }
 
-  /// How many items were put before the others by [loadEarlier] so far: the
-  /// indexes of those there were moved by as many.
-  int get prependedCount => _transcript.prepended;
+  /// Which agent's older history each prompt [searchEarlier] found is in.
+  final _earlierHits = <String, LoadsHistory>{};
 
-  /// Whether that is being read.
-  bool get loadingEarlier => switch (_kernel) {
-    LoadsHistory(:final loadingEarlier) => loadingEarlier,
-    _ => false,
-  };
-
-  /// Reads some more of the conversation, before what was.
-  Future<void> loadEarlier() => switch (_kernel) {
-    final LoadsHistory kernel => kernel.loadEarlier(),
-    _ => Future.value(),
-  };
-
-  /// Searches unloaded earlier turns for [pattern] via the session's turn
-  /// index. Returns matching turns oldest first, or empty when unavailable.
+  /// The prompts in the history not read yet that [pattern] is found in.
+  /// In a mixed chat, the first agent's first: its older pages go first.
   Future<List<({String promptUuid, int occurrences})>> searchEarlier(
     RegExp pattern,
-  ) => switch (_kernel) {
-    final LoadsHistory kernel => kernel.searchEarlier(pattern),
-    _ => Future.value(const []),
-  };
+  ) async {
+    int order(_KernelBinding binding) =>
+        _handoff?.spans.indexWhere(
+          (s) => s.kernel == binding.kernel.descriptor.id,
+        ) ??
+        0;
+    final pagers = [
+      for (final binding in [
+        ..._bindings.values,
+      ]..sort((a, b) => order(a).compareTo(order(b))))
+        if (binding.kernel case final LoadsHistory pager
+            when pager.hasEarlierHistory)
+          pager,
+    ];
+    final pages = await Future.wait([
+      for (final pager in pagers) pager.searchEarlier(pattern),
+    ]);
+    final hits = <({String promptUuid, int occurrences})>[];
+    for (final (i, page) in pages.indexed) {
+      for (final hit in page) {
+        _earlierHits[hit.promptUuid] = pagers[i];
+        hits.add(hit);
+      }
+    }
+    return hits;
+  }
 
-  /// Loads earlier history back at least through the turn starting at
-  /// [promptUuid].
-  Future<void> loadUntil(String promptUuid) => switch (_kernel) {
-    final LoadsHistory kernel => kernel.loadUntil(promptUuid),
-    _ => Future.value(),
-  };
+  /// Reads the history back to [promptUuid]: only that of the agent it
+  /// was found in ([searchEarlier]), the other would read all of its own
+  /// looking for it.
+  Future<void> loadUntil(String promptUuid) async {
+    final pager =
+        _earlierHits[promptUuid] ??
+        switch (_bindings[_handoff?.root]?.kernel ?? _kernel) {
+          final LoadsHistory pager => pager,
+          _ => null,
+        };
+    if (pager != null && pager.hasEarlierHistory) {
+      await pager.loadUntil(promptUuid);
+    }
+  }
 
   /// The id the kernel keeps this conversation under, once known.
   String? get sessionId => _kernel.sessionId;
 
   /// Completes once the kernel has stopped, after [dispose].
-  Future<void> get stopped => _kernel.stopped;
+  Future<void> get stopped async {
+    await Future.wait([for (final b in _bindings.values) b.kernel.stopped]);
+  }
 
-  /// Tries the kernel again after it failed.
-  void restart() => _kernel.restart();
+  /// Tries the kernel again after it failed: the turns it had under way
+  /// are gone, and what they told of the other agent with them.
+  void restart() {
+    _pendingContext.removeWhere((_, pending) => pending.kernel == kernel.id);
+    _kernel.restart();
+  }
 
   int _views = 0;
 
@@ -386,10 +605,27 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     });
   }
 
-  /// Once the conversation has started, its kernel stays: kernels cannot
-  /// read each other's sessions.
+  bool get started =>
+      _handoff != null ||
+      _transcript.length > 0 ||
+      kernelContext.resume != null;
+  static const _handoffKernels = {'claude-code', 'codex'};
+  bool get offersHandoff =>
+      allowHandoff &&
+      _handoffKernels.contains(kernel.id) &&
+      _availableKernels.where((d) => _handoffKernels.contains(d.id)).length ==
+          2;
   bool get kernelLocked =>
-      _transcript.length > 0 || kernelContext.resume != null;
+      started &&
+      (!offersHandoff ||
+          conversationId == null ||
+          isStreaming ||
+          pendingInteraction != null ||
+          queued.isNotEmpty ||
+          (tasks?.isNotEmpty ?? false) ||
+          _reading(_active) ||
+          _settling ||
+          editing != null);
 
   bool _available(KernelDescriptor descriptor) =>
       descriptor.availableIn?.call(kernelContext.cwd) ?? true;
@@ -402,11 +638,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     for (final descriptor in _availableKernels) descriptor.option,
   ];
 
-  /// Null once locked, or with nothing to choose from.
+  late final _handoffOptions = _kernelOptions
+      .where((o) => _handoffKernels.contains(o.id))
+      .toList();
+
+  /// Offered when the current conversation can change kernel.
   KernelChoice? get kernelChoice {
     if (kernelLocked || _availableKernels.length < 2) return null;
     return KernelChoice(
-      options: _kernelOptions,
+      options: started ? _handoffOptions : _kernelOptions,
       selected: _kernelOptions.firstWhere((option) => option.id == kernel.id),
       onSelected: (option) => setKernel(
         _availableKernels.firstWhere(
@@ -417,16 +657,47 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   void setKernel(KernelDescriptor descriptor) {
-    if (kernelLocked || descriptor.id == kernel.id || !_available(descriptor)) {
+    if (_disposed ||
+        kernelLocked ||
+        descriptor.id == kernel.id ||
+        !_availableKernels.contains(descriptor) ||
+        (started && !_handoffKernels.contains(descriptor.id))) {
       return;
     }
-    unawaited(_subscription?.cancel());
-    _kernel.dispose();
-    _transcript = Transcript(
-      changes: [for (final edit in _transcript.edits) edit.change],
-      queuedInPlace: _queuedInPlace,
-    );
-    _connect(descriptor);
+    final previous = _active;
+    if (started) {
+      final kept = _handoff ??= KernelHandoff(
+        root: kernel.id,
+        cwd: kernelContext.cwd ?? '.',
+        id: conversationId!,
+      );
+      if (kernelContext.resume case final record?) {
+        kept.records[kept.root] = record;
+      }
+      kept.selected = descriptor.id;
+      kept.revision++;
+    } else {
+      _bindings.remove(kernel.id);
+      unawaited(previous.subscription.cancel());
+      previous.kernel.dispose();
+    }
+    _active =
+        _bindings[descriptor.id] ??
+        _connect(
+          descriptor,
+          Transcript(
+            queuedInPlace: _queuedInPlace,
+            changes: _handoff == null
+                ? [for (final edit in previous.transcript.edits) edit.change]
+                : const [],
+          ),
+          _contextFor(descriptor),
+        );
+    _layout = null;
+    _cache.clear();
+    _quietTimer?.cancel();
+    openAgents = const [];
+    if (_handoff != null) previous.kernel.release();
     if (_views > 0) _kernel.prepare();
     notifyListeners();
   }
@@ -641,7 +912,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       };
 
   @override
-  bool get canEditMessages => _kernel is RewindsConversation;
+  bool get canEditMessages =>
+      _singleNativeHistory && _kernel is RewindsConversation;
+
+  // Native rewind and fork take positions in one session file.
+  bool get _singleNativeHistory =>
+      _handoff == null ||
+      (_handoff!.spans.length == 1 && _handoff!.root == kernel.id);
 
   /// Messages can be sent while the agent works.
   bool get canQueue => _kernel is QueuesMessages;
@@ -649,17 +926,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool get canRename => _kernel is RenamesSession;
 
   /// Whether the conversation can be copied into a new one (see [fork]).
-  bool get canFork => switch (_kernel) {
-    final ForksConversation kernel => kernel.canFork,
-    _ => false,
-  };
+  bool get canFork =>
+      _singleNativeHistory &&
+      switch (_kernel) {
+        final ForksConversation kernel => kernel.canFork,
+        _ => false,
+      };
 
   /// Copies the conversation into a new session titled [title] (see
   /// [ForksConversation.fork]): all of it but a turn under way, or up to
   /// the user's message [before] (by its id) when given; null when it
   /// could not.
   Future<SessionRecord?> fork({required String title, String? before}) async {
-    if (_kernel case final ForksConversation kernel when kernel.canFork) {
+    if (_kernel case final ForksConversation kernel when canFork) {
       before ??= switch (_transcript.activeTurn) {
         final turn? when _transcript.indexOf(turn) != null => turn,
         _ => null,
@@ -699,8 +978,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// The id of the item at [index], as its kernel gave it; null for one
   /// of an earlier history read whole (see [Transcript.history]).
-  String? itemIdAt(int index) =>
-      index < _transcript.length ? _transcript.idAt(index) : null;
+  String? itemIdAt(int index) => index >= _historyCount
+      ? null
+      : _history == null
+      ? _transcript.idAt(index)
+      : _history!.at(index).id;
 
   // --- Projections ------------------------------------------------------------
 
@@ -711,7 +993,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool get isUnprompted => _transcript.activeTurnUnprompted;
 
   /// Whether the composer may send now.
-  bool get canSend => health.canSend && (!isStreaming || canQueue);
+  bool get canSend =>
+      health.canSend && !_settling && (!isStreaming || canQueue);
 
   InteractionRequest? get pendingInteraction => _transcript.pendingInteraction;
 
@@ -771,13 +1054,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   /// Sequence of the last turn to end, to tell whether it was seen.
-  int get lastTurnEndSeq => _transcript.lastTurnEndSeq;
+  int get lastTurnEndSeq => _lastEnd;
 
   /// What the agent said last, if it said anything after the last message
   /// sent (this run, or in the history read).
   String? get lastReply {
-    for (var i = _transcript.length - 1; i >= 0; i--) {
-      switch (_transcript.itemAt(i)) {
+    for (var i = _historyCount - 1; i >= 0; i--) {
+      switch (itemAt(i)) {
         case UserMessageItem():
           return null;
         case AssistantTextItem(:final text) when text.trim().isNotEmpty:
@@ -792,8 +1075,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// message answers it; null for nothing said since the last message sent.
   String? get lastTurnReply {
     final texts = <String>[];
-    for (var i = _transcript.length - 1; i >= 0; i--) {
-      final item = _transcript.itemAt(i);
+    for (var i = _historyCount - 1; i >= 0; i--) {
+      final item = itemAt(i);
       if (item is UserMessageItem) break;
       if (item is AssistantTextItem && item.text.trim().isNotEmpty) {
         texts.add(item.text.trim());
@@ -803,21 +1086,23 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   /// Whether the last turn to end was stopped rather than done.
-  bool get lastTurnInterrupted => _transcript.lastTurnInterrupted;
+  bool get lastTurnInterrupted => _lastInterrupted;
 
   /// Whether the last turn to end was one the agent took up on its own,
   /// e.g. about a background subagent's report.
-  bool get lastTurnUnprompted => _transcript.lastTurnUnprompted;
+  bool get lastTurnUnprompted => _lastUnprompted;
 
   /// The history, and a status row at its end while a turn runs: the agent
   /// is live. Hidden (but there, to come and go smoothly) where something
   /// else says so, or it would only flash.
   @override
-  int get itemCount => _transcript.length + (isStreaming ? 1 : 0);
+  int get itemCount => _historyCount + (isStreaming ? 1 : 0);
 
   @override
   ChatItem itemAt(int index) {
-    if (index < _transcript.length) return _transcript.itemAt(index);
+    if (index < _historyCount) {
+      return _history?.at(index).item ?? _transcript.itemAt(index);
+    }
     // Waiting on its model unless its kernel says otherwise.
     final output = _transcript.output;
     return switch (_transcript.activity?.kind) {
@@ -900,9 +1185,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// background, so the turn goes on; null unless the kernel reports it
   /// running in the foreground.
   @override
-  VoidCallback? moveToBackgroundAt(int index) => index < _transcript.length
-      ? moveToBackgroundOf(_transcript.idAt(index))
-      : null;
+  VoidCallback? moveToBackgroundAt(int index) =>
+      moveToBackgroundOf(_activeItemId(index));
 
   /// As [moveToBackgroundAt], for what the tool call [id] runs, wherever it
   /// shows (e.g. in a subagent).
@@ -967,8 +1251,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Stops the subagent at [index]; null unless it runs as a task.
   @override
-  VoidCallback? stopAt(int index) =>
-      index < _transcript.length ? stopOf(_transcript.idAt(index)) : null;
+  VoidCallback? stopAt(int index) => stopOf(_activeItemId(index));
+
+  String? _activeItemId(int index) =>
+      index < _historyCount &&
+          (_history == null || _history!.at(index).kernel == kernel.id)
+      ? itemIdAt(index)
+      : null;
 
   /// Stops what the tool call [id] runs, e.g. a subagent; null unless it
   /// runs as a task the kernel can stop.
@@ -1178,11 +1467,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Counts what its messages say (`[Image #3]`) too, as Claude Code does.
   int get lastImageNumber => _cached(#lastImageNumber, () {
     var last = 0;
-    for (var i = 0; i < _transcript.length; i++) {
-      if (_transcript.itemAt(i) case UserMessageItem(
-        :final text,
-        :final images,
-      )) {
+    for (var i = 0; i < _historyCount; i++) {
+      if (itemAt(i) case UserMessageItem(:final text, :final images)) {
         for (final image in images) {
           last = math.max(last, image.number ?? 0);
         }
@@ -1204,56 +1490,40 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   // --- Commands ---------------------------------------------------------------
 
-  /// The file the agent was last told is open, once told (see
-  /// [_editorNotes]).
-  OpenEditor? _toldEditor;
-  bool _toldOfEditor = false;
-
-  /// Where the user was last said to write from, once said (see
-  /// [_placeNotes]).
-  UserPlace? _toldPlace;
-
   /// What the agent is told of where the user writes [from]: on the phone
   /// still, a word ([UserPlace.stillOnPhone]); at the computer still,
   /// nothing, nor of the computer before any other (as its system prompt
   /// has it); nothing for a message the app sent.
   List<String> _placeNotes(UserPlace? from) {
-    if (from == UserPlace.phone && _toldPlace == UserPlace.phone) {
+    if (from == UserPlace.phone && _active.toldPlace == UserPlace.phone) {
       return const [UserPlace.stillOnPhone];
     }
-    if (from == null || from == _toldPlace) return const [];
-    final before = _toldPlace;
-    _toldPlace = from;
+    if (from == null || from == _active.toldPlace) return const [];
+    final before = _active.toldPlace;
+    _active.toldPlace = from;
     if (before == null && from == UserPlace.computer) return const [];
     return [from.note];
   }
 
-  /// Whether the agent was last told to suggest replies, once told this
-  /// run (see [_suggestionNotes]).
-  bool? _toldToSuggest;
-
-  /// What the agent is told of suggesting what the user sends next, as
-  /// they have it on or off ([ReplySuggestions.notes]): with what the user
-  /// writes, not what the app or another agent sends.
   List<String> _suggestionNotes() {
     final wanted = PromptSuggestions.current();
     final notes = ReplySuggestions.notes(
       wanted: wanted,
-      told: _toldToSuggest,
-      suggested: _toldToSuggest == null && _lastSuggestions.isNotEmpty,
+      told: _active.toldToSuggest,
+      suggested: _active.toldToSuggest == null && _lastSuggestions.isNotEmpty,
     );
-    if (notes.isNotEmpty) _toldToSuggest = wanted;
+    if (notes.isNotEmpty) _active.toldToSuggest = wanted;
     return notes;
   }
 
   /// What the agent is told of [editor], the file open beside the chat now:
   /// nothing where it was told so already, nor of no file before any.
   List<String> _editorNotes(OpenEditor? editor) {
-    if (_toldOfEditor ? editor == _toldEditor : editor == null) {
+    if (_active.toldOfEditor ? editor == _active.toldEditor : editor == null) {
       return const [];
     }
-    _toldOfEditor = true;
-    _toldEditor = editor;
+    _active.toldOfEditor = true;
+    _active.toldEditor = editor;
     return [editor?.note ?? OpenEditor.closedNote];
   }
 
@@ -1290,6 +1560,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         }
       }
     }
+    final kept = _handoff;
+    // Not with a command the agent's CLI takes up itself (`/compact` folds
+    // it into a summary): told with the next message. One that takes none
+    // (Codex) has its model read what is typed.
+    final context = _kernel is ProvidesCommands && _isCommand(message.text)
+        ? null
+        : _history?.contextFor(kernel.id, _toldThrough(kernel.id));
     final turn = KernelTurn(
       id: newTurnId(),
       // Pastes too long to send, kept in files the agent reads; a remote
@@ -1302,6 +1579,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       images: acceptsImages ? message.images : const [],
       now: now,
       notes: [
+        ?context?.note,
         ...notes,
         ?_imageFilesNote(message.images),
         ..._placeNotes(from),
@@ -1309,6 +1587,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         if (from != null) ..._suggestionNotes(),
       ],
     );
+    if (context != null) {
+      _pendingContext[turn.id] = (kernel: kernel.id, through: context.through);
+    }
+    kept?.sent(kernel.id, turn.id);
+    _layout = null;
     _kernel.send(turn);
     if (targetIndex != null) {
       if (_kernel case final QueuesMessages kernel) {
@@ -1341,6 +1624,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         '</system-reminder>';
   }
 
+  /// What runs one of the agent's commands (`/compact`, `/goal …`), for an
+  /// agent that takes commands ([ProvidesCommands]). Not a path
+  /// (`/usr/bin/…`).
+  static final _command = RegExp(r'^/[\w:.-]+(?:\s|$)');
+  static bool _isCommand(String text) => _command.hasMatch(text.trimLeft());
+
   static final _random = math.Random.secure();
 
   /// A random UUID (v4): kernels may use it as the message's id.
@@ -1360,9 +1649,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// before starting.
   Future<bool> cancelQueued(String id) async {
     if (_kernel case final QueuesMessages kernel) {
-      return kernel.cancelQueued(id);
+      return _cancelled(id, await kernel.cancelQueued(id));
     }
     return false;
+  }
+
+  /// Whether the queued message [id] was taken back: what it was to tell
+  /// the agent of the other's work is then still to be told.
+  bool _cancelled(String id, bool cancelled) {
+    if (cancelled) _pendingContext.remove(id);
+    return cancelled;
   }
 
   /// Queued ids that followed a message taken back via [editQueued]: resending
@@ -1391,7 +1687,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       for (var i = index + 1; i < queued.length; i++) queued[i].$1,
     ];
     if (_kernel case final QueuesMessages kernel
-        when await kernel.cancelQueued(id) && !_disposed) {
+        when _cancelled(id, await kernel.cancelQueued(id)) && !_disposed) {
       _editBeforeIds = afterIds;
       draft.restore(message.text, message.images);
     }
@@ -1420,7 +1716,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     bool revertFiles = false,
   }) {
     if (_kernel case final RewindsConversation kernel
-        when !message.isEmpty && itemAt(index) is UserMessageItem) {
+        when canEditMessages &&
+            !message.isEmpty &&
+            itemAt(index) is UserMessageItem) {
       stop();
       var turns = 0;
       String? lastSeen;
@@ -1470,7 +1768,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   Future<List<RewindFile>> rewindPlanAt(int index) async {
     final review = _activeReview;
     if (review == null ||
-        _kernel is! RewindsConversation ||
+        !canEditMessages ||
         index >= _transcript.length ||
         _transcript.itemAt(index) is! UserMessageItem) {
       return const [];
@@ -1526,10 +1824,27 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _review
       ?..removeListener(_reviewChanged)
       ..dispose();
-    unawaited(_subscription?.cancel());
-    _kernel.dispose();
+    for (final binding in _bindings.values) {
+      unawaited(binding.subscription.cancel());
+      binding.kernel.dispose();
+    }
     super.dispose();
   }
+}
+
+class _KernelBinding {
+  _KernelBinding(this.kernel, this.transcript);
+  final AgentKernel kernel;
+  final Transcript transcript;
+  late final StreamSubscription<KernelEvent> subscription;
+  OpenEditor? toldEditor;
+  bool toldOfEditor = false;
+  UserPlace? toldPlace;
+  bool? toldToSuggest;
+  bool checkedBoundaries = false;
+  bool readingBoundary = false;
+  int keptSeq = -1;
+  final keptPaths = <String, int>{};
 }
 
 /// What [session]'s agent tells of its edits as it makes them, for the
@@ -1541,7 +1856,7 @@ class _ReviewWatch implements EditWatch {
 
   Future<ChangeReview?> _review() async {
     final review = await session._startReview();
-    review?.session = session.sessionId;
+    review?.session = session.conversationId;
     return review;
   }
 

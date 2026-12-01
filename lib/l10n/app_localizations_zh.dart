@@ -2923,6 +2923,21 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get composerSwitchKernel => '切换';
+
+  @override
+  String composerSwitchKernelTitle(String target) {
+    return '切换到 $target？';
+  }
+
+  @override
+  String get composerSwitchKernelDetail =>
+      '聊天记录和草稿会保留。发送下一条消息时，会一并带上与另一内核的近期对话。';
+
+  @override
+  String get composerSwitchKernelIdle => '对话空闲后可切换内核。';
+
+  @override
   String noticeKernelSwitch(String target) {
     return '已无缝传递上下文到 $target';
   }
