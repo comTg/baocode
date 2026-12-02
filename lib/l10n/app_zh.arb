@@ -4139,10 +4139,12 @@
   "desktopLinkContinue": "继续此会话…",
   "desktopLinkFirstMessage": "输入第一条消息…",
   "desktopLinkSend": "发送消息",
+  "desktopLinkPermissions": "批准权限",
   "desktopLinkApproval": "等待审批",
   "desktopLinkOtherInteraction": "此会话需要在 {name} 上处理。",
   "desktopLinkSessionError": "无法加载此会话。",
   "desktopLinkNewChatError": "无法在远程电脑上新建会话。",
+  "desktopLinkChooseError": "无法更改远程会话设置。",
   "desktopLinkSendError": "未收到发送确认，可以重试。",
   "desktopLinkAnswerError": "无法提交审批结果，请求可能已在主机上处理。"
 }

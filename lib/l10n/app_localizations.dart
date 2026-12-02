@@ -24889,6 +24889,12 @@ abstract class AppLocalizations {
   /// **'Send message'**
   String get desktopLinkSend;
 
+  /// No description provided for @desktopLinkPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Approval permissions'**
+  String get desktopLinkPermissions;
+
   /// No description provided for @desktopLinkApproval.
   ///
   /// In en, this message translates to:
@@ -24912,6 +24918,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unable to create a conversation on the connected computer.'**
   String get desktopLinkNewChatError;
+
+  /// No description provided for @desktopLinkChooseError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to change the conversation settings on the connected computer.'**
+  String get desktopLinkChooseError;
 
   /// No description provided for @desktopLinkSendError.
   ///

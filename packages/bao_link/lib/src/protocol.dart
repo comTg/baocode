@@ -15,7 +15,9 @@ abstract final class LinkMethods {
   /// true` too: the desktop's user has to allow it. Desktop clients pass
   /// `"client": "desktop"` with a desktop invitation token or a known key.
   /// The host responds with `"desktop": true`; new desktops always require
-  /// explicit approval on the host.
+  /// explicit approval on the host. `"modelChoices": true` in the desktop
+  /// reply means it supports [choose] for models and reasoning effort,
+  /// and `"sessionChoices": true` for modes and approval permissions.
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
@@ -110,7 +112,10 @@ abstract final class LinkMethods {
   static const startPlan = 'startPlan';
 
   /// `{"session", "kind", "option"}`: picks a model, a mode, a permission
-  /// mode, an effort or a context size (see [LinkChoice]).
+  /// mode, an effort or a context size (see [LinkChoice]). Desktop clients
+  /// can pick `model`, `effort`, `mode` or `permission` as advertised by
+  /// [hello]; for `effort` they also pass `"model"` with the expected
+  /// selected model id.
   static const choose = 'choose';
 
   /// `{"session"}`: the quota of the session's model's accounts asked
@@ -951,11 +956,17 @@ class LinkState {
 
 /// One of an agent's choices: its options and the one in effect.
 class LinkChoice {
-  const LinkChoice({required this.kind, required this.options, this.selected});
+  const LinkChoice({
+    required this.kind,
+    required this.options,
+    this.selected,
+    this.kernel,
+  });
 
   factory LinkChoice.fromJson(Map<String, Object?> json) => LinkChoice(
     kind: json['kind'] as String? ?? '',
     selected: json['selected'] as String?,
+    kernel: json['kernel'] as String?,
     options: [
       for (final option in (json['options'] as List?) ?? const [])
         LinkOption.fromJson(_map(option)),
@@ -967,9 +978,13 @@ class LinkChoice {
   final List<LinkOption> options;
   final String? selected;
 
+  /// The permission choice's kernel id, for localizing its options.
+  final String? kernel;
+
   Map<String, Object?> toJson() => {
     'kind': kind,
     'selected': ?selected,
+    'kernel': ?kernel,
     'options': [for (final option in options) option.toJson()],
   };
 }

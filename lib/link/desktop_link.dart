@@ -61,8 +61,17 @@ class DesktopLink extends ChangeNotifier {
   bool get connected => _peer?.isClosed == false;
   bool get canCreateSession =>
       connected && _creatingOn == null && state?.projects.isNotEmpty == true;
+  bool supportsChoice(String kind) =>
+      connected &&
+      switch (kind) {
+        'model' || 'effort' => _modelChoices,
+        'mode' || 'permission' => _sessionChoices,
+        _ => false,
+      };
 
   LinkPeer? _peer;
+  bool _modelChoices = false;
+  bool _sessionChoices = false;
   LinkPeer? _creatingOn;
   StreamSubscription<LinkEvent>? _events;
   StreamSubscription<LinkPath>? _paths;
@@ -198,7 +207,7 @@ class DesktopLink extends ChangeNotifier {
       );
       _hosts[linked.id] = linked;
       _activate(linked.id);
-      _attach(pairing._peer);
+      _attach(pairing._peer, result);
       unawaited(_save());
       return;
     }
@@ -277,7 +286,7 @@ class DesktopLink extends ChangeNotifier {
         'device': final Map<String, Object?> device,
       }) {
         _hosts[host.id] = LinkedDesktop(host.id, DeviceInfo.fromJson(device));
-        _attach(peer);
+        _attach(peer, reply);
         unawaited(_save());
         peer = null;
       } else {
@@ -305,8 +314,10 @@ class DesktopLink extends ChangeNotifier {
     _retry = Timer(Duration(seconds: delay), reconnect);
   }
 
-  void _attach(LinkPeer peer) {
+  void _attach(LinkPeer peer, Map<Object?, Object?> hello) {
     _peer = peer;
+    _modelChoices = hello['modelChoices'] == true;
+    _sessionChoices = hello['sessionChoices'] == true;
     _attempt = 0;
     connecting = false;
     connectionError = null;
@@ -530,6 +541,20 @@ class DesktopLink extends ChangeNotifier {
     });
   }
 
+  Future<void> choose(
+    DesktopSession current,
+    String kind,
+    String option, {
+    String? model,
+  }) async {
+    await _sessionPeer(current).call(LinkMethods.choose, {
+      'session': current.id,
+      'kind': kind,
+      'option': option,
+      'model': ?model,
+    });
+  }
+
   Future<void> answer(
     DesktopSession current,
     String request,
@@ -583,6 +608,10 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
   bool resyncing = false;
   bool hasEarlier = false;
   Map<String, Object?>? interaction;
+  List<LinkChoice> _choices = const [];
+
+  LinkChoice? choice(String kind) =>
+      _choices.where((choice) => choice.kind == kind).firstOrNull;
 
   int get wireCount => _items.length;
 
@@ -595,6 +624,7 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
     );
     _visible = _items.whereType<ChatItem>().toList();
     interaction = update.interaction;
+    _choices = update.choices;
     hasEarlier = update.earlier == true;
     ready = true;
     isStreaming = update.live;

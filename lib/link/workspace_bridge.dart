@@ -767,7 +767,22 @@ class WorkspaceBridge {
             'A bot works as it does',
           );
         }
-        _choose(thread.session, kind, option);
+        final session = thread.session;
+        if (desktop &&
+            kind == 'effort' &&
+            (params['model'] is! String ||
+                params['model'] != session.models?.selected.id)) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'The selected model has changed',
+          );
+        }
+        if (!_choose(session, kind, option) && desktop) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'This option is no longer available',
+          );
+        }
         if (bot != null && kind == 'model') {
           if (thread.session.models?.selected.id case final model?) {
             bots!.setModel(bot, model);
@@ -1649,7 +1664,7 @@ class WorkspaceBridge {
     };
   }
 
-  static void _choose(ChatSession session, String kind, String id) {
+  static bool _choose(ChatSession session, String kind, String id) {
     final KernelChoice? choice = switch (kind) {
       'model' => session.models,
       'mode' => session.modes,
@@ -1658,16 +1673,20 @@ class WorkspaceBridge {
     };
     if (choice != null) {
       final option = choice.options.where((o) => o.id == id).firstOrNull;
-      if (option != null) choice.onSelected(option);
-      return;
+      if (option == null) return false;
+      choice.onSelected(option);
+      return true;
     }
     final model = session.models?.selected.id;
-    if (model == null) return;
+    if (model == null) return false;
     for (final setting in session.modelSettings(model)) {
       if (setting.kind?.name != kind) continue;
       final option = setting.options.where((o) => o.id == id).firstOrNull;
-      if (option != null) setting.onSelected(option);
+      if (option == null) return false;
+      setting.onSelected(option);
+      return true;
     }
+    return false;
   }
 }
 
@@ -2370,19 +2389,21 @@ class _Follow {
   }
 
   List<LinkChoice> _choices() {
-    LinkChoice? of(String kind, KernelChoice? choice) => switch (choice) {
-      final choice? => LinkChoice(
-        kind: kind,
-        selected: choice.selected.id,
-        options: [for (final option in choice.options) _option(option)],
-      ),
-      null => null,
-    };
+    LinkChoice? of(String kind, KernelChoice? choice, {String? kernel}) =>
+        switch (choice) {
+          final choice? => LinkChoice(
+            kind: kind,
+            selected: choice.selected.id,
+            options: [for (final option in choice.options) _option(option)],
+            kernel: kernel,
+          ),
+          null => null,
+        };
     final model = session.models;
     return [
       ?of('model', model),
       ?of('mode', session.modes),
-      ?of('permission', session.permissions),
+      ?of('permission', session.permissions, kernel: session.kernel.id),
       if (model != null)
         for (final setting in session.modelSettings(model.selected.id))
           if (setting.kind case final kind?)

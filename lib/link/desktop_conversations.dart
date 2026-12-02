@@ -8,10 +8,14 @@ import '../chat/chat_keys.dart';
 import '../chat/chat_screen.dart' show ChatScreen, ConversationColumn;
 import '../chat/chat_width.dart';
 import '../chat/composer/composer.dart' show ComposerSendButton;
+import '../chat/composer/composer_picker.dart';
 import '../chat/composer/composer_surface.dart';
+import '../chat/composer/kernel_option_text.dart';
+import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/chat_minimap.dart';
 import '../chat/widgets/hover_scroll_text.dart';
 import '../ide/ide_button.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/kernel_types.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
@@ -232,6 +236,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   final _draft = TextEditingController();
   final _inputFocus = FocusNode();
   bool _sending = false;
+  bool _choosing = false;
   String? _sendId;
   String? _pendingText;
   String? _answering;
@@ -239,6 +244,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   String? _error;
 
   bool get _ready => widget.link.connected && widget.session.ready;
+  bool get _canSend => _ready && !_sending && !_choosing;
 
   @override
   Object? chatContextKey(String key) => switch (key) {
@@ -254,7 +260,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
 
   Future<void> _send() async {
     final text = _draft.text.trim();
-    if (_sending || text.isEmpty || !_ready) return;
+    if (text.isEmpty || !_canSend) return;
     if (_pendingText != text) {
       _sendId = encodeKey(randomBytes(16));
       _pendingText = text;
@@ -274,6 +280,81 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  Future<void> _choose(String kind, String option, {String? model}) async {
+    if (!_canSend || !widget.link.supportsChoice(kind)) return;
+    setState(() {
+      _choosing = true;
+      _error = null;
+    });
+    try {
+      await widget.link.choose(widget.session, kind, option, model: model);
+    } on Object {
+      if (mounted) setState(() => _error = context.l10n.desktopLinkChooseError);
+    } finally {
+      if (mounted) setState(() => _choosing = false);
+    }
+  }
+
+  Widget _picker(LinkChoice choice, {String? model}) {
+    final l10n = context.l10n;
+    final kind = KernelChoiceKind.values.byName(choice.kind);
+    final (title, icon) = switch (kind) {
+      KernelChoiceKind.mode => (
+        l10n.composerSetMode,
+        Icons.all_inclusive_rounded,
+      ),
+      KernelChoiceKind.permission => (
+        l10n.desktopLinkPermissions,
+        Codicons.shield,
+      ),
+      KernelChoiceKind.model => (l10n.composerPickModel, Codicons.sparkle),
+      _ => (l10n.composerSettingEffort, Icons.speed_rounded),
+    };
+    KernelOption convert(LinkOption option) {
+      final value = KernelOption(
+        option.id,
+        option.label,
+        switch ((kind, option.id)) {
+          (KernelChoiceKind.mode, 'ask') => Icons.chat_bubble_outline_rounded,
+          (KernelChoiceKind.mode, 'plan') => Icons.checklist_rounded,
+          _ => icon,
+        },
+        option.description,
+        caution: option.caution,
+        group: switch (option.group) {
+          final id? => KernelOptionGroup(id, option.groupLabel ?? id),
+          null => null,
+        },
+      );
+      return localizedKernelOption(l10n, choice.kernel ?? '', kind, value);
+    }
+
+    final options = choice.options.map(convert).toList();
+    final selected = options.where((o) => o.id == choice.selected).firstOrNull;
+    // Keep the menu's overlay under its own node in the accessibility tree.
+    return Semantics(
+      key: ValueKey(kind),
+      container: true,
+      child: ComposerPicker(
+        options: options,
+        selected: selected ?? KernelOption('', title, icon, ''),
+        label: kind == KernelChoiceKind.effort && selected != null
+            ? '$title · ${selected.label}'
+            : null,
+        describes: kind != KernelChoiceKind.model,
+        emphasized: kind == KernelChoiceKind.mode,
+        title: kind == KernelChoiceKind.permission ? title : null,
+        menuWidth: kind == KernelChoiceKind.permission ? 290 : 248,
+        focusNode: _inputFocus,
+        searchPlaceholder: kind == KernelChoiceKind.model
+            ? l10n.modelsSearch
+            : null,
+        onSelected: (option) =>
+            unawaited(_choose(choice.kind, option.id, model: model)),
+      ),
+    );
   }
 
   Future<void> _answer(String request, ApprovalDecision decision) async {
@@ -323,6 +404,16 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final link = widget.link;
     final enabled = _ready;
     final interaction = current.interaction;
+    LinkChoice? choice(String kind) => switch (current.choice(kind)) {
+      final choice?
+          when link.supportsChoice(kind) && choice.options.isNotEmpty =>
+        choice,
+      _ => null,
+    };
+    final mode = choice('mode');
+    final permission = choice('permission');
+    final model = choice('model');
+    final effort = choice('effort');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -409,8 +500,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                 builder: (context, child) => Focus(
                   canRequestFocus: false,
                   skipTraversal: true,
-                  onKeyEvent: (_, event) =>
-                      ChatKeys.dispatch(event) ?? KeyEventResult.ignored,
+                  onKeyEvent: (_, event) {
+                    if (ChatKeys.isComposing) return KeyEventResult.ignored;
+                    if (ChatKeys.isHandled(event)) {
+                      return KeyEventResult.handled;
+                    }
+                    return FloatingRegistry.handleKey(event) ??
+                        ChatKeys.dispatch(event) ??
+                        KeyEventResult.ignored;
+                  },
                   child: ComposerSurface(
                     focused: _inputFocus.hasFocus,
                     child: child!,
@@ -449,26 +547,46 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
-                      child: Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: ValueListenableBuilder(
-                          valueListenable: _draft,
-                          builder: (context, draft, _) => ComposerSendButton(
-                            enabled:
-                                enabled &&
-                                !_sending &&
-                                draft.text.trim().isNotEmpty,
-                            onSend: () => unawaited(_send()),
-                            tooltip: ChatKeys.titleWithKey(
-                              l10n.desktopLinkSend,
-                              ChatCommandIds.submit,
-                              const {
-                                ChatContextKeys.inChatInput: true,
-                                ChatContextKeys.inputHasText: true,
-                              },
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: IgnorePointer(
+                              ignoring: !_canSend,
+                              child: ExcludeFocus(
+                                excluding: !_canSend,
+                                child: Wrap(
+                                  spacing: 2,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    if (mode != null) _picker(mode),
+                                    if (permission != null) _picker(permission),
+                                    if (model != null) _picker(model),
+                                    if (model?.selected case final id?
+                                        when effort != null)
+                                      _picker(effort, model: id),
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          ValueListenableBuilder(
+                            valueListenable: _draft,
+                            builder: (context, draft, _) => ComposerSendButton(
+                              enabled: _canSend && draft.text.trim().isNotEmpty,
+                              onSend: () => unawaited(_send()),
+                              tooltip: ChatKeys.titleWithKey(
+                                l10n.desktopLinkSend,
+                                ChatCommandIds.submit,
+                                const {
+                                  ChatContextKeys.inChatInput: true,
+                                  ChatContextKeys.inputHasText: true,
+                                },
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],

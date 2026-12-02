@@ -67,6 +67,14 @@ void main() {
     });
   }
 
+  Future<void> pick(WidgetTester tester, String from, String to) async {
+    await tester.tap(find.text(from));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(to));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+  }
+
   testWidgets(
     'paste a link, continue the hosted chat with Enter, then approve',
     (tester) async {
@@ -140,6 +148,34 @@ void main() {
         contains('Already worked here.'),
       );
 
+      expect(find.text('Effort · Low'), findsOneWidget);
+      await tester.tap(find.text('Fixture Lite'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(kernel.model.selected, 'pro');
+      expect(find.text('Effort · High'), findsOneWidget);
+      await tester.tap(find.text('Effort · High'));
+      await tester.pumpAndSettle();
+      expect(find.text('Low'), findsNothing);
+      await tester.tap(find.text('Max'));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('Effort · Max'), findsOneWidget);
+      expect(kernel.sent, hasLength(1));
+
+      expect(remote.choice('permission')?.kernel, 'fixture');
+      await pick(tester, 'Agent', 'Ask');
+      expect(kernel.mode.selected, 'ask');
+      expect(find.text('Ask for approval'), findsNothing);
+      await pick(tester, 'Ask', 'Agent');
+      expect(find.text('Ask for approval'), findsOneWidget);
+      await pick(tester, 'Ask for approval', 'Accept edits');
+      expect(kernel.permission.selected, 'acceptEdits');
+      expect(find.text('Accept edits'), findsOneWidget);
+
       await tester.showKeyboard(composer);
       tester.testTextInput.updateEditingValue(
         const TextEditingValue(
@@ -166,6 +202,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(kernel.sent.last.text, 'Continue on Studio');
+      expect(kernel.sentChoices.last, (
+        model: 'pro',
+        effort: 'max',
+        mode: 'agent',
+        permission: 'acceptEdits',
+      ));
       expect(find.text('Awaiting approval'), findsWidgets);
       expect(find.text('flutter test test/link/'), findsOneWidget);
       await tester.tap(find.text('Allow once'));
@@ -230,6 +272,15 @@ void main() {
         TextField,
         'Write the first message…',
       );
+      await tester.tap(find.text('Effort · Low'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('High'));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('Effort · High'), findsOneWidget);
+      await pick(tester, 'Agent', 'Plan');
+      expect(kernel.mode.selected, 'plan');
+      expect(find.text('Plan'), findsOneWidget);
       await tester.enterText(composer, 'First chat on Studio');
       await tester.pump();
       await tester.tap(find.byTooltip('Send message (Enter)'));
@@ -238,6 +289,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(kernel.sent.single.text, 'First chat on Studio');
+      expect(kernel.sentChoices.single, (
+        model: 'lite',
+        effort: 'high',
+        mode: 'plan',
+        permission: 'default',
+      ));
       expect(workspace.threads.last.project, emptyProject);
       expect(draft.draftProject, isNull);
       expect(row('First chat on Studio'), findsOneWidget);
@@ -451,8 +508,13 @@ void main() {
           LinkErrors.unknown,
         ),
       );
+      final session = WorkspaceBridge.idOf(thread);
       await expectLater(
-        desktop.call(LinkMethods.state),
+        desktop.call(LinkMethods.choose, {
+          'session': session,
+          'kind': 'permission',
+          'option': 'acceptEdits',
+        }),
         throwsA(
           isA<LinkRemoteException>().having(
             (error) => error.code,
@@ -465,6 +527,48 @@ void main() {
       await desktop.call(LinkMethods.confirm);
 
       await expectLater(desktop.call(LinkMethods.screenStatus), blocked);
+      await expectLater(
+        desktop.call(LinkMethods.choose, {
+          'session': session,
+          'kind': 'context',
+          'option': 'anything',
+        }),
+        blocked,
+      );
+      final unsupported = throwsA(
+        isA<LinkRemoteException>().having(
+          (error) => error.code,
+          'code',
+          LinkErrors.unsupported,
+        ),
+      );
+      await expectLater(
+        desktop.call(LinkMethods.choose, {
+          'session': session,
+          'kind': 'permission',
+          'option': 'anything',
+        }),
+        unsupported,
+      );
+      expect(kernel.permission.selected, 'default');
+      await expectLater(
+        desktop.call(LinkMethods.choose, {
+          'session': session,
+          'kind': 'model',
+          'option': 'unavailable',
+        }),
+        unsupported,
+      );
+      await expectLater(
+        desktop.call(LinkMethods.choose, {
+          'session': session,
+          'kind': 'effort',
+          'model': 'pro',
+          'option': 'high',
+        }),
+        unsupported,
+      );
+      expect(kernel.effort.selected, 'low');
       await expectLater(
         desktop.call(LinkMethods.files, {'project': '/project'}),
         blocked,
@@ -505,6 +609,14 @@ void main() {
         }),
         notFound,
       );
+      await expectLater(
+        desktop.call(LinkMethods.choose, {
+          'session': WorkspaceBridge.idOf(unlisted),
+          'kind': 'mode',
+          'option': 'plan',
+        }),
+        notFound,
+      );
     },
   );
 }
@@ -523,16 +635,52 @@ class _SharedPlatform extends FakeLinkPlatform {
       DeviceInfo(name: name, kind: 'mac', system: 'macOS');
 }
 
-class _ApprovalKernel implements AgentKernel {
+class _ApprovalKernel
+    implements
+        AgentKernel,
+        SelectsModel,
+        SelectsEffort,
+        SelectsMode,
+        SelectsPermission {
   _ApprovalKernel(this.descriptor);
 
   @override
   final KernelDescriptor descriptor;
 
   final sent = <KernelTurn>[];
+  final sentChoices =
+      <({String? model, String? effort, String? mode, String? permission})>[];
   final decisions = <ApprovalDecision>[];
   final _events = StreamController<KernelEvent>.broadcast();
   int _seq = 0;
+
+  @override
+  late final model = LocalChoice(const [
+    KernelOption('lite', 'Fixture Lite', Icons.bolt, ''),
+    KernelOption('pro', 'Fixture Pro', Icons.bolt, ''),
+  ], onChanged: (_) => _infoChanged());
+
+  @override
+  late final effort = _FixtureEffort(this);
+
+  @override
+  late final mode = LocalChoice(const [
+    KernelOption('agent', 'Agent', Icons.all_inclusive, ''),
+    KernelOption('ask', 'Ask', Icons.chat_bubble_outline, ''),
+    KernelOption('plan', 'Plan', Icons.checklist, ''),
+  ], onChanged: (_) => _infoChanged());
+
+  final _readOnlyPermission = LocalChoice(const []);
+  late final _permission = LocalChoice(const [
+    KernelOption('default', 'Ask for approval', Icons.shield_outlined, ''),
+    KernelOption('acceptEdits', 'Accept edits', Icons.edit_note, ''),
+  ], onChanged: (_) => _infoChanged());
+
+  @override
+  KernelChoiceSource get permission =>
+      mode.selected == 'ask' ? _readOnlyPermission : _permission;
+
+  void _infoChanged() => _events.add(KernelInfoChanged(++_seq));
 
   @override
   Stream<KernelEvent> get events => _events.stream;
@@ -546,6 +694,12 @@ class _ApprovalKernel implements AgentKernel {
   @override
   void send(KernelTurn turn) {
     sent.add(turn);
+    sentChoices.add((
+      model: model.selected,
+      effort: effort.selected,
+      mode: mode.selected,
+      permission: permission.selected,
+    ));
     _events.add(TurnStarted(++_seq, turn.id));
     _events.add(
       ItemUpserted(++_seq, turn.id, UserMessageItem(text: turn.text)),
@@ -598,4 +752,35 @@ class _ApprovalKernel implements AgentKernel {
 
   @override
   Future<void> get stopped => Future.value();
+}
+
+class _FixtureEffort implements ModelSetting {
+  _FixtureEffort(this.kernel);
+
+  final _ApprovalKernel kernel;
+  final _picked = <String, String>{};
+
+  @override
+  bool get toggle => false;
+
+  @override
+  List<KernelOption> optionsFor(String model) => [
+    if (model == 'lite') const KernelOption('low', 'Low', Icons.speed, ''),
+    const KernelOption('high', 'High', Icons.speed, ''),
+    if (model == 'pro') const KernelOption('max', 'Max', Icons.speed, ''),
+  ];
+
+  @override
+  String? get selected => selectedFor(kernel.model.selected!);
+
+  @override
+  String? selectedFor(String model) =>
+      _picked[model] ?? optionsFor(model).first.id;
+
+  @override
+  void select(String model, String id) {
+    _picked[model] = id;
+    kernel.model.select(model);
+    kernel._infoChanged();
+  }
 }

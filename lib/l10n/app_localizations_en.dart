@@ -15363,6 +15363,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get desktopLinkSend => 'Send message';
 
   @override
+  String get desktopLinkPermissions => 'Approval permissions';
+
+  @override
   String get desktopLinkApproval => 'Awaiting approval';
 
   @override
@@ -15376,6 +15379,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get desktopLinkNewChatError =>
       'Unable to create a conversation on the connected computer.';
+
+  @override
+  String get desktopLinkChooseError =>
+      'Unable to change the conversation settings on the connected computer.';
 
   @override
   String get desktopLinkSendError =>

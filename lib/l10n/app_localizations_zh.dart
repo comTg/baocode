@@ -14511,6 +14511,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopLinkSend => '发送消息';
 
   @override
+  String get desktopLinkPermissions => '批准权限';
+
+  @override
   String get desktopLinkApproval => '等待审批';
 
   @override
@@ -14523,6 +14526,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkNewChatError => '无法在远程电脑上新建会话。';
+
+  @override
+  String get desktopLinkChooseError => '无法更改远程会话设置。';
 
   @override
   String get desktopLinkSendError => '未收到发送确认，可以重试。';

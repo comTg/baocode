@@ -1628,6 +1628,8 @@ class LinkHost extends ChangeNotifier {
 
   Map<String, Object?> _desktopHelloReply() => {
     'desktop': true,
+    'modelChoices': true,
+    'sessionChoices': true,
     'device': _deviceInfo().toJson(),
   };
 
@@ -1666,6 +1668,13 @@ class LinkHost extends ChangeNotifier {
           'text': params['text'],
           'id': params['id'],
         });
+      case LinkMethods.choose:
+        if (params case {
+          'kind': 'model' || 'effort' || 'mode' || 'permission',
+          'option': String(),
+        }) {
+          return bridge.handle(method, params);
+        }
       case LinkMethods.answer:
         if (params['answer'] case {
           't': 'approval',
