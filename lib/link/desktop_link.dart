@@ -614,6 +614,8 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
   bool resyncing = false;
   bool hasEarlier = false;
   Map<String, Object?>? interaction;
+  ContextUsage? _context;
+  ContextUsage? get context => _context;
   List<LinkChoice> _choices = const [];
 
   LinkChoice? choice(String kind) =>
@@ -636,10 +638,35 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
     _visible = _items.whereType<ChatItem>().toList();
     interaction = update.interaction;
     _choices = update.choices;
+    _context = _decodeContext(update.context);
     hasEarlier = update.earlier == true;
     ready = true;
     isStreaming = update.live;
     notifyListeners();
+  }
+
+  static ContextUsage? _decodeContext(Map<String, Object?>? json) {
+    if (json == null) return null;
+    if (json case {'window': final int window, 'used': final int used}
+        when window > 0 && used >= 0) {
+      return ContextUsage(
+        window: window,
+        used: used,
+        segments: [
+          if (json['parts'] case final List<Object?> parts)
+            for (final part in parts)
+              if (part
+                  case {'part': final String label, 'tokens': final int tokens}
+                  when tokens > 0)
+                ContextSegment(label, tokens),
+        ],
+        detail: switch (json['compactAt']) {
+          final int at when at > 0 => ContextDetail(autoCompactAt: at),
+          _ => null,
+        },
+      );
+    }
+    return null;
   }
 
   void prepend(List<Object?> items, bool earlier) {

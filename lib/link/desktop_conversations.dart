@@ -13,8 +13,10 @@ import '../chat/composer/composer_picker.dart';
 import '../chat/composer/composer_surface.dart';
 import '../chat/composer/kernel_option_text.dart';
 import '../chat/floating/floating_registry.dart';
+import '../chat/panels/context_usage_panel.dart';
 import '../chat/panels/reply_suggestion_bar.dart';
 import '../chat/widgets/chat_minimap.dart';
+import '../chat/widgets/context_meter.dart';
 import '../chat/widgets/hover_scroll_text.dart';
 import '../ide/ide_button.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
@@ -240,6 +242,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   final _inputFocus = FocusNode();
   bool _sending = false;
   bool _choosing = false;
+  bool _contextPanelOpen = false;
   String? _sendId;
   String? _pendingText;
   List<String> _pickedReplies = const [];
@@ -253,6 +256,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
 
   @override
   Object? chatContextKey(String key) => switch (key) {
+    ChatContextKeys.inChat ||
     ChatContextKeys.inChatInput => _inputFocus.hasFocus,
     ChatContextKeys.inputHasText => _draft.text.trim().isNotEmpty,
     _ => null,
@@ -261,7 +265,13 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   @override
   Map<String, VoidCallback> get chatCommands => {
     if (_inputFocus.hasFocus) ChatCommandIds.submit: () => unawaited(_send()),
+    if (widget.session.context != null)
+      ChatCommandIds.toggleContextPanel: _toggleContextPanel,
   };
+
+  void _toggleContextPanel() {
+    setState(() => _contextPanelOpen = !_contextPanelOpen);
+  }
 
   Future<void> _send() async {
     final text = _draft.text.trim();
@@ -478,6 +488,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final link = widget.link;
     final enabled = _ready;
     final interaction = current.interaction;
+    final usage = current.context;
     LinkChoice? choice(String kind) => switch (current.choice(kind)) {
       final choice?
           when link.supportsChoice(kind) && choice.options.isNotEmpty =>
@@ -573,6 +584,14 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                     ),
                   ),
                 ),
+              if (_contextPanelOpen && usage != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: ContextUsagePanel(
+                    usage: usage,
+                    onClose: _toggleContextPanel,
+                  ),
+                ),
               ListenableBuilder(
                 listenable: _inputFocus,
                 builder: (context, child) => Focus(
@@ -649,6 +668,20 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                             ),
                           ),
                           const SizedBox(width: 8),
+                          if (usage != null) ...[
+                            ContextMeter(
+                              usage: usage,
+                              active: _contextPanelOpen,
+                              labeled: true,
+                              tooltip: ChatKeys.titleWithKey(
+                                l10n.composerContextUsage,
+                                ChatCommandIds.toggleContextPanel,
+                                const {ChatContextKeys.inChat: true},
+                              ),
+                              onTap: _toggleContextPanel,
+                            ),
+                            const SizedBox(width: 2),
+                          ],
                           ValueListenableBuilder(
                             valueListenable: _draft,
                             builder: (context, draft, _) => ComposerSendButton(

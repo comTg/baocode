@@ -7,9 +7,11 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
 import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/composer/composer_surface.dart';
+import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
 import 'package:baocode/chat/reply_suggestions.dart';
 import 'package:baocode/chat/widgets/chat_minimap.dart';
+import 'package:baocode/chat/widgets/context_meter.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -265,6 +267,81 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('shows the linked conversation’s live context usage', (
+    tester,
+  ) async {
+    await setUpLinks(disposeClientWorkspace: false);
+    kernel.reportContext(
+      const ContextUsage(
+        window: 200000,
+        used: 36000,
+        segments: [
+          ContextSegment('System prompt', 6000),
+          ContextSegment('Messages', 30000),
+        ],
+        detail: ContextDetail(autoCompactAt: 160000),
+      ),
+    );
+    await tester.pump();
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(thread.title));
+    await tester.pumpAndSettle();
+
+    final meter = find.byType(ContextMeter);
+    final panel = find.byType(ContextUsagePanel);
+    expect(find.text('36K / 200K'), findsOneWidget);
+    expect(panel, findsNothing);
+    await tester.tap(meter);
+    await tester.pumpAndSettle();
+    expect(panel, findsOneWidget);
+    expect(find.text('System prompt'), findsOneWidget);
+    expect(
+      find.descendant(of: panel, matching: find.text('Conversation')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('124.0k to auto-compact'), findsOneWidget);
+
+    kernel.reportContext(const ContextUsage(window: 200000, used: 86000));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(find.text('86K / 200K'), findsOneWidget);
+    expect(find.textContaining('86.0k / 200.0k tokens · 43%'), findsOneWidget);
+    expect(find.text('System prompt'), findsNothing);
+    await tester.tap(
+      find.descendant(of: panel, matching: find.byTooltip('Close')),
+    );
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+
+    expect(
+      await client.desktops.createSession(
+        client.desktops.state!.projects.single,
+      ),
+      isTrue,
+    );
+    await tester.pumpAndSettle();
+    expect(meter, findsNothing);
+    expect(panel, findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
 
   test('a linked desktop can use its own reply suggestion setting', () async {
     await setUpLinks();
@@ -720,7 +797,8 @@ class _ApprovalKernel
         SelectsModel,
         SelectsEffort,
         SelectsMode,
-        SelectsPermission {
+        SelectsPermission,
+        ReportsContext {
   _ApprovalKernel(this.descriptor);
 
   @override
@@ -769,6 +847,14 @@ class _ApprovalKernel
 
   @override
   String? get sessionId => null;
+
+  @override
+  int contextWindow = 0;
+
+  void reportContext(ContextUsage usage) {
+    contextWindow = usage.window;
+    _events.add(UsageReported(++_seq, usage));
+  }
 
   @override
   void send(KernelTurn turn) {
