@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:baocode/base/step_clock.dart';
@@ -19,10 +20,12 @@ import 'package:baocode/chat/widgets/tool_call_row.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/workspace/temp_folder_io.dart';
 import 'package:baocode/workspace/window_controls.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 // A 1×1 PNG.
 const _pixel =
@@ -994,6 +997,97 @@ void main() {
         expect(calls.last.$2.take(4), [0x89, 0x50, 0x4E, 0x47]);
       },
       variant: const TargetPlatformVariant({TargetPlatform.macOS}),
+    );
+
+    testWidgets(
+      'Windows temp directory image with forward slashes renders inline',
+      (tester) async {
+        final readPaths = <String>[];
+        final bytes = base64Decode(_pixel);
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        const tempRoot = r'C:\Users\XPENG_USER\AppData\Local\Temp';
+        const message =
+            '飞书 CLI 的登录已过期，请扫码：\n\n'
+            '![飞书授权二维码](C:/Users/XPENG_USER/AppData/Local/Temp/locany-feishu-6ZLip26s/feishu-qr.png)';
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: FileOpenScope(
+                root: r'D:\work\proj',
+                paths: p.windows,
+                onOpen: (_) {},
+                existence: existence,
+                shownRoots: const [tempRoot],
+                readBytes: (path) async {
+                  readPaths.add(path);
+                  return bytes;
+                },
+                child: SingleChildScrollView(child: MarkdownView(message)),
+              ),
+            ),
+          ),
+        );
+        await _decode(tester);
+        await _decode(tester);
+        expect(readPaths, [
+          r'C:\Users\XPENG_USER\AppData\Local\Temp\locany-feishu-6ZLip26s\feishu-qr.png',
+        ]);
+        expect(find.byType(ContentImage), findsOneWidget);
+      },
+    );
+
+    testWidgets('system temp image renders inline through tempFolderRoots', (
+      tester,
+    ) async {
+      final tempImage = p.join(
+        Directory.systemTemp.path,
+        'locany-feishu-test',
+        'feishu-qr.png',
+      );
+      await pump(tester, '![飞书授权二维码]($tempImage)', shownRoots: tempFolderRoots);
+      expect(read, [p.normalize(tempImage)]);
+      expect(find.byType(ContentImage), findsOneWidget);
+    });
+
+    testWidgets(
+      'seen images match tilde and Git Bash Windows paths in resolveShown',
+      (tester) async {
+        final readPaths = <String>[];
+        final bytes = base64Decode(_pixel);
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        const target = r'C:\Users\XPENG_USER\Desktop\qr.png';
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: FileOpenScope(
+                root: r'D:\work\proj',
+                paths: p.windows,
+                home: r'C:\Users\XPENG_USER',
+                onOpen: (_) {},
+                existence: existence,
+                seen: const [target],
+                readBytes: (path) async {
+                  readPaths.add(path);
+                  return bytes;
+                },
+                child: SingleChildScrollView(
+                  child: MarkdownView(
+                    '![a](~/Desktop/qr.png)\n\n![b](/c/Users/XPENG_USER/Desktop/qr.png)',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await _decode(tester);
+        await _decode(tester);
+        expect(readPaths, [target]);
+        expect(find.byType(ContentImage), findsNWidgets(2));
+      },
     );
   });
 }
