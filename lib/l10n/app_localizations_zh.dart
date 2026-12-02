@@ -3013,6 +3013,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerPlaceholder => '规划、搜索、构建任何内容  ·  拖入或粘贴文件  / 命令';
 
   @override
+  String get composerCodexAgentDisabled =>
+      '在「设置 → 常规」中启用 Codex Agent 后即可继续此会话。';
+
+  @override
   String composerApprovalTitle(String agent) {
     return '$agent 应如何获得批准？';
   }
@@ -14020,6 +14024,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String settingsTransferFailed(String error) {
     return '没能完成：$error';
   }
+
+  @override
+  String get generalSettingsCodexAgent => '启用 Codex Agent';
+
+  @override
+  String get generalSettingsCodexAgentDescription =>
+      '允许在新会话或已有会话中使用本机的 Codex CLI。关闭后不能向 Codex 发送新消息，侧栏也会隐藏会话前的 Agent 图标。';
 
   @override
   String get generalSettingsSessionTools => 'Agent 可以统筹其他对话';

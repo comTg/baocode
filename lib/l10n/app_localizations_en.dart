@@ -3104,6 +3104,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Plan, search, build anything  ·  drop or paste files  / for commands';
 
   @override
+  String get composerCodexAgentDisabled =>
+      'Enable Codex Agent in Settings → General to continue this chat.';
+
+  @override
   String composerApprovalTitle(String agent) {
     return 'How should $agent get approval?';
   }
@@ -14847,6 +14851,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String settingsTransferFailed(String error) {
     return 'Not done: $error';
   }
+
+  @override
+  String get generalSettingsCodexAgent => 'Enable Codex Agent';
+
+  @override
+  String get generalSettingsCodexAgentDescription =>
+      'Use the local Codex CLI for new or existing conversations. When off, new messages to Codex are disabled and agent icons are hidden in the sidebar.';
 
   @override
   String get generalSettingsSessionTools =>

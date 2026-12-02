@@ -1843,6 +1843,7 @@ class ChatComposerState extends State<ChatComposer>
       session.offersHandoff,
       _showsStop,
       session.health.noModel,
+      session.codexAgentDisabled,
       session.canSend,
       session.context?.fraction,
       for (final choice in [
@@ -2125,7 +2126,9 @@ class ChatComposerState extends State<ChatComposer>
         scrollController: _scrollController,
         shrinkWrap: true,
         embeds: const ComposerChips(),
-        placeholder: context.l10n.composerPlaceholder,
+        placeholder: widget.session.codexAgentDisabled
+            ? context.l10n.composerCodexAgentDisabled
+            : context.l10n.composerPlaceholder,
         onKey: _handleKey,
         onPaste: _paste,
         onCopy: _encodeCopy,

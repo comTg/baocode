@@ -237,6 +237,7 @@ Future<void> main(List<String> arguments) async {
     unawaited(ResumeAfterReset.current.load());
   }
   final workspace = Workspace(
+    userSettings: files?.settings,
     preferences: kIsWeb
         ? PreferenceStore.file()
         : PreferenceStore.file(null, true),

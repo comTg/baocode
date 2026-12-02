@@ -149,6 +149,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     KernelHandoff? handoff,
     this.settingsForKernel,
     this.allowHandoff = true,
+    this._codexAgentEnabled,
   }) : _handoff = handoff,
        kernels = kernels ?? KernelRegistry.all,
        _openReview =
@@ -189,6 +190,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         }
       }
     }
+    _codexAgentEnabled?.addListener(_codexAgentChanged);
   }
 
   /// Whether its messages sent while the agent works show where they
@@ -220,6 +222,28 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Dedicated agents (e.g. bots) stay on their configured runtime.
   final bool allowHandoff;
+  final ValueListenable<bool>? _codexAgentEnabled;
+
+  bool _enabled(KernelDescriptor descriptor) =>
+      descriptor.id != 'codex' || (_codexAgentEnabled?.value ?? true);
+
+  /// Kept Codex chats remain readable while sending new turns is disabled.
+  bool get codexAgentDisabled => !_enabled(kernel);
+
+  void _codexAgentChanged() {
+    if (codexAgentDisabled) {
+      if (_selectableKernels.firstOrNull case final fallback?
+          when !started && !isStreaming) {
+        setKernel(fallback);
+        return;
+      }
+      _kernel.release();
+    } else if (_views > 0 && kernel.id == 'codex') {
+      _kernel.prepare();
+    }
+    notifyListeners();
+  }
+
   final Map<String, String> Function(String kernel, String? nativeId)?
   settingsForKernel;
   KernelHandoff? _handoff;
@@ -579,6 +603,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Tries the kernel again after it failed: the turns it had under way
   /// are gone, and what they told of the other agent with them.
   void restart() {
+    if (codexAgentDisabled && !_reading(_active)) return;
     _pendingContext.removeWhere((_, pending) => pending.kernel == kernel.id);
     _kernel.restart();
   }
@@ -591,7 +616,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     // A view can attach during build. Preparing may synchronously notify
     // widgets above it through the workspace.
     scheduleMicrotask(() {
-      if (_views > 0 && !_disposed) _kernel.prepare();
+      if (_views > 0 &&
+          !_disposed &&
+          (!codexAgentDisabled || _reading(_active))) {
+        _kernel.prepare();
+      }
     });
     _startReview();
   }
@@ -613,7 +642,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool get offersHandoff =>
       allowHandoff &&
       _handoffKernels.contains(kernel.id) &&
-      _availableKernels.where((d) => _handoffKernels.contains(d.id)).length ==
+      _selectableKernels.where((d) => _handoffKernels.contains(d.id)).length ==
           2;
   bool get kernelLocked =>
       started &&
@@ -634,20 +663,31 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       .where(_available)
       .toList();
 
+  Iterable<KernelDescriptor> get _selectableKernels =>
+      _availableKernels.where(_enabled);
+
   late final List<KernelOption> _kernelOptions = [
     for (final descriptor in _availableKernels) descriptor.option,
   ];
-
+  late final _optionsWithoutCodex = _kernelOptions
+      .where((o) => o.id != 'codex')
+      .toList();
   late final _handoffOptions = _kernelOptions
       .where((o) => _handoffKernels.contains(o.id))
       .toList();
 
   /// Offered when the current conversation can change kernel.
   KernelChoice? get kernelChoice {
-    if (kernelLocked || _availableKernels.length < 2) return null;
+    if (kernelLocked || codexAgentDisabled) return null;
+    final options = started
+        ? _handoffOptions
+        : _codexAgentEnabled?.value == false
+        ? _optionsWithoutCodex
+        : _kernelOptions;
+    if (options.length < 2) return null;
     return KernelChoice(
-      options: started ? _handoffOptions : _kernelOptions,
-      selected: _kernelOptions.firstWhere((option) => option.id == kernel.id),
+      options: options,
+      selected: kernel.option,
       onSelected: (option) => setKernel(
         _availableKernels.firstWhere(
           (descriptor) => descriptor.id == option.id,
@@ -660,6 +700,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (_disposed ||
         kernelLocked ||
         descriptor.id == kernel.id ||
+        !_enabled(descriptor) ||
         !_availableKernels.contains(descriptor) ||
         (started && !_handoffKernels.contains(descriptor.id))) {
       return;
@@ -988,7 +1029,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Whether the composer may send now.
   bool get canSend =>
-      health.canSend && !_settling && (!isStreaming || canQueue);
+      !codexAgentDisabled &&
+      health.canSend &&
+      !_settling &&
+      (!isStreaming || canQueue);
 
   InteractionRequest? get pendingInteraction => _transcript.pendingInteraction;
 
@@ -1815,6 +1859,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   @override
   void dispose() {
     _disposed = true;
+    _codexAgentEnabled?.removeListener(_codexAgentChanged);
     draft.removeListener(_draftChanged);
     _quietTimer?.cancel();
     _review

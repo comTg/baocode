@@ -17,6 +17,7 @@ import '../icons/emoji_sheet.dart';
 import '../icons/icon_library.dart';
 import '../icons/project_icon.dart';
 import '../kernel/agent_kernel.dart';
+import '../kernel/codex/codex_agent_setting.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
@@ -24,6 +25,7 @@ import '../models/model_providers.dart';
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
 import '../remote/remote_location.dart';
 import '../remote/ssh_host.dart' show SshHostState, SshHosts;
+import '../settings/user_settings.dart' show UserSettings;
 import 'agent_title.dart';
 import 'chat_grid.dart';
 import 'editor_launcher.dart';
@@ -325,6 +327,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   Workspace({
     List<Project> projects = const [],
     List<KernelDescriptor>? kernels,
+    UserSettings? userSettings,
     PreferenceStore? preferences,
     PreferenceStore? drafts,
     IconLibrary? icons,
@@ -339,15 +342,49 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
        l10n = l10n ?? (() => englishLocalizations),
        kernels = kernels ?? KernelRegistry.all,
        _preferredKernel = (kernels ?? KernelRegistry.all).first,
+       _userSettings = userSettings,
        _store = preferences,
        _draftStore = drafts {
+    // Explicitly injected runtimes without user settings are enabled for
+    // standalone workspaces (e.g. previews and tests).
+    _codexAgentEnabled = ValueNotifier(
+      this.kernels.any((kernel) => kernel.id == _codexKernel) &&
+          (userSettings == null
+              ? kernels != null
+              : CodexAgentSetting.enabled(userSettings[CodexAgentSetting.key])),
+    );
+    userSettings?.addListener(_codexAgentSettingChanged);
     this.icons
       ..onRemoved = _forgetIconImage
       ..addListener(notifyListeners);
   }
 
-  /// The kernels new agents may run on.
+  /// Supported kernels, including ones needed to read kept conversations.
   final List<KernelDescriptor> kernels;
+
+  final UserSettings? _userSettings;
+  late final ValueNotifier<bool> _codexAgentEnabled;
+
+  bool get codexAgentEnabled => _codexAgentEnabled.value;
+
+  bool _enabled(KernelDescriptor kernel) =>
+      kernel.id != _codexKernel || codexAgentEnabled;
+
+  void _codexAgentSettingChanged() {
+    final on =
+        CodexAgentSetting.enabled(_userSettings?[CodexAgentSetting.key]) &&
+        kernels.any((kernel) => kernel.id == _codexKernel);
+    if (on == codexAgentEnabled) return;
+    _codexAgentEnabled.value = on;
+    notifyListeners();
+    if (on) unawaited(_discoverCodexChats());
+  }
+
+  Future<void> _discoverCodexChats() async {
+    if (_loading) await loaded;
+    await _refreshing;
+    if (!_disposed && codexAgentEnabled) await refresh();
+  }
 
   /// Titles a new agent after its first message (images alone are titled
   /// after their file, see [agentImageTitle]); without it, the first
@@ -414,15 +451,23 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     for (final kernel in kernels) {
       final catalog = kernel.catalog;
       if (catalog == null) continue;
-      List<ProjectRecord> records;
+      if (!_enabled(kernel)) {
+        complete = false;
+        continue;
+      }
+      final List<ProjectRecord> records;
       try {
         records = await catalog.projects();
-        if (records.any((record) => record.sessions.isNotEmpty)) {
-          listing.add(kernel.id);
-        }
       } on Object {
-        records = const [];
         complete = false;
+        continue;
+      }
+      if (!_enabled(kernel)) {
+        complete = false;
+        continue;
+      }
+      if (records.any((record) => record.sessions.isNotEmpty)) {
+        listing.add(kernel.id);
       }
       for (final record in records) {
         listed.add(record.path);
@@ -604,12 +649,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final before = _threads.length;
     var goneOn = false;
     for (final kernel in kernels) {
+      if (!_enabled(kernel)) continue;
       final List<ProjectRecord> records;
       try {
         records = await kernel.catalog?.projects() ?? const [];
       } on Object {
         continue;
       }
+      if (_disposed) return;
+      if (!_enabled(kernel)) continue;
       for (final record in records) {
         final known = _projects.any((project) => project.path == record.path);
         final project = _project(record.path);
@@ -816,6 +864,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   Future<void> _listKept(Project project) async {
     final before = _threads.length;
     for (final kernel in kernels) {
+      if (!_enabled(kernel)) continue;
       final List<SessionRecord> sessions;
       try {
         sessions = await kernel.catalog?.sessionsIn(project.path) ?? const [];
@@ -825,6 +874,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         continue;
       }
       if (_disposed) return;
+      if (!_enabled(kernel)) continue;
       for (final session in sessions) {
         _addKept(kernel, project, session);
       }
@@ -976,6 +1026,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       ChatSession(
         kernel: kernel,
         kernels: kernels,
+        codexAgentEnabled: _codexAgentEnabled,
         handoff: _nativeChats[(session.cwd, kernel.id, session.id)],
         allowHandoff:
             session.id != WelcomeDemo.sessionId && !isAppFolder(session.cwd),
@@ -1064,7 +1115,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     const baocode = Project('baocode', '~/code/baocode');
     const docs = Project('cursor-docs', '~/code/cursor-docs');
     const gateway = Project('api-gateway', '~/work/api-gateway');
-    final workspace = Workspace(projects: const [baocode, docs, gateway]);
+    final workspace = Workspace(
+      projects: const [baocode, docs, gateway],
+      kernels: KernelRegistry.all,
+    );
     final claude = workspace.kernels.first;
     final codex = workspace.kernels.lastOrNull ?? claude;
     final now = DateTime.now();
@@ -1614,8 +1668,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
-  /// The kernel a new agent starts with: the last one picked.
-  KernelDescriptor get preferredKernel => _preferredKernel;
+  /// The kernel a new agent starts with: the last one picked, if enabled.
+  KernelDescriptor get preferredKernel => _enabled(_preferredKernel)
+      ? _preferredKernel
+      : kernels.firstWhere(_enabled);
   KernelDescriptor _preferredKernel;
 
   /// The mode, model, context, effort and permission a new agent starts
@@ -3760,7 +3816,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       // Picked for this agent: the next new one starts with it too. Not
       // one handed to the other agent midway, for a while.
       if (before.kernel != snapshot.kernel) {
-        if (history == null) {
+        if (history == null &&
+            (before.kernel != _codexKernel || codexAgentEnabled)) {
           _preferredKernel = thread.kernel;
           changed = true;
         }
@@ -4207,10 +4264,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   AgentThread _newThread(Project project) {
     final kernel =
         switch (agentSetup?.call(project.path)?.kernel) {
-          final id? => kernels.where((k) => k.id == id).firstOrNull,
+          final id? =>
+            kernels.where((k) => k.id == id && _enabled(k)).firstOrNull,
           null => null,
         } ??
-        _preferredKernel;
+        preferredKernel;
     final settings = _setUp(project.path, {
       ..._preferredSettings,
       // Settings → Models' pick, if any, over the last one.
@@ -4224,6 +4282,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       open: () => ChatSession(
         kernel: kernel,
         kernels: kernels,
+        codexAgentEnabled: _codexAgentEnabled,
         allowHandoff: !isAppFolder(cwd),
         settingsForKernel: (k, id) => _branchSettings(cwd, k, id),
         kernelContext: KernelContext(
@@ -4967,6 +5026,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   @override
   void dispose() {
     _disposed = true;
+    _userSettings?.removeListener(_codexAgentSettingChanged);
     // Not done, then: nothing of them changed (see [_later]).
     for (final timer in _waiting) {
       timer.cancel();
@@ -4986,6 +5046,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         ..stop()
         ..dispose();
     }
+    _codexAgentEnabled.dispose();
     super.dispose();
   }
 }

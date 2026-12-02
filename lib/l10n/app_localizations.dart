@@ -5372,6 +5372,12 @@ abstract class AppLocalizations {
   /// **'Plan, search, build anything  ·  drop or paste files  / for commands'**
   String get composerPlaceholder;
 
+  /// No description provided for @composerCodexAgentDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Codex Agent in Settings → General to continue this chat.'**
+  String get composerCodexAgentDisabled;
+
   /// No description provided for @composerApprovalTitle.
   ///
   /// In en, this message translates to:
@@ -24036,6 +24042,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not done: {error}'**
   String settingsTransferFailed(String error);
+
+  /// No description provided for @generalSettingsCodexAgent.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Codex Agent'**
+  String get generalSettingsCodexAgent;
+
+  /// No description provided for @generalSettingsCodexAgentDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the local Codex CLI for new or existing conversations. When off, new messages to Codex are disabled and agent icons are hidden in the sidebar.'**
+  String get generalSettingsCodexAgentDescription;
 
   /// No description provided for @generalSettingsSessionTools.
   ///

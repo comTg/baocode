@@ -17,6 +17,8 @@ import '../../ide/ide_menu.dart';
 import '../../ide/ide_notifications.dart' show IdeSeverity;
 import '../../kernel/claude_code/claude_core_setting.dart';
 import '../../kernel/claude_code/claude_path_setting.dart';
+import '../../kernel/codex/codex_agent_setting.dart';
+import '../../kernel/codex/codex_process.dart' show localCodexSupported;
 import '../../kernel/commit_attribution.dart';
 import '../../kernel/prompt_suggestions.dart';
 import '../../chat/composer/composer_polish.dart' show ComposerPolishSetting;
@@ -468,6 +470,16 @@ class GeneralSettingsPage extends StatelessWidget {
                     on ? null : PromptSuggestions.off,
                   ),
                 ),
+                if (settings != null && localCodexSupported)
+                  SettingsSwitchRow(
+                    label: l10n.generalSettingsCodexAgent,
+                    description: l10n.generalSettingsCodexAgentDescription,
+                    value: CodexAgentSetting.enabled(
+                      settings[CodexAgentSetting.key],
+                    ),
+                    onChanged: (on) =>
+                        _write(CodexAgentSetting.key, on ? true : null),
+                  ),
                 SettingsSwitchRow(
                   label: l10n.generalSettingsSessionTools,
                   description: l10n.generalSettingsSessionToolsDescription,

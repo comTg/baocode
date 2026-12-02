@@ -2369,6 +2369,7 @@ class _SidebarState extends State<Sidebar>
             (group.project == null && group.archivedOf == null) ||
             (aside && _workspace.parentOf(thread)?.project != thread.project),
         showTime: SidebarTimes.shown.value,
+        showAgentIcon: _workspace.codexAgentEnabled,
         projectIcon: switch (_workspace.iconOf(thread.project)) {
           null when _workspace.workspaceOf(thread.project) != null => Icon(
             Codicons.folderLibrary,
@@ -3898,6 +3899,7 @@ class _ThreadRow extends StatelessWidget {
     required this.drag,
     required this.showProject,
     required this.showTime,
+    required this.showAgentIcon,
     this.projectIcon,
     required this.renaming,
     required this.onTap,
@@ -3946,6 +3948,8 @@ class _ThreadRow extends StatelessWidget {
   /// Whether the time it last did something shows at its end (its hover
   /// shows it either way).
   final bool showTime;
+
+  final bool showAgentIcon;
 
   /// Before the project's name, when it shows and has an icon.
   final Widget? projectIcon;
@@ -4131,32 +4135,33 @@ class _ThreadRow extends StatelessWidget {
                         ),
                       ),
                     ),
-                    GiveWay(
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: Tooltip(
-                          message: thread.kernel.label,
-                          child: switch (thread.kernel.id) {
-                            'codex' => SvgPicture.asset(
-                              'assets/provider_logos/codex.svg',
-                              width: logoSize,
-                              height: logoSize,
-                            ),
-                            'claude-code' => const BrandLogo(
-                              'claudecode',
-                              size: logoSize,
-                              color: AppColors.claude,
-                            ),
-                            _ => Icon(
-                              thread.kernel.icon,
-                              size: logoSize,
-                              color: foreground,
-                            ),
-                          },
+                    if (showAgentIcon)
+                      GiveWay(
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Tooltip(
+                            message: thread.kernel.label,
+                            child: switch (thread.kernel.id) {
+                              'codex' => SvgPicture.asset(
+                                'assets/provider_logos/codex.svg',
+                                width: logoSize,
+                                height: logoSize,
+                              ),
+                              'claude-code' => const BrandLogo(
+                                'claudecode',
+                                size: logoSize,
+                                color: AppColors.claude,
+                              ),
+                              _ => Icon(
+                                thread.kernel.icon,
+                                size: logoSize,
+                                color: foreground,
+                              ),
+                            },
+                          ),
                         ),
+                        priority: 0,
                       ),
-                      priority: 0,
-                    ),
                     GiveWay.fill(
                       minWidth: renaming ? 0 : _titleMinWidth,
                       renaming

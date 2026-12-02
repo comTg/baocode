@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/codex/codex_agent_setting.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -200,6 +203,74 @@ void main() {
         'on Claude',
         'reply to on Claude',
       ]);
+    },
+  );
+
+  test(
+    'Codex opt-in skips discovery without losing kept chats or handoffs',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('baocode-codex-agent');
+      addTearDown(() => dir.delete(recursive: true));
+      final settings = UserSettings('${dir.path}/settings.json');
+      addTearDown(settings.dispose);
+      await settings.load();
+
+      const saved = 'saved-codex-chat';
+      final claude = _Catalog('claude-code')..addTerminalTurn();
+      final codex = _Catalog('codex')..others.add(saved);
+      final state = MemoryPreferenceStore({
+        'kernel': 'codex',
+        'sidebar': {
+          'pinned': [saved],
+        },
+      });
+      Future<Workspace> launch() async {
+        final workspace = Workspace(
+          userSettings: settings,
+          kernels: [claude.descriptor, codex.descriptor],
+          preferences: state,
+        );
+        addTearDown(workspace.dispose);
+        await workspace.load();
+        return workspace;
+      }
+
+      final workspace = await launch();
+      expect(workspace.codexAgentEnabled, isFalse);
+      expect(workspace.threadOfSession(saved), isNull);
+      expect(workspace.create().kernel, claude.descriptor);
+      final thread = workspace.threadOfSession(claude.id)!;
+      final chat = thread.session;
+      await pumpEventQueue();
+      expect(chat.kernelChoice, isNull);
+      chat.setKernel(codex.descriptor);
+      expect(chat.kernel, claude.descriptor);
+      expect(codex.opened, isEmpty);
+
+      await settings.update(CodexAgentSetting.key, true);
+      await pumpEventQueue();
+      expect(workspace.threadOfSession(saved)?.pinned, isTrue);
+      expect(workspace.preferredKernel, codex.descriptor);
+      expect(chat.kernelChoice, isNotNull);
+      chat.setKernel(codex.descriptor);
+      expect(chat.send(const ComposerMessage(text: 'on Codex')), isNotNull);
+      codex.finish();
+      final history = _lines(chat);
+      expect(history, contains('reply to on Codex'));
+
+      await settings.update(CodexAgentSetting.key, null);
+      expect(chat.send(const ComposerMessage(text: 'not sent')), isNull);
+      expect(chat.kernelChoice, isNull);
+      expect(_lines(chat), history);
+      expect(workspace.create().kernel, claude.descriptor);
+      await pumpEventQueue();
+
+      final reopened = await launch();
+      final restored = reopened.threadOfSession(claude.id)!.session;
+      await pumpEventQueue();
+      expect(restored.kernel, codex.descriptor);
+      expect(restored.canSend, isFalse);
+      expect(_lines(restored), history);
     },
   );
 

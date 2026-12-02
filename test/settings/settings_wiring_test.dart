@@ -7,7 +7,9 @@ import 'package:baocode/ide/git/commit_message.dart'
     show CommitMessagePromptSetting;
 import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/ide/ide_notifications.dart';
+import 'package:baocode/kernel/codex/codex_agent_setting.dart';
 import 'package:baocode/kernel/commit_attribution.dart';
+import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/keybindings/chat_keybindings.dart';
 import 'package:baocode/keybindings/import_dialog.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
@@ -24,7 +26,9 @@ import 'package:baocode/settings/pages/general_page.dart';
 import 'package:baocode/settings/pages/settings_dropdown.dart';
 import 'package:baocode/settings/pages/settings_widgets.dart';
 import 'package:baocode/settings/pages/keybindings_page.dart';
+import 'package:baocode/settings/settings_dialog.dart';
 import 'package:baocode/settings/user_settings.dart';
+import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/tips/builtin_tips.dart';
 import 'package:baocode/tips/feature_tips_view.dart';
 import 'package:baocode/l10n/l10n.dart';
@@ -303,6 +307,73 @@ void main() {
     ]);
     expect(p.basename(keyboard.editing.file.path), 'keybindings.json');
     expect(keyboard.editing.file, same(files.keybindings));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('Codex Agent is opt-in and toggles sidebar icons live', (
+    tester,
+  ) async {
+    await tester.runAsync(start);
+    final workspace = Workspace(
+      userSettings: files.settings,
+      projects: const [Project('sample', '/sample')],
+    );
+    final thread = workspace.create();
+    workspace.rename(thread, 'Codex opt-in fixture');
+    await pumpApp(tester, workspace: workspace);
+
+    Finder agentIcon(String name) => find.descendant(
+      of: find.byType(Sidebar),
+      matching: find.byTooltip(name),
+    );
+    final label = find.text(englishLocalizations.generalSettingsCodexAgent);
+    final switchRow = find.ancestor(
+      of: label,
+      matching: find.byType(SettingsSwitchRow),
+    );
+    Future<void> openSettings() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(label);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('Codex opt-in fixture'), findsWidgets);
+    expect(agentIcon('Claude Code'), findsNothing);
+    expect(thread.session.kernelChoice, isNull);
+    await openSettings();
+    expect(tester.widget<SettingsSwitchRow>(switchRow).value, isFalse);
+    await tester.tap(label);
+    await settle(tester, () => files.settings[CodexAgentSetting.key] == true);
+    expect(
+      File(files.settings.path).readAsStringSync(),
+      contains('"${CodexAgentSetting.key}": true'),
+    );
+    Navigator.of(tester.element(find.byType(SettingsDialog))).pop();
+    await tester.pumpAndSettle();
+    expect(agentIcon('Claude Code'), findsOneWidget);
+
+    final choice = thread.session.kernelChoice!;
+    final codex = choice.options.singleWhere((option) => option.id == 'codex');
+    choice.onSelected(codex);
+    await tester.pumpAndSettle();
+    expect(agentIcon('Codex'), findsOneWidget);
+
+    await openSettings();
+    expect(tester.widget<SettingsSwitchRow>(switchRow).value, isTrue);
+    await tester.tap(label);
+    await settle(tester, () => files.settings[CodexAgentSetting.key] == null);
+    Navigator.of(tester.element(find.byType(SettingsDialog))).pop();
+    await tester.pumpAndSettle();
+    expect(agentIcon('Claude Code'), findsNothing);
+    expect(agentIcon('Codex'), findsNothing);
+    expect(thread.kernel, MockKernels.claudeCode);
+    expect(thread.session.kernelChoice, isNull);
+    choice.onSelected(
+      codex,
+    ); // A picker opened before disabling it cannot switch.
+    expect(thread.kernel, MockKernels.claudeCode);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('the commit attribution is kept in settings.json, the '

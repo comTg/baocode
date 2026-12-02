@@ -1934,6 +1934,7 @@
     "description": "Title of the menu @ opens in the composer: the project's files and folders, then the other conversations to refer to, under their projects' folders."
   },
   "composerPlaceholder": "Plan, search, build anything  ·  drop or paste files  / for commands",
+  "composerCodexAgentDisabled": "Enable Codex Agent in Settings → General to continue this chat.",
   "composerApprovalTitle": "How should {agent} get approval?",
   "@composerApprovalTitle": {
     "placeholders": {
@@ -9358,6 +9359,8 @@
   "settingsTransferNotAFile": "This is not a settings file BaoCode exported.",
   "settingsTransferFailed": "Not done: {error}",
   "@settingsTransferFailed": {"placeholders": {"error": {"type": "String"}}},
+  "generalSettingsCodexAgent": "Enable Codex Agent",
+  "generalSettingsCodexAgentDescription": "Use the local Codex CLI for new or existing conversations. When off, new messages to Codex are disabled and agent icons are hidden in the sidebar.",
   "generalSettingsSessionTools": "Agents can coordinate other conversations",
   "generalSettingsSessionToolsDescription": "An agent can list your other conversations, read where they stand without waking them, start new ones or hand work to others (in a worktree of their own if need be), and hears back by itself when each is done, fails or waits on you; it can also stop them and see which files they changed. For one conversation that coordinates the others. Off, agents neither see nor act on other conversations, and those handed work no longer report back.",
   "generalSettingsCommandLine": "Command Line",
