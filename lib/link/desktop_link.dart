@@ -533,11 +533,17 @@ class DesktopLink extends ChangeNotifier {
     return peer;
   }
 
-  Future<void> send(DesktopSession current, String message, String id) async {
+  Future<void> send(
+    DesktopSession current,
+    String message,
+    String id, {
+    required bool suggestReplies,
+  }) async {
     await _sessionPeer(current).call(LinkMethods.send, {
       'session': current.id,
       'text': message,
       'id': id,
+      'suggest': suggestReplies,
     });
   }
 
@@ -612,6 +618,11 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
 
   LinkChoice? choice(String kind) =>
       _choices.where((choice) => choice.kind == kind).firstOrNull;
+
+  ({AssistantTextItem item, List<String> suggestions})? get suggestedReply =>
+      isStreaming || interaction != null
+      ? null
+      : latestReplySuggestions(itemCount, itemAt);
 
   int get wireCount => _items.length;
 

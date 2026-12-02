@@ -604,6 +604,10 @@ class WorkspaceBridge {
       now: params['now'] == true,
       from: _from(thread),
       notes: notes,
+      suggestReplies: switch (params['suggest']) {
+        final bool wanted when desktop => wanted,
+        _ => null,
+      },
     );
     return {'session': idOf(thread), 'turn': ?turnId};
   }

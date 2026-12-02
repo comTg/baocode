@@ -34,6 +34,27 @@ abstract interface class ChatFeed implements Listenable {
   VoidCallback? stopAt(int index);
 }
 
+/// The last reply with suggestions since the user wrote, including when the
+/// agent appended a note after it.
+({AssistantTextItem item, List<String> suggestions})? latestReplySuggestions(
+  int count,
+  ChatItem Function(int index) itemAt,
+) {
+  for (var i = count - 1; i >= 0; i--) {
+    switch (itemAt(i)) {
+      case UserMessageItem():
+        return null;
+      case final AssistantTextItem text:
+        final suggestions = text.suggestions;
+        if (suggestions.isNotEmpty) {
+          return (item: text, suggestions: suggestions);
+        }
+      default:
+    }
+  }
+  return null;
+}
+
 /// The conversation of a subagent in [session], found by [path]: the ids of
 /// the subagents leading to it, outermost first. What it was asked comes
 /// first, as a message to it; its report last, as its answer. While it

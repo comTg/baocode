@@ -866,18 +866,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// The suggestions of the agent's last reply in the current turn: none
   /// once the user has written since. Falls back across earlier text items in
   /// the same turn if the agent appended a trailing note after writing them.
-  List<String> get _lastSuggestions {
-    for (var i = _transcript.length - 1; i >= 0; i--) {
-      switch (_transcript.itemAt(i)) {
-        case UserMessageItem():
-          return const [];
-        case final AssistantTextItem text:
-          if (text.suggestions.isNotEmpty) return text.suggestions;
-        default:
-      }
-    }
-    return const [];
-  }
+  List<String> get _lastSuggestions =>
+      latestReplySuggestions(
+        _transcript.length,
+        _transcript.itemAt,
+      )?.suggestions ??
+      const [];
 
   /// The kernel's MCP servers; null when it has none to manage, empty
   /// until first reported.
@@ -1505,8 +1499,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return [from.note];
   }
 
-  List<String> _suggestionNotes() {
-    final wanted = PromptSuggestions.current();
+  List<String> _suggestionNotes(bool wanted) {
     final notes = ReplySuggestions.notes(
       wanted: wanted,
       told: _active.toldToSuggest,
@@ -1535,13 +1528,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// there is one; the agent is told of it as it changes. [from], where
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
-  /// shown (each a `<system-reminder>`).
+  /// shown (each a `<system-reminder>`). [suggestReplies] is the sending
+  /// desktop's preference, when the user is connected from another computer.
   String? send(
     ComposerMessage message, {
     bool now = false,
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
+    bool? suggestReplies,
   }) {
     if (message.isEmpty || !canSend) return null;
     int? targetIndex;
@@ -1584,7 +1579,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         ?_imageFilesNote(message.images),
         ..._placeNotes(from),
         if (editor != null) ..._editorNotes(editor()),
-        if (from != null) ..._suggestionNotes(),
+        if (from != null)
+          ..._suggestionNotes(suggestReplies ?? PromptSuggestions.current()),
       ],
     );
     if (context != null) {

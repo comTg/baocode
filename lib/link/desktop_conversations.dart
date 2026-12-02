@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../chat/chat_history_view.dart';
 import '../chat/chat_keys.dart';
+import '../chat/chat_models.dart' show AssistantTextItem;
 import '../chat/chat_screen.dart' show ChatScreen, ConversationColumn;
 import '../chat/chat_width.dart';
 import '../chat/composer/composer.dart' show ComposerSendButton;
@@ -12,11 +13,13 @@ import '../chat/composer/composer_picker.dart';
 import '../chat/composer/composer_surface.dart';
 import '../chat/composer/kernel_option_text.dart';
 import '../chat/floating/floating_registry.dart';
+import '../chat/panels/reply_suggestion_bar.dart';
 import '../chat/widgets/chat_minimap.dart';
 import '../chat/widgets/hover_scroll_text.dart';
 import '../ide/ide_button.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/kernel_types.dart';
+import '../kernel/prompt_suggestions.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
@@ -239,6 +242,8 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   bool _choosing = false;
   String? _sendId;
   String? _pendingText;
+  List<String> _pickedReplies = const [];
+  AssistantTextItem? _sentSuggestionReply;
   String? _answering;
   String? _answered;
   String? _error;
@@ -261,6 +266,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   Future<void> _send() async {
     final text = _draft.text.trim();
     if (text.isEmpty || !_canSend) return;
+    final reply = widget.session.suggestedReply?.item;
     if (_pendingText != text) {
       _sendId = encodeKey(randomBytes(16));
       _pendingText = text;
@@ -270,9 +276,19 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       _error = null;
     });
     try {
-      await widget.link.send(widget.session, text, _sendId!);
+      await widget.link.send(
+        widget.session,
+        text,
+        _sendId!,
+        suggestReplies: PromptSuggestions.current(),
+      );
       if (!mounted) return;
-      if (_draft.text.trim() == text) _draft.clear();
+      // The send can be confirmed before the next history update arrives.
+      if (reply != null) _sentSuggestionReply = reply;
+      if (_draft.text.trim() == text) {
+        _pickedReplies = const [];
+        _draft.clear();
+      }
       _pendingText = null;
       _sendId = null;
     } on Object {
@@ -280,6 +296,64 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  Widget _replySuggestions(TextEditingValue draft) {
+    if (!_ready || _sending || !PromptSuggestions.current()) {
+      return const SizedBox.shrink();
+    }
+    final picked = draft.text == _pickedReplies.join('\n')
+        ? _pickedReplies
+        : const <String>[];
+    if (picked.isEmpty && draft.text.trim().isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+    final reply = widget.session.suggestedReply;
+    if (reply == null || identical(reply.item, _sentSuggestionReply)) {
+      return const SizedBox.shrink();
+    }
+
+    bool putIn(List<String> replies) {
+      if (!_canSend ||
+          !identical(widget.session.suggestedReply?.item, reply.item) ||
+          (_draft.text.trim().isNotEmpty &&
+              _draft.text != _pickedReplies.join('\n'))) {
+        return false;
+      }
+      final text = replies.join('\n');
+      _pickedReplies = replies;
+      _draft.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      _inputFocus.requestFocus();
+      return true;
+    }
+
+    final suggestions = reply.suggestions;
+    final playKey =
+        '${identityHashCode(widget.session)}\u0000${suggestions.join('\u0000')}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: ReplySuggestionBar(
+        key: ValueKey(playKey),
+        suggestions: suggestions,
+        picked: picked,
+        playKey: playKey,
+        onPick: (said) => putIn([said]),
+        onToggle: (said) => putIn(
+          picked.contains(said)
+              ? [
+                  for (final other in picked)
+                    if (other != said) other,
+                ]
+              : [...picked, said],
+        ),
+        onSend: (said) {
+          if (putIn([said])) unawaited(_send());
+        },
+      ),
+    );
   }
 
   Future<void> _choose(String kind, String option, {String? model}) async {
@@ -468,6 +542,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              ValueListenableBuilder(
+                valueListenable: _draft,
+                builder: (context, draft, _) => _replySuggestions(draft),
+              ),
               if (interaction case {'t': 'approval', 'id': final String request}
                   when _answered != request)
                 _DesktopApproval(

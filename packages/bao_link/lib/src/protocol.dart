@@ -54,14 +54,15 @@ abstract final class LinkMethods {
   static const close = 'close';
 
   /// `{"session"?, "project"?, "bot"?, "text", "images"?, "mentions"?,
-  /// "now"?, "id"?}`: a message to the bot's conversation ([LinkBot.id]),
+  /// "now"?, "id"?, "suggest"?}`: a message to the bot's conversation ([LinkBot.id]),
   /// started if it has none; else to the session; with neither, to a new
   /// one in the project. With `id` (the phone's for it), one sent again
   /// (its answer lost) is answered as before, not taken twice.
   /// Images are `{"data" (base64), "type", "name"?}`; mentions, the
   /// project's files the text names (`@path`), from its root. With `now`,
   /// taken up at once, the turn running stopped for it, rather than queued
-  /// behind it. Answered with `{"session"}`.
+  /// behind it. Desktop clients can pass `suggest` to set whether the agent
+  /// is asked for reply suggestions with this message. Answered with `{"session"}`.
   static const send = 'send';
 
   /// `{"session", "index", "text", "images"?, "mentions"?,

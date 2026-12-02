@@ -1667,6 +1667,7 @@ class LinkHost extends ChangeNotifier {
           'session': params['session'] is String ? params['session'] : '',
           'text': params['text'],
           'id': params['id'],
+          if (params['suggest'] case final bool suggest) 'suggest': suggest,
         });
       case LinkMethods.choose:
         if (params case {

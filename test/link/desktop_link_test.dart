@@ -7,10 +7,13 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
 import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/composer/composer_surface.dart';
+import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
+import 'package:baocode/chat/reply_suggestions.dart';
 import 'package:baocode/chat/widgets/chat_minimap.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/prompt_suggestions.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/main.dart';
@@ -147,6 +150,25 @@ void main() {
         history.whereType<AssistantTextItem>().map((item) => item.text),
         contains('Already worked here.'),
       );
+      expect(find.byType(ReplySuggestionBar), findsOneWidget);
+      await tester.tap(find.text('Review the changes'));
+      await tester.pumpAndSettle();
+      final controller = tester.widget<TextField>(composer).controller!;
+      expect(controller.text, 'Review the changes');
+      const window = MethodChannel('baocode/window');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        window,
+        (call) async =>
+            call.method == 'heldModifiers' ? {'control': true} : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.tap(find.text('Run the checks'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(controller.text, 'Review the changes\nRun the checks');
+      expect(kernel.sent, hasLength(1));
 
       expect(find.text('Effort · Low'), findsOneWidget);
       await tester.tap(find.text('Fixture Lite'));
@@ -190,6 +212,8 @@ void main() {
       expect(kernel.sent, hasLength(1));
 
       await tester.enterText(composer, 'Continue on Studio');
+      await tester.pumpAndSettle();
+      expect(find.byType(ReplySuggestionBar), findsNothing);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
@@ -202,6 +226,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(kernel.sent.last.text, 'Continue on Studio');
+      expect(kernel.sent.last.notes, contains(ReplySuggestions.on));
       expect(kernel.sentChoices.last, (
         model: 'pro',
         effort: 'max',
@@ -218,6 +243,21 @@ void main() {
       expect(kernel.decisions, [ApprovalDecision.allowOnce]);
       expect(remote.interaction, isNull);
       expect(find.text('flutter test test/link/'), findsNothing);
+      final suggestion = find.descendant(
+        of: find.byType(ReplySuggestionBar),
+        matching: find.text('Inspect the result'),
+      );
+      expect(suggestion, findsOneWidget);
+      await tester.tap(suggestion);
+      await tester.pump();
+      expect(controller.text, 'Inspect the result');
+      await tester.tap(suggestion);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(kernel.sent.last.text, 'Inspect the result');
+      expect(controller.text, isEmpty);
+      expect(find.byType(ReplySuggestionBar), findsNothing);
       expect(clientWorkspace.threads, isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
       client.desktops.selectHost(null);
@@ -225,6 +265,45 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  test('a linked desktop can use its own reply suggestion setting', () async {
+    await setUpLinks();
+    final previous = PromptSuggestions.current;
+    addTearDown(() => PromptSuggestions.current = previous);
+    PromptSuggestions.current = () => false;
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    await pumpEventQueue();
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await pumpEventQueue();
+
+    final session = client.desktops.session!;
+    await client.desktops.send(
+      session,
+      'Show suggestions',
+      'on',
+      suggestReplies: true,
+    );
+    expect(kernel.sent.last.notes, contains(ReplySuggestions.on));
+    await pumpEventQueue();
+    await client.desktops.answer(
+      session,
+      'approval',
+      ApprovalDecision.allowOnce,
+    );
+    await pumpEventQueue();
+
+    PromptSuggestions.current = () => true;
+    await client.desktops.send(
+      session,
+      'Hide suggestions',
+      'off',
+      suggestReplies: false,
+    );
+    expect(kernel.sent.last.notes, contains(ReplySuggestions.off));
+  });
 
   testWidgets(
     'starts a chat in a selected project on the linked computer',
@@ -709,7 +788,12 @@ class _ApprovalKernel
         ItemUpserted(
           ++_seq,
           'history',
-          const AssistantTextItem('Already worked here.'),
+          AssistantTextItem(
+            ReplySuggestions.write('Already worked here.', const [
+              'Review the changes',
+              'Run the checks',
+            ]),
+          ),
         ),
       );
       _events.add(TurnEnded(++_seq, turn.id));
@@ -732,6 +816,21 @@ class _ApprovalKernel
   void answer(String requestId, InteractionAnswer answer) {
     if (answer is ApprovalAnswer) decisions.add(answer.decision);
     _events.add(InteractionResolved(++_seq, requestId));
+    if (sent.last.notes.any(
+      (note) => note == ReplySuggestions.on || note == ReplySuggestions.stillOn,
+    )) {
+      _events.add(
+        ItemUpserted(
+          ++_seq,
+          'reply:${sent.last.id}',
+          AssistantTextItem(
+            ReplySuggestions.write('Finished checking.', const [
+              'Inspect the result',
+            ]),
+          ),
+        ),
+      );
+    }
     _events.add(TurnEnded(++_seq, sent.last.id));
   }
 
