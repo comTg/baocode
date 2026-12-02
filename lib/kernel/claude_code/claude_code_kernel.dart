@@ -1330,6 +1330,13 @@ class ClaudeCodeKernel
     _translator.begin();
   }
 
+  void _clearLastPrompt() {
+    _lastPromptTurnId = null;
+    _lastPromptWorked = null;
+    _lastPromptUsage = null;
+    _pendingTaskNotification = false;
+  }
+
   void _endTurn({
     required bool interrupted,
     Duration? worked,
@@ -1342,14 +1349,8 @@ class ClaudeCodeKernel
     _turn = null;
     _turnUnprompted = false;
     _turnContinuesId = null;
-    if (interrupted) {
-      if (!unprompted || continuesTurnId != null) {
-        _lastPromptTurnId = null;
-        _lastPromptWorked = null;
-        _lastPromptUsage = null;
-      }
-      _cancelSdkCalls();
-    }
+    _pendingTaskNotification = false;
+    if (interrupted) _cancelSdkCalls();
     worked ??= switch (_turnStarted) {
       final started? => DateTime.now().difference(started),
       null => null,
@@ -1385,12 +1386,14 @@ class ClaudeCodeKernel
     // continue an earlier user prompt after a background task_notification.
     if (worked != null) {
       if (continuesTurnId != null) {
-        _lastPromptWorked = (_lastPromptWorked ?? Duration.zero) + worked;
-        _lastPromptUsage = TurnUsage.merge(_lastPromptUsage, usage);
+        final combinedWorked = (_lastPromptWorked ?? Duration.zero) + worked;
+        final combinedUsage = TurnUsage.merge(_lastPromptUsage, usage);
+        _lastPromptWorked = combinedWorked;
+        _lastPromptUsage = combinedUsage;
         if ((_turnStats, _sessionId) case (final stats?, final session?)) {
           stats.write(session, continuesTurnId, (
-            worked: _lastPromptWorked!,
-            usage: _lastPromptUsage,
+            worked: combinedWorked,
+            usage: combinedUsage,
           ));
         }
       } else {
@@ -1405,6 +1408,9 @@ class ClaudeCodeKernel
           stats.write(session, statsKey, (worked: worked, usage: usage));
         }
       }
+    }
+    if (interrupted && (!unprompted || continuesTurnId != null)) {
+      _clearLastPrompt();
     }
     emit(
       TurnEnded(
@@ -1620,6 +1626,7 @@ class ClaudeCodeKernel
           }
           final at = _turnKernels.indexWhere((t) => t.promptId == itemId);
           if (at >= 0) _turnKernels.removeRange(at, _turnKernels.length);
+          _clearLastPrompt();
           emit(Rewound(nextSeq, itemId: itemId, index: index));
           emit(
             ItemRemoved(nextSeq, ClaudeTranslator.kernelSwitchItemId(itemId)),
@@ -2328,18 +2335,19 @@ class ClaudeCodeKernel
       case 'rate_limit_event':
         _rateLimits(message['rate_limit_info']);
       case 'system' when message['subtype'] == 'task_notification':
-        _pendingTaskNotification = true;
+        if (_turn == null) _pendingTaskNotification = true;
         _translator.translate(message);
       case 'command_lifecycle':
         _lifecycle(message);
       default:
-        if (message['type'] == 'user') {
+        if (message['type'] == 'user' &&
+            message['parent_tool_use_id'] == null) {
           if (_isUserTrigger(
             message,
             'task-notification',
             '<task-notification>',
           )) {
-            _pendingTaskNotification = true;
+            if (_turn == null) _pendingTaskNotification = true;
           } else if (_isUserTrigger(
             message,
             'teammate-message',
@@ -2360,9 +2368,20 @@ class ClaudeCodeKernel
     final origin = message['origin'];
     if (origin is Map && origin['kind'] == originKind) return true;
     final body = message['message'];
-    return body is Map &&
-        body['content'] is String &&
-        (body['content'] as String).trimLeft().startsWith(prefix);
+    if (body is! Map) return false;
+    final content = body['content'];
+    if (content is String) return content.trimLeft().startsWith(prefix);
+    if (content is List) {
+      for (final block in content) {
+        if (block is Map &&
+            block['type'] == 'text' &&
+            block['text'] is String &&
+            (block['text'] as String).trimLeft().startsWith(prefix)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   void _controlRequest(Map<String, Object?> message) {
