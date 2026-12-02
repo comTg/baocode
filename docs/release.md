@@ -6,9 +6,9 @@
 
 | Git 标签或触发方式 | 产物 |
 | --- | --- |
-| `v<版本>` | 正式 Release，含标准版和渠道版的安装包、压缩包和远程服务端 |
+| `v<版本>` | 正式 Release，含标准版的安装包、压缩包和 SSH 远程服务端 |
 | `v<版本>-channel`、`test-*`、`test-channel-*` | Prerelease，渠道专用标签只构建渠道版 |
-| `build-<版本>`、手动运行桌面工作流 | Actions Artifacts |
+| `build-<版本>`、手动运行桌面工作流 | Actions Artifacts，默认只构建标准版，手动运行可选渠道版或两版 |
 | `server-*`、`bash-exe-<版本>` | 对应组件的 Release |
 | `extension-v<版本>`、`extension-test-*` | 扩展 ZIP，测试标签创建 Prerelease |
 | `mobile-v<版本>`、`mobile-test-*` | Android APK 和已配置签名的 iOS IPA，测试标签创建 Prerelease |
@@ -17,7 +17,7 @@
 
 从 v2.1.1 开始，桌面版会检查本仓库最新正式 Release 的 `latest.json`。默认更新模式会下载并校验对应的安装包，用户选择「立即重启更新」后安装。已经使用 v2.1.0 或上游版本的用户先手动下载并覆盖安装 v2.1.1 或更新版本。
 
-正式发布需要 GitHub Actions 的 `release` 环境提供 `UPDATE_SIGNING_KEY`。CI 使用它为标准版和渠道版的更新包生成签名，打包后的客户端使用 `lib/update/update_signature.dart` 内的 fork 公钥校验。测试版和组件发布各自使用独立标签。测试清单可通过 `BAOCODE_UPDATE_URL` 环境变量指定。
+正式发布需要 GitHub Actions 的 `release` 环境提供 `UPDATE_SIGNING_KEY`。CI 使用它为标准版的更新包生成签名，打包后的客户端使用 `lib/update/update_signature.dart` 内的 fork 公钥校验。正式更新清单不含渠道版，已安装的渠道版不会通过这份清单自动更新到标准版。测试版和组件发布各自使用独立标签。测试清单可通过 `BAOCODE_UPDATE_URL` 环境变量指定。
 
 Release 复用在 `main` 上生成的 `bao_iroh` 预编译缓存。GitHub 默认禁用 fork 中的这条工作流，首次使用时可在 Actions 启用它，再从 `main` 运行一次。`Linux release build images` 工作流在镜像配置变更时更新预装依赖的 GHCR 镜像，也可以手动运行。Release 按镜像配方、应用版型和架构查找镜像，找到后按摘要拉取，缺少镜像时使用相同 Ubuntu 基础镜像并安装依赖。
 

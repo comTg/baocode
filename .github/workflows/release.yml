@@ -1,5 +1,5 @@
 # Builds BaoCode for macOS, Windows and Linux.
-# v<version> publishes both editions to GitHub Releases.
+# v<version> publishes the standard edition and SSH server to GitHub Releases.
 # v<version>-channel, test-* and test-channel-* publish prereleases.
 # build-<version> and manual runs produce Actions artifacts.
 # See docs/release.md for the fork's release process.
@@ -13,8 +13,8 @@ on:
       editions:
         description: The builds to make
         type: choice
-        default: both
-        options: [both, standard, channel]
+        default: standard
+        options: [standard, channel, both]
 
 permissions:
   contents: read
@@ -67,11 +67,11 @@ jobs:
           fi
           publish=false
           prerelease=false
-          editions='["standard","channel"]'
+          editions='["standard"]'
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             case "$EDITIONS" in
-              standard) editions='["standard"]' ;;
               channel) editions='["channel"]' ;;
+              both) editions='["standard","channel"]' ;;
             esac
           elif [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == test-channel-* ]]; then
             publish=true
@@ -80,13 +80,11 @@ jobs:
           elif [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == test-* ]]; then
             publish=true
             prerelease=true
-            editions='["standard"]'
           elif [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == build-* ]]; then
             if [ "$GITHUB_REF_NAME" != "build-$marketing" ]; then
               echo "::error::Tag $GITHUB_REF_NAME, but pubspec.yaml is $version: the tag has to be build-$marketing"
               exit 1
             fi
-            editions='["standard"]'
           elif [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == *-channel ]]; then
             if [ "$GITHUB_REF_NAME" != "v$marketing-channel" ]; then
               echo "::error::Tag $GITHUB_REF_NAME, but pubspec.yaml is $version: the tag has to be v$marketing-channel"
@@ -164,7 +162,7 @@ jobs:
           echo "$matrix"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
-  # Both editions include the same manifest with the URLs and hashes.
+  # The SSH server manifest is shared by every desktop build in this run.
   remote:
     name: Remote server
     needs: check
@@ -580,17 +578,14 @@ jobs:
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
           unset UPDATE_SIGNING_KEY
 
-          files=()
-          for edition in '' -channel; do
-            files+=(
-              --windows$edition "dist/BaoCode-$MARKETING-setup$edition.exe"
-              --windows-arm64$edition "dist/BaoCode-$MARKETING-setup-arm64$edition.exe"
-              --macos-arm64$edition "dist/BaoCode-$MARKETING-mac-arm64$edition.zip"
-              --macos-x64$edition "dist/BaoCode-$MARKETING-mac-x64$edition.zip"
-              --linux-x64$edition "dist/BaoCode-$MARKETING-linux-amd64$edition.deb"
-              --linux-arm64$edition "dist/BaoCode-$MARKETING-linux-arm64$edition.deb"
-            )
-          done
+          files=(
+            --windows "dist/BaoCode-$MARKETING-setup.exe"
+            --windows-arm64 "dist/BaoCode-$MARKETING-setup-arm64.exe"
+            --macos-arm64 "dist/BaoCode-$MARKETING-mac-arm64.zip"
+            --macos-x64 "dist/BaoCode-$MARKETING-mac-x64.zip"
+            --linux-x64 "dist/BaoCode-$MARKETING-linux-amd64.deb"
+            --linux-arm64 "dist/BaoCode-$MARKETING-linux-arm64.deb"
+          )
           notes=()
           for language in en zh; do
             file="release-notes/$MARKETING.$language.md"
