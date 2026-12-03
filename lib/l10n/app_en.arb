@@ -1953,6 +1953,7 @@
   "composerApprovalDontAskDetail": "Deny whatever is not pre-approved",
   "composerApprovalFullAccess": "Full access",
   "composerApprovalFullAccessDetail": "No checks: edits and commands run without asking",
+  "composerApprovalRememberFullAccess": "Edits and commands can run without asking. New and resumed conversations with this agent will use this mode until you switch back to asking for approval.",
   "codexApprovalOnRequest": "Ask on request",
   "codexApprovalOnRequestDetail": "Work in the sandbox and ask when more access is needed",
   "codexApprovalUntrusted": "Ask for untrusted commands",

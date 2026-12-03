@@ -58,6 +58,7 @@ class KernelContext {
     this.resume,
     this.settings = const {},
     this.workspace,
+    this.permissionPreferences,
   });
 
   /// The project directory.
@@ -73,7 +74,16 @@ class KernelContext {
   /// Initial choices by [KernelChoiceKind] name, e.g. the permission mode
   /// new agents start in.
   final Map<String, String> settings;
+
+  /// Live permission preferences for upstreams that keep them apart from
+  /// the kernel's own. Only explicit choices are written, not startup modes.
+  final KernelPermissionPreferences? permissionPreferences;
 }
+
+typedef KernelPermissionPreferences = ({
+  String? Function(String scope) read,
+  void Function(String scope, String choice) write,
+});
 
 // --- Capabilities -----------------------------------------------------------
 
@@ -188,6 +198,11 @@ abstract interface class StartsPlans {
 /// is carried out with these approvals.
 abstract interface class SelectsPermission {
   KernelChoiceSource get permission;
+}
+
+/// An upstream with its own permission options and remembered choice.
+abstract interface class ScopesPermission {
+  ({String id, String label})? get permissionScope;
 }
 
 /// A setting that goes with the model, picked beside it: what it offers

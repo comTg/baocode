@@ -5444,6 +5444,12 @@ abstract class AppLocalizations {
   /// **'No checks: edits and commands run without asking'**
   String get composerApprovalFullAccessDetail;
 
+  /// No description provided for @composerApprovalRememberFullAccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Edits and commands can run without asking. New and resumed conversations with this agent will use this mode until you switch back to asking for approval.'**
+  String get composerApprovalRememberFullAccess;
+
   /// No description provided for @codexApprovalOnRequest.
   ///
   /// In en, this message translates to:

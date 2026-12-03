@@ -3052,6 +3052,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerApprovalFullAccessDetail => '不做任何检查，编辑和命令直接执行';
 
   @override
+  String get composerApprovalRememberFullAccess =>
+      '编辑和命令无需确认即可执行。此代理的新建和恢复会话也会沿用此模式，直到你切回逐项批准。';
+
+  @override
   String get codexApprovalOnRequest => '按需批准';
 
   @override

@@ -3147,6 +3147,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'No checks: edits and commands run without asking';
 
   @override
+  String get composerApprovalRememberFullAccess =>
+      'Edits and commands can run without asking. New and resumed conversations with this agent will use this mode until you switch back to asking for approval.';
+
+  @override
   String get codexApprovalOnRequest => 'Ask on request';
 
   @override

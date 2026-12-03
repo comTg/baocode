@@ -294,6 +294,7 @@ class AgentThread {
     kernel: kernel.id,
     mode: _session?.selected(KernelChoiceKind.mode),
     permission: _session?.selected(KernelChoiceKind.permission),
+    permissionScope: _session?.permissionScope?.id,
     model: _session?.selected(KernelChoiceKind.model),
     effort: _session?.selected(KernelChoiceKind.effort),
     context: _session?.selected(KernelChoiceKind.context),
@@ -310,6 +311,7 @@ typedef _Snapshot = ({
   String kernel,
   String? mode,
   String? permission,
+  String? permissionScope,
   String? model,
   String? effort,
   String? context,
@@ -1036,6 +1038,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           resume: session,
           settings: _branchSettings(session.cwd, kernel.id, session.id),
           workspace: () => _kernelWorkspace(session.cwd),
+          permissionPreferences: _permissionPreferences(session.cwd),
         ),
         historyCount: 0,
       );
@@ -1689,6 +1692,20 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   static String _permissionKey(String kernel) => kernel == _codexKernel
       ? kernelSettingKey(KernelChoiceKind.permission, kernel)
       : KernelChoiceKind.permission.name;
+
+  KernelPermissionPreferences? _permissionPreferences(String cwd) =>
+      isAppFolder(cwd)
+      ? null
+      : (
+          read: (scope) =>
+              _settings[kernelSettingKey(KernelChoiceKind.permission, scope)],
+          write: (scope, choice) {
+            final key = kernelSettingKey(KernelChoiceKind.permission, scope);
+            if (_settings[key] == choice) return;
+            _settings[key] = choice;
+            _save();
+          },
+        );
 
   /// The model a new agent starts on: Settings → Models' pick, else the
   /// one last picked; null for its kernel's own.
@@ -3681,10 +3698,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final choices = {
       for (final (kind, value) in [
         (KernelChoiceKind.mode, snapshot.mode),
-        (
-          KernelChoiceKind.permission,
-          snapshot.permission ?? kept?[KernelChoiceKind.permission.name],
-        ),
+        if (snapshot.permissionScope == null)
+          (
+            KernelChoiceKind.permission,
+            snapshot.permission ?? kept?[KernelChoiceKind.permission.name],
+          ),
         (KernelChoiceKind.model, snapshot.model),
         (KernelChoiceKind.effort, snapshot.effort),
         (KernelChoiceKind.context, snapshot.context),
@@ -3826,11 +3844,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         // picked, nor to undo what was picked on either.
       } else {
         remember(KernelChoiceKind.mode.name, before.mode, snapshot.mode);
-        remember(
-          _permissionKey(snapshot.kernel),
-          before.permission,
-          snapshot.permission,
-        );
+        if (before.permissionScope == null &&
+            snapshot.permissionScope == null) {
+          remember(
+            _permissionKey(snapshot.kernel),
+            before.permission,
+            snapshot.permission,
+          );
+        }
         // Native Codex gets its models and their defaults from App Server.
         // The default model and its settings here are for Claude Code.
         if (thread.kernel.id != _codexKernel) {
@@ -4290,6 +4311,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           cwd: cwd,
           settings: settings,
           workspace: () => _kernelWorkspace(cwd),
+          permissionPreferences: _permissionPreferences(cwd),
         ),
         historyCount: 0,
       ),

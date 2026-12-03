@@ -891,6 +891,7 @@
   "composerApprovalDontAskDetail": "未预先允许的一律拒绝",
   "composerApprovalFullAccess": "完全访问",
   "composerApprovalFullAccessDetail": "不做任何检查，编辑和命令直接执行",
+  "composerApprovalRememberFullAccess": "编辑和命令无需确认即可执行。此代理的新建和恢复会话也会沿用此模式，直到你切回逐项批准。",
   "codexApprovalOnRequest": "按需批准",
   "codexApprovalOnRequestDetail": "在沙箱内工作，需要额外权限时询问",
   "codexApprovalUntrusted": "审批未信任命令",

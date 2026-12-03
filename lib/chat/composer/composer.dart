@@ -2177,12 +2177,38 @@ class ChatComposerState extends State<ChatComposer>
     choice.onSelected(option);
   }
 
+  Future<void> _pickPermission(
+    ChatSession session,
+    ({String id, String label})? scope,
+    KernelChoice choice,
+    KernelOption option,
+  ) async {
+    if (scope != null && option.caution && option.id != choice.selected.id) {
+      final l10n = context.l10n;
+      final picked = await showIdeDialog(
+        context,
+        type: IdeDialogType.warning,
+        message: l10n.composerApprovalTitle(scope.label),
+        detail: l10n.composerApprovalRememberFullAccess,
+        buttons: [l10n.composerApprovalFullAccess],
+      );
+      if (picked != 0 ||
+          !mounted ||
+          widget.session != session ||
+          session.permissionScope != scope) {
+        return;
+      }
+    }
+    choice.onSelected(option);
+  }
+
   Widget _buildToolbar() {
     final session = widget.session;
     // An inline reply editor always belongs to the original message.
     final kernel = widget.onSubmit == null ? session.kernelChoice : null;
     final mode = session.modes;
     final permission = session.permissions;
+    final permissionScope = session.permissionScope;
     final model = session.models;
     final context = session.context;
     final l10n = this.context.l10n;
@@ -2270,12 +2296,17 @@ class ChatComposerState extends State<ChatComposer>
                             selected: localized(permission.selected),
                             // `context` is the session's here.
                             title: l10n.composerApprovalTitle(
-                              session.kernel.label,
+                              permissionScope?.label ?? session.kernel.label,
                             ),
                             menuWidth: 290,
                             tapRegionGroupId: widget.tapRegionGroupId,
                             focusNode: _focusNode,
-                            onSelected: permission.onSelected,
+                            onSelected: (option) => _pickPermission(
+                              session,
+                              permissionScope,
+                              permission,
+                              option,
+                            ),
                           ),
                           const SizedBox(width: 2),
                         ],

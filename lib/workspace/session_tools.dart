@@ -400,8 +400,12 @@ abstract final class SessionTools {
           // A bot's leave (all, with no one at the computer) not passed on:
           // the user's default for new conversations.
           if (_botAt(call.cwd) == null) {
+            // Scoped upstreams already use their own remembered choice.
+            // A matching option ID does not make it a shared permission.
             if (caller?.session.selected(KernelChoiceKind.permission)
-                case final permission?) {
+                case final permission?
+                when caller?.session.permissionScope == null &&
+                    session.permissionScope == null) {
               _select(session.permissions, permission);
             }
             if (caller != null && !workspace.isAppFolder(caller.project.path)) {

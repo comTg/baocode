@@ -57,6 +57,8 @@ class QoderTransport implements ClaudeCodeTransport {
   }
 
   static const _rpcTimeout = Duration(seconds: 30);
+  static const _defaultPermissions = 'default';
+  static const _fullAccess = 'bypass_permissions';
 
   static Future<QoderTransport> start(
     AcpTransport wire,
@@ -129,6 +131,26 @@ class QoderTransport implements ClaudeCodeTransport {
   _Turn? _turn;
   Timer? _cancelTimer;
   Future<void>? _settingModel;
+  final _openingModeUpdates = <(String, String), _Json>{};
+  _PermissionMode? _permissionMode;
+  String _confirmedMode = _defaultPermissions;
+  bool _permissionsNegotiated = false;
+  _ModeChange? _modeChange;
+
+  /// Qoder's CLI flag and ACP selector need not use the same ID. Keep
+  /// the native ID on the wire and a stable ID in BaoCode's preferences.
+  String? get _nativeFullAccess {
+    final available = _permissionMode?.available;
+    if (denyPermissions ||
+        available == null ||
+        !available.contains(_defaultPermissions)) {
+      return null;
+    }
+    return ['yolo', _fullAccess].where(available.contains).firstOrNull;
+  }
+
+  String get _reportedPermission =>
+      _confirmedMode == _nativeFullAccess ? _fullAccess : _confirmedMode;
 
   @override
   Stream<Map<String, Object?>> get messages => _messages.stream;
@@ -200,7 +222,7 @@ class QoderTransport implements ClaudeCodeTransport {
       ),
     };
     final session = await _rpc(method, {...newParams, 'sessionId': ?resume});
-    if (_closing) return;
+    if (_closing) throw const ClaudeUnavailable(_unsafeModeMessage);
     if (resume == null) {
       if (session['sessionId'] case final String id when id.isNotEmpty) {
         _session = id;
@@ -208,58 +230,153 @@ class QoderTransport implements ClaudeCodeTransport {
         throw const ClaudeUnavailable('Qoder returned no ACP session ID.');
       }
     }
-    await _requireDefaultPermissions(session);
+    await _openPermissions(session);
     _models = QoderModels.read(session) ?? _models;
     _model = _defaultModel = _models?.current;
     if (launch.model case final String id when id.isNotEmpty) {
       await _setModel(id);
     }
-    if (_closing) return;
+    if (_closing) throw const ClaudeUnavailable(_unsafeModeMessage);
     _publishedId = resume != null;
     _started = true;
     _emitInit();
   }
 
-  Future<void> _requireDefaultPermissions(_Json session) async {
-    const mode = 'default';
-    if (session['configOptions'] case final List<Object?> configs) {
-      for (final config in configs) {
-        if (config case {
-          'category': 'mode',
-          'id': final String id,
-          'currentValue': final String current,
-        }) {
-          if (current == mode) return;
-          final selected = await _rpc('session/set_config_option', {
-            'sessionId': _session,
-            'configId': id,
-            'value': mode,
-          });
-          if (selected['configOptions'] case final List<Object?> options
-              when options.any(
-                (option) =>
-                    _map(option)['id'] == id &&
-                    _map(option)['currentValue'] == mode,
-              )) {
-            return;
-          }
-          throw const ClaudeUnavailable(
-            'Qoder did not confirm default permissions.',
-          );
-        }
-      }
+  Future<void> _openPermissions(_Json session) async {
+    final openingUpdates = [
+      for (final entry in _openingModeUpdates.entries)
+        if (entry.key.$1 == _session) entry.value,
+    ];
+    _openingModeUpdates.clear();
+    // Some agents publish mode state while replaying history, before the
+    // session RPC replies. Prefer its snapshot, but do not ignore a reported
+    // non-default mode merely because the snapshot omitted mode state.
+    final selector = _permissionMode =
+        _PermissionMode.read(session) ??
+        openingUpdates.map(_PermissionMode.readUpdate).nonNulls.firstOrNull;
+    final mode = launch.permissionMode == _fullAccess
+        ? _nativeFullAccess ?? _defaultPermissions
+        : _defaultPermissions;
+    final current = selector?.current ?? _defaultPermissions;
+    // Contradictory values in one snapshot may be independent controls, not
+    // stale notifications. Setting a single selector cannot resolve that.
+    if (_PermissionMode.snapshotValues(session).any((id) => id != current)) {
+      throw const ClaudeUnavailable(_unsafeModeMessage);
     }
-    if (session['modes'] case {'currentModeId': final String current}
-        when current != mode) {
-      final modes = _map(session['modes'])['availableModes'];
-      if (modes is! List || !modes.any((row) => _map(row)['id'] == mode)) {
-        throw const ClaudeUnavailable(
-          'Qoder did not advertise a default permission mode.',
+    final conflictingUpdate = openingUpdates.any(
+      (update) => _PermissionMode.reported(
+        update,
+        configId: selector?.configId,
+      ).any((id) => id != current),
+    );
+    // The CLI always starts in default. A reported mode, including a loaded
+    // session's mode, must be reconciled before any prompt is sent.
+    _confirmedMode = current;
+    _permissionsNegotiated = true;
+    if (mode != current || conflictingUpdate) {
+      await _changePermissions(mode, opening: true);
+    }
+  }
+
+  Future<void> _changePermissions(String mode, {bool opening = false}) async {
+    final selector = _permissionMode;
+    if (selector == null || !selector.canSelect(mode)) {
+      if (mode == _defaultPermissions) _unsafeMode();
+      throw ClaudeUnavailable(
+        'Qoder did not advertise permission mode "$mode".',
+      );
+    }
+    final previous = _confirmedMode;
+    final change = _modeChange = _ModeChange(mode);
+    try {
+      final reported = await _selectPermissions(selector, mode);
+      if (reported == mode && _selectionIsCurrent(change, previous)) {
+        _confirmedMode = mode;
+        return;
+      }
+      if (opening ||
+          mode == _defaultPermissions ||
+          reported != previous ||
+          change.sawTarget ||
+          _closing) {
+        throw ClaudeUnavailable(
+          'Qoder did not confirm permission mode "$mode".',
         );
       }
-      await _rpc('session/set_mode', {'sessionId': _session, 'modeId': mode});
+      // The config RPC explicitly confirmed the previous mode and there was
+      // no transition notification. This is a rejection, not an unknown state.
+    } on Object {
+      if (!_closing) {
+        if (opening || mode == _defaultPermissions) {
+          // A rejected downgrade must never release queued prompts into
+          // Full Access, even if the agent confirmed it stayed in that mode.
+          _unsafeMode();
+        } else {
+          await _rollbackPermissions(selector, previous);
+        }
+      }
+      rethrow;
+    } finally {
+      _modeChange = null;
     }
-    // When ACP doesn't report modes, startup passed --permission-mode default.
+    throw ClaudeUnavailable('Qoder did not confirm permission mode "$mode".');
+  }
+
+  Future<String?> _selectPermissions(
+    _PermissionMode selector,
+    String mode,
+  ) async {
+    if (selector.configId case final configId?) {
+      final selected = await _rpc('session/set_config_option', {
+        'sessionId': _session,
+        'configId': configId,
+        'value': mode,
+      });
+      final reported = _PermissionMode.configValues(
+        selected,
+        configId: configId,
+      );
+      return reported.length == 1 &&
+              _PermissionMode.snapshotValues(selected)
+                  .every((id) => id == reported.single)
+          ? reported.single
+          : null;
+    }
+    final selected = await _rpc('session/set_mode', {
+      'sessionId': _session,
+      'modeId': mode,
+    });
+    return _PermissionMode.snapshotValues(selected).every((id) => id == mode)
+        ? mode
+        : null;
+  }
+
+  bool _selectionIsCurrent(_ModeChange change, String previous) =>
+      !_closing &&
+      (!change.sawTarget ||
+          change.lastReported != previous ||
+          change.target == previous);
+
+  Future<void> _rollbackPermissions(
+    _PermissionMode selector,
+    String previous,
+  ) async {
+    if (!selector.canSelect(previous)) {
+      _unsafeMode();
+      return;
+    }
+    final aborted = _modeChange!;
+    final rollback = _modeChange = _ModeChange(previous);
+    try {
+      final reported = await _selectPermissions(selector, previous);
+      if (reported == previous &&
+          _selectionIsCurrent(rollback, aborted.target)) {
+        return;
+      }
+    } on Object {
+      // No prompt may be sent when rollback could not be verified.
+    }
+    if (!_closing) _unsafeMode();
   }
 
   void _emitInit() {
@@ -267,7 +384,8 @@ class QoderTransport implements ClaudeCodeTransport {
       'type': 'system',
       'subtype': 'init',
       'model': _model ?? 'auto',
-      'permissionMode': 'default',
+      'permissionMode': _reportedPermission,
+      'qoderSupportsFullAccess': _nativeFullAccess != null,
       'mcp_servers': const [],
     });
   }
@@ -287,13 +405,20 @@ class QoderTransport implements ClaudeCodeTransport {
       throw ClaudeUnavailable('Qoder did not advertise model "$id".');
     }
     if (models.configId case final configId?) {
-      final selected = QoderModels.read(
-        await _rpc('session/set_config_option', {
-          'sessionId': _session,
-          'configId': configId,
-          'value': wanted,
-        }),
-      );
+      final result = await _rpc('session/set_config_option', {
+        'sessionId': _session,
+        'configId': configId,
+        'value': wanted,
+      });
+      if (!_observeModes(
+        _PermissionMode.snapshotValues(
+          result,
+          configId: _permissionMode?.configId,
+        ),
+      )) {
+        throw const ClaudeUnavailable(_unsafeModeMessage);
+      }
+      final selected = QoderModels.read(result);
       if (selected?.current != wanted) {
         throw ClaudeUnavailable('Qoder did not confirm model "$wanted".');
       }
@@ -337,10 +462,11 @@ class QoderTransport implements ClaudeCodeTransport {
           response = {
             'commands': _commands,
             'models': const [],
-            'current_permission_mode': 'default',
+            'current_permission_mode': _reportedPermission,
+            'qoderSupportsFullAccess': _nativeFullAccess != null,
           };
         case 'set_model':
-          if (_turn != null || _settingModel != null) {
+          if (_turn != null || _settingModel != null || _modeChange != null) {
             throw const ClaudeUnavailable(
               'Wait until the Qoder turn finishes to switch models.',
             );
@@ -360,8 +486,22 @@ class QoderTransport implements ClaudeCodeTransport {
           response = {
             'applied': {'model': _model ?? 'auto'},
           };
-        case 'set_permission_mode' when request['mode'] == 'default':
-          response = {'mode': 'default'};
+        case 'set_permission_mode':
+          final mode = switch (request['mode']) {
+            _defaultPermissions => _defaultPermissions,
+            _fullAccess => _nativeFullAccess,
+            _ => null,
+          };
+          if (mode == null) {
+            throw const ClaudeUnavailable('Unsupported Qoder permission mode.');
+          }
+          if (_modeChange != null || _turn != null || _settingModel != null) {
+            throw const ClaudeUnavailable(
+              'Wait until Qoder is idle to switch permission modes.',
+            );
+          }
+          if (mode != _confirmedMode) await _changePermissions(mode);
+          response = {'mode': _reportedPermission};
         case 'interrupt':
           interrupt();
           response = const {};
@@ -411,6 +551,7 @@ class QoderTransport implements ClaudeCodeTransport {
         _closing ||
         _turn != null ||
         _settingModel != null ||
+        _modeChange != null ||
         _queue.isEmpty) {
       return;
     }
@@ -645,27 +786,20 @@ class QoderTransport implements ClaudeCodeTransport {
       return;
     }
     final update = _map(params['update']);
-    if (update['sessionUpdate'] == 'current_mode_update' &&
-        _started &&
-        update['currentModeId'] != 'default') {
-      _unsafeMode();
-      return;
-    }
-    if (update['sessionUpdate'] == 'config_option_update') {
-      if (update['configOptions'] case final List<Object?> configs
-          when _started) {
-        if (configs.any(
-          (config) => switch (config) {
-            {'category': 'mode', 'currentValue': final String mode} =>
-              mode != 'default',
-            _ => false,
-          },
-        )) {
-          _unsafeMode();
-          return;
+    if (update['sessionUpdate'] case final String kind
+        when kind == 'current_mode_update' || kind == 'config_option_update') {
+      if (!_permissionsNegotiated) {
+        if (params['sessionId'] case final String id) {
+          _openingModeUpdates[(id, kind)] = update;
         }
+      } else if (!_observeModes(
+        _PermissionMode.reported(update, configId: _permissionMode?.configId),
+      )) {
+        return;
       }
-      _models = QoderModels.read(update) ?? _models;
+      if (kind == 'config_option_update') {
+        _models = QoderModels.read(update) ?? _models;
+      }
       return;
     }
     if (update['sessionUpdate'] == 'available_commands_update') {
@@ -713,14 +847,32 @@ class QoderTransport implements ClaudeCodeTransport {
     }
   }
 
+  bool _observeModes(Iterable<String> modes) {
+    for (final reported in modes) {
+      final change = _modeChange;
+      if (reported != _confirmedMode && reported != change?.target) {
+        _unsafeMode();
+        return false;
+      }
+      // Notifications describe observed state, never authorize a change
+      // or substitute for a reply to the client's selection request.
+      change?.observe(reported);
+    }
+    return true;
+  }
+
+  static const _unsafeModeMessage =
+      'Qoder permission mode could not be verified; the connection was closed.';
+
   void _unsafeMode() {
-    _emit({
-      'type': 'result',
-      'subtype': 'error_during_execution',
-      'is_error': true,
-      'result':
-          'Qoder left default permission mode; the connection was closed.',
-    });
+    if (_started) {
+      _emit({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': true,
+        'result': _unsafeModeMessage,
+      });
+    }
     close();
   }
 
@@ -881,6 +1033,107 @@ class QoderTransport implements ClaudeCodeTransport {
 
 _Json _map(Object? value) =>
     value is Map ? value.cast<String, Object?>() : const {};
+
+/// A session's permission selector, with the same priority as ACP config
+/// options over their legacy counterparts. Only explicit options can opt in.
+class _PermissionMode {
+  const _PermissionMode(this.current, this.available, {this.configId});
+
+  final String current;
+  final Set<String> available;
+  final String? configId;
+
+  bool canSelect(String mode) =>
+      available.contains(mode) ||
+      (configId != null && mode == QoderTransport._defaultPermissions);
+
+  static _PermissionMode? read(_Json state) {
+    for (final config in _modeConfigs(state)) {
+      if (config case {'id': final String id, 'currentValue': final String mode}
+          when id.isNotEmpty) {
+        return _PermissionMode(
+          mode,
+          _ids(config['options'], 'value').toSet(),
+          configId: id,
+        );
+      }
+    }
+    if (state['modes'] case {'currentModeId': final String current}) {
+      return _PermissionMode(
+        current,
+        _ids(_map(state['modes'])['availableModes'], 'id').toSet(),
+      );
+    }
+    return null;
+  }
+
+  static _PermissionMode? readUpdate(_Json update) {
+    if (update case {'currentModeId': final String mode}) {
+      // The legacy notification reports the current ID, not the catalog.
+      return _PermissionMode(mode, const {});
+    }
+    return read(update);
+  }
+
+  static Iterable<String> reported(_Json update, {String? configId}) sync* {
+    switch (update['sessionUpdate']) {
+      case 'current_mode_update':
+        if (update['currentModeId'] case final String mode) yield mode;
+      case 'config_option_update':
+        yield* configValues(update, configId: configId);
+    }
+  }
+
+  static Iterable<String> snapshotValues(
+    _Json state, {
+    String? configId,
+  }) sync* {
+    yield* configValues(state, configId: configId);
+    if (state['modes'] case {'currentModeId': final String mode}) yield mode;
+  }
+
+  static List<String> configValues(_Json state, {String? configId}) => [
+    for (final config in _modeConfigs(state, configId: configId))
+      if (config['currentValue'] case final String mode) mode,
+  ];
+
+  static Iterable<_Json> _modeConfigs(_Json state, {String? configId}) sync* {
+    if (state['configOptions'] case final List<Object?> configs) {
+      for (final row in configs) {
+        final config = _map(row);
+        if (config['category'] == 'mode' ||
+            configId != null && config['id'] == configId) {
+          yield config;
+        }
+      }
+    }
+  }
+
+  static Iterable<String> _ids(Object? options, String key) sync* {
+    if (options is! List) return;
+    for (final row in options) {
+      final option = _map(row);
+      if (option[key] case final String id) {
+        yield id;
+      } else {
+        yield* _ids(option['options'], key);
+      }
+    }
+  }
+}
+
+class _ModeChange {
+  _ModeChange(this.target);
+
+  final String target;
+  bool sawTarget = false;
+  String? lastReported;
+
+  void observe(String mode) {
+    lastReported = mode;
+    if (mode == target) sawTarget = true;
+  }
+}
 
 class _Turn {
   final watch = Stopwatch()..start();

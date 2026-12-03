@@ -127,6 +127,7 @@ class ClaudeCodeKernel
         SelectsMode,
         StartsPlans,
         SelectsPermission,
+        ScopesPermission,
         SelectsEffort,
         SelectsContextSize,
         SelectsFast,
@@ -539,6 +540,10 @@ class ClaudeCodeKernel
 
   /// The permission mode the CLI was last told, or last reported.
   String _cliMode = 'default';
+  static const _qoderBypass = 'bypass_permissions';
+  bool _qoderSupportsFullAccess = false;
+  ControlChannel? _settingQoderPermission;
+  final Map<QoderEdition, String> _standaloneQoderPermissions = {};
 
   /// Whether the CLI was last told to leave Plan's commands to the auto
   /// mode classifier (`useAutoModeDuringPlan`).
@@ -757,8 +762,11 @@ class ClaudeCodeKernel
           sdkServers: sdkServers,
           resume: _sessionId,
           model: model,
-          // Plan is entered once started.
-          permissionMode: _cliMode = _cliApproval,
+          // Plan is entered once started. Qoder confirms its own ACP mode
+          // before it can take any user prompts.
+          permissionMode: qoder == null
+              ? _cliMode = _cliApproval
+              : _preferredQoderPermission(qoder),
           autoModeDuringPlan: _planReviewed = _reviewsPlan,
           effort:
               agy ||
@@ -838,16 +846,21 @@ class ClaudeCodeKernel
       };
       final control = _control = ControlChannel(transport.write);
       _subscription = transport.messages.listen(_receive);
-      _applyInitialize(
-        await control.request('initialize', {
-          // The app's own, in the agent's replies (ReplySuggestions): none
-          // of the CLI's, each a request of its own.
-          'promptSuggestions': false,
-          if (sdkServers.isNotEmpty) 'sdkMcpServers': sdkServers,
-          if (_editWatch != null) 'hooks': _editHooks,
-        }),
-      );
-      if (_mode != _cliMode) {
+      final initialized = await control.request('initialize', {
+        // The app's own, in the agent's replies (ReplySuggestions): none
+        // of the CLI's, each a request of its own.
+        'promptSuggestions': false,
+        if (sdkServers.isNotEmpty) 'sdkMcpServers': sdkServers,
+        if (_editWatch != null) 'hooks': _editHooks,
+      });
+      _applyInitialize(initialized);
+      if (qoder != null) {
+        _qoderSupportsFullAccess =
+            initialized['qoderSupportsFullAccess'] == true;
+        _cliMode = initialized['current_permission_mode'] == _qoderBypass
+            ? _qoderBypass
+            : 'default';
+      } else if (_mode != _cliMode) {
         _cliMode = _mode;
         await control.request('set_permission_mode', {'mode': _mode});
       }
@@ -942,6 +955,8 @@ class ClaudeCodeKernel
     _subscription = null;
     _control?.failAll('Claude Code stopped');
     _control = null;
+    _settingQoderPermission = null;
+    _qoderSupportsFullAccess = false;
     if (_transport case final transport?) {
       // A process that will not end is not waited on for ever.
       _stopped = transport.exited.timeout(
@@ -1017,7 +1032,10 @@ class ClaudeCodeKernel
 
   /// Whether stopping the process would cut work short: [_working], or a
   /// task in the background whose notice the agent awaits.
-  bool get _busy => _working || _translator.workingInBackground;
+  bool get _busy =>
+      _working ||
+      _settingQoderPermission != null ||
+      _translator.workingInBackground;
 
   /// A turn (or the CLI's work past one), one to come, or the start.
   bool get _working =>
@@ -3830,7 +3848,14 @@ class ClaudeCodeKernel
       };
 
   bool get _onAcp => _protocolOf(_custom)?.isAcp ?? false;
-  bool get _onQoder => _protocolOf(_custom)?.isQoder ?? false;
+  QoderEdition? get _qoder => _protocolOf(_custom)?.qoderEdition;
+  bool get _onQoder => _qoder != null;
+
+  @override
+  ({String id, String label})? get permissionScope => switch (_qoder) {
+    final edition? => (id: edition.kernelId, label: edition.label),
+    null => null,
+  };
 
   /// A Qoder session cannot move to another CLI, including the other edition.
   QoderEdition? get _qoderSession {
@@ -4396,6 +4421,12 @@ class ClaudeCodeKernel
 
   /// Tells a running CLI what is picked now.
   void _applyMode() {
+    if (_onQoder) return;
+    if (_launched?.qoder != null) {
+      // A non-Qoder model was picked over a prepared Qoder session.
+      emitInfoChanged();
+      return;
+    }
     _applyPlanReview();
     _approveWaiting();
     emitInfoChanged();
@@ -4415,7 +4446,7 @@ class ClaudeCodeKernel
   /// The CLI's mode as it reports it. A change it made itself (the model
   /// entered plan mode; a plan was approved) moves the picks along.
   void _reported(String mode) {
-    if (mode == _cliMode) return;
+    if (_launched?.qoder != null || mode == _cliMode) return;
     _cliMode = mode;
     if (mode == 'plan') {
       _work = 'plan';
@@ -4456,18 +4487,116 @@ class ClaudeCodeKernel
     },
   );
 
+  String _preferredQoderPermission(QoderEdition edition) {
+    final preferences = _context.permissionPreferences;
+    final picked = preferences != null
+        ? preferences.read(edition.kernelId)
+        : _standaloneQoderPermissions[edition];
+    return picked == _qoderBypass ? _qoderBypass : 'default';
+  }
+
+  void _rememberQoderPermission(QoderEdition edition, String mode) {
+    if (_context.permissionPreferences case final preferences?) {
+      preferences.write(edition.kernelId, mode);
+    } else {
+      _standaloneQoderPermissions[edition] = mode;
+    }
+  }
+
+  bool _canUseQoderFullAccess(QoderEdition edition) =>
+      _running && _launched?.qoder == edition && _qoderSupportsFullAccess;
+
+  Future<void> _setQoderPermission(QoderEdition edition, String id) async {
+    final mode = switch (id) {
+      'default' => 'default',
+      'bypassPermissions' when _canUseQoderFullAccess(edition) => _qoderBypass,
+      _ => null,
+    };
+    final control = _control;
+    if (mode == null ||
+        control == null ||
+        !_running ||
+        _launched?.qoder != edition ||
+        _settingQoderPermission != null) {
+      return;
+    }
+    if (mode == _cliMode) {
+      // In particular, an older CLI may be using default even though the
+      // user had opted in. Let the user revoke that remembered choice.
+      _rememberQoderPermission(edition, mode);
+      return;
+    }
+    if (_working) {
+      _qoderPermissionNotice(
+        'Wait until the ${edition.label} turn finishes to change permissions.',
+      );
+      return;
+    }
+    _settingQoderPermission = control;
+    // Do not re-enable an old opt-in on reconnect after a failed downgrade.
+    if (mode == 'default') _rememberQoderPermission(edition, mode);
+    try {
+      final response = await control.request('set_permission_mode', {
+        'mode': mode,
+      });
+      if (_control != control) return;
+      if (response['mode'] != mode) {
+        throw StateError(
+          '${edition.label} did not confirm the permission mode.',
+        );
+      }
+      _cliMode = mode;
+      _rememberQoderPermission(edition, mode);
+      emitInfoChanged();
+    } on Object catch (error) {
+      if (_control == control) {
+        _qoderPermissionNotice(
+          'Could not change ${edition.label} permissions: $error',
+        );
+      }
+    } finally {
+      if (_settingQoderPermission == control) {
+        _settingQoderPermission = null;
+        if (_releaseWanted) release();
+      }
+    }
+  }
+
+  void _qoderPermissionNotice(String message) {
+    final seq = nextSeq;
+    emit(
+      ItemUpserted(
+        seq,
+        'permission:$seq',
+        NoticeItem(NoticeKind.error, message),
+      ),
+    );
+  }
+
   @override
   late final KernelChoiceSource permission = _Choice(
     options: () => [
       for (final option in _approvals)
-        if (_onQoder
-            ? option.id == 'default'
-            : option.id != 'auto' || _classifies)
+        if (_qoder case final edition?) ...[
+          if (option.id == 'default' ||
+              (option.id == 'bypassPermissions' &&
+                  _canUseQoderFullAccess(edition)))
+            option,
+        ] else if (option.id != 'auto' || _classifies)
           option,
     ],
-    selected: () => _onQoder ? 'default' : _approval,
+    selected: () => switch (_qoder) {
+      final edition? =>
+        _canUseQoderFullAccess(edition) && _cliMode == _qoderBypass
+            ? 'bypassPermissions'
+            : 'default',
+      null => _approval,
+    },
     select: (id) {
-      if (_onQoder) return;
+      if (_qoder case final edition?) {
+        unawaited(_setQoderPermission(edition, id));
+        return;
+      }
       _approval = id;
       _applyMode();
     },

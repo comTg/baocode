@@ -273,6 +273,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return KernelContext(
       cwd: kernelContext.cwd,
       workspace: kernelContext.workspace,
+      permissionPreferences: kernelContext.permissionPreferences,
       resume: kept?.recordFor(descriptor.id),
       settings:
           settingsForKernel?.call(descriptor.id, id) ?? kernelContext.settings,
@@ -777,6 +778,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   KernelChoice? get permissions => switch (_kernel) {
     final SelectsPermission kernel => _choice(kernel.permission),
+    _ => null,
+  };
+
+  ({String id, String label})? get permissionScope => switch (_kernel) {
+    final ScopesPermission kernel => kernel.permissionScope,
     _ => null,
   };
 

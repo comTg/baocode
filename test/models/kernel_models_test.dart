@@ -14,6 +14,8 @@ import 'package:baocode/kernel/qoder/qoder_edition.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/settings/user_settings.dart';
+import 'package:baocode/workspace/preference_store.dart';
+import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -121,7 +123,61 @@ start(
   );
 }
 
+class _PermissionCli extends FakeCli {
+  _PermissionCli(ClaudeLaunch launch)
+    : super(
+        answers: {
+          'initialize': {
+            'current_permission_mode': launch.permissionMode,
+            'qoderSupportsFullAccess': true,
+          },
+        },
+      );
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (message['request'] case {
+      'subtype': 'set_permission_mode',
+      'mode': final mode,
+    }) {
+      push({
+        'type': 'control_response',
+        'response': {
+          'subtype': 'success',
+          'request_id': message['request_id'],
+          'response': {'mode': mode},
+        },
+      });
+    } else {
+      super.write(message);
+    }
+  }
+}
+
+class _KeptQoder implements SessionCatalog {
+  final session = SessionRecord(
+    id: 'kept-qoder',
+    title: 'Qoder history',
+    cwd: '/project',
+    updatedAt: DateTime(2026, 1, 1),
+  );
+
+  @override
+  Future<List<ProjectRecord>> projects() async => [
+    ProjectRecord(path: session.cwd, sessions: [session]),
+  ];
+
+  @override
+  Future<List<SessionRecord>> sessionsIn(String cwd) async => [
+    if (cwd == session.cwd) session,
+  ];
+
+  @override
+  Future<void> delete(String id) async {}
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late ModelProviders providers;
 
   setUp(() {
@@ -200,6 +256,95 @@ void main() {
         expect(kernel.model.options.map((option) => option.id), [globalRef]);
         kernel.model.select(ref);
         expect(kernel.model.selected, globalRef);
+      },
+    );
+
+    test(
+      'remembers confirmed Qoder permissions for new and resumed chats',
+      () async {
+        final launches = <ClaudeLaunch>[];
+        final catalog = _KeptQoder();
+        late final KernelDescriptor descriptor;
+        descriptor = KernelDescriptor(
+          id: MockKernels.claudeCode.id,
+          label: MockKernels.claudeCode.label,
+          icon: MockKernels.claudeCode.icon,
+          description: '',
+          catalog: catalog,
+          create: (context) => ClaudeCodeKernel(
+            descriptor,
+            context,
+            providers: providers,
+            start: (launch) async {
+              launches.add(launch);
+              return _PermissionCli(launch);
+            },
+          ),
+        );
+        final preferences = MemoryPreferenceStore({
+          'settings': {'model': globalRef, 'permission': 'acceptEdits'},
+          'agents': {
+            catalog.session.id: {'model': globalRef, 'permission': 'default'},
+          },
+        });
+        Future<Workspace> open() async {
+          final workspace = Workspace(
+            kernels: [descriptor],
+            preferences: preferences,
+          );
+          addTearDown(workspace.dispose);
+          await workspace.load();
+          return workspace;
+        }
+
+        final first = await open();
+        final existing = first.threadOfSession(catalog.session.id)!.session;
+        existing.attach();
+        await pumpEventQueue();
+        expect(launches.last.permissionMode, 'default');
+        final options = existing.permissions!;
+        options.onSelected(
+          options.options.singleWhere((o) => o.id == 'bypassPermissions'),
+        );
+        expect(existing.permissions!.selected.id, 'default');
+        await pumpEventQueue();
+        expect(existing.permissions!.selected.id, 'bypassPermissions');
+        expect(
+          (preferences.preferences['settings'] as Map)['permission'],
+          'acceptEdits',
+        );
+
+        final reopened = await open();
+        final resumed = reopened.threadOfSession(catalog.session.id)!.session;
+        resumed.attach();
+        await pumpEventQueue();
+        expect(launches.last.resume, catalog.session.id);
+        expect(launches.last.permissionMode, 'bypass_permissions');
+        expect(resumed.permissions!.selected.id, 'bypassPermissions');
+
+        final fresh = reopened.create().session;
+        fresh.attach();
+        await pumpEventQueue();
+        expect(launches.last.resume, isNull);
+        expect(launches.last.permissionMode, 'bypass_permissions');
+        expect(fresh.permissions!.selected.id, 'bypassPermissions');
+
+        final model = fresh.models!;
+        model.onSelected(model.options.singleWhere((o) => o.id == ref));
+        await pumpEventQueue();
+        expect(launches.last.qoder, QoderEdition.cn);
+        expect(launches.last.permissionMode, 'default');
+
+        final resumedOptions = resumed.permissions!;
+        resumedOptions.onSelected(
+          resumedOptions.options.singleWhere((o) => o.id == 'default'),
+        );
+        await pumpEventQueue();
+        expect(resumed.permissions!.selected.id, 'default');
+        resumed.restart();
+        await pumpEventQueue();
+        expect(launches.last.resume, catalog.session.id);
+        expect(launches.last.permissionMode, 'default');
       },
     );
 
