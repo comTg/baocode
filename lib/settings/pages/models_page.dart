@@ -32,6 +32,7 @@ import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
 import '../../models/upstream.dart';
+import '../../platform/app_platform.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
@@ -62,8 +63,7 @@ const modelTestPrompt =
     'No commas, no newlines, no explanation.';
 
 /// Tests [model] as a session reaches it: through Claude Code (the
-/// provider's environment, the proxy, the upstream), or over ACP for
-/// [ProviderProtocol.agy] models.
+/// provider's environment, the proxy, the upstream), or over a CLI's ACP.
 Future<ClaudeTimedAnswer> testModelThroughClaudeCode(
   ModelProvider provider,
   ProviderModel model, {
@@ -140,6 +140,8 @@ class ModelsSettingsPage extends StatefulWidget {
       ProviderProtocol.codex => 'ChatGPT (Codex)',
       ProviderProtocol.antigravity => 'Antigravity',
       ProviderProtocol.agy => 'Antigravity ACP',
+      ProviderProtocol.qoder ||
+      ProviderProtocol.qoderCn => '${value.qoderEdition!.label} ACP',
     };
   }
 
@@ -419,22 +421,25 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                           unawaited(_providers.setDefaultModel('default')),
                     ),
                   for (final provider in _providers.enabled)
-                    IdeMenuAction(
-                      provider.name,
-                      checked: parseModelRef(current)?.provider == provider.id,
-                      submenu: [
-                        for (final model in provider.enabledModels)
-                          IdeMenuAction(
-                            provider.labelOf(model),
-                            checked: current == modelRef(provider.id, model.id),
-                            onSelected: () => unawaited(
-                              _providers.setDefaultModel(
-                                modelRef(provider.id, model.id),
+                    if (!provider.protocol.isQoder || AppPlatform.isDesktop)
+                      IdeMenuAction(
+                        provider.name,
+                        checked:
+                            parseModelRef(current)?.provider == provider.id,
+                        submenu: [
+                          for (final model in provider.enabledModels)
+                            IdeMenuAction(
+                              provider.labelOf(model),
+                              checked:
+                                  current == modelRef(provider.id, model.id),
+                              onSelected: () => unawaited(
+                                _providers.setDefaultModel(
+                                  modelRef(provider.id, model.id),
+                                ),
                               ),
                             ),
-                          ),
-                      ],
-                    ),
+                        ],
+                      ),
                 ],
               ),
             ),
@@ -492,6 +497,8 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                       l10n.modelsAccountCount(provider.accounts.length)
                     else if (provider.protocol == ProviderProtocol.agy)
                       AgyRuntime.local.signedInAccount ?? 'ACP'
+                    else if (provider.protocol.qoderEdition case final edition?)
+                      '${edition.command} CLI'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl
                     else
@@ -990,7 +997,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
   void initState() {
     super.initState();
     _search.addListener(() => setState(() {}));
-    unawaited(_readKey());
+    if (!_provider.protocol.isAcp) unawaited(_readKey());
     if (_provider.protocol.usesAccounts && _provider.accounts.isNotEmpty) {
       unawaited(_refreshQuota());
     }
@@ -1174,19 +1181,22 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       _testResult = null;
     });
     final l10n = context.l10n;
+    final provider = _providerNow;
     try {
       final models = await widget.listModels(
-        _provider,
-        await _providers.key(_provider.id),
+        provider,
+        await _providers.key(provider.id),
       );
-      _providers.reportError(_provider.id, null);
+      if (_providerNow.protocol != provider.protocol) return;
+      _providers.reportError(provider.id, null);
       if (!mounted) return;
       setState(() {
         _testFailed = false;
         _testResult = l10n.modelsTestOk(models.length);
       });
     } on Object catch (error) {
-      _providers.reportError(_provider.id, '$error');
+      if (_providerNow.protocol != provider.protocol) return;
+      _providers.reportError(provider.id, '$error');
       if (!mounted) return;
       setState(() {
         _testFailed = true;
@@ -1198,17 +1208,23 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
   }
 
   Future<void> _fetch() async {
+    final provider = _providerNow;
     final models = await showFetchModelsDialog(
       context,
-      provider: _provider,
-      key: () => _providers.key(_provider.id),
+      provider: provider,
+      key: () => _providers.key(provider.id),
       list: widget.listModels,
     );
-    if (models != null) await _save(_providerNow.copyWith(models: models));
+    if (!mounted || models == null) return;
+    final now = _providerNow;
+    if (now.protocol == provider.protocol) {
+      await _save(now.copyWith(models: models));
+    }
   }
 
   /// Tests [models], three at a time; those under test already are left.
   Future<void> _testModels(List<ProviderModel> models) async {
+    final protocol = _providerNow.protocol;
     final queue = [
       for (final model in models)
         if (_modelTests[model.id]?.running != true) model,
@@ -1220,11 +1236,13 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     });
     Future<void> next() async {
       while (queue.isNotEmpty && !_closed.isCompleted) {
+        final provider = _providerNow;
+        if (provider.protocol != protocol) return;
         final model = queue.removeAt(0);
         _ModelTest test;
         try {
           final answer = await widget.testModel(
-            _providerNow,
+            provider,
             model,
             cancel: _closed.future,
           );
@@ -1234,7 +1252,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         } on Object catch (error) {
           test = _ModelTest(error: '$error');
         }
-        if (mounted) setState(() => _modelTests[model.id] = test);
+        if (!mounted || _providerNow.protocol != protocol) return;
+        setState(() => _modelTests[model.id] = test);
       }
     }
 
@@ -1359,7 +1378,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       style: SettingsText.title,
     );
     final actions = [
-      if (!_follows && provider.protocol != ProviderProtocol.agy)
+      if (!_follows && !provider.protocol.isAcp)
         IdeHover(
           message: l10n.modelsDuplicateProviderDescription,
           child: IdeButton(
@@ -1461,8 +1480,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ],
         const SizedBox(height: 16),
         _models(context),
-        // Antigravity's models are its CLI's alone: no roles to give them.
-        if (provider.protocol != ProviderProtocol.agy) ...[
+        // ACP models run through their own CLI, not through API roles.
+        if (!provider.protocol.isAcp) ...[
           const SizedBox(height: 16),
           SettingsFolding(
             title: l10n.modelsRoles,
@@ -1483,21 +1502,68 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     );
   }
 
-  /// Speaks [protocol] from now on: a new provider's name, left as it was
-  /// made, becomes ChatGPT's or Antigravity's when it is that.
-  Future<void> _setProtocol(ProviderProtocol protocol) {
-    var provider = _providerNow.copyWith(protocol: protocol);
+  /// Speaks [protocol] from now on, naming a still-untitled upstream for
+  /// its service where there is one.
+  Future<void> _setProtocol(ProviderProtocol protocol) async {
+    final now = _providerNow;
+    if (now.protocol == protocol) return;
+    var provider = now.copyWith(protocol: protocol);
     if (provider.name == context.l10n.modelsNewProviderName) {
       switch (protocol) {
         case ProviderProtocol.codex:
           provider = provider.copyWith(name: 'ChatGPT');
         case ProviderProtocol.antigravity || ProviderProtocol.agy:
           provider = provider.copyWith(name: 'Antigravity');
+        case ProviderProtocol.qoder || ProviderProtocol.qoderCn:
+          provider = provider.copyWith(name: protocol.qoderEdition!.label);
         default:
           break;
       }
     }
-    return _save(provider);
+    final changesCatalog = now.protocol.isQoder || protocol.isQoder;
+    if (changesCatalog) {
+      // Each Qoder edition has its own catalog. Don't carry models across
+      // editions or between a CLI and an API.
+      if (now.models.isNotEmpty) {
+        final l10n = context.l10n;
+        final choice = await showIdeDialog(
+          context,
+          message: l10n.qoderSwitchProtocolConfirm,
+          detail: l10n.qoderSwitchProtocolDetail,
+          buttons: [l10n.qoderSwitchProtocol],
+        );
+        if (!mounted || choice != 0) return;
+      }
+      provider = provider.copyWith(
+        models: const [],
+        modelsOrdered: false,
+        roles: const ProviderRoles(),
+      );
+      setState(() {
+        _testResult = null;
+        _modelTests.clear();
+        _showAll = false;
+        _search.clear();
+      });
+      _providers.reportError(now.id, null);
+    }
+    await _save(provider);
+    if (changesCatalog) {
+      await _providers.forgetRoles(now.id);
+      if (parseModelRef(_providers.defaultModel)?.provider == now.id) {
+        await _providers.setDefaultModel(null);
+      }
+      if (parseModelRef(_providers.auxiliaryModel)?.provider == now.id) {
+        await _providers.setAuxiliaryModel(null);
+      }
+      if (parseModelRef(_providers.actionsModel)?.provider == now.id) {
+        await _providers.setActionsModel(null);
+      }
+      if (parseModelRef(_providers.imageModel)?.provider == now.id) {
+        await _providers.setImageModel(null);
+      }
+    }
+    if (mounted && !protocol.isAcp && !_keyRead) await _readKey();
   }
 
   /// Whether an account out of quota uses a reset credit by itself, and
@@ -1824,25 +1890,35 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     return [
       SettingsRow(
         label: l10n.modelsProtocol,
-        description: provider.protocol == ProviderProtocol.agy
-            ? l10n.agyProtocolDescription
-            : l10n.modelsProtocolDescription,
+        description: switch (provider.protocol) {
+          ProviderProtocol.agy => l10n.agyProtocolDescription,
+          ProviderProtocol(qoderEdition: final edition?) =>
+            AppPlatform.isDesktop
+                ? l10n.qoderProtocolDescription(
+                    edition.command,
+                    edition.tokenVariable,
+                  )
+                : l10n.qoderDesktopOnly(protocol),
+          _ => l10n.modelsProtocolDescription,
+        },
         trailing: SettingsDropdown(
           current: protocol,
           semanticLabel: l10n.modelsChoiceLabel(l10n.modelsProtocol, protocol),
           entries: () => [
             for (final value in ProviderProtocol.values)
-              IdeMenuAction(
-                ModelsSettingsPage.protocolName(context, value),
-                enabled: value.selectable || value == provider.protocol,
-                checked: value == provider.protocol,
-                onSelected: () => unawaited(_setProtocol(value)),
-              ),
+              if (!value.isQoder ||
+                  AppPlatform.isDesktop ||
+                  value == provider.protocol)
+                IdeMenuAction(
+                  ModelsSettingsPage.protocolName(context, value),
+                  enabled: value.selectable || value == provider.protocol,
+                  checked: value == provider.protocol,
+                  onSelected: () => unawaited(_setProtocol(value)),
+                ),
           ],
         ),
       ),
-      if (!provider.protocol.usesAccounts &&
-          provider.protocol != ProviderProtocol.agy) ...[
+      if (!provider.protocol.usesAccounts && !provider.protocol.isAcp) ...[
         SettingsRow(
           label: l10n.modelsBaseUrl,
           description: switch (provider.protocol) {
@@ -1899,7 +1975,9 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ),
         ..._customUrls(context),
       ],
-      if (provider.protocol != ProviderProtocol.agy)
+      // Qoder's catalog can fall back to the CLI default without a
+      // successful probe. A model test, not a list count, verifies it.
+      if (!provider.protocol.isAcp)
         SettingsRow(
           label: l10n.modelsTest,
           below: [
@@ -2039,6 +2117,9 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           model,
     ];
     final missing = provider.models.where((model) => model.missing).length;
+    final edition = provider.protocol.qoderEdition;
+    final qoder = edition != null;
+    final available = !qoder || AppPlatform.isDesktop;
     return SettingsGroup(
       title: l10n.modelsModelsGroup,
       description: l10n.modelsModelsDescription,
@@ -2062,7 +2143,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  if (shown.isNotEmpty)
+                  if (!qoder && shown.isNotEmpty)
                     IdeButton(
                       label: l10n.modelsTestModels,
                       secondary: true,
@@ -2093,25 +2174,31 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                     IdeButton(
                       label: l10n.modelsFetch,
                       icon: Codicons.cloudDownload,
-                      onPressed: !provider.connected
+                      onPressed: !available || !provider.connected
                           ? null
                           : () => unawaited(_fetch()),
                     ),
-                    IdeButton(
-                      label: l10n.modelsAddModel,
-                      icon: Codicons.add,
-                      secondary: true,
-                      onPressed: () => unawaited(_editModel()),
-                    ),
+                    if (!qoder)
+                      IdeButton(
+                        label: l10n.modelsAddModel,
+                        icon: Codicons.add,
+                        secondary: true,
+                        onPressed: () => unawaited(_editModel()),
+                      ),
                   ],
                 ],
               ),
             ],
           ),
         ),
-        if (provider.models.isEmpty)
-          SettingsRow(label: l10n.modelsNone)
-        else if (shown.isEmpty)
+        if (provider.models.isEmpty) ...[
+          if (available)
+            SettingsRow(
+              label: edition == null
+                  ? l10n.modelsNone
+                  : l10n.qoderNoModels(edition.label),
+            ),
+        ] else if (shown.isEmpty)
           SettingsRow(label: all ? l10n.modelsNoMatch : l10n.modelsNoneChecked)
         else
           for (final model in shown)
@@ -2133,10 +2220,12 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                 onEnabled: (value) => unawaited(
                   _save(_providerNow.withModel(model.copyWith(enabled: value))),
                 ),
-                onTest: () => unawaited(_testModels([model])),
+                onTest: available
+                    ? () => unawaited(_testModels([model]))
+                    : null,
                 // magpie's say of themselves what they are.
                 onEdit: _follows ? null : () => unawaited(_editModel(model)),
-                onDuplicate: _follows
+                onDuplicate: _follows || qoder
                     ? null
                     : () => unawaited(_editModel(null, model)),
                 onRemove: _follows
@@ -2156,7 +2245,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     // Code's own, whose key is not the app's).
     final others = [
       for (final other in _providers.enabled)
-        if (other.id != provider.id && other.connected) other,
+        if (other.id != provider.id && other.connected && !other.protocol.isAcp)
+          other,
     ];
     Widget role(
       String role,
@@ -2436,7 +2526,7 @@ class _ModelRow extends StatelessWidget {
   final ProviderProtocol? endpoint;
   final _ModelTest? test;
   final ValueChanged<bool> onEnabled;
-  final VoidCallback onTest;
+  final VoidCallback? onTest;
 
   /// Null, each, where the model is not the user's to change.
   final VoidCallback? onEdit;
@@ -2566,13 +2656,14 @@ class _ModelRow extends StatelessWidget {
                         ),
                       if (onRemove case final onRemove?)
                         IdeMenuAction(l10n.modelsRemove, onSelected: onRemove),
-                      IdeMenuAction(
-                        l10n.modelsTestModel,
-                        enabled:
-                            test?.running != true &&
-                            !model.kind.generatesImages,
-                        onSelected: onTest,
-                      ),
+                      if (onTest case final onTest?)
+                        IdeMenuAction(
+                          l10n.modelsTestModel,
+                          enabled:
+                              test?.running != true &&
+                              !model.kind.generatesImages,
+                          onSelected: onTest,
+                        ),
                       // To ask about it, or to take a new address from it.
                       if (test?.error case final error?)
                         IdeMenuAction(

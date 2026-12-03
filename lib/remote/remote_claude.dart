@@ -21,6 +21,7 @@ import '../kernel/claude_code/claude_storage_io.dart';
 import '../kernel/antigravity/agy_transport.dart';
 import '../kernel/claude_code/dart_core_transport.dart';
 import '../kernel/claude_code/process_transport.dart';
+import '../kernel/qoder/qoder_transport.dart';
 import '../models/launch_environment.dart';
 import 'remote_agy.dart';
 import 'remote_claude_install.dart';
@@ -41,6 +42,12 @@ const remoteClaudeInstallCommand =
 /// only it runs on ([ClaudeLaunch.builtinCore]).
 Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   final host = RemoteLocation.hostOf(launch.cwd);
+  if (launch.qoder case final edition?) {
+    if (host != null) {
+      throw ClaudeUnavailable('${edition.label} ACP requires a local project.');
+    }
+    return startQoder(launch, edition);
+  }
   if (host == null) {
     if (launch.agy) return startAgy(launch);
     if (launch.builtinCore && launch.env != null) return startDartCore(launch);

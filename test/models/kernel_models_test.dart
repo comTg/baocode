@@ -10,9 +10,11 @@ import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/kernel/qoder/qoder_edition.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/settings/user_settings.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../kernel_test.dart' show FakeCli;
@@ -91,13 +93,14 @@ start(
   ModelProviders providers,
   Map<String, String> settings, {
   Set<String> refused = const {},
+  String cwd = '/p',
 }) {
   final launches = <ClaudeLaunch>[];
   final clis = <FakeCli>[];
   final environments = <(String, String)>[];
   final kernel = ClaudeCodeKernel(
     MockKernels.claudeCode,
-    KernelContext(cwd: '/p', settings: settings),
+    KernelContext(cwd: cwd, settings: settings),
     start: (launch) async {
       launches.add(launch);
       final cli = FakeCli(refused: refused);
@@ -123,6 +126,96 @@ void main() {
 
   setUp(() {
     providers = ModelProviders.memory(providers: [_gateway, _other]);
+  });
+
+  group('Qoder ACP editions', () {
+    const ref = '@qoder/auto';
+    const globalRef = '@qoder-global/auto';
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await providers.save(
+        const ModelProvider(
+          id: 'qoder',
+          name: 'Qoder CN ACP',
+          protocol: ProviderProtocol.qoderCn,
+          models: [ProviderModel(id: 'auto')],
+        ),
+      );
+      await providers.save(
+        const ModelProvider(
+          id: 'qoder-global',
+          name: 'Qoder ACP',
+          protocol: ProviderProtocol.qoder,
+          models: [ProviderModel(id: 'auto')],
+        ),
+      );
+    });
+
+    test(
+      'uses its agent with default approvals, not an HTTP environment',
+      () async {
+        final (:kernel, :launches, :environments, clis: _) = start(providers, {
+          'model': ref,
+          'mode': 'plan',
+          'permission': 'bypassPermissions',
+        });
+        addTearDown(kernel.dispose);
+        expect(kernel.model.options.map((option) => option.id), contains(ref));
+        expect(kernel.mode.selected, 'agent');
+        expect(kernel.permission.options.map((option) => option.id), [
+          'default',
+        ]);
+        expect(kernel.contextSize.optionsFor(ref), isEmpty);
+        kernel.send(const KernelTurn(id: 'q1', text: 'hello'));
+        await pumpEventQueue();
+        expect(launches.single.qoder, QoderEdition.cn);
+        expect(launches.single.copyWith(cwd: '/p2').qoder, QoderEdition.cn);
+        expect(launches.single.agy, isFalse);
+        expect(launches.single.permissionMode, 'default');
+        expect(launches.single.env, isNull);
+        expect(environments, isEmpty);
+        expect(kernel.model.options.map((option) => option.id), [ref]);
+        kernel.model.select('@gw/gpt-5');
+        expect(kernel.model.selected, ref);
+      },
+    );
+
+    test(
+      'routes a new conversation to the international CLI without CN fallback',
+      () async {
+        final (:kernel, :launches, :environments, clis: _) = start(providers, {
+          'model': ref,
+        });
+        addTearDown(kernel.dispose);
+        expect(
+          kernel.model.options.map((option) => option.id),
+          containsAll([ref, globalRef]),
+        );
+        kernel.model.select(globalRef);
+        kernel.send(const KernelTurn(id: 'q1', text: 'hello'));
+        await pumpEventQueue();
+        expect(launches.single.qoder, QoderEdition.global);
+        expect(environments, isEmpty);
+        expect(kernel.model.options.map((option) => option.id), [globalRef]);
+        kernel.model.select(ref);
+        expect(kernel.model.selected, globalRef);
+      },
+    );
+
+    test('does not offer either local agent in an SSH project', () {
+      final (:kernel, :launches, clis: _, environments: _) = start(
+        providers,
+        {},
+        cwd: 'ssh://test-host/p',
+      );
+      addTearDown(kernel.dispose);
+      expect(
+        kernel.model.options.map((option) => option.id),
+        isNot(contains(anyOf(ref, globalRef))),
+      );
+      expect(launches, isEmpty);
+    });
   });
 
   test('a session on a provider\'s model starts on it, its effort after '

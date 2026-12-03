@@ -6,6 +6,7 @@ import 'package:bao_websearch/bao_websearch.dart';
 import 'package:path/path.dart' as p;
 
 import '../kernel/antigravity/agy_runtime.dart';
+import '../kernel/qoder/qoder_transport.dart';
 import '../network/network_proxy_io.dart';
 import '../platform/data_dir.dart';
 import '../network/tls.dart';
@@ -105,6 +106,9 @@ Future<List<RemoteModel>> listUpstreamModels(
     } on AgyUnavailable catch (error) {
       throw UpstreamException(error.message);
     }
+  }
+  if (provider.protocol.qoderEdition case final edition?) {
+    return listQoderModels(edition);
   }
   final urls = UpstreamUrls.models(provider);
   if (urls.isEmpty) {
@@ -268,6 +272,9 @@ Future<Map<String, String>> providerLaunchEnvironment(
   ModelProvider provider,
   String model,
 ) async {
+  if (provider.protocol.isAcp) {
+    throw const UpstreamException('ACP agents do not have an HTTP endpoint.');
+  }
   final key = await ModelProviders.current.key(provider.id);
   // Its calls kept (Settings → Usage): through the proxy, which keeps
   // them, whatever it speaks.

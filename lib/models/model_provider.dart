@@ -5,6 +5,7 @@
 library;
 
 import '../icons/project_icon.dart';
+import '../kernel/qoder/qoder_edition.dart';
 import 'magpie.dart';
 
 /// How an upstream is spoken to.
@@ -34,15 +35,32 @@ enum ProviderProtocol {
   /// Google's Antigravity CLI (`agy`), which BaoCode installs and drives
   /// over the Agent Client Protocol: its own agent runs the conversation's
   /// turns on its models, signed in as agy is (see AgyTransport).
-  agy('antigravity-cli');
+  agy('antigravity-cli'),
+
+  /// Qoder's official international CLI (`qoder --acp`).
+  qoder('qoder-acp'),
+
+  /// Qoder CN's official CLI (`qodercn --acp`), signed in on this host.
+  qoderCn('qoder-cn-acp');
 
   const ProviderProtocol(this.id);
 
   /// As settings.json has it.
   final String id;
 
+  QoderEdition? get qoderEdition => switch (this) {
+    qoder => QoderEdition.global,
+    qoderCn => QoderEdition.cn,
+    _ => null,
+  };
+
+  bool get isQoder => qoderEdition != null;
+
+  /// Runs a whole agent session through the vendor's CLI, not an HTTP API.
+  bool get isAcp => this == agy || isQoder;
+
   /// Spoken to through the proxy ([ModelProxy]).
-  bool get proxied => this != anthropic && this != agy;
+  bool get proxied => this != anthropic && !isAcp;
 
   /// Signed in to with accounts ([ModelProvider.accounts]), not a key and
   /// a base URL.
@@ -759,8 +777,8 @@ class ModelProvider {
   /// Whether it has what it is reached with: a base URL, or an account.
   bool get connected => protocol.usesAccounts
       ? accounts.isNotEmpty
-      // Antigravity's CLI: reached on this machine, signed in there.
-      : protocol == ProviderProtocol.agy || host.isNotEmpty;
+      // ACP agents are reached on the project host, not at an HTTP address.
+      : protocol.isAcp || host.isNotEmpty;
 
   ProviderAccount? account(String id) =>
       accounts.where((account) => account.id == id).firstOrNull;
@@ -859,14 +877,18 @@ class ModelProvider {
           : null);
 
   /// How [model] is spoken to: at its own endpoint, if it has one, else
-  /// as the upstream is. A ChatGPT (Codex) upstream's all go as it does.
+  /// as the upstream is. Account-backed and ACP upstreams keep their own
+  /// protocol for every model, including after switching from an HTTP upstream.
   ProviderProtocol protocolOf(ProviderModel model) =>
-      protocol.usesAccounts ? protocol : model.protocol ?? protocol;
+      protocol.usesAccounts || protocol.isAcp
+      ? protocol
+      : model.protocol ?? protocol;
 
   /// Where [model] is spoken to in full, when not where [baseUrl] says:
   /// its own address, else the upstream's [endpointUrl] if it speaks the
-  /// upstream's protocol. A ChatGPT (Codex) upstream's all go as it does.
-  String? endpointOf(ProviderModel model) => protocol.usesAccounts
+  /// upstream's protocol. Account-backed and ACP upstreams ignore overrides.
+  String? endpointOf(ProviderModel model) =>
+      protocol.usesAccounts || protocol.isAcp
       ? null
       : model.endpointUrl ??
             (protocolOf(model) == protocol ? endpointUrl : null);
@@ -905,14 +927,15 @@ class ModelProvider {
   /// [endpointOf]) too: Claude Code is given a base URL, and adds
   /// `/v1/messages`.
   bool get throughProxy =>
-      protocols.any((protocol) => protocol.proxied) ||
-      otherUpstreams.isNotEmpty ||
-      (protocol == ProviderProtocol.anthropic && endpointUrl != null) ||
-      models.any(
-        (model) =>
-            protocolOf(model) == ProviderProtocol.anthropic &&
-            endpointOf(model) != null,
-      );
+      !protocol.isAcp &&
+      (protocols.any((protocol) => protocol.proxied) ||
+          otherUpstreams.isNotEmpty ||
+          (protocol == ProviderProtocol.anthropic && endpointUrl != null) ||
+          models.any(
+            (model) =>
+                protocolOf(model) == ProviderProtocol.anthropic &&
+                endpointOf(model) != null,
+          ));
 
   ModelProvider copyWith({
     String? name,

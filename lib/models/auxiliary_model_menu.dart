@@ -34,8 +34,8 @@ List<IdeMenuEntry> auxiliaryModelEntries(
       onSelected: () => onPick(builtinProviderId),
     ),
   for (final provider in providers.enabled)
-    // The Antigravity CLI is no API to ask.
-    if (provider.protocol != ProviderProtocol.agy)
+    // ACP launches a whole agent, not a single inference request.
+    if (!provider.protocol.isAcp)
       IdeMenuAction(
         provider.name,
         checked: parseModelRef(current)?.provider == provider.id,

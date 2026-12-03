@@ -275,6 +275,11 @@ class _FetchModelsDialogState extends State<FetchModelsDialog> {
   Object? _error;
   final Set<String> _checked = {};
 
+  bool _usesQoderDefault(List<RemoteModel> listed) =>
+      widget.provider.protocol.isQoder &&
+      listed.length == 1 &&
+      listed.single.id == 'auto';
+
   @override
   void initState() {
     super.initState();
@@ -300,11 +305,18 @@ class _FetchModelsDialogState extends State<FetchModelsDialog> {
     });
     final shown = Future<void>.delayed(widget.minLoading);
     try {
-      final listed = [
-        ...await widget.list(widget.provider, await widget.keyOf()),
-      ]..sort((a, b) => compareModelNames(a.id, b.id));
+      final provider = widget.provider;
+      final key = provider.protocol.isAcp ? null : await widget.keyOf();
+      final listed = [...await widget.list(provider, key)]
+        ..sort((a, b) => compareModelNames(a.id, b.id));
       await shown;
-      if (mounted) setState(() => _listed = listed);
+      if (!mounted) return;
+      setState(() {
+        _listed = listed;
+        if (_usesQoderDefault(listed) && provider.model('auto') == null) {
+          _checked.add('auto');
+        }
+      });
     } on Object catch (error) {
       await shown;
       if (mounted) setState(() => _error = error);
@@ -326,15 +338,16 @@ class _FetchModelsDialogState extends State<FetchModelsDialog> {
     final listed = _listed;
     if (listed == null) return;
     final ids = {for (final model in listed) model.id};
-    final merged = mergeModelList(
-      widget.provider.models,
-      listed,
-      enable: _checked,
-    );
+    final existing = widget.provider.models;
+    final merged = mergeModelList(existing, listed, enable: _checked);
+    final fallback = _usesQoderDefault(listed);
+    final previous = {for (final model in existing) model.id: model};
     Navigator.pop(context, [
       for (final model in merged)
         if (ids.contains(model.id))
           model.copyWith(enabled: _checked.contains(model.id))
+        else if (fallback)
+          previous[model.id]!
         else
           model,
     ]);
@@ -396,6 +409,10 @@ class _FetchModelsDialogState extends State<FetchModelsDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (_usesQoderDefault(listed)) ...[
+            Text(l10n.qoderDefaultModelHint, style: _muted(context)),
+            const SizedBox(height: 8),
+          ],
           IdeInputBox(
             controller: _search,
             autofocus: true,
@@ -703,13 +720,15 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
   bool get _adding => widget.model == null;
 
   bool get _isAgy => widget.provider.protocol == ProviderProtocol.agy;
+  bool get _isQoder => widget.provider.protocol.isQoder;
+  bool get _isAcp => widget.provider.protocol.isAcp;
 
   /// [_protocol] as kept: none for a picture's model, or on an upstream
-  /// signed in to (Codex) or Antigravity ACP, whose models all go as it does.
+  /// signed in to or running over ACP, whose models all go as it does.
   ProviderProtocol? get _keptProtocol =>
       _shownKind.generatesImages ||
           widget.provider.protocol.usesAccounts ||
-          _isAgy
+          _isAcp
       ? null
       : _protocol;
 
@@ -718,7 +737,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
   String? get _keptEndpointUrl =>
       _shownKind.generatesImages ||
           widget.provider.protocol.usesAccounts ||
-          _isAgy
+          _isAcp
       ? null
       : switch (_endpointUrl.text.trim()) {
           '' => null,
@@ -780,13 +799,20 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
 
   void _save() {
     final l10n = context.l10n;
+    final label = _label.text.trim();
+    final model = widget.model;
+    if (_isQoder && model != null) {
+      Navigator.pop(
+        context,
+        model.copyWith(label: () => label.isEmpty ? null : label),
+      );
+      return;
+    }
     final tokens = _isAgy ? null : parseTokens(_context.text);
     if (_idError(l10n) != null || tokens == -1) {
       setState(() => _tried = true);
       return;
     }
-    final label = _label.text.trim();
-    final model = widget.model;
     final contexts = _isAgy ? null : _contexts;
     Navigator.pop(
       context,
@@ -904,26 +930,27 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                 onSubmitted: (_) => _save(),
               ),
             ),
-            _field(
-              l10n.modelsKind,
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: SettingsDropdown(
-                  current: _kindName(l10n, _shownKind),
-                  semanticLabel:
-                      '${l10n.modelsKind}: ${_kindName(l10n, _shownKind)}',
-                  entries: () => [
-                    for (final kind in ModelKind.values)
-                      IdeMenuAction(
-                        _kindName(l10n, kind),
-                        checked: kind == _shownKind,
-                        onSelected: () => setState(() => _kind = kind),
-                      ),
-                  ],
+            if (!_isQoder)
+              _field(
+                l10n.modelsKind,
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: SettingsDropdown(
+                    current: _kindName(l10n, _shownKind),
+                    semanticLabel:
+                        '${l10n.modelsKind}: ${_kindName(l10n, _shownKind)}',
+                    entries: () => [
+                      for (final kind in ModelKind.values)
+                        IdeMenuAction(
+                          _kindName(l10n, kind),
+                          checked: kind == _shownKind,
+                          onSelected: () => setState(() => _kind = kind),
+                        ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            if (_shownKind.generatesImages)
+            if (!_isQoder && _shownKind.generatesImages)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Text(
@@ -934,8 +961,8 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                   ).copyWith(color: AppColors.textMuted),
                 ),
               )
-            else ...[
-              if (!widget.provider.protocol.usesAccounts && !_isAgy)
+            else if (!_isQoder) ...[
+              if (!widget.provider.protocol.usesAccounts && !_isAcp)
                 _field(
                   l10n.modelsEndpoint,
                   Column(
@@ -972,7 +999,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                     ],
                   ),
                 ),
-              if (!widget.provider.protocol.usesAccounts && !_isAgy)
+              if (!widget.provider.protocol.usesAccounts && !_isAcp)
                 _field(
                   l10n.modelsEndpointUrl,
                   Column(

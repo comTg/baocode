@@ -5238,6 +5238,16 @@
       }
     }
   },
+  "qoderProtocolDescription": "For local projects on the machine running BaoCode Desktop, not SSH remote projects. Install the official {cli} CLI there and run {cli} login, or set {tokenVariable} in the BaoCode process environment. Fetch models from the upstream, then use Test in a model’s menu to verify.",
+  "@qoderProtocolDescription": {"placeholders": {"cli": {"type": "String"}, "tokenVariable": {"type": "String"}}},
+  "qoderDesktopOnly": "{protocol} is available only in BaoCode Desktop for local projects, not SSH remote projects.",
+  "@qoderDesktopOnly": {"placeholders": {"protocol": {"type": "String"}}},
+  "qoderSwitchProtocolConfirm": "Switch upstream protocol?",
+  "qoderSwitchProtocolDetail": "This clears this upstream’s model list and role assignments.",
+  "qoderSwitchProtocol": "Switch Protocol",
+  "qoderNoModels": "No models yet. Fetch them from the {edition} CLI.",
+  "@qoderNoModels": {"placeholders": {"edition": {"type": "String"}}},
+  "qoderDefaultModelHint": "Use the CLI default if no model catalog is available. Test the model after adding it to verify the CLI and sign-in.",
   "agyCli": "Antigravity ACP",
   "agyProtocolDescription": "BaoCode drives the Antigravity CLI on this machine over ACP, the Agent Client Protocol: not through the local proxy.",
   "agyCliDescription": "Google's own Antigravity CLI, which BaoCode installs and keeps up to date. BaoCode talks to it only over its official ACP, entirely within Google's ACP policy: no risk of an account ban.",

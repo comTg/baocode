@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../icons/brand_logos.dart';
+import '../../kernel/qoder/qoder_edition.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../chat_models.dart';
@@ -98,6 +99,13 @@ class KernelSwitchEndpoint {
     claudeCode.id: claudeCode,
     codex.id: codex,
     antigravity.id: antigravity,
+    for (final edition in QoderEdition.values)
+      edition.kernelId: KernelSwitchEndpoint.custom(
+        id: edition.kernelId,
+        name: '${edition.label} ACP',
+        color: AppColors.accent,
+        iconBuilder: (_, size) => Icon(Icons.hub_outlined, size: size),
+      ),
   };
 
   /// Looks up a known endpoint by [id], falling back to a neutral generic

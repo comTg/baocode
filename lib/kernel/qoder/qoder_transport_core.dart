@@ -1,0 +1,906 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:bao_agent/bao_agent.dart' show SessionStore, newUuid;
+import 'package:bao_remote/acp.dart' show AcpConnection, AcpError, AcpTransport;
+
+import '../../models/upstream.dart';
+import '../claude_code/claude_code_transport.dart';
+import '../claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
+import 'qoder_edition.dart';
+import 'qoder_models.dart';
+
+typedef _Json = Map<String, Object?>;
+
+/// Bridges standard ACP to the stream-json contract. The transcript is the
+/// BaoCode view; Qoder owns the history that is sent back to its model.
+class QoderTransport implements ClaudeCodeTransport {
+  QoderTransport._(
+    AcpTransport wire,
+    this.launch,
+    this._store,
+    this._edition,
+    this.denyPermissions,
+    this._redact,
+  ) {
+    _acp = AcpConnection(wire, onRequest: _request, onNotification: _update);
+    _exited = _acp.exited.then((exit) async {
+      _cancelTimer?.cancel();
+      _started = false;
+      _clearPermissions();
+      await _acp.dispose();
+      _emit(
+        ClaudeExit.message(
+          exit.code,
+          _redact(exit.stderr),
+          executable: _edition.command,
+        ),
+      );
+      unawaited(_messages.close());
+    });
+  }
+
+  static const sessionNote = 'qoder-acp-session';
+
+  /// The original CN-only notes did not have a kernel id. Never pass a
+  /// session id from one edition into the other edition's CLI.
+  static String? savedSessionId(SessionStore store, QoderEdition edition) {
+    final note = store.extras
+        .where((note) => note['type'] == sessionNote)
+        .lastOrNull;
+    if (note == null) return null;
+    final kernelId = note['kernelId'] ?? QoderEdition.cn.kernelId;
+    final id = note['acpSessionId'];
+    return kernelId == edition.kernelId && id is String && id.isNotEmpty
+        ? id
+        : null;
+  }
+
+  static const _rpcTimeout = Duration(seconds: 30);
+
+  static Future<QoderTransport> start(
+    AcpTransport wire,
+    ClaudeLaunch launch,
+    SessionStore store, {
+    required QoderEdition edition,
+    String? resume,
+    bool denyPermissions = false,
+    Future<void>? cancel,
+    String? personalAccessToken,
+  }) async {
+    final token = personalAccessToken;
+    final self = QoderTransport._(
+      wire,
+      launch,
+      store,
+      edition,
+      denyPermissions,
+      (text) => token == null || token.isEmpty
+          ? text
+          : text.replaceAll(token, '[redacted]'),
+    );
+    try {
+      final opening = self._open(resume);
+      if (cancel == null) {
+        await opening;
+      } else {
+        await Future.any<void>([
+          opening,
+          cancel.then<void>((_) => throw const ClaudeHaikuCancelled()),
+        ]);
+      }
+      return self;
+    } on ClaudeHaikuCancelled {
+      self.close();
+      rethrow;
+    } on Object catch (error) {
+      self.close();
+      final detail = switch (error) {
+        ClaudeUnavailable(:final message, :final detail) => detail ?? message,
+        _ => '$error',
+      };
+      throw ClaudeUnavailable(
+        self._redact('Could not open ${edition.label} ACP: $detail'),
+      );
+    }
+  }
+
+  final ClaudeLaunch launch;
+  final SessionStore _store;
+  final QoderEdition _edition;
+  final bool denyPermissions;
+  final String Function(String) _redact;
+  late final AcpConnection _acp;
+  late final Future<void> _exited;
+  final _messages = StreamController<_Json>();
+  final _queue = <_Json>[];
+  final _permissions = <String, Completer<bool>>{};
+  String? _session;
+  bool _started = false;
+  bool _closing = false;
+  bool _images = false;
+  bool _sendInstructions = true;
+  bool _publishedId = false;
+  String? _pendingTitle;
+  QoderModels? _models;
+  String? _defaultModel;
+  String? _model;
+  List<_Json> _commands = const [];
+  _Turn? _turn;
+  Timer? _cancelTimer;
+  Future<void>? _settingModel;
+
+  @override
+  Stream<Map<String, Object?>> get messages => _messages.stream;
+
+  @override
+  Future<void> get exited => _exited;
+
+  List<RemoteModel> get models {
+    final models = _models?.available;
+    return models == null || models.isEmpty
+        ? const [QoderModels.automatic]
+        : models;
+  }
+
+  void _emit(_Json message) {
+    if (!_messages.isClosed) {
+      _messages.add({
+        ...message,
+        if (_publishedId) 'session_id': _store.sessionId,
+      });
+    }
+  }
+
+  Future<_Json> _rpc(String method, [_Json params = const {}]) async {
+    try {
+      return await _acp.request(method, params).timeout(_rpcTimeout);
+    } on TimeoutException {
+      close();
+      throw ClaudeUnavailable('Qoder did not respond to $method.');
+    } on AcpError catch (error) {
+      if (!error.closed) {
+        throw ClaudeUnavailable('$method: ${error.message}');
+      }
+      final exit = await _acp.exited.timeout(_rpcTimeout);
+      final stderr = exit.stderr.trim();
+      throw ClaudeUnavailable(
+        'Qoder exited during $method (${exit.code})'
+        '${stderr.isEmpty ? '.' : ': $stderr'}',
+      );
+    }
+  }
+
+  Future<void> _open(String? resume) async {
+    final hello = await _rpc('initialize', {
+      'protocolVersion': 1,
+      'clientCapabilities': const {},
+      'clientInfo': const {'name': 'baocode', 'version': '1.0.0'},
+    });
+    if (hello['protocolVersion'] != 1) {
+      throw ClaudeUnavailable(
+        'Unsupported Qoder ACP version: ${hello['protocolVersion']}.',
+      );
+    }
+    final capabilities = _map(hello['agentCapabilities']);
+    _images = _map(capabilities['promptCapabilities'])['image'] == true;
+    final newParams = {'cwd': _store.cwd, 'mcpServers': const []};
+    if (resume != null) {
+      _session = resume;
+      _sendInstructions = false;
+    }
+    final method = switch (resume) {
+      null => 'session/new',
+      _ when capabilities['loadSession'] == true => 'session/load',
+      _ when _map(capabilities['sessionCapabilities'])['resume'] is Map =>
+        'session/resume',
+      _ => throw const ClaudeUnavailable(
+        'This Qoder CLI does not advertise session/load or session/resume; '
+        'the conversation was not replaced with a new session.',
+      ),
+    };
+    final session = await _rpc(method, {...newParams, 'sessionId': ?resume});
+    if (_closing) return;
+    if (resume == null) {
+      if (session['sessionId'] case final String id when id.isNotEmpty) {
+        _session = id;
+      } else {
+        throw const ClaudeUnavailable('Qoder returned no ACP session ID.');
+      }
+    }
+    await _requireDefaultPermissions(session);
+    _models = QoderModels.read(session) ?? _models;
+    _model = _defaultModel = _models?.current;
+    if (launch.model case final String id when id.isNotEmpty) {
+      await _setModel(id);
+    }
+    if (_closing) return;
+    _publishedId = resume != null;
+    _started = true;
+    _emitInit();
+  }
+
+  Future<void> _requireDefaultPermissions(_Json session) async {
+    const mode = 'default';
+    if (session['configOptions'] case final List<Object?> configs) {
+      for (final config in configs) {
+        if (config case {
+          'category': 'mode',
+          'id': final String id,
+          'currentValue': final String current,
+        }) {
+          if (current == mode) return;
+          final selected = await _rpc('session/set_config_option', {
+            'sessionId': _session,
+            'configId': id,
+            'value': mode,
+          });
+          if (selected['configOptions'] case final List<Object?> options
+              when options.any(
+                (option) =>
+                    _map(option)['id'] == id &&
+                    _map(option)['currentValue'] == mode,
+              )) {
+            return;
+          }
+          throw const ClaudeUnavailable(
+            'Qoder did not confirm default permissions.',
+          );
+        }
+      }
+    }
+    if (session['modes'] case {'currentModeId': final String current}
+        when current != mode) {
+      final modes = _map(session['modes'])['availableModes'];
+      if (modes is! List || !modes.any((row) => _map(row)['id'] == mode)) {
+        throw const ClaudeUnavailable(
+          'Qoder did not advertise a default permission mode.',
+        );
+      }
+      await _rpc('session/set_mode', {'sessionId': _session, 'modeId': mode});
+    }
+    // When ACP doesn't report modes, startup passed --permission-mode default.
+  }
+
+  void _emitInit() {
+    _emit({
+      'type': 'system',
+      'subtype': 'init',
+      'model': _model ?? 'auto',
+      'permissionMode': 'default',
+      'mcp_servers': const [],
+    });
+  }
+
+  Future<void> _setModel(String id) async {
+    // "auto" is the synthetic picker row only when the CLI has no catalog.
+    final models = _models;
+    final automatic =
+        id == 'default' ||
+        (id == 'auto' &&
+            !(models?.available.any((model) => model.id == 'auto') ?? false));
+    final wanted = automatic ? _defaultModel : id;
+    if (wanted == _model) return;
+    if (wanted == null ||
+        models == null ||
+        !models.available.any((model) => model.id == wanted)) {
+      throw ClaudeUnavailable('Qoder did not advertise model "$id".');
+    }
+    if (models.configId case final configId?) {
+      final selected = QoderModels.read(
+        await _rpc('session/set_config_option', {
+          'sessionId': _session,
+          'configId': configId,
+          'value': wanted,
+        }),
+      );
+      if (selected?.current != wanted) {
+        throw ClaudeUnavailable('Qoder did not confirm model "$wanted".');
+      }
+      _models = selected;
+    } else {
+      await _rpc('session/set_model', {
+        'sessionId': _session,
+        'modelId': wanted,
+      });
+    }
+    _model = wanted;
+  }
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (!_started || _closing) return;
+    switch (message) {
+      case {'type': 'user'}:
+        _queue.add(message);
+        _next();
+      case {
+        'type': 'control_request',
+        'request_id': final String id,
+        'request': final Map request,
+      }:
+        unawaited(_control(id, request.cast<String, Object?>()));
+      case {'type': 'control_response', 'response': final Map response}:
+        final approved = switch (response) {
+          {'subtype': 'success', 'response': {'behavior': 'allow'}} => true,
+          _ => false,
+        };
+        _permissions.remove(response['request_id'])?.complete(approved);
+    }
+  }
+
+  Future<void> _control(String id, _Json request) async {
+    try {
+      final _Json response;
+      switch (request['subtype']) {
+        case 'initialize':
+          response = {
+            'commands': _commands,
+            'models': const [],
+            'current_permission_mode': 'default',
+          };
+        case 'set_model':
+          if (_turn != null || _settingModel != null) {
+            throw const ClaudeUnavailable(
+              'Wait until the Qoder turn finishes to switch models.',
+            );
+          }
+          if (request['model'] case final String model) {
+            final selecting = _settingModel = _setModel(model);
+            try {
+              await selecting;
+            } finally {
+              _settingModel = null;
+            }
+          } else {
+            throw const ClaudeUnavailable('A Qoder model ID is required.');
+          }
+          response = {'model': _model ?? 'auto'};
+        case 'get_settings':
+          response = {
+            'applied': {'model': _model ?? 'auto'},
+          };
+        case 'set_permission_mode' when request['mode'] == 'default':
+          response = {'mode': 'default'};
+        case 'interrupt':
+          interrupt();
+          response = const {};
+        case 'cancel_async_message':
+          final index = _queue.indexWhere(
+            (item) => item['uuid'] == request['message_uuid'],
+          );
+          if (index >= 0) {
+            _lifecycle('cancelled', _queue.removeAt(index)['uuid']);
+          }
+          response = {'cancelled': index >= 0};
+        case 'rename_session' when request['title'] is String:
+          final title = request['title'] as String;
+          if (_publishedId) {
+            _store.note({'type': 'custom-title', 'customTitle': title});
+          } else {
+            _pendingTitle = title;
+          }
+          response = const {};
+        case 'mcp_status':
+          response = {'mcpServers': const []};
+        default:
+          throw ClaudeUnavailable(
+            'Not supported by Qoder ACP: ${request['subtype']}.',
+          );
+      }
+      _reply(id, {'subtype': 'success', 'response': response});
+    } on Object catch (error) {
+      _reply(id, {'subtype': 'error', 'error': _redact('$error')});
+    } finally {
+      _next();
+    }
+  }
+
+  void _reply(String id, _Json response) => _emit({
+    'type': 'control_response',
+    'response': {'request_id': id, ...response},
+  });
+
+  void _lifecycle(String state, Object? uuid) {
+    if (uuid is! String) return;
+    _emit({'type': 'command_lifecycle', 'state': state, 'command_uuid': uuid});
+  }
+
+  void _next() {
+    if (!_started ||
+        _closing ||
+        _turn != null ||
+        _settingModel != null ||
+        _queue.isEmpty) {
+      return;
+    }
+    final turn = _turn = _Turn();
+    unawaited(_prompt(turn, _queue.removeAt(0)));
+  }
+
+  Future<void> _prompt(_Turn turn, _Json user) async {
+    _lifecycle('started', user['uuid']);
+    String? error;
+    String? reason;
+    try {
+      final message = _map(user['message']);
+      final blocks = _promptBlocks(message['content']);
+      if (!_publishedId && launch.persist) {
+        _store.note({
+          'type': sessionNote,
+          'kernelId': _edition.kernelId,
+          'acpSessionId': _session,
+        });
+        if (_pendingTitle case final title?) {
+          _store.note({'type': 'custom-title', 'customTitle': title});
+          _pendingTitle = null;
+        }
+      }
+      _store.append({'type': 'user', 'uuid': user['uuid'], 'message': message});
+      if (!_publishedId && launch.persist) {
+        _publishedId = true;
+        _emitInit();
+      }
+      _emit({
+        'type': 'system',
+        'subtype': 'session_state_changed',
+        'state': 'running',
+      });
+      // ACP has no system message. Supply workspace instructions as a separate
+      // text block once, never as a subprocess argument or in our transcript.
+      final instructions = launch.systemPrompt;
+      final response = await _acp.request('session/prompt', {
+        'sessionId': _session,
+        'prompt': [
+          if (_sendInstructions && instructions.isNotEmpty)
+            {
+              'type': 'text',
+              'text': '<instructions>\n$instructions\n</instructions>',
+            },
+          ...blocks,
+        ],
+      });
+      _sendInstructions = false;
+      if (response['stopReason'] case final String value) reason = value;
+      switch (reason) {
+        case 'end_turn' || 'cancelled' || 'max_tokens' || 'max_turn_requests':
+          break;
+        case 'refusal':
+          error = 'Qoder refused the prompt.';
+        default:
+          error = 'Qoder returned an invalid stop reason: $reason.';
+      }
+    } on Object catch (failure) {
+      error = _redact('Qoder session/prompt: $failure');
+    } finally {
+      _cancelTimer?.cancel();
+      _clearPermissions();
+      try {
+        if (!_closing) {
+          final cancelled = turn.cancelled || reason == 'cancelled';
+          _flush(turn);
+          for (final tool in turn.tools.values) {
+            if (!tool.finished) {
+              _toolResult(
+                tool,
+                cancelled ? 'Cancelled.' : 'No tool result was reported.',
+                failed: true,
+              );
+            }
+          }
+          _emit({
+            'type': 'result',
+            'subtype': cancelled
+                ? 'cancelled'
+                : error == null
+                ? 'success'
+                : 'error_during_execution',
+            'is_error': !cancelled && error != null,
+            'result': cancelled ? '' : error ?? '${turn.answer}',
+            'duration_ms': turn.watch.elapsedMilliseconds,
+            'stop_reason': ?reason,
+          });
+          _emit({
+            'type': 'system',
+            'subtype': 'session_state_changed',
+            'state': 'idle',
+          });
+        }
+      } on Object catch (failure) {
+        _failTranscript(failure);
+      } finally {
+        _turn = null;
+        _next();
+      }
+    }
+  }
+
+  List<_Json> _promptBlocks(Object? content) {
+    final raw = content is String
+        ? [
+            {'type': 'text', 'text': content},
+          ]
+        : content;
+    if (raw is! List || raw.isEmpty) {
+      throw const ClaudeUnavailable('Empty Qoder prompt.');
+    }
+    return [
+      for (final block in raw)
+        switch (block) {
+          {'type': 'text', 'text': final String text} => {
+            'type': 'text',
+            'text': text,
+          },
+          {
+            'type': 'image',
+            'source': {
+              'type': 'base64',
+              'media_type': final String mime,
+              'data': final String data,
+            },
+          }
+              when _images =>
+            {'type': 'image', 'mimeType': mime, 'data': data},
+          {'type': 'image'} => throw const ClaudeUnavailable(
+            'Qoder did not advertise support for this image prompt.',
+          ),
+          _ => throw const ClaudeUnavailable(
+            'Unsupported Qoder prompt content.',
+          ),
+        },
+    ];
+  }
+
+  void interrupt() {
+    final turn = _turn;
+    if (turn == null || turn.cancelled || _closing) return;
+    turn.cancelled = true;
+    _clearPermissions();
+    _acp.notify('session/cancel', {'sessionId': _session});
+    _cancelTimer = Timer(const Duration(seconds: 5), close);
+  }
+
+  @override
+  void close() {
+    if (_closing) return;
+    _closing = true;
+    _cancelTimer?.cancel();
+    _queue.clear();
+    _clearPermissions();
+    _acp.close();
+  }
+
+  static const _cancelled = {'outcome': 'cancelled'};
+
+  Future<Object?> _request(String method, _Json params) async {
+    if (method != 'session/request_permission') {
+      throw const AcpError(-32601, 'Unsupported Qoder client request.');
+    }
+    final tool = _map(params['toolCall']);
+    final input = _map(tool['rawInput']);
+    final options = params['options'];
+    String? option(String kind) {
+      if (options is! List) return null;
+      for (final item in options) {
+        if (item case {'kind': final String k, 'optionId': final String id}
+            when k == kind && id.isNotEmpty) {
+          return id;
+        }
+      }
+      return null;
+    }
+
+    final allow = option('allow_once');
+    final reject = option('reject_once');
+    _Json outcome(String? id) => {
+      'outcome': id == null
+          ? _cancelled
+          : {'outcome': 'selected', 'optionId': id},
+    };
+    final turn = _turn;
+    if (_closing || turn == null || turn.cancelled) return outcome(null);
+    if (params['sessionId'] != _session ||
+        denyPermissions ||
+        allow == null ||
+        tool['toolCallId'] is! String ||
+        input.isEmpty) {
+      return outcome(reject);
+    }
+    final id = newUuid();
+    final decision = _permissions[id] = Completer<bool>();
+    _emit({
+      'type': 'control_request',
+      'request_id': id,
+      'request': {
+        'subtype': 'can_use_tool',
+        // Generic name gives the BaoCode approval UI a full input preview,
+        // not a guessed Claude-specific preview or built-in auto approval.
+        'tool_name': 'QoderTool',
+        'display_name':
+            '${_edition.label}: ${tool['title'] ?? tool['kind'] ?? 'tool'}',
+        'input': input,
+        'decision_reason_type':
+            'classifier', // Never auto-approve in Full Access.
+      },
+    });
+    final approved = await decision.future;
+    if (_closing || turn.cancelled || !identical(turn, _turn)) {
+      return outcome(null);
+    }
+    return outcome(approved ? allow : reject);
+  }
+
+  void _clearPermissions() {
+    for (final entry in _permissions.entries) {
+      entry.value.complete(false);
+      _emit({'type': 'control_cancel_request', 'request_id': entry.key});
+    }
+    _permissions.clear();
+  }
+
+  void _update(String method, _Json params) {
+    if (method != 'session/update' ||
+        _closing ||
+        (_session != null && params['sessionId'] != _session)) {
+      return;
+    }
+    final update = _map(params['update']);
+    if (update['sessionUpdate'] == 'current_mode_update' &&
+        _started &&
+        update['currentModeId'] != 'default') {
+      _unsafeMode();
+      return;
+    }
+    if (update['sessionUpdate'] == 'config_option_update') {
+      if (update['configOptions'] case final List<Object?> configs
+          when _started) {
+        if (configs.any(
+          (config) => switch (config) {
+            {'category': 'mode', 'currentValue': final String mode} =>
+              mode != 'default',
+            _ => false,
+          },
+        )) {
+          _unsafeMode();
+          return;
+        }
+      }
+      _models = QoderModels.read(update) ?? _models;
+      return;
+    }
+    if (update['sessionUpdate'] == 'available_commands_update') {
+      if (update['availableCommands'] case final List<Object?> commands) {
+        _commands = [
+          for (final command in commands)
+            if (command case {'name': final String name})
+              {
+                'name': name,
+                'description': _map(command)['description'] ?? '',
+                'builtin': true,
+                'argumentHint': _map(_map(command)['input'])['hint'] ?? '',
+              },
+        ];
+        if (_started) {
+          _emit({
+            'type': 'system',
+            'subtype': 'commands_changed',
+            'commands': _commands,
+          });
+        }
+      }
+      return;
+    }
+    // A load replays history into ACP, but our local mirror already contains
+    // that history with stable message IDs. Never inject it into a live turn.
+    final turn = _turn;
+    if (turn == null) return;
+    try {
+      switch (update['sessionUpdate']) {
+        case 'agent_message_chunk' || 'agent_thought_chunk':
+          if (update['content'] case {'type': 'text', 'text': final String text}
+              when text.isNotEmpty) {
+            _chunk(
+              turn,
+              text,
+              thinking: update['sessionUpdate'] == 'agent_thought_chunk',
+            );
+          }
+        case 'tool_call' || 'tool_call_update':
+          _tool(turn, update);
+      }
+    } on Object catch (error) {
+      _failTranscript(error);
+    }
+  }
+
+  void _unsafeMode() {
+    _emit({
+      'type': 'result',
+      'subtype': 'error_during_execution',
+      'is_error': true,
+      'result':
+          'Qoder left default permission mode; the connection was closed.',
+    });
+    close();
+  }
+
+  void _failTranscript(Object error) {
+    _emit({
+      'type': 'result',
+      'subtype': 'error_during_execution',
+      'is_error': true,
+      'result': 'Could not record Qoder conversation: $error',
+    });
+    close();
+  }
+
+  void _event(_Json event) => _emit({
+    'type': 'stream_event',
+    'event': event,
+    'parent_tool_use_id': null,
+  });
+
+  void _chunk(_Turn turn, String text, {required bool thinking}) {
+    if (turn.block?.thinking != thinking) {
+      _flush(turn);
+      final block = turn.block = _Block(thinking);
+      _event({
+        'type': 'message_start',
+        'message': {
+          'id': block.id,
+          'role': 'assistant',
+          'model': _model ?? 'auto',
+        },
+      });
+      _event({
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': thinking
+            ? {'type': 'thinking', 'thinking': ''}
+            : {'type': 'text', 'text': ''},
+      });
+    }
+    turn.block!.text.write(text);
+    if (!thinking) turn.answer.write(text);
+    _event({
+      'type': 'content_block_delta',
+      'index': 0,
+      'delta': thinking
+          ? {'type': 'thinking_delta', 'thinking': text, 'timed': true}
+          : {'type': 'text_delta', 'text': text},
+    });
+  }
+
+  void _flush(_Turn turn) {
+    final block = turn.block;
+    if (block == null) return;
+    turn.block = null;
+    _event({'type': 'content_block_stop', 'index': 0});
+    _event({'type': 'message_stop'});
+    _assistant(
+      block.id,
+      block.thinking
+          ? {'type': 'thinking', 'thinking': '${block.text}', 'signature': ''}
+          : {'type': 'text', 'text': '${block.text}'},
+      persist: !block.thinking,
+    );
+  }
+
+  void _assistant(String id, _Json block, {bool persist = true}) {
+    final entry = {
+      'type': 'assistant',
+      'uuid': newUuid(),
+      'kernelId': _edition.kernelId,
+      'message': {
+        'type': 'message',
+        'role': 'assistant',
+        'id': id,
+        'model': _model ?? 'auto',
+        'content': [block],
+        'usage': const {'input_tokens': 0, 'output_tokens': 0},
+      },
+    };
+    if (persist) _store.append(entry);
+    _emit({...entry, 'parent_tool_use_id': null});
+  }
+
+  void _tool(_Turn turn, _Json update) {
+    final id = update['toolCallId'];
+    if (id is! String || id.isEmpty) return;
+    _flush(turn);
+    final tool = turn.tools.putIfAbsent(id, () => _Tool());
+    if (!tool.shown) {
+      tool.shown = true;
+      _assistant('msg_${newUuid()}', {
+        'type': 'tool_use',
+        'id': tool.id,
+        'name': 'QoderTool',
+        'input': {
+          'title': ?update['title'],
+          'kind': ?update['kind'],
+          ..._map(update['rawInput']),
+        },
+      });
+    }
+    if (tool.finished) return;
+    if (update.containsKey('content')) tool.content = update['content'];
+    if (update.containsKey('rawOutput')) tool.output = update['rawOutput'];
+    final status = update['status'];
+    if (status == 'completed' || status == 'failed') {
+      final content = tool.content;
+      final texts = [
+        if (content is List)
+          for (final block in content)
+            if (block case {
+              'type': 'content',
+              'content': {'type': 'text', 'text': final String text},
+            })
+              text,
+      ];
+      final output = tool.output;
+      _toolResult(
+        tool,
+        texts.isNotEmpty
+            ? texts.join('\n')
+            : output == null
+            ? content is List && content.isNotEmpty
+                  ? jsonEncode(content)
+                  : '(no output)'
+            : output is String
+            ? output
+            : jsonEncode(output),
+        failed: status == 'failed',
+      );
+    }
+  }
+
+  void _toolResult(_Tool tool, String text, {required bool failed}) {
+    tool.finished = true;
+    final entry = _store.append({
+      'type': 'user',
+      'message': {
+        'role': 'user',
+        'content': [
+          {
+            'type': 'tool_result',
+            'tool_use_id': tool.id,
+            'content': text,
+            'is_error': failed,
+          },
+        ],
+      },
+    });
+    _emit({
+      'type': 'user',
+      'uuid': entry['uuid'],
+      'message': entry['message'],
+      'parent_tool_use_id': null,
+    });
+  }
+}
+
+_Json _map(Object? value) =>
+    value is Map ? value.cast<String, Object?>() : const {};
+
+class _Turn {
+  final watch = Stopwatch()..start();
+  final answer = StringBuffer();
+  final tools = <String, _Tool>{};
+  _Block? block;
+  bool cancelled = false;
+}
+
+class _Block {
+  _Block(this.thinking);
+  final String id = 'msg_${newUuid()}';
+  final bool thinking;
+  final text = StringBuffer();
+}
+
+class _Tool {
+  final String id = 'toolu_qoder_${newUuid()}';
+  bool shown = false;
+  bool finished = false;
+  Object? content;
+  Object? output;
+}

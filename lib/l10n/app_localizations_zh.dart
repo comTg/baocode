@@ -6947,6 +6947,34 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String qoderProtocolDescription(String cli, String tokenVariable) {
+    return '仅支持运行 BaoCode 桌面版的主机上的本地项目，不支持 SSH 远程项目。请在该主机安装官方 $cli CLI，先运行 $cli login，或在 BaoCode 进程环境中设置 $tokenVariable。然后从上游获取模型，并用模型菜单中的“测试”验证。';
+  }
+
+  @override
+  String qoderDesktopOnly(String protocol) {
+    return '$protocol 仅支持 BaoCode 桌面版的本地项目，不支持 SSH 远程项目。';
+  }
+
+  @override
+  String get qoderSwitchProtocolConfirm => '切换上游协议？';
+
+  @override
+  String get qoderSwitchProtocolDetail => '此操作会清空该上游的模型列表及其角色分配。';
+
+  @override
+  String get qoderSwitchProtocol => '切换协议';
+
+  @override
+  String qoderNoModels(String edition) {
+    return '尚无模型，请从 $edition CLI 获取。';
+  }
+
+  @override
+  String get qoderDefaultModelHint =>
+      '无法获取模型目录时可使用 CLI 默认模型。添加后请测试该模型，确认 CLI 和登录可用。';
+
+  @override
   String get agyCli => 'Antigravity ACP';
 
   @override

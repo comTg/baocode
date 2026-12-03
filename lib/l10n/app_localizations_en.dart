@@ -7375,6 +7375,35 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String qoderProtocolDescription(String cli, String tokenVariable) {
+    return 'For local projects on the machine running BaoCode Desktop, not SSH remote projects. Install the official $cli CLI there and run $cli login, or set $tokenVariable in the BaoCode process environment. Fetch models from the upstream, then use Test in a model’s menu to verify.';
+  }
+
+  @override
+  String qoderDesktopOnly(String protocol) {
+    return '$protocol is available only in BaoCode Desktop for local projects, not SSH remote projects.';
+  }
+
+  @override
+  String get qoderSwitchProtocolConfirm => 'Switch upstream protocol?';
+
+  @override
+  String get qoderSwitchProtocolDetail =>
+      'This clears this upstream’s model list and role assignments.';
+
+  @override
+  String get qoderSwitchProtocol => 'Switch Protocol';
+
+  @override
+  String qoderNoModels(String edition) {
+    return 'No models yet. Fetch them from the $edition CLI.';
+  }
+
+  @override
+  String get qoderDefaultModelHint =>
+      'Use the CLI default if no model catalog is available. Test the model after adding it to verify the CLI and sign-in.';
+
+  @override
   String get agyCli => 'Antigravity ACP';
 
   @override

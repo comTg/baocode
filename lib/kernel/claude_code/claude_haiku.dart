@@ -17,6 +17,7 @@ import '../../models/launch_environment.dart';
 import '../../usage/usage_capture.dart';
 import '../../usage/usage_ledger.dart';
 import '../../usage/usage_record.dart';
+import '../qoder/qoder_transport.dart';
 import 'claude_code_transport.dart' show ClaudeLaunch;
 import 'claude_core_setting.dart';
 import 'claude_haiku_stub.dart'
@@ -61,15 +62,14 @@ Future<String> askClaudeHaiku(
       ? !ChannelSetup.channelBuild && remoteCoreOf(host) != SshCore.builtin
       : providers.builtinAvailable;
   var custom = providers.resolve(model);
-  if (custom != null &&
-      custom.$1.protocolOf(custom.$2) == ProviderProtocol.agy) {
+  if (custom != null && custom.$1.protocolOf(custom.$2).isAcp) {
     custom = null;
   }
   if (custom == null && !builtinAvailable) {
     for (final provider in providers.enabled) {
-      if (provider.protocol == ProviderProtocol.agy) continue;
+      if (provider.protocol.isAcp) continue;
       for (final info in provider.enabledModels) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) continue;
+        if (provider.protocolOf(info).isAcp) continue;
         custom = (provider, info);
         break;
       }
@@ -244,8 +244,8 @@ String claudeHaikuMessage(
 });
 
 /// Asks [model] (a [modelRef]) [prompt] through Claude Code — or through
-/// Antigravity ACP when [model] speaks [ProviderProtocol.agy] — and times
-/// its answer as it streams: how soon its first text came, how fast the
+/// the upstream's own ACP agent — and times its answer as it streams:
+/// how soon its first text came, how fast the
 /// rest. On this machine.
 Future<ClaudeTimedAnswer> timeClaudeAnswer(
   String system,
@@ -256,7 +256,17 @@ Future<ClaudeTimedAnswer> timeClaudeAnswer(
   final custom = ModelProviders.current.resolve(model);
   if (custom == null) throw ClaudeHaikuException('No model $model.');
   final (provider, info) = custom;
-  if (provider.protocolOf(info) == ProviderProtocol.agy) {
+  final protocol = provider.protocolOf(info);
+  if (protocol.qoderEdition case final edition?) {
+    return timeQoderAnswer(
+      edition,
+      system,
+      prompt,
+      model: info.id,
+      cancel: cancel,
+    );
+  }
+  if (protocol == ProviderProtocol.agy) {
     return platform.timeAgyAnswer(
       system,
       prompt,

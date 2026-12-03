@@ -181,6 +181,7 @@ void main() {
     WidgetTester tester, {
     CodexService? codex,
     ModelTester testModel = testModelThroughClaudeCode,
+    ModelLister? listModels,
     Workspace? workspace,
     Future<List<FeaturedUpstream>>? featured,
     MagpieFollow? magpie,
@@ -194,7 +195,7 @@ void main() {
         home: Scaffold(
           body: ModelsSettingsPage(
             providers: providers,
-            listModels: list,
+            listModels: listModels ?? list,
             testModel: testModel,
             codex: codex,
             workspace: workspace,
@@ -485,6 +486,144 @@ void main() {
       findsNothing,
     );
   });
+
+  for (final (protocol, name, cli, token, otherProtocol, otherLabel) in [
+    (
+      ProviderProtocol.qoder,
+      'Qoder',
+      'qoder',
+      'QODER_PERSONAL_ACCESS_TOKEN',
+      ProviderProtocol.qoderCn,
+      'Qoder CN ACP',
+    ),
+    (
+      ProviderProtocol.qoderCn,
+      'Qoder CN',
+      'qodercn',
+      'QODERCN_PERSONAL_ACCESS_TOKEN',
+      ProviderProtocol.qoder,
+      'Qoder ACP',
+    ),
+  ]) {
+    testWidgets('$name ACP uses its own catalog, CLI default and model test', (
+      tester,
+    ) async {
+      final fetched = <(ProviderProtocol, String?)>[];
+      final tested = <(ProviderProtocol, String)>[];
+      await pump(
+        tester,
+        listModels: (provider, key) async {
+          fetched.add((provider.protocol, key));
+          return fetched.length == 1
+              ? const [RemoteModel('u1', label: 'Qoder Model')]
+              : const [RemoteModel('auto', label: 'CLI default')];
+        },
+        testModel: (provider, model, {cancel}) async {
+          tested.add((provider.protocol, model.id));
+          return const ClaudeTimedAnswer(
+            '1 2 3',
+            firstText: Duration(milliseconds: 800),
+            lastText: Duration(milliseconds: 2800),
+            outputTokens: 100,
+          );
+        },
+      );
+      await tester.tap(find.text('Add Upstream').last);
+      await tester.pumpAndSettle();
+      final id = providers.providers.single.id;
+      await providers.setKey(id, 'old-http-key');
+      await tester.tap(find.text('Anthropic-compatible'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('$name ACP'));
+      await tester.pumpAndSettle();
+      expect(providers.provider(id)!.protocol, protocol);
+      expect(providers.provider(id)!.name, name);
+      expect(find.textContaining('$cli login'), findsOneWidget);
+      expect(find.textContaining(token), findsOneWidget);
+      for (final label in [
+        'Base URL',
+        'API Key',
+        'Test Connection',
+        'Roles',
+        'Advanced',
+        'Add Model…',
+      ]) {
+        expect(find.text(label), findsNothing);
+      }
+
+      final fetch = find.text('Fetch from Upstream…');
+      await tester.tap(fetch);
+      await tester.pumpAndSettle();
+      expect(fetched, [(protocol, null)]);
+      await tester.tap(find.text('Select All'));
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(find.text('Qoder Model'), findsOneWidget);
+
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IdeActionButton && widget.tooltip == 'More Actions',
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Test'));
+      await tester.pumpAndSettle();
+      expect(tested, [(protocol, 'u1')]);
+      expect(find.text('First token 0.8s · 50 tok/s'), findsOneWidget);
+
+      await tester.tap(fetch);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Use the CLI default'), findsOneWidget);
+      expect(find.text('1 of 1 checked'), findsOneWidget);
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(providers.provider(id)!.model('auto')!.enabled, isTrue);
+      expect(providers.provider(id)!.model('u1')!.missing, isFalse);
+
+      final model = modelRef(id, 'u1');
+      await providers.setDefaultModel(model);
+      Future<void> switchEdition() async {
+        await tester.tap(find.text('$name ACP'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(otherLabel));
+        await tester.pumpAndSettle();
+      }
+
+      await switchEdition();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(providers.provider(id)!.protocol, protocol);
+      expect(providers.provider(id)!.model('u1'), isNotNull);
+      expect(providers.defaultModel, model);
+
+      await switchEdition();
+      await tester.tap(find.text('Switch Protocol'));
+      await tester.pumpAndSettle();
+      expect(providers.provider(id)!.protocol, otherProtocol);
+      expect(providers.provider(id)!.models, isEmpty);
+      expect(providers.defaultModel, isNull);
+
+      await tester.tap(find.text(otherLabel));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Anthropic-compatible'));
+      await tester.pumpAndSettle();
+      expect(providers.provider(id)!.protocol, ProviderProtocol.anthropic);
+      expect(find.text('API Key'), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  }
+
+  testWidgets('neither Qoder ACP edition can be selected on mobile', (
+    tester,
+  ) async {
+    await pump(tester);
+    await tester.tap(find.text('Add Upstream').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Anthropic-compatible'));
+    await tester.pumpAndSettle();
+    expect(find.text('Qoder ACP'), findsNothing);
+    expect(find.text('Qoder CN ACP'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('an upstream shows its maker\'s logo until another icon is '
       'picked for it', (tester) async {

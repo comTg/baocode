@@ -11931,6 +11931,48 @@ abstract class AppLocalizations {
   /// **'The key could not be kept: {error}'**
   String modelsApiKeyError(String error);
 
+  /// No description provided for @qoderProtocolDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'For local projects on the machine running BaoCode Desktop, not SSH remote projects. Install the official {cli} CLI there and run {cli} login, or set {tokenVariable} in the BaoCode process environment. Fetch models from the upstream, then use Test in a model’s menu to verify.'**
+  String qoderProtocolDescription(String cli, String tokenVariable);
+
+  /// No description provided for @qoderDesktopOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'{protocol} is available only in BaoCode Desktop for local projects, not SSH remote projects.'**
+  String qoderDesktopOnly(String protocol);
+
+  /// No description provided for @qoderSwitchProtocolConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch upstream protocol?'**
+  String get qoderSwitchProtocolConfirm;
+
+  /// No description provided for @qoderSwitchProtocolDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'This clears this upstream’s model list and role assignments.'**
+  String get qoderSwitchProtocolDetail;
+
+  /// No description provided for @qoderSwitchProtocol.
+  ///
+  /// In en, this message translates to:
+  /// **'Switch Protocol'**
+  String get qoderSwitchProtocol;
+
+  /// No description provided for @qoderNoModels.
+  ///
+  /// In en, this message translates to:
+  /// **'No models yet. Fetch them from the {edition} CLI.'**
+  String qoderNoModels(String edition);
+
+  /// No description provided for @qoderDefaultModelHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the CLI default if no model catalog is available. Test the model after adding it to verify the CLI and sign-in.'**
+  String get qoderDefaultModelHint;
+
   /// No description provided for @agyCli.
   ///
   /// In en, this message translates to:

@@ -17,6 +17,7 @@ import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
+import '../../platform/app_platform.dart';
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
@@ -36,6 +37,7 @@ import '../kernel_event.dart';
 import '../kernel_types.dart';
 import '../transcript.dart';
 import '../queued_messages.dart';
+import '../qoder/qoder_edition.dart';
 import 'claude_code_transport.dart';
 import 'claude_code_translator.dart';
 import 'claude_elicitation.dart';
@@ -222,7 +224,7 @@ class ClaudeCodeKernel
       final window?,
     )) {
       if (_providers.resolve(model) case (final provider, final info)
-          when provider.protocolOf(info) != ProviderProtocol.agy) {
+          when !provider.protocolOf(info).isAcp) {
         _pickedWindows[model] = window;
       }
     }
@@ -479,7 +481,11 @@ class ClaudeCodeKernel
   /// there, else to the first offered upstream's.
   String? get _model {
     final picked = _pickedModel;
-    if (_resolveCustom(picked) != null) return picked;
+    final resolved = _resolveCustom(picked);
+    if (resolved != null && _canPickProtocol(_protocolOf(resolved))) {
+      return picked;
+    }
+    if (_qoderSession != null) return _firstModel;
     if (_builtinAvailable &&
         (parseModelRef(picked) == null || _builtinOffered)) {
       return picked;
@@ -709,12 +715,18 @@ class ClaudeCodeKernel
       // Through the proxy, the effort goes with the model's name; to
       // Anthropic's API, as Claude Code's own, if it is one of its.
       final direct = custom == null || !custom.$1.protocolOf(custom.$2).proxied;
-      // Antigravity's: on its CLI, which needs no environment of ours.
-      final agy =
-          custom != null &&
-          custom.$1.protocolOf(custom.$2) == ProviderProtocol.agy;
+      // ACP agents run their own CLI without inference endpoint overrides.
+      final protocol = _protocolOf(custom);
+      final agy = protocol == ProviderProtocol.agy;
+      final qoder = protocol?.qoderEdition;
+      if (_qoderSession case final edition? when edition != qoder) {
+        throw ClaudeUnavailable(
+          'Choose a ${edition.label} ACP model to continue this session.',
+        );
+      }
       Map<String, String>? env;
-      if ((custom, model) case ((final provider, _), final model?) when !agy) {
+      if ((custom, model) case ((final provider, _), final model?)
+          when !provider.protocol.isAcp) {
         try {
           env = {
             // The window picked, as the model's own: else the CLI holds
@@ -762,6 +774,7 @@ class ClaudeCodeKernel
           // or those its roles pick (a subagent's).
           builtinCore: custom != null && _providers.builtinCoreOnly(custom.$1),
           agy: agy,
+          qoder: qoder,
           directories: [...?workspace?.folders, ...?workspace?.reaches],
           folderInstructions: workspace?.folders.isNotEmpty ?? false,
           // Long pastes are kept on this machine: only its agent reads them.
@@ -875,7 +888,7 @@ class ClaudeCodeKernel
             .catchError((_) => const <String, Object?>{});
       }
       _syncContextWindow();
-      unawaited(_refreshContext(completed: _onAgy));
+      unawaited(_refreshContext(completed: _onAcp));
     } on ClaudeUnavailable catch (error) {
       _fail(
         error.message,
@@ -1158,7 +1171,7 @@ class ClaudeCodeKernel
     }
     emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: busy)));
     // Taken now, as the message was sent.
-    final ask = _work == 'ask';
+    final ask = !_onQoder && _work == 'ask';
     if (hold) {
       _held[turn.id] = ask;
     } else {
@@ -1550,7 +1563,7 @@ class ClaudeCodeKernel
           _toldContext = null;
           _resultsReading++;
           _resultsKnown = _resultsKnown && _results.rewind(itemId);
-          unawaited(_refreshContext(completed: _onAgy));
+          unawaited(_refreshContext(completed: _onAcp));
           rewound.complete(true);
         })
         .catchError((Object error) {
@@ -1567,7 +1580,8 @@ class ClaudeCodeKernel
   }
 
   @override
-  bool get canFork => _forkSession != null && _sessionId != null;
+  bool get canFork =>
+      _qoderSession == null && _forkSession != null && _sessionId != null;
 
   /// Copied where the session is kept, as Claude Code wrote it so far: a
   /// turn running goes on here alone.
@@ -1890,7 +1904,7 @@ class ClaudeCodeKernel
     }
     // The app's tools that ask the user themselves, in any mode (see
     // ClaudeSdkTool.asksItself): not asked twice.
-    if (ClaudeSdkTools.called(tool)?.asksItself ?? false) {
+    if (!_onQoder && (ClaudeSdkTools.called(tool)?.asksItself ?? false)) {
       _control!.respond(requestId, {
         'behavior': 'allow',
         'updatedInput': input,
@@ -1901,7 +1915,7 @@ class ClaudeCodeKernel
     // pre-approved is asked about (the CLI asks in Plan all the same). A
     // question is always the user's to answer, in any mode: the approvals
     // are about what the agent does, not what it asks.
-    if (_approval == 'dontAsk' && tool != 'AskUserQuestion') {
+    if (!_onQoder && _approval == 'dontAsk' && tool != 'AskUserQuestion') {
       _control!.respond(requestId, {'behavior': 'deny', 'message': _notAsked});
       return;
     }
@@ -1970,6 +1984,7 @@ class ClaudeCodeKernel
   /// weighed (auto mode not there for the account, say, though the model
   /// has it) is approved, as it would be with no classifier.
   bool _fullAccessAllows(Map<String, Object?> request) =>
+      !_onQoder &&
       _approval == 'bypassPermissions' &&
       request['tool_name'] != 'AskUserQuestion' &&
       request['decision_reason_type'] != 'classifier' &&
@@ -1979,7 +1994,7 @@ class ClaudeCodeKernel
   /// approve: switched to full access with a card up, it goes, as it would
   /// not have come.
   void _approveWaiting() {
-    if (_approval != 'bypassPermissions') return;
+    if (_onQoder || _approval != 'bypassPermissions') return;
     for (final MapEntry(key: id, value: permission) in [
       ..._permissions.entries,
     ]) {
@@ -2497,7 +2512,7 @@ class ClaudeCodeKernel
         _ => TurnUsage(costUsd: turnCost),
       },
     );
-    unawaited(_refreshContext(completed: _custom == null || _onAgy));
+    unawaited(_refreshContext(completed: _custom == null || _onAcp));
   }
 
   // --- Goal ------------------------------------------------------------------------
@@ -2750,7 +2765,7 @@ class ClaudeCodeKernel
   }
 
   @override
-  List<RateLimitWindow> get accountLimits => _onAgy ? const [] : _limits;
+  List<RateLimitWindow> get accountLimits => _onAcp ? const [] : _limits;
 
   // The account's usage, asked for (as `/usage` does): no more than once in
   // [_usageFresh], and one request at a time for all sessions.
@@ -2779,7 +2794,7 @@ class ClaudeCodeKernel
   @override
   Future<void> refreshUsage() {
     // Antigravity ACP has no official quota API.
-    if (_onAgy) {
+    if (_onAcp) {
       _reportStats();
       return Future.value();
     }
@@ -2893,9 +2908,9 @@ class ClaudeCodeKernel
       nextSeq,
       UsageStats(
         costUsd: _cost,
-        limits: _onAgy ? const [] : _limits,
-        limitsState: _onAgy ? LimitsState.idle : _limitsState,
-        limitsOffBy: _onAgy ? null : _limitsOffBy,
+        limits: _onAcp ? const [] : _limits,
+        limitsState: _onAcp ? LimitsState.idle : _limitsState,
+        limitsOffBy: _onAcp ? null : _limitsOffBy,
         cache: switch (_requests[_lastRequest]) {
           final last? when _cachingModels.contains(_lastModel) => PromptCache(
             last: last,
@@ -3634,7 +3649,7 @@ class ClaudeCodeKernel
   @override
   int get contextWindow => _contextReported && _launchedWindow == _autocompact
       ? _contextWindow
-      : _autocompact ?? (_onAgy ? 0 : 200000);
+      : _autocompact ?? (_onAcp ? 0 : 200000);
 
   _ModelInfo? get _currentModel {
     final models = _catalog.models;
@@ -3728,7 +3743,7 @@ class ClaudeCodeKernel
       }
       if (!identical(control, _control)) return;
       _refreshApplied();
-      await _refreshContext(completed: _onAgy);
+      await _refreshContext(completed: _onAcp);
     });
   }
 
@@ -3774,24 +3789,29 @@ class ClaudeCodeKernel
   /// Whether Claude Code as set up where this session runs is in the picker.
   bool get _builtinOffered => _builtinAvailable && !_providers.builtinHidden;
 
-  /// The provider and model [ref] picks if offered in this session
-  /// (see [_agyOffered]).
+  /// The provider and model [ref] picks if offered in this session.
   (ModelProvider, ProviderModel)? _resolveCustom(String? ref) {
     final resolved = _providers.resolve(ref);
-    if (resolved == null) return null;
-    final (provider, info) = resolved;
-    if (provider.protocolOf(info) == ProviderProtocol.agy && !_agyOffered) {
+    if (resolved == null ||
+        !_protocolAvailable(resolved.$1.protocolOf(resolved.$2))) {
       return null;
     }
     return resolved;
   }
 
+  bool _protocolAvailable(ProviderProtocol protocol) =>
+      !protocol.isQoder ||
+      (AppPlatform.isDesktop &&
+          !RemoteLocation.isRemote(_cwd) &&
+          !(_workspace?.approvesAll ?? false) &&
+          _workspace?.tools == null);
+
   /// The first upstream model offered in this session; null without one.
   String? get _firstModel {
     for (final provider in _providers.enabled) {
-      if (provider.protocol == ProviderProtocol.agy && !_agyOffered) continue;
       for (final info in provider.enabledModels) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy && !_agyOffered) {
+        if (!_protocolAvailable(provider.protocolOf(info)) ||
+            !_canPickProtocol(provider.protocolOf(info))) {
           continue;
         }
         return modelRef(provider.id, info.id);
@@ -3800,29 +3820,43 @@ class ClaudeCodeKernel
     return null;
   }
 
-  /// The provider and model of the user's [_model] picks, if it is one.
+  /// The provider and model the user picked, if it is a custom upstream.
   (ModelProvider, ProviderModel)? get _custom => _resolveCustom(_model);
 
-  /// Whether the model picked is Antigravity's, run on its CLI.
-  bool get _onAgy => switch (_custom) {
-    (final provider, final info) =>
-      provider.protocolOf(info) == ProviderProtocol.agy,
-    null => false,
-  };
+  ProviderProtocol? _protocolOf((ModelProvider, ProviderModel)? selection) =>
+      switch (selection) {
+        (final provider, final info) => provider.protocolOf(info),
+        null => null,
+      };
+
+  bool get _onAcp => _protocolOf(_custom)?.isAcp ?? false;
+  bool get _onQoder => _protocolOf(_custom)?.isQoder ?? false;
+
+  /// A Qoder session cannot move to another CLI, including the other edition.
+  QoderEdition? get _qoderSession {
+    for (final turn in _turnKernels.reversed) {
+      if (QoderEdition.ofKernelId(turn.kernelId) case final edition?) {
+        return edition;
+      }
+    }
+    return QoderEdition.ofKernelId(_initialKernel) ??
+        _protocolOf(_providers.resolve(_pickedModel))?.qoderEdition;
+  }
+
+  bool _canPickProtocol(ProviderProtocol? protocol) =>
+      (_context.resume == null && _turnKernels.isEmpty) ||
+      protocol?.qoderEdition == _qoderSession;
 
   /// The kernel endpoint id that [model] runs on.
-  String _kernelIdOf(String? model) => switch (_resolveCustom(model)) {
-    (final provider, final info)
-        when provider.protocolOf(info) == ProviderProtocol.agy =>
-      ClaudeTranslator.antigravityKernelId,
-    _ => ClaudeTranslator.claudeCodeKernelId,
-  };
+  String _kernelIdOf(String? model) {
+    final protocol = _protocolOf(_resolveCustom(model));
+    return protocol == ProviderProtocol.agy
+        ? ClaudeTranslator.antigravityKernelId
+        : protocol?.qoderEdition?.kernelId ??
+              ClaudeTranslator.claudeCodeKernelId;
+  }
 
   String get _activeKernelId => _kernelIdOf(_model);
-
-  /// Whether Antigravity's models are offered here: on local projects, SSH
-  /// projects, and bots alike.
-  bool get _agyOffered => true;
 
   /// What a session on [model] is started on: '' for Claude Code as the
   /// user set it up, else the provider and its setup.
@@ -3906,19 +3940,24 @@ class ClaudeCodeKernel
   /// the conversation has not begun; else as the next message is sent,
   /// which resumes it there).
   void _selectModel(String id, {bool keep = true}) {
+    final target = _resolveCustom(id);
+    final protocol = _protocolOf(target);
+    if (!_canPickProtocol(protocol) ||
+        (target == null && parseModelRef(id) != null)) {
+      return;
+    }
     if (keep) _keepModelSettings();
     // Picked again over the one answering in its place: switched back to.
     final again = _fallback != null;
     _fallback = null;
-    final target = _resolveCustom(id);
+    if (!_conversationStarted &&
+        protocol?.qoderEdition != _protocolOf(_custom)?.qoderEdition) {
+      // A prepared but unused session id belongs to the previous CLI.
+      _sessionId = null;
+    }
     final sameProvider = _providerKeyOf(id) == _onProvider;
     // Its own effort and context, if it had them: not the one before's.
-    final targetIsAgy = switch (target) {
-      (final provider, final info) =>
-        provider.protocolOf(info) == ProviderProtocol.agy,
-      null => false,
-    };
-    if (!targetIsAgy) {
+    if (!(protocol?.isAcp ?? false)) {
       if (_pickedWindows[id] case final window?) _window = window;
     }
     final recalled = _pickedEfforts[id];
@@ -4037,9 +4076,7 @@ class ClaudeCodeKernel
   /// Antigravity ACP, whose CLI manages its own context window and
   /// compaction), else as picked (null for the CLI's own).
   int? get _autocompact => switch (_custom) {
-    (final provider, final info)
-        when provider.protocolOf(info) == ProviderProtocol.agy =>
-      null,
+    (final provider, final info) when provider.protocolOf(info).isAcp => null,
     (_, final info) => _windowFor(info),
     null => _window,
   };
@@ -4071,13 +4108,14 @@ class ClaudeCodeKernel
     options: () {
       final providers = [
         for (final provider in _providers.enabled)
-          if (provider.protocol != ProviderProtocol.agy || _agyOffered)
+          if (_protocolAvailable(provider.protocol) &&
+              _canPickProtocol(provider.protocol))
             provider,
       ];
       return [
         // Shown unless turned off in Settings → Models; never on BaoCode's
         // own core, which runs on the upstreams alone.
-        if (_builtinOffered)
+        if (_builtinOffered && _canPickProtocol(null))
           if (_models.isEmpty)
             // Its models not known (it is not logged in, or no session has
             // started on it yet): picking this starts one, which lists them.
@@ -4127,7 +4165,7 @@ class ClaudeCodeKernel
     selected: () {
       if (_custom != null) return _model;
       // BaoCode's own core with no upstream: none to run on.
-      if (!_builtinAvailable) return null;
+      if (!_builtinAvailable || !_canPickProtocol(null)) return null;
       return switch (_currentModel?.value) {
         final value? => _baseOf(value),
         null => _models.isEmpty ? 'default' : null,
@@ -4150,7 +4188,7 @@ class ClaudeCodeKernel
       // Antigravity ACP manages its own context window and compaction, so it
       // offers no context size choice.
       if (_providers.resolve(model) case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) return const [];
+        if (provider.protocolOf(info).isAcp) return const [];
         return [
           for (final tokens in info.contextOptions)
             KernelOption(
@@ -4171,7 +4209,7 @@ class ClaudeCodeKernel
     },
     selected: () {
       if (_custom case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
+        if (provider.protocolOf(info).isAcp) return null;
         return '${_windowFor(info)}';
       }
       // Shown as picked until the process restarts with it, as the next
@@ -4189,7 +4227,7 @@ class ClaudeCodeKernel
     selectedFor: (model) {
       if (model == this.model.selected) return contextSize.selected;
       if (_providers.resolve(model) case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
+        if (provider.protocolOf(info).isAcp) return null;
         final picked = _pickedWindows[model];
         return '${info.contextOptions.contains(picked) ? picked : info.initialContext}';
       }
@@ -4201,7 +4239,7 @@ class ClaudeCodeKernel
     },
     select: (model, id) {
       if (_providers.resolve(model) case (final provider, final info)
-          when provider.protocolOf(info) == ProviderProtocol.agy) {
+          when provider.protocolOf(info).isAcp) {
         return;
       }
       final switching = model != this.model.selected;
@@ -4323,14 +4361,17 @@ class ClaudeCodeKernel
 
   /// The CLI's permission mode for what is picked: the approvals, but in
   /// Plan.
-  String get _mode => _work == 'plan' ? 'plan' : _cliApproval;
+  String get _mode => !_onQoder && _work == 'plan' ? 'plan' : _cliApproval;
 
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
   /// about otherwise is approved in [_permission].
-  String get _cliApproval =>
-      _approval == 'bypassPermissions' ? 'acceptEdits' : _approval;
+  String get _cliApproval => _onQoder
+      ? 'default'
+      : _approval == 'bypassPermissions'
+      ? 'acceptEdits'
+      : _approval;
 
   /// What is still asked in full access: the user's own ask rules, tools
   /// that require user interaction, and what a host is told to act on
@@ -4381,7 +4422,7 @@ class ClaudeCodeKernel
     } else {
       if (_work == 'plan') _work = 'agent';
       final keepApproval =
-          mode == _cliApproval || (_onAgy && mode == 'default');
+          mode == _cliApproval || (_onAcp && mode == 'default');
       if (!keepApproval) {
         _approval = mode;
         _applyPlanReview();
@@ -4406,9 +4447,10 @@ class ClaudeCodeKernel
 
   @override
   late final KernelChoiceSource mode = _Choice(
-    options: () => _works,
-    selected: () => _work,
+    options: () => _onQoder ? [_works.first] : _works,
+    selected: () => _onQoder ? 'agent' : _work,
     select: (id) {
+      if (_onQoder) return;
       _work = id;
       _applyMode();
     },
@@ -4418,10 +4460,14 @@ class ClaudeCodeKernel
   late final KernelChoiceSource permission = _Choice(
     options: () => [
       for (final option in _approvals)
-        if (option.id != 'auto' || _classifies) option,
+        if (_onQoder
+            ? option.id == 'default'
+            : option.id != 'auto' || _classifies)
+          option,
     ],
-    selected: () => _approval,
+    selected: () => _onQoder ? 'default' : _approval,
     select: (id) {
+      if (_onQoder) return;
       _approval = id;
       _applyMode();
     },

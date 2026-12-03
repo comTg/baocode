@@ -122,6 +122,7 @@ abstract final class UpstreamUrls {
   /// else as its base URL says ([modelsByBase]).
   static List<Uri> models(ModelProvider provider) => switch (provider) {
     ModelProvider(protocol: ProviderProtocol.codex) => modelsByBase(provider),
+    ModelProvider(:final protocol) when protocol.isAcp => const [],
     ModelProvider(:final modelsUrl?) => [?parse(modelsUrl)],
     _ => modelsByBase(provider),
   };
@@ -138,8 +139,10 @@ abstract final class UpstreamUrls {
         ProviderProtocol.codex => [const CodexEndpoints().models],
         // Listed by its accounts (AntigravityAccounts.listModels).
         ProviderProtocol.antigravity => const [],
-        // Listed by agy itself (AgyRuntime.models).
-        ProviderProtocol.agy => const [],
+        // ACP agents list their own models, not over HTTP.
+        ProviderProtocol.agy ||
+        ProviderProtocol.qoder ||
+        ProviderProtocol.qoderCn => const [],
         ProviderProtocol.anthropic => switch (anthropicBase(provider.baseUrl)) {
           final base? => _anthropicModels(Uri.parse(base)),
           null => const [],
@@ -224,13 +227,14 @@ abstract final class UpstreamUrls {
   /// Where [provider] takes a conversation: Chat Completions or
   /// Responses (Anthropic's is Claude Code's to call, or [messages]); its
   /// own endpoint ([ModelProvider.endpointUrl]), when it has one.
-  static Uri? conversation(ModelProvider provider) =>
-      switch (provider.endpointUrl) {
-        final url? when provider.protocol != ProviderProtocol.codex => parse(
-          url,
-        ),
-        _ => conversationByBase(provider),
-      };
+  static Uri? conversation(ModelProvider provider) => provider.protocol.isAcp
+      ? null
+      : switch (provider.endpointUrl) {
+          final url? when provider.protocol != ProviderProtocol.codex => parse(
+            url,
+          ),
+          _ => conversationByBase(provider),
+        };
 
   /// Where [provider] takes a conversation as its base URL says, its own
   /// endpoint aside.
@@ -245,7 +249,9 @@ abstract final class UpstreamUrls {
             ProviderProtocol.gemini ||
             ProviderProtocol.codex ||
             ProviderProtocol.antigravity ||
-            ProviderProtocol.agy => null,
+            ProviderProtocol.agy ||
+            ProviderProtocol.qoder ||
+            ProviderProtocol.qoderCn => null,
           },
           null => null,
         };

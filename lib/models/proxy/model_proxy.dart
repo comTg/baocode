@@ -294,6 +294,9 @@ class ModelProxy {
       // API): spoken to there, its effort after its name as ever.
       final requested = parseSuffix(ref?.model ?? '${body['model'] ?? ''}');
       final provider = found.speakingFor(requested.modelName.trim());
+      if (provider.protocol.isAcp) {
+        return await _fail(response, 400, 'ACP agents are not HTTP upstreams.');
+      }
       if (ref != null) {
         // Agent definitions send effort separately; the picker uses a suffix.
         // Only one the model offers, as the picker would.

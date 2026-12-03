@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../models/launch_environment.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
+import '../qoder/qoder_edition.dart';
 
 export 'package:bao_remote/claude.dart'
     show ClaudeFolderGone, ClaudeNoModel, ClaudeUnavailable;
@@ -60,6 +61,7 @@ class ClaudeLaunch {
     this.env,
     this.builtinCore = false,
     this.agy = false,
+    this.qoder,
     this.settingsPath,
     this.promptPath,
     this.directories = const [],
@@ -188,6 +190,9 @@ class ClaudeLaunch {
   /// level, [env] none.
   final bool agy;
 
+  /// The local Qoder CLI edition, when it runs the session over ACP.
+  final QoderEdition? qoder;
+
   /// A file the flag settings ([settings]) are written to, given in their
   /// place: so that a key in them is in no command line.
   final String? settingsPath;
@@ -246,6 +251,7 @@ class ClaudeLaunch {
     env: env ?? this.env,
     builtinCore: builtinCore,
     agy: agy,
+    qoder: qoder,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
     directories: directories,

@@ -110,17 +110,17 @@ class ModelProviders extends ChangeNotifier {
   ModelProvider? provider(String? id) =>
       providers.where((provider) => provider.id == id).firstOrNull;
 
-  /// Whether [ref] is a model of an Antigravity CLI upstream.
-  bool _onAgy(String? ref) =>
-      provider(parseModelRef(ref)?.provider)?.protocol == ProviderProtocol.agy;
+  /// Whether [ref] belongs to an ACP upstream instead of an inference API.
+  bool _onAcp(String? ref) =>
+      provider(parseModelRef(ref)?.provider)?.protocol.isAcp ?? false;
 
   /// Qualified names the CLI can use through the local model proxy.
-  /// Antigravity is only supported by BaoCode's own core; the Antigravity
-  /// CLI is no API, not through the proxy at all.
+  /// Antigravity is only supported by BaoCode's own core, and ACP agents
+  /// are not HTTP upstreams at all.
   List<String> get proxyModelRefs => [
     for (final provider in enabled)
       if (provider.protocol != ProviderProtocol.antigravity &&
-          provider.protocol != ProviderProtocol.agy)
+          !provider.protocol.isAcp)
         for (final model in provider.enabledModels)
           if (provider.connected || provider.endpointOf(model) != null)
             modelRef(provider.id, model.id),
@@ -205,16 +205,14 @@ class ModelProviders extends ChangeNotifier {
   /// ([exact]); automatic, [model] (the session's, or new sessions'
   /// default), by its provider's Haiku tier. A null model is Claude
   /// Code's own Haiku; picked while it is not [builtinAvailable], it is
-  /// automatic. The Antigravity CLI's models are not asked (it is no API):
-  /// automatic on one is Claude Code's own.
+  /// automatic. ACP agents are not inference APIs and are never picked.
   ({String? model, bool exact}) auxiliary(String? model) =>
       switch (auxiliaryModel) {
         builtinProviderId when builtinAvailable => (model: null, exact: true),
-        null || builtinProviderId => (
-          model: _onAgy(model) ? null : model,
-          exact: false,
-        ),
-        final String picked => (model: picked, exact: true),
+        final String picked
+            when picked != builtinProviderId && !_onAcp(picked) =>
+          (model: picked, exact: true),
+        _ => (model: _onAcp(model) ? null : model, exact: false),
       };
 
   Future<void> setAuxiliaryModel(String? model) => _write(auxiliaryKey, model);
@@ -233,8 +231,12 @@ class ModelProviders extends ChangeNotifier {
   /// Haiku is, while it is not [builtinAvailable]).
   ({String? model, bool exact}) get actions => switch (actionsModel) {
     builtinProviderId when builtinAvailable => (model: null, exact: true),
-    null || followAuxiliary || builtinProviderId => auxiliary(null),
-    final String picked => (model: picked, exact: true),
+    final String picked
+        when picked != followAuxiliary &&
+            picked != builtinProviderId &&
+            !_onAcp(picked) =>
+      (model: picked, exact: true),
+    _ => auxiliary(null),
   };
 
   Future<void> setActionsModel(String? model) => _write(actionsKey, model);

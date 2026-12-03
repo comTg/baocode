@@ -82,6 +82,57 @@ class _NoKeychain implements SecretStore {
 const _loginKeychain = '/Users/me/Library/Keychains/login.keychain-db';
 
 void main() {
+  group('Qoder CN ACP', () {
+    const qoder = ModelProvider(
+      id: 'qoder',
+      name: 'Qoder CN',
+      protocol: ProviderProtocol.qoderCn,
+      baseUrl: 'https://old.example/v1',
+      modelsUrl: 'https://old.example/v1/models',
+      endpointUrl: 'https://old.example/v1/chat/completions',
+      models: [
+        ProviderModel(
+          id: 'auto',
+          protocol: ProviderProtocol.openaiChat,
+          endpointUrl: 'https://old.example/model',
+        ),
+      ],
+      roles: ProviderRoles(haiku: '@other/model'),
+    );
+
+    test('round trips as an agent and ignores stale HTTP settings', () {
+      final restored = ModelProvider.fromJson(qoder.toJson())!;
+      expect(ProviderProtocol.parse('qoder-cn-acp'), ProviderProtocol.qoderCn);
+      expect(restored.protocol, ProviderProtocol.qoderCn);
+      expect(restored.connected, isTrue);
+      expect(
+        restored.protocolOf(restored.models.single),
+        ProviderProtocol.qoderCn,
+      );
+      expect(restored.endpointOf(restored.models.single), isNull);
+      expect(restored.throughProxy, isFalse);
+      expect(UpstreamUrls.models(restored), isEmpty);
+      expect(UpstreamUrls.conversation(restored), isNull);
+    });
+
+    test('is not used by the HTTP proxy or auxiliary jobs', () {
+      final ref = modelRef(qoder.id, 'auto');
+      final data = <String, Object?>{
+        ModelProviders.providersKey: [qoder.toJson(), _gateway.toJson()],
+        ModelProviders.auxiliaryKey: ref,
+        ModelProviders.actionsKey: ref,
+      };
+      final providers = ModelProviders(
+        read: (key) => data[key],
+        write: (key, value) async => data[key] = value,
+      );
+      addTearDown(providers.dispose);
+      expect(providers.proxyModelRefs, [modelRef(_gateway.id, 'gpt-5')]);
+      expect(providers.auxiliary(ref), (model: null, exact: false));
+      expect(providers.actions, (model: null, exact: false));
+    });
+  });
+
   group('ModelProvider', () {
     test('models listed by name, or in the order the user put them', () {
       const byName = ModelProvider(
