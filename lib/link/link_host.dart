@@ -1637,6 +1637,7 @@ class LinkHost extends ChangeNotifier {
     'modelChoices': true,
     'sessionChoices': true,
     'filePreview': true,
+    if (quota != null) 'qoderUsage': true,
     'device': _deviceInfo().toJson(),
   };
 

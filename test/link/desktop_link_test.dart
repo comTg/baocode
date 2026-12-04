@@ -23,12 +23,16 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart' hide TextPreview;
 import 'package:baocode/kernel/prompt_suggestions.dart';
+import 'package:baocode/kernel/qoder/qoder_balance.dart';
+import 'package:baocode/kernel/qoder/qoder_edition.dart';
+import 'package:baocode/kernel/qoder/qoder_rounds.dart';
 import 'package:baocode/link/desktop_file_links.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/link_quota.dart';
 import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/models/codex/codex_service.dart';
+import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/settings/app_locale.dart';
@@ -732,6 +736,164 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('a linked desktop shows the host’s Qoder Credits and factors', (
+    tester,
+  ) async {
+    const models = [ProviderModel(id: 'flash')];
+    final providers = ModelProviders.memory(
+      providers: const [
+        ModelProvider(
+          id: 'q',
+          name: 'Qoder',
+          protocol: ProviderProtocol.qoder,
+          models: models,
+        ),
+        ModelProvider(
+          id: 'cn',
+          name: 'Qoder CN',
+          protocol: ProviderProtocol.qoderCn,
+          models: models,
+        ),
+        ModelProvider(id: 'gateway', name: 'Gateway', models: models),
+      ],
+    );
+    final codex = CodexUnavailable();
+    var now = DateTime(2026);
+    final queries = <QoderEdition, List<Completer<QoderAccountSnapshot?>>>{};
+    final qoder = QoderBalanceService((edition) {
+      final next = Completer<QoderAccountSnapshot?>();
+      (queries[edition] ??= []).add(next);
+      return next.future;
+    }, now: () => now);
+    addTearDown(providers.dispose);
+    addTearDown(codex.dispose);
+    addTearDown(qoder.dispose);
+    await setUpLinks(
+      disposeClientWorkspace: false,
+      quota: LinkQuota(providers: providers, codex: codex, qoder: qoder),
+    );
+    kernel.model.options.addAll([
+      for (final (id, label) in [
+        ('q', 'Qoder Flash'),
+        ('cn', 'CN Flash'),
+        ('gateway', 'Gateway Flash'),
+      ])
+        KernelOption(modelRef(id, 'flash'), label, Icons.bolt, ''),
+    ]);
+    await tester.pump();
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(thread.title));
+    await tester.pumpAndSettle();
+    expect(queries, isEmpty);
+
+    // The menu requests the host's catalog even before Qoder is selected.
+    await tester.tap(find.text('Fixture Lite'));
+    await tester.pumpAndSettle();
+    expect(queries.keys, unorderedEquals(QoderEdition.values));
+    expect(find.text('0.5×'), findsNothing);
+    final global = queries[QoderEdition.global]!;
+    final cn = queries[QoderEdition.cn]!;
+    global.single.complete(
+      const QoderAccountSnapshot(
+        balance: QoderBalance(plan: 7.5, addOn: 0, organization: 30),
+        modelFactors: {'flash': 0.5},
+      ),
+    );
+    cn.single.complete(
+      const QoderAccountSnapshot(
+        balance: QoderBalance(plan: 99),
+        modelFactors: {'flash': 0},
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(find.text('0.5×'), findsOneWidget);
+    expect(find.text('0×'), findsOneWidget);
+    final options = client.desktops.session!.choice('model')!.options;
+    expect(
+      {for (final option in options) option.label: option.qoderFactor},
+      {
+        'Fixture Lite': null,
+        'Fixture Pro': null,
+        'Qoder Flash': 0.5,
+        'CN Flash': 0,
+        'Gateway Flash': null,
+      },
+    );
+    await tester.tap(find.text('Qoder Flash'));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    final pill = find.text(
+      'Qoder · Plan: 7.5 Credits left · Chat rounds unavailable',
+    );
+    expect(pill, findsOneWidget);
+    expect(global, hasLength(1));
+    await tester.tap(pill);
+    await tester.pumpAndSettle();
+    expect(find.text('Add-on: 0 Credits left'), findsOneWidget);
+    expect(
+      find.text('Shared organization quota: 30 Credits left'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byTooltip('Refresh Quota Data'));
+    await tester.pump();
+    expect(global, hasLength(2));
+    expect(cn, hasLength(1));
+    global.last.complete(
+      const QoderAccountSnapshot(balance: QoderBalance(plan: 4.5)),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Plan: 4.5 Credits left'), findsWidgets);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // The host refreshes when a turn ends even without a local chat view.
+    now = now.add(const Duration(seconds: 31));
+    kernel.qoderRounds[QoderEdition.global] = 1;
+    kernel.reportReply('Finished on the host');
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(global, hasLength(3));
+    global.last.complete(
+      const QoderAccountSnapshot(balance: QoderBalance(plan: 2)),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Qoder · Plan: 2 Credits left · This chat: 1 round'),
+      findsOneWidget,
+    );
+    expect(kernel.sent, hasLength(1));
+
+    await pick(tester, 'Qoder Flash', 'CN Flash');
+    expect(
+      find.text('Qoder CN · Plan: 99 Credits left · Chat rounds unavailable'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Plan: 2 Credits left'), findsNothing);
+    await pick(tester, 'CN Flash', 'Fixture Lite');
+    expect(find.textContaining('Credits left'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
+
   test('a linked desktop can use its own reply suggestion setting', () async {
     await setUpLinks();
     final previous = PromptSuggestions.current;
@@ -1357,7 +1519,7 @@ class _FixtureQuota extends LinkQuota {
   Listenable get changes => _left;
 
   @override
-  Map<String, Object?>? of(ChatSession session) =>
+  Map<String, Object?>? of(ChatSession session, {bool includeQoder = false}) =>
       session.selected(KernelChoiceKind.model) == 'lite'
       ? {
           'provider': 'Studio Models',
@@ -1374,7 +1536,11 @@ class _FixtureQuota extends LinkQuota {
       : null;
 
   @override
-  Future<void> refresh(ChatSession session, {bool force = true}) async {
+  Future<void> refresh(
+    ChatSession session, {
+    bool force = true,
+    bool includeQoder = false,
+  }) async {
     requests.add((
       model: session.selected(KernelChoiceKind.model),
       forced: force,
@@ -1396,7 +1562,8 @@ class _ApprovalKernel
         SelectsEffort,
         SelectsMode,
         SelectsPermission,
-        ReportsContext {
+        ReportsContext,
+        ReportsQoderRounds {
   _ApprovalKernel(this.descriptor);
 
   @override
@@ -1410,10 +1577,15 @@ class _ApprovalKernel
   int _seq = 0;
 
   @override
-  late final model = LocalChoice(const [
-    KernelOption('lite', 'Fixture Lite', Icons.bolt, ''),
-    KernelOption('pro', 'Fixture Pro', Icons.bolt, ''),
+  late final model = LocalChoice([
+    const KernelOption('lite', 'Fixture Lite', Icons.bolt, ''),
+    const KernelOption('pro', 'Fixture Pro', Icons.bolt, ''),
   ], onChanged: (_) => _infoChanged());
+
+  final qoderRounds = <QoderEdition, int>{};
+
+  @override
+  int? qoderRoundCount(QoderEdition edition) => qoderRounds[edition];
 
   @override
   late final effort = _FixtureEffort(this);

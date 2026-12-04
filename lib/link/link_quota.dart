@@ -3,24 +3,64 @@ import 'package:flutter/foundation.dart' show Listenable;
 import '../chat/chat_session.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/kernel_types.dart';
+import '../kernel/qoder/qoder_balance.dart';
+import '../kernel/qoder/qoder_edition.dart';
 import '../models/codex/codex_service.dart';
 import '../models/codex/codex_usage.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
+import '../remote/remote_location.dart';
 
-/// A conversation's quota as the phone reads it (see
-/// [LinkSessionUpdate.quota]): on a model of ChatGPT accounts, theirs, as
-/// the bar under the composer has it (ChatQuotaBar); on Claude's own, the
-/// plan's limits, as its kernel tells them.
+/// The host's account quota and model reference multipliers for linked clients.
 class LinkQuota {
-  LinkQuota({required this.providers, required this.codex});
+  LinkQuota({
+    required this.providers,
+    required this.codex,
+    QoderBalanceService? qoder,
+  }) : qoder = qoder ?? QoderBalanceService.current;
 
   final ModelProviders providers;
   final CodexService codex;
+  final QoderBalanceService qoder;
 
-  /// Tells when what [of] gives may have changed, but for the session's
-  /// own (its limits, its model).
-  late final Listenable changes = Listenable.merge([providers, codex]);
+  /// Tells when quota or model multipliers may have changed, apart from the
+  /// session's own changes (its limits, its model, or its round count).
+  late final Listenable changes = Listenable.merge([providers, codex, qoder]);
+
+  // Qoder ACP runs only in projects local to the paired host, never on a
+  // second hop over SSH. Do not attach this host's Credits to such a project.
+  bool _runsHere(ChatSession session) =>
+      !RemoteLocation.isRemote(session.kernelContext.cwd ?? '');
+
+  QoderEdition? qoderEditionOf(ChatSession session) {
+    if (!_runsHere(session)) return null;
+    return switch (providers.resolve(
+      session.selected(KernelChoiceKind.model),
+    )) {
+      (final provider, final model) => provider.protocolOf(model).qoderEdition,
+      _ => null,
+    };
+  }
+
+  num? modelFactor(ChatSession session, String option) {
+    if (!_runsHere(session)) return null;
+    return switch (qoderModelOf(providers, option)) {
+      (final edition, final model) => qoder.snapshot(edition)?.factorFor(model),
+      _ => null,
+    };
+  }
+
+  /// Called when the desktop opens its model picker, even on a non-Qoder model.
+  Future<void> refreshQoderModels(ChatSession session) async {
+    if (!_runsHere(session)) return;
+    final models = session.models;
+    if (models == null) return;
+    final editions = {
+      for (final option in models.options)
+        if (qoderModelOf(providers, option.id) case (final edition, _)) edition,
+    };
+    await Future.wait(editions.map((edition) => qoder.refresh(edition)));
+  }
 
   /// The provider of [session]'s model, when it has ChatGPT accounts.
   ModelProvider? _provider(ChatSession session) {
@@ -35,7 +75,23 @@ class LinkQuota {
 
   /// [session]'s quota now; null when it has none told here (another
   /// provider's model, an API key).
-  Map<String, Object?>? of(ChatSession session) {
+  Map<String, Object?>? of(ChatSession session, {bool includeQoder = false}) {
+    final edition = includeQoder ? qoderEditionOf(session) : null;
+    if (edition != null) {
+      final balance = qoder.snapshot(edition)?.balance;
+      return {
+        'qoder': edition.kernelId,
+        'rounds': ?session.qoderRoundCount(edition),
+        if (qoder.loading(edition)) 'loading': true,
+        if (balance != null)
+          'balance': {
+            'plan': ?balance.plan,
+            'addOn': ?balance.addOn,
+            'organization': ?balance.organization,
+            'exceeded': ?balance.exceeded,
+          },
+      };
+    }
     if (_provider(session) case final provider?) {
       return _accounts(session, provider);
     }
@@ -71,8 +127,15 @@ class LinkQuota {
   /// Asked again: the accounts', [force]d however lately they were
   /// learned; the plan's only [force]d, as the user asks (with no agent
   /// running, its kernel starts one to ask), and at most so often.
-  Future<void> refresh(ChatSession session, {bool force = true}) async {
-    if (_provider(session) case final provider?) {
+  Future<void> refresh(
+    ChatSession session, {
+    bool force = true,
+    bool includeQoder = false,
+  }) async {
+    final edition = includeQoder ? qoderEditionOf(session) : null;
+    if (edition != null) {
+      await qoder.refresh(edition, force: force);
+    } else if (_provider(session) case final provider?) {
       await codex.refreshUsage(provider, force: force);
     } else if (force &&
         parseModelRef(session.selected(KernelChoiceKind.model)) == null) {

@@ -12,6 +12,7 @@ import '../chat/composer/composer.dart' show ComposerSendButton;
 import '../chat/composer/composer_picker.dart';
 import '../chat/composer/composer_surface.dart';
 import '../chat/composer/kernel_option_text.dart';
+import '../chat/composer/qoder_factor_label.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/panels/context_usage_panel.dart';
 import '../chat/panels/reply_suggestion_bar.dart';
@@ -420,6 +421,11 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
 
     final options = choice.options.map(convert).toList();
     final selected = options.where((o) => o.id == choice.selected).firstOrNull;
+    final isModel = kind == KernelChoiceKind.model;
+    final factors = {
+      if (isModel)
+        for (final option in choice.options) option.id: ?option.qoderFactor,
+    };
     // Keep the menu's overlay under its own node in the accessibility tree.
     return Semantics(
       key: ValueKey(kind),
@@ -430,7 +436,20 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
         label: kind == KernelChoiceKind.effort && selected != null
             ? '$title · ${selected.label}'
             : null,
-        describes: kind != KernelChoiceKind.model,
+        describes: !isModel,
+        rowAccessory: factors.isEmpty
+            ? null
+            : (option) => switch (factors[option.id]) {
+                final factor? => QoderFactorLabel(factor),
+                _ => null,
+              },
+        onOpened: !isModel
+            ? null
+            : () => unawaited(
+                widget.link
+                    .refreshQoderModels(widget.session)
+                    .catchError((_) {}),
+              ),
         emphasized: kind == KernelChoiceKind.mode,
         title: kind == KernelChoiceKind.permission ? title : null,
         menuWidth: kind == KernelChoiceKind.permission ? 290 : 248,

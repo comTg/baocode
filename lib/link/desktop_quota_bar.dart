@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../chat/panels/limit_reset_panel.dart' show resetTime;
+import '../kernel/qoder/qoder_balance.dart' show QoderBalance;
+import '../kernel/qoder/qoder_edition.dart';
 import '../l10n/l10n.dart';
 import '../models/codex/codex_quota_format.dart';
 import '../models/codex/codex_usage.dart' show CodexWindow;
@@ -44,11 +46,34 @@ class _DesktopQuotaBarState extends State<DesktopQuotaBar> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    if (QoderEdition.ofKernelId(widget.snapshot['qoder']) case final edition?) {
+      final loading = _refreshing || widget.snapshot['loading'] == true;
+      final balance = switch (widget.snapshot['balance']) {
+        final Map<String, Object?> fields => QoderBalance(
+          plan: _credit(fields['plan']),
+          addOn: _credit(fields['addOn']),
+          organization: _credit(fields['organization']),
+          exceeded: fields['exceeded'] == true,
+        ),
+        _ => null,
+      };
+      return QoderQuotaPill(
+        edition: edition,
+        rounds: switch (widget.snapshot['rounds']) {
+          final int count when count >= 0 => count,
+          _ => null,
+        },
+        balance: balance,
+        loading: loading,
+        onRefresh: loading ? null : () => unawaited(_refresh()),
+        refreshError: _refreshFailed ? l10n.desktopLinkQuotaRefreshError : null,
+      );
+    }
     if (widget.snapshot case {
       'provider': final String provider,
       'accounts': final List<Object?> entries,
     }) {
-      final l10n = context.l10n;
       final now = DateTime.now();
       final accounts = [
         for (final entry in entries)
@@ -169,6 +194,8 @@ class _Account {
   final String? error;
   final List<CodexWindow> windows;
 }
+
+num? _credit(Object? value) => value is num && value.isFinite ? value : null;
 
 String? _text(Object? value) =>
     value is String && value.isNotEmpty ? value : null;

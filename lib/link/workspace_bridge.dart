@@ -26,6 +26,7 @@ import '../customize/customizations.dart';
 import '../ide/file_service.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/kernel_types.dart';
+import '../kernel/qoder/qoder_edition.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
@@ -662,7 +663,7 @@ class WorkspaceBridge {
           quota: quota,
           acks: acks,
           maxInFlight: maxInFlight,
-          readReceipts: desktop,
+          desktop: desktop,
         );
         return follow.startAsync(
           have: [
@@ -681,7 +682,11 @@ class WorkspaceBridge {
         return follow.earlier(params['count'] as int? ?? 50);
       case LinkMethods.quota:
         final thread = _thread(params['session']);
-        await quota?.refresh(thread.session);
+        if (desktop && params['models'] == true) {
+          await quota?.refreshQoderModels(thread.session);
+        } else {
+          await quota?.refresh(thread.session, includeQoder: desktop);
+        }
         return null;
       case LinkMethods.close:
         if (params['session'] case final String id) {
@@ -1799,7 +1804,7 @@ class _Follow {
     this.quota,
     this.acks = false,
     this.maxInFlight = 2,
-    this.readReceipts = false,
+    this.desktop = false,
   });
 
   final String id;
@@ -1808,13 +1813,13 @@ class _Follow {
   final Duration throttle;
   final bool acks;
   final int maxInFlight;
-  final bool readReceipts;
+  final bool desktop;
 
   // A follow (including after a reload) has its own key, so receipts from
   // an earlier follow cannot clear unread state even if its sequence matches.
   late final _readKey = encodeKey(randomBytes(12));
   String? get readToken =>
-      readReceipts ? '$_readKey:${session.lastTurnEndSeq}' : null;
+      desktop ? '$_readKey:${session.lastTurnEndSeq}' : null;
 
   /// The same following, of [session] (its conversation read anew).
   _Follow over(ChatSession session) => _Follow(
@@ -1828,7 +1833,7 @@ class _Follow {
     quota: quota,
     acks: acks,
     maxInFlight: maxInFlight,
-    readReceipts: readReceipts,
+    desktop: desktop,
   );
 
   /// How many of the last items the phone follows at first, if it pages
@@ -1932,24 +1937,56 @@ class _Follow {
     if (_listening || _disposed) return;
     _listening = true;
     session.addListener(_sessionChanged);
-    quota?.changes.addListener(_changed);
+    quota?.changes.addListener(_quotaChanged);
     _refreshQuota();
   }
 
   String? _quotaModel;
+  QoderEdition? _quotaEdition;
+  int _quotaTurn = 0;
+  Timer? _qoderPoll;
 
   void _refreshQuota() {
     if (quota case final quota?) {
       _quotaModel = session.selected(KernelChoiceKind.model);
+      _quotaTurn = session.lastTurnEndSeq;
+      _quotaEdition = desktop ? quota.qoderEditionOf(session) : null;
+      _qoderPoll?.cancel();
+      _qoderPoll = switch (_quotaEdition) {
+        final edition? => Timer.periodic(const Duration(minutes: 1), (_) {
+          // Check the shared cache while followed; only query when stale.
+          unawaited(quota.qoder.refresh(edition));
+        }),
+        _ => null,
+      };
       // Not known, or old: no local conversation view may be asking now.
-      unawaited(quota.refresh(session, force: false).catchError((_) {}));
+      unawaited(
+        quota
+            .refresh(session, force: false, includeQoder: desktop)
+            .catchError((_) {}),
+      );
     }
   }
 
-  void _sessionChanged() {
-    if (quota != null &&
-        _quotaModel != session.selected(KernelChoiceKind.model)) {
+  void _quotaChanged() {
+    if (desktop && _quotaEdition != quota?.qoderEditionOf(session)) {
       _refreshQuota();
+    }
+    _changed();
+  }
+
+  void _sessionChanged() {
+    if (quota case final quota?) {
+      if (_quotaModel != session.selected(KernelChoiceKind.model)) {
+        _refreshQuota();
+      } else if (_quotaTurn != session.lastTurnEndSeq) {
+        _quotaTurn = session.lastTurnEndSeq;
+        if (_quotaEdition case final edition?) {
+          unawaited(
+            quota.qoder.refresh(edition, age: const Duration(seconds: 30)),
+          );
+        }
+      }
     }
     _changed();
   }
@@ -2346,7 +2383,7 @@ class _Follow {
         : _from > 0 || session.hasEarlierHistory || session.loadingEarlier;
     final goal = _goal(session.goal);
     final context = _context(session.context);
-    final quota = this.quota?.of(session);
+    final quota = this.quota?.of(session, includeQoder: desktop);
     final queued = session.canQueue
         ? [
             for (final (id, item) in session.queued)
@@ -2523,7 +2560,15 @@ class _Follow {
           final choice? => LinkChoice(
             kind: kind,
             selected: choice.selected.id,
-            options: [for (final option in choice.options) _option(option)],
+            options: [
+              for (final option in choice.options)
+                _option(
+                  option,
+                  qoderFactor: desktop && kind == 'model'
+                      ? quota?.modelFactor(session, option.id)
+                      : null,
+                ),
+            ],
             kernel: kernel,
           ),
           null => null,
@@ -2544,23 +2589,26 @@ class _Follow {
     ];
   }
 
-  static LinkOption _option(KernelOption option) => LinkOption(
-    id: option.id,
-    label: option.label,
-    description: option.description,
-    group: option.group?.id,
-    groupLabel: option.group?.label,
-    caution: option.caution,
-  );
+  static LinkOption _option(KernelOption option, {num? qoderFactor}) =>
+      LinkOption(
+        id: option.id,
+        label: option.label,
+        description: option.description,
+        group: option.group?.id,
+        groupLabel: option.group?.label,
+        caution: option.caution,
+        qoderFactor: qoderFactor,
+      );
 
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     _timer?.cancel();
+    _qoderPoll?.cancel();
     if (_listening) {
       _listening = false;
       session.removeListener(_sessionChanged);
-      quota?.changes.removeListener(_changed);
+      quota?.changes.removeListener(_quotaChanged);
     }
     if (_attached) {
       _attached = false;

@@ -1,7 +1,9 @@
 import 'dart:convert';
 
 import 'package:baocode/chat/chat_session.dart';
-import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
+import 'package:baocode/kernel/agent_kernel.dart'
+    show KernelChoiceKind, KernelContext;
+import 'package:baocode/kernel/qoder/qoder_balance.dart';
 import 'package:baocode/link/link_quota.dart';
 import 'package:baocode/models/antigravity/antigravity_api.dart';
 import 'package:baocode/models/codex/codex_service.dart';
@@ -11,7 +13,8 @@ import 'package:baocode/models/model_providers.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Session extends ChatSession {
-  _Session(this.model) : super(historyCount: 0);
+  _Session(this.model, {String? cwd})
+    : super(historyCount: 0, kernelContext: KernelContext(cwd: cwd));
 
   final String model;
 
@@ -26,7 +29,10 @@ class _Accounts extends CodexService {
   final limitedOn = <String, DateTime>{};
 
   @override
-  Future<void> refreshUsage(ModelProvider provider, {bool force = true}) async {}
+  Future<void> refreshUsage(
+    ModelProvider provider, {
+    bool force = true,
+  }) async {}
 
   @override
   ProviderAccount? accountFor(ModelProvider provider, {String? session}) =>
@@ -37,9 +43,8 @@ class _Accounts extends CodexService {
     ModelProvider provider, {
     String? session,
     String? model,
-  }) => provider.accounts.firstWhere(
-    (a) => limitedOn['${a.id}/$model'] == null,
-  );
+  }) =>
+      provider.accounts.firstWhere((a) => limitedOn['${a.id}/$model'] == null);
 
   @override
   DateTime? backAt(ModelProvider provider) => null;
@@ -72,6 +77,59 @@ class _Accounts extends CodexService {
 }
 
 void main() {
+  test(
+    'Qoder data is only shared with desktops for a project on the host',
+    () async {
+      final providers = ModelProviders.memory(
+        providers: const [
+          ModelProvider(
+            id: 'q',
+            name: 'Qoder',
+            protocol: ProviderProtocol.qoder,
+            models: [ProviderModel(id: 'flash')],
+          ),
+        ],
+      );
+      final accounts = _Accounts();
+      var queries = 0;
+      final qoder = QoderBalanceService((_) async {
+        queries++;
+        return const QoderAccountSnapshot(
+          balance: QoderBalance(plan: 0),
+          modelFactors: {'flash': 0.5},
+        );
+      });
+      final model = modelRef('q', 'flash');
+      final local = _Session(model, cwd: '/project');
+      final ssh = _Session(model, cwd: 'ssh://another-host/project');
+      addTearDown(providers.dispose);
+      addTearDown(accounts.dispose);
+      addTearDown(qoder.dispose);
+      addTearDown(local.dispose);
+      addTearDown(ssh.dispose);
+      final quota = LinkQuota(
+        providers: providers,
+        codex: accounts,
+        qoder: qoder,
+      );
+
+      await quota.refresh(local);
+      await quota.refresh(ssh, includeQoder: true);
+      expect(queries, 0);
+      await quota.refresh(local, includeQoder: true);
+      expect(queries, 1);
+      expect(quota.modelFactor(local, model), 0.5);
+      expect(quota.modelFactor(ssh, model), isNull);
+      expect(quota.of(ssh, includeQoder: true), isNull);
+      expect(quota.of(local), isNull);
+      expect(quota.of(local, includeQoder: true), {
+        'qoder': 'qoder-acp',
+        'rounds': 0,
+        'balance': {'plan': 0},
+      });
+    },
+  );
+
   test("Antigravity's, as the phone reads it: the model's pool", () {
     const a = ProviderAccount(id: 'a@x', email: 'a@x');
     const b = ProviderAccount(id: 'b@x', email: 'b@x');

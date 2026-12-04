@@ -1,17 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 
 import '../../channel/channel_setup.dart' show ChannelSetup;
 import '../../kernel/agent_kernel.dart';
 import '../../kernel/kernel_types.dart';
 import '../../kernel/qoder/qoder_balance.dart';
-import '../../kernel/qoder/qoder_edition.dart';
-import '../../kernel/qoder/qoder_models.dart';
 import '../../l10n/l10n.dart';
-import '../../models/model_provider.dart'
-    show ProviderModel, ProviderProtocol, parseModelRef;
+import '../../models/model_provider.dart' show ProviderProtocol, parseModelRef;
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart' show codexService;
 import '../../models/model_welcome.dart';
@@ -25,6 +21,7 @@ import '../chat_session.dart';
 import '../resume_after_reset.dart';
 import '../widgets/hover_builder.dart';
 import 'composer_picker.dart';
+import 'qoder_factor_label.dart';
 
 /// The pill that picks [session]'s model, each model's settings (its
 /// effort, its context) beside it: the composer's, and the one a plan is
@@ -139,17 +136,6 @@ class SessionModelPicker extends StatelessWidget {
     );
   }
 
-  (QoderEdition, ProviderModel)? _qoderModel(KernelOption option) {
-    // Options already use the endpoint's exact model ref. Do not fall back
-    // to another model (as resolve() can) when attaching a price to a row.
-    final ref = parseModelRef(option.id);
-    final provider = _providers.provider(ref?.provider);
-    final model = ref == null ? null : provider?.model(ref.model);
-    if (provider == null || model == null) return null;
-    final edition = provider.protocolOf(model).qoderEdition;
-    return edition == null ? null : (edition, model);
-  }
-
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
@@ -178,7 +164,6 @@ class SessionModelPicker extends StatelessWidget {
     final local =
         AppPlatform.isDesktop &&
         (cwd == null || RemoteLocation.hostOf(cwd) == null);
-    final format = local ? NumberFormat.decimalPattern(l10n.localeName) : null;
     return ComposerPicker(
       key: pickerKey,
       options: model.options,
@@ -192,32 +177,23 @@ class SessionModelPicker extends StatelessWidget {
               // Ask when the user opens the picker, including from a non-Qoder model.
               for (final edition
                   in model.options
-                      .map(_qoderModel)
+                      .map((option) => qoderModelOf(_providers, option.id))
                       .nonNulls
                       .map((m) => m.$1)
                       .toSet()) {
                 unawaited(_qoderService.refresh(edition));
               }
             },
-      rowAccessory: format == null
+      rowAccessory: !local
           ? null
           : (option) {
-              if (_qoderModel(option) case (final edition, final model)
-                  when model.id != QoderModels.automatic.id ||
-                      model.label != QoderModels.automatic.label) {
-                if (_qoderService.snapshot(edition)?.modelFactors[model.id]
+              if (qoderModelOf(_providers, option.id) case (
+                final edition,
+                final model,
+              )) {
+                if (_qoderService.snapshot(edition)?.factorFor(model)
                     case final factor?) {
-                  final value = format.format(factor);
-                  return Tooltip(
-                    message: l10n.qoderUsageFactor(value),
-                    child: Text(
-                      '$value×',
-                      style: TextStyle(
-                        color: AppColors.textMuted,
-                        fontSize: 11,
-                      ),
-                    ),
-                  );
+                  return QoderFactorLabel(factor);
                 }
               }
               return null;

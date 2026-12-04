@@ -276,11 +276,16 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   Widget build(BuildContext context) {
     final Widget pill;
     if (_edition case final edition?) {
-      pill = _QoderQuotaPill(
+      final loading = _qoderBalance.loading(edition);
+      pill = QoderQuotaPill(
         key: ValueKey(edition),
         edition: edition,
         rounds: _qoderRounds,
-        service: _qoderBalance,
+        balance: _qoderBalance.snapshot(edition)?.balance,
+        loading: loading,
+        onRefresh: loading
+            ? null
+            : () => unawaited(_qoderBalance.refresh(edition, force: true)),
       );
     } else if (_provider case final provider?) {
       pill = _QuotaPill(
@@ -320,24 +325,27 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
 }
 
 /// Separate account-wide Credits from this conversation's ACP rounds.
-class _QoderQuotaPill extends StatelessWidget {
-  const _QoderQuotaPill({
+class QoderQuotaPill extends StatelessWidget {
+  const QoderQuotaPill({
     super.key,
     required this.edition,
     required this.rounds,
-    required this.service,
+    required this.balance,
+    required this.loading,
+    required this.onRefresh,
+    this.refreshError,
   });
 
   final QoderEdition edition;
   final int? rounds;
-  final QoderBalanceService service;
+  final QoderBalance? balance;
+  final bool loading;
+  final VoidCallback? onRefresh;
+  final String? refreshError;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final snapshot = service.snapshot(edition);
-    final balance = snapshot?.balance;
-    final busy = service.loading(edition);
     final format = NumberFormat.decimalPattern(l10n.localeName);
     final roundLabel = switch (rounds) {
       final n? => l10n.qoderUsageRounds(n),
@@ -348,7 +356,7 @@ class _QoderQuotaPill extends StatelessWidget {
       if (balance?.addOn case final n?) (l10n.qoderUsageAddOn, n),
       if (balance?.organization case final n?) (l10n.qoderUsageOrganization, n),
     ];
-    final unavailable = busy
+    final unavailable = loading
         ? l10n.qoderUsageLoading
         : l10n.modelsAccountQuotaUnknown;
     final summary = buckets.isEmpty
@@ -364,11 +372,10 @@ class _QoderQuotaPill extends StatelessWidget {
       warn: warn,
       panel: (context) => QuotaDetailsPanel(
         provider: edition.label,
-        onRefresh: busy
-            ? null
-            : () => unawaited(service.refresh(edition, force: true)),
+        onRefresh: onRefresh,
         children: [
           const SizedBox(height: 6),
+          if (refreshError case final error?) Text(error),
           if (buckets.isEmpty)
             Text(unavailable)
           else

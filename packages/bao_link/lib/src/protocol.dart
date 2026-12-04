@@ -18,7 +18,8 @@ abstract final class LinkMethods {
   /// explicit approval on the host. `"modelChoices": true` in the desktop
   /// reply means it supports [choose] for models and reasoning effort,
   /// `"sessionChoices": true` for modes and approval permissions, and
-  /// `"filePreview": true` for [filePreview].
+  /// `"filePreview": true` for [filePreview]. `"qoderUsage": true` opts into
+  /// the model catalog refresh variant of [quota].
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
@@ -128,7 +129,8 @@ abstract final class LinkMethods {
 
   /// `{"session"}`: the quota of the session's model's accounts asked
   /// again ([LinkSessionUpdate.quota]); answered once it came, the update
-  /// following.
+  /// following. With `"models": true`, refresh Qoder reference multipliers for
+  /// the session's model options instead (desktop hosts advertising `qoderUsage`).
   static const quota = 'quota';
 
   /// `{"session", "title"}`.
@@ -1029,6 +1031,7 @@ class LinkOption {
     this.group,
     this.groupLabel,
     this.caution = false,
+    this.qoderFactor,
   });
 
   factory LinkOption.fromJson(Map<String, Object?> json) => LinkOption(
@@ -1038,6 +1041,10 @@ class LinkOption {
     group: json['group'] as String?,
     groupLabel: json['groupLabel'] as String?,
     caution: json['caution'] as bool? ?? false,
+    qoderFactor: switch (json['qoderFactor']) {
+      final num factor when factor.isFinite && factor >= 0 => factor,
+      _ => null,
+    },
   );
 
   final String id;
@@ -1049,6 +1056,9 @@ class LinkOption {
   final String? groupLabel;
   final bool caution;
 
+  /// The paired host's reference Credit multiplier, when this is a Qoder model.
+  final num? qoderFactor;
+
   Map<String, Object?> toJson() => {
     'id': id,
     'label': label,
@@ -1056,6 +1066,7 @@ class LinkOption {
     'group': ?group,
     'groupLabel': ?groupLabel,
     if (caution) 'caution': true,
+    'qoderFactor': ?qoderFactor,
   };
 }
 
@@ -1172,6 +1183,9 @@ class LinkSessionUpdate {
   /// `back` is when the first of them can be used again, when none can
   /// now; an account's `until`, when it can; `at`, when its quota was
   /// learned; `left`, a percentage. Times in milliseconds since the epoch.
+  /// For Qoder, `{"qoder", "rounds"?, "loading"?, "balance"?}` instead:
+  /// `qoder` is the edition's kernel id and `balance` holds the remaining
+  /// Credits by bucket (`plan`, `addOn`, `organization`) and `exceeded`.
   final Map<String, Object?>? quota;
 
   /// The messages waiting in the desktop's queue for this session: each

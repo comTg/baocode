@@ -2,7 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../models/model_provider.dart';
+import '../../models/model_providers.dart';
 import 'qoder_edition.dart';
+import 'qoder_models.dart';
 import 'qoder_transport.dart' show queryQoderAccount;
 import 'qoder_usage_daemon.dart' show QoderAccountData;
 
@@ -53,6 +56,15 @@ class QoderAccountSnapshot {
   /// any discount already reflected in the catalog. Not a per-turn price.
   final Map<String, num> modelFactors;
 
+  num? factorFor(ProviderModel model) {
+    // The placeholder delegates model selection to the CLI; it has no price.
+    if (model.id == QoderModels.automatic.id &&
+        model.label == QoderModels.automatic.label) {
+      return null;
+    }
+    return modelFactors[model.id];
+  }
+
   static QoderAccountSnapshot? fromData(QoderAccountData? data) {
     if (data == null) return null;
     final factors = <String, num>{};
@@ -83,6 +95,21 @@ class QoderAccountSnapshot {
       }),
     );
   }
+}
+
+/// Match a picker option exactly. Unlike resolve(), never take another
+/// model's reference multiplier when an option no longer exists.
+(QoderEdition, ProviderModel)? qoderModelOf(
+  ModelProviders providers,
+  String? modelRef,
+) {
+  final ref = parseModelRef(modelRef);
+  if (ref == null) return null;
+  final provider = providers.provider(ref.provider);
+  final model = provider?.model(ref.model);
+  if (provider == null || model == null) return null;
+  final edition = provider.protocolOf(model).qoderEdition;
+  return edition == null ? null : (edition, model);
 }
 
 /// One short-lived snapshot per edition, shared by all open conversations.

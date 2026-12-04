@@ -458,6 +458,7 @@ class DesktopLink extends ChangeNotifier {
       ..modelChoices = hello['modelChoices'] == true
       ..sessionChoices = hello['sessionChoices'] == true
       ..filePreview = hello['filePreview'] == true
+      ..qoderUsage = hello['qoderUsage'] == true
       ..attempt = 0
       ..error = null
       ..events = peer.events.listen((event) => _event(link, peer, event));
@@ -778,6 +779,12 @@ class DesktopLink extends ChangeNotifier {
         .call(LinkMethods.quota, {'session': current.id});
   }
 
+  Future<void> refreshQoderModels(DesktopSession current) async {
+    if (_active?.qoderUsage != true) return;
+    await _sessionPeer(current)
+        .call(LinkMethods.quota, {'session': current.id, 'models': true});
+  }
+
   Future<void> choose(
     DesktopSession current,
     String kind,
@@ -843,6 +850,7 @@ class _DesktopConnection {
   bool modelChoices = false;
   bool sessionChoices = false;
   bool filePreview = false;
+  bool qoderUsage = false;
   StreamSubscription<LinkEvent>? events;
   StreamSubscription<LinkPath>? paths;
   Timer? retry;
