@@ -15299,7 +15299,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get desktopLinkAllowDescription =>
-      'Paired computers can continue your listed conversations and respond to approval requests.';
+      'Paired computers can continue your listed conversations, preview files within their projects, and respond to approval requests.';
 
   @override
   String get desktopLinkInvite => 'Invite another computer';
@@ -15419,6 +15419,22 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get desktopLinkSessionError => 'Unable to load this conversation.';
+
+  @override
+  String get desktopLinkQuotaRefreshError =>
+      'Unable to refresh quota on the connected computer.';
+
+  @override
+  String get desktopLinkFilePreviewError =>
+      'Unable to preview this file from the connected computer.';
+
+  @override
+  String get desktopLinkFilePreviewTooLarge =>
+      'This file is too large to preview.';
+
+  @override
+  String get desktopLinkFilePreviewBinary =>
+      'This file type doesn\'t have a preview.';
 
   @override
   String get desktopLinkNewChatError =>

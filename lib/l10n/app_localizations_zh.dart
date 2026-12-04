@@ -14454,7 +14454,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopLinkAllow => '允许其他电脑连接';
 
   @override
-  String get desktopLinkAllowDescription => '已配对的电脑可以继续侧栏中的会话，并处理审批请求。';
+  String get desktopLinkAllowDescription =>
+      '已配对的电脑可以继续侧栏中的会话、预览会话项目内的文件，并处理审批请求。';
 
   @override
   String get desktopLinkInvite => '邀请另一台电脑';
@@ -14566,6 +14567,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkSessionError => '无法加载此会话。';
+
+  @override
+  String get desktopLinkQuotaRefreshError => '无法刷新远程电脑上的额度。';
+
+  @override
+  String get desktopLinkFilePreviewError => '无法预览远程电脑上的这个文件。';
+
+  @override
+  String get desktopLinkFilePreviewTooLarge => '文件过大，无法预览。';
+
+  @override
+  String get desktopLinkFilePreviewBinary => '此文件类型不支持预览。';
 
   @override
   String get desktopLinkNewChatError => '无法在远程电脑上新建会话。';

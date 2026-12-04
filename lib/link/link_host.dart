@@ -1636,6 +1636,7 @@ class LinkHost extends ChangeNotifier {
     'desktop': true,
     'modelChoices': true,
     'sessionChoices': true,
+    'filePreview': true,
     'device': _deviceInfo().toJson(),
   };
 
@@ -1667,6 +1668,8 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.open:
       case LinkMethods.earlier:
       case LinkMethods.close:
+      case LinkMethods.quota:
+      case LinkMethods.filePreview:
         return bridge.handle(method, params);
       case LinkMethods.send:
         return bridge.handle(method, {
@@ -1710,6 +1713,9 @@ class LinkHost extends ChangeNotifier {
         workspace: workspace,
         peer: connection.peer,
         device: _deviceInfo,
+        filesOf: filesOf,
+        reachHost: reachHost,
+        quota: quota,
         desktop: true,
         acks: acks,
       )..start());

@@ -24778,7 +24778,7 @@ abstract class AppLocalizations {
   /// No description provided for @desktopLinkAllowDescription.
   ///
   /// In en, this message translates to:
-  /// **'Paired computers can continue your listed conversations and respond to approval requests.'**
+  /// **'Paired computers can continue your listed conversations, preview files within their projects, and respond to approval requests.'**
   String get desktopLinkAllowDescription;
 
   /// No description provided for @desktopLinkInvite.
@@ -24978,6 +24978,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unable to load this conversation.'**
   String get desktopLinkSessionError;
+
+  /// No description provided for @desktopLinkQuotaRefreshError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to refresh quota on the connected computer.'**
+  String get desktopLinkQuotaRefreshError;
+
+  /// No description provided for @desktopLinkFilePreviewError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to preview this file from the connected computer.'**
+  String get desktopLinkFilePreviewError;
+
+  /// No description provided for @desktopLinkFilePreviewTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'This file is too large to preview.'**
+  String get desktopLinkFilePreviewTooLarge;
+
+  /// No description provided for @desktopLinkFilePreviewBinary.
+  ///
+  /// In en, this message translates to:
+  /// **'This file type doesn\'t have a preview.'**
+  String get desktopLinkFilePreviewBinary;
 
   /// No description provided for @desktopLinkNewChatError.
   ///

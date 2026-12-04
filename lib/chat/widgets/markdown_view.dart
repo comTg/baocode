@@ -360,7 +360,16 @@ class _MarkdownViewState extends State<MarkdownView> {
       // An image file as it is; the others of the message a click away.
       image: (src, alt, title, {width, height}) {
         final path = markdownImagePath(src, files);
-        if (path == null) return _imageLink(src, alt);
+        if (path == null) {
+          final link = FileLink.parseHref(src);
+          return _imageLink(
+            src,
+            alt,
+            onTap: !files.allowLocal && link != null && link.machine == null
+                ? () => files.openLink(link)
+                : null,
+          );
+        }
         return MarkdownImage(
           path: path,
           alt: alt,
@@ -598,16 +607,20 @@ List<String> _imageSources(List<md.Node> nodes) {
 
 /// An image the chat does not show (one on the web: its address could
 /// tell a server what the agent read): its alt text, a link to it.
-Widget _imageLink(String src, String alt) {
+Widget _imageLink(String src, String alt, {VoidCallback? onTap}) {
   final label = '[${alt.isEmpty ? 'image' : alt}]';
-  final recognizer = _linkRecognizer(src);
-  if (recognizer is! TapGestureRecognizer) {
+  if (onTap == null) {
+    final recognizer = _linkRecognizer(src);
+    onTap = recognizer?.onTap;
+    recognizer?.dispose();
+  }
+  if (onTap == null) {
     return Text(label, style: TextStyle(color: AppColors.textMuted));
   }
   return MouseRegion(
     cursor: SystemMouseCursors.click,
     child: GestureDetector(
-      onTap: recognizer.onTap,
+      onTap: onTap,
       child: IdeHover(
         message: src,
         child: Text(label, style: TextStyle(color: AppColors.accent)),
@@ -1305,7 +1318,7 @@ InlineSpan _scriptSpan(
 /// Opens [href] in the default browser (or mail app). Only web and mail
 /// links: the text is the agent's, and `open` would as well run a local
 /// file or app.
-GestureRecognizer? _linkRecognizer(String? href) {
+TapGestureRecognizer? _linkRecognizer(String? href) {
   final uri = href == null ? null : Uri.tryParse(href.trim());
   if (uri == null || !const {'http', 'https', 'mailto'}.contains(uri.scheme)) {
     return null;

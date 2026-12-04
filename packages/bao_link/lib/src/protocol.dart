@@ -17,7 +17,8 @@ abstract final class LinkMethods {
   /// The host responds with `"desktop": true`; new desktops always require
   /// explicit approval on the host. `"modelChoices": true` in the desktop
   /// reply means it supports [choose] for models and reasoning effort,
-  /// and `"sessionChoices": true` for modes and approval permissions.
+  /// `"sessionChoices": true` for modes and approval permissions, and
+  /// `"filePreview": true` for [filePreview].
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
@@ -184,6 +185,14 @@ abstract final class LinkMethods {
   /// (`original`, what it was before its agents changed it: empty when they
   /// added it), or `{"binary": true}`, or `{"tooLarge": true, "size"}`.
   static const read = 'read';
+
+  /// Paired desktops only. `{"session", "path", "stat"?}`: a file within
+  /// a project folder of an accessible, followed session. A stat returns
+  /// `{"exists": true}` without reading the file. A preview returns
+  /// `{"text", "path"}`, `{"data", "type", "path"}` (base64 bitmap),
+  /// `{"binary": true}`, or `{"tooLarge": true}`. Missing or out-of-scope
+  /// files return `notFound`.
+  static const filePreview = 'filePreview';
 
   /// `{}`: Claude Code's customizations on the desktop, the user's and
   /// its projects': `{"items": [LinkExtension]}`.
@@ -354,6 +363,7 @@ abstract final class LinkMethods {
   /// agent opened after it waited seconds over a relay.
   static const bulk = {
     read,
+    filePreview,
     image,
     download,
     upload,

@@ -89,6 +89,8 @@ class DesktopLink extends ChangeNotifier {
         link.liveState?.projects.isNotEmpty == true;
   }
 
+  bool get supportsFilePreview => connected && _active!.filePreview;
+
   bool supportsChoice(String kind) =>
       connected &&
       switch (kind) {
@@ -455,6 +457,7 @@ class DesktopLink extends ChangeNotifier {
       ..peer = peer
       ..modelChoices = hello['modelChoices'] == true
       ..sessionChoices = hello['sessionChoices'] == true
+      ..filePreview = hello['filePreview'] == true
       ..attempt = 0
       ..error = null
       ..events = peer.events.listen((event) => _event(link, peer, event));
@@ -716,6 +719,36 @@ class DesktopLink extends ChangeNotifier {
     });
   }
 
+  /// A preview (or existence check) from the host currently following [current].
+  /// Null if the host or conversation switched while the request was in flight.
+  Future<Map<String, Object?>?> filePreview(
+    DesktopSession current,
+    String path, {
+    bool stat = false,
+  }) async {
+    if (!supportsFilePreview) return null;
+    final peer = _sessionPeer(current);
+    bool stillCurrent() => _peer == peer && session == current && current.ready;
+    try {
+      final reply = await peer.call(LinkMethods.filePreview, {
+        'session': current.id,
+        'path': path,
+        if (stat) 'stat': true,
+      });
+      if (!stillCurrent()) return null;
+      if (reply is Map<String, Object?>) return reply;
+      throw const FormatException('Invalid file preview');
+    } on Object {
+      if (stillCurrent()) rethrow;
+      return null;
+    }
+  }
+
+  Future<void> refreshQuota(DesktopSession current) async {
+    await _sessionPeer(current)
+        .call(LinkMethods.quota, {'session': current.id});
+  }
+
   Future<void> choose(
     DesktopSession current,
     String kind,
@@ -780,6 +813,7 @@ class _DesktopConnection {
   bool creating = false;
   bool modelChoices = false;
   bool sessionChoices = false;
+  bool filePreview = false;
   StreamSubscription<LinkEvent>? events;
   StreamSubscription<LinkPath>? paths;
   Timer? retry;
@@ -823,6 +857,8 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
   Map<String, Object?>? interaction;
   ContextUsage? _context;
   ContextUsage? get context => _context;
+  Map<String, Object?>? _quota;
+  Map<String, Object?>? get quota => _quota;
   List<LinkChoice> _choices = const [];
 
   LinkChoice? choice(String kind) =>
@@ -846,6 +882,7 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
     interaction = update.interaction;
     _choices = update.choices;
     _context = _decodeContext(update.context);
+    _quota = update.quota;
     hasEarlier = update.earlier == true;
     ready = true;
     isStreaming = update.live;

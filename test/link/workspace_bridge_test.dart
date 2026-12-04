@@ -21,6 +21,7 @@ import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 import '../kernel_test.dart' show FakeCli;
 
@@ -149,6 +150,123 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 60));
     await pumpEventQueue();
   }
+
+  test('desktop previews only files in the followed project roots', () async {
+    final temp = await Directory.systemTemp.createTemp('desktop-preview-');
+    addTearDown(() => temp.delete(recursive: true));
+    final root = await Directory(p.join(temp.path, 'project')).create();
+    final extra = await Directory(p.join(temp.path, 'extra')).create();
+    final outside = await Directory(p.join(temp.path, 'project-other'))
+        .create();
+    final text = await File(p.join(root.path, 'text.txt')).writeAsString('hi');
+    final other = await File(p.join(extra.path, 'other.txt'))
+        .writeAsString('ok');
+    final secret = await File(p.join(outside.path, 'secret.txt'))
+        .writeAsString('private');
+    await File(p.join(root.path, 'binary')).writeAsBytes([0, 1]);
+    final big = await File(p.join(root.path, 'big.txt'))
+        .open(mode: FileMode.write);
+    await big.truncate(LinkLimits.file + 1);
+    await big.close();
+    const bitmap =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jq5kAAAAASUVORK5CYII=';
+    await File(p.join(root.path, 'image.png'))
+        .writeAsBytes(base64.decode(bitmap));
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+    await File(p.join(root.path, 'image.svg')).writeAsString(svg);
+    await File(p.join(root.path, 'fake.png')).writeAsString(svg);
+
+    final project = Project.at(root.path);
+    final (viewer, host) = await peers();
+    final shared = Workspace(projects: [project], kernels: workspace.kernels);
+    addTearDown(shared.dispose);
+    shared.addFolder(project.path, extra.path);
+    final desktopBridge = WorkspaceBridge(
+      workspace: shared,
+      peer: host,
+      device: bridge.device,
+      desktop: true,
+    )..start();
+    addTearDown(viewer.close);
+    addTearDown(desktopBridge.dispose);
+    host.onRequest = desktopBridge.handle;
+    final draft = (await viewer.call(LinkMethods.draft, {
+      'project': project.path,
+    }) as Map)['session'];
+    Future<Object?> preview(String path, {bool stat = false}) => viewer.call(
+      LinkMethods.filePreview,
+      {'session': draft, 'path': path, if (stat) 'stat': true},
+    );
+    final notFound = throwsA(
+      isA<LinkRemoteException>().having(
+        (error) => error.code,
+        'code',
+        LinkErrors.notFound,
+      ),
+    );
+    await expectLater(preview('text.txt'), notFound);
+    await expectLater(
+      bridge.handle(LinkMethods.filePreview, {
+        'session': id,
+        'path': 'text.txt',
+      }),
+      throwsA(
+        isA<LinkRemoteException>().having(
+          (error) => error.code,
+          'code',
+          LinkErrors.unknown,
+        ),
+      ),
+    );
+    await viewer.call(LinkMethods.open, {'session': draft});
+    expect(await preview('text.txt'), {'path': text.path, 'text': 'hi'});
+    expect(await preview('folder/../text.txt'), {
+      'path': text.path,
+      'text': 'hi',
+    });
+    expect(await preview(text.path, stat: true), {'exists': true});
+    expect(await preview('extra/other.txt'), {
+      'path': other.path,
+      'text': 'ok',
+    });
+    expect(await preview('other.txt'), {'path': other.path, 'text': 'ok'});
+    expect(await preview('binary'), {'binary': true});
+    expect(await preview('big.txt', stat: true), {'exists': true});
+    expect(await preview('big.txt'), {'tooLarge': true});
+    expect(await preview('image.png'), {
+      'path': p.join(root.path, 'image.png'),
+      'type': 'image/png',
+      'data': bitmap,
+    });
+    expect(await preview('image.svg'), {
+      'path': p.join(root.path, 'image.svg'),
+      'text': svg,
+    });
+    expect(await preview('fake.png'), {'binary': true});
+    await expectLater(preview(root.path, stat: true), notFound);
+    await expectLater(preview(secret.path, stat: true), notFound);
+    await expectLater(preview('../project-other/secret.txt'), notFound);
+    await expectLater(preview('missing.txt'), notFound);
+    if (!Platform.isWindows) {
+      final escape = await Link(p.join(root.path, 'escape'))
+          .create(outside.path);
+      final shortcut = await Link(p.join(root.path, 'inside.txt'))
+          .create(text.path);
+      await expectLater(
+        preview(p.join(escape.path, 'secret.txt'), stat: true),
+        notFound,
+      );
+      await expectLater(preview(p.join(escape.path, 'secret.txt')), notFound);
+      expect(await preview(shortcut.path), {
+        'path': shortcut.path,
+        'text': 'hi',
+      });
+    }
+    shared.removeFolder(project.path, extra.path);
+    await expectLater(preview(other.path), notFound);
+    await viewer.call(LinkMethods.close, {'session': draft});
+    await expectLater(preview(text.path), notFound);
+  });
 
   group('without a window', () {
     test('gives everything, and says nothing of earlier', () async {

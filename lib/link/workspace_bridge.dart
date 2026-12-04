@@ -32,6 +32,8 @@ import '../remote/ssh_host.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'chat_codec.dart';
+import 'desktop_file_preview_stub.dart'
+    if (dart.library.io) 'desktop_file_preview.dart';
 import 'interaction_codec.dart';
 import 'link_quota.dart';
 import 'screen_host_service.dart';
@@ -909,6 +911,8 @@ class WorkspaceBridge {
           _project(params['project']),
           params['path'] as String? ?? '',
         );
+      case LinkMethods.filePreview when desktop:
+        return _filePreview(params);
       case LinkMethods.read:
         return _readFile(
           _filesProject(params),
@@ -1575,6 +1579,58 @@ class WorkspaceBridge {
     };
   }
 
+  Future<Map<String, Object?>> _filePreview(Map<String, Object?> params) async {
+    final thread = _thread(params['session']);
+    final id = idOf(thread);
+    final project = thread.project;
+    final follow = _follows[id];
+    void checkFollow() {
+      if (_disposed ||
+          follow == null ||
+          !identical(_follows[id], follow) ||
+          _thread(id).project != project) {
+        throw const LinkRemoteException(
+          LinkErrors.notFound,
+          'No agent followed',
+        );
+      }
+    }
+
+    checkFollow();
+    final path = params['path'];
+    if (path is! String || path.isEmpty) {
+      throw const LinkRemoteException(LinkErrors.notFound, 'No file');
+    }
+    await _reach(project);
+    checkFollow();
+    final (:files, :paths) = _filesOf(project);
+    // A multi-root workspace's own folder contains internal app data, not
+    // the folders shared by the user (even when that workspace is empty).
+    List<(String, String)> rootsOf() =>
+        workspace.multiRootAt(project.path)?.folders.isEmpty == true
+        ? const <(String, String)>[]
+        : _rootsOf(project);
+    final roots = rootsOf();
+    final result = await desktopFilePreview(
+      files: files,
+      paths: paths,
+      roots: roots,
+      path: path,
+      stat: params['stat'] == true,
+      encodeImage: _encodeBytesAsync,
+    );
+    checkFollow();
+    final currentRoots = rootsOf().toSet();
+    if (currentRoots.length != roots.length ||
+        !currentRoots.containsAll(roots)) {
+      throw const LinkRemoteException(
+        LinkErrors.notFound,
+        'Project folders changed',
+      );
+    }
+    return result;
+  }
+
   Future<Map<String, Object?>> _readFile(Project project, String path) async {
     await _reach(project);
     final (:files, :paths) = _filesOf(project);
@@ -1855,12 +1911,27 @@ class _Follow {
   void _listen() {
     if (_listening || _disposed) return;
     _listening = true;
-    session.addListener(_changed);
+    session.addListener(_sessionChanged);
+    quota?.changes.addListener(_changed);
+    _refreshQuota();
+  }
+
+  String? _quotaModel;
+
+  void _refreshQuota() {
     if (quota case final quota?) {
-      quota.changes.addListener(_changed);
-      // Not known, or old: nothing on the desktop may be asking now.
+      _quotaModel = session.selected(KernelChoiceKind.model);
+      // Not known, or old: no local conversation view may be asking now.
       unawaited(quota.refresh(session, force: false).catchError((_) {}));
     }
+  }
+
+  void _sessionChanged() {
+    if (quota != null &&
+        _quotaModel != session.selected(KernelChoiceKind.model)) {
+      _refreshQuota();
+    }
+    _changed();
   }
 
   /// Follows [session]: all of it at first, or the last of it with a
@@ -2465,7 +2536,7 @@ class _Follow {
     _timer?.cancel();
     if (_listening) {
       _listening = false;
-      session.removeListener(_changed);
+      session.removeListener(_sessionChanged);
       quota?.changes.removeListener(_changed);
     }
     if (_attached) {

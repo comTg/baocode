@@ -3,12 +3,14 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
 
 import '../../base/smooth_scroll.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
+import '../side_panel/file_link.dart';
 import '../side_panel/file_open.dart';
 import 'code_citation.dart' show CodeBlockIconButton;
 
@@ -36,20 +38,28 @@ Future<void> showTextDialog(
   BuildContext context, {
   required String title,
   required String text,
+  FileLineRange? range,
 }) => showGeneralDialog<void>(
   context: context,
   barrierDismissible: true,
   barrierLabel: context.l10n.commonDismiss,
   barrierColor: const Color(0x80000000),
   transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => TextPreview(title: title, text: text),
+  pageBuilder: (context, _, _) =>
+      TextPreview(title: title, text: text, range: range),
 );
 
 class TextPreview extends StatefulWidget {
-  const TextPreview({super.key, required this.title, required this.text});
+  const TextPreview({
+    super.key,
+    required this.title,
+    required this.text,
+    this.range,
+  });
 
   final String title;
   final String text;
+  final FileLineRange? range;
 
   @override
   State<TextPreview> createState() => _TextPreviewState();
@@ -58,6 +68,7 @@ class TextPreview extends StatefulWidget {
 class _TextPreviewState extends State<TextPreview> {
   late final List<String> _lines = widget.text.split('\n');
   final _scroll = SmoothScrollController();
+  final _list = ListController();
   bool _copied = false;
   Timer? _copiedTimer;
 
@@ -66,8 +77,24 @@ class _TextPreviewState extends State<TextPreview> {
   static const _lineLength = 20000;
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.range case final range?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_list.isAttached || !_scroll.hasClients) return;
+        _list.jumpToItem(
+          index: (range.start - 3).clamp(0, _lines.length - 1),
+          scrollController: _scroll,
+          alignment: 0,
+        );
+      });
+    }
+  }
+
+  @override
   void dispose() {
     _copiedTimer?.cancel();
+    _list.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -89,6 +116,43 @@ class _TextPreviewState extends State<TextPreview> {
         .copyWith(color: AppColors.text, height: 1.5);
     final numbers = style.copyWith(color: AppColors.textFaint);
     final gutter = '${_lines.length}'.length * 8.0 + 16;
+    final range = widget.range;
+    Widget lineAt(BuildContext context, int i) {
+      final line = _lines[i];
+      final row = Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SelectionContainer.disabled(
+            child: SizedBox(
+              width: gutter,
+              child: Text(
+                '${i + 1}',
+                textAlign: TextAlign.right,
+                style: numbers,
+              ),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Text(
+              line.length > _lineLength
+                  ? '${line.substring(0, _lineLength)}…'
+                  : line,
+              style: style,
+            ),
+          ),
+        ],
+      );
+      if (range == null || i + 1 < range.start || i + 1 > range.end) return row;
+      return ColoredBox(
+        color: AppColors.accent.withValues(alpha: .15),
+        child: row,
+      );
+    }
+
+    // As tall as a few lines; more fill the room it has.
+    final shrinkWrap = _lines.length <= 60;
+    const padding = EdgeInsets.fromLTRB(0, 10, 16, 12);
     return Center(
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -148,41 +212,22 @@ class _TextPreviewState extends State<TextPreview> {
                     child: SelectionArea(
                       child: Scrollbar(
                         controller: _scroll,
-                        child: ListView.builder(
-                          controller: _scroll,
-                          // As tall as a few lines; more fill the room it
-                          // has, built as they scroll into view.
-                          shrinkWrap: _lines.length <= 60,
-                          padding: const EdgeInsets.fromLTRB(0, 10, 16, 12),
-                          itemCount: _lines.length,
-                          itemBuilder: (context, i) {
-                            final line = _lines[i];
-                            return Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SelectionContainer.disabled(
-                                  child: SizedBox(
-                                    width: gutter,
-                                    child: Text(
-                                      '${i + 1}',
-                                      textAlign: TextAlign.right,
-                                      style: numbers,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Text(
-                                    line.length > _lineLength
-                                        ? '${line.substring(0, _lineLength)}…'
-                                        : line,
-                                    style: style,
-                                  ),
-                                ),
-                              ],
-                            );
-                          },
-                        ),
+                        child: range == null
+                            ? ListView.builder(
+                                controller: _scroll,
+                                shrinkWrap: shrinkWrap,
+                                padding: padding,
+                                itemCount: _lines.length,
+                                itemBuilder: lineAt,
+                              )
+                            : SuperListView.builder(
+                                controller: _scroll,
+                                listController: _list,
+                                shrinkWrap: shrinkWrap,
+                                padding: padding,
+                                itemCount: _lines.length,
+                                itemBuilder: lineAt,
+                              ),
                       ),
                     ),
                   ),

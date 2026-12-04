@@ -30,8 +30,10 @@ import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
+import 'desktop_file_links.dart';
 import 'desktop_link.dart';
 import 'desktop_pairing_dialog.dart';
+import 'desktop_quota_bar.dart';
 
 class DesktopConversationView extends StatelessWidget {
   const DesktopConversationView({
@@ -499,6 +501,22 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final permission = choice('permission');
     final model = choice('model');
     final effort = choice('effort');
+    final state = link.state;
+    final projectId =
+        current.draftProject ??
+        state?.sessions
+            .where((session) => session.id == current.id)
+            .firstOrNull
+            ?.project;
+    final project = state?.projects
+        .where((project) => project.id == projectId)
+        .firstOrNull;
+    final history = ChatHistoryView(
+      feed: current,
+      underTitle: true,
+      maxContentWidth: width,
+      minimap: ChatMinimap.enabled.value,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -537,12 +555,14 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                 )
-              : ChatHistoryView(
-                  feed: current,
-                  underTitle: true,
-                  maxContentWidth: width,
-                  minimap: ChatMinimap.enabled.value,
-                ),
+              : enabled && project != null && link.supportsFilePreview
+              ? DesktopFileLinks(
+                  link: link,
+                  session: current,
+                  project: project,
+                  child: history,
+                )
+              : history,
         ),
         ConversationColumn(
           maxWidth: width,
@@ -703,6 +723,18 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                   ],
                 ),
               ),
+              if (current.quota case final snapshot? when enabled)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: DesktopQuotaBar(
+                      key: ValueKey(current.choice('model')?.selected),
+                      snapshot: snapshot,
+                      onRefresh: () => link.refreshQuota(current),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),

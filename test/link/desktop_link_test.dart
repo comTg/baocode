@@ -1,29 +1,38 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bao_link/bao_link.dart';
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
-import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
+import 'package:baocode/chat/chat_session.dart'
+    show ChatSession, ComposerMessage;
 import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/composer/composer_surface.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
 import 'package:baocode/chat/reply_suggestions.dart';
+import 'package:baocode/chat/side_panel/file_link.dart';
 import 'package:baocode/chat/widgets/chat_minimap.dart';
 import 'package:baocode/chat/widgets/context_meter.dart';
+import 'package:baocode/chat/widgets/text_preview.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
-import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/kernel_types.dart' hide TextPreview;
 import 'package:baocode/kernel/prompt_suggestions.dart';
 import 'package:baocode/link/link_host.dart';
+import 'package:baocode/link/link_quota.dart';
 import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/main.dart';
+import 'package:baocode/models/codex/codex_service.dart';
+import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/app_settings.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +52,7 @@ void main() {
 
   Future<void> setUpLinks({
     bool disposeClientWorkspace = true,
+    LinkQuota? quota,
     List<Project> projects = const [Project('BaoCode', '/project')],
     List<Project> clientProjects = const [],
   }) async {
@@ -65,7 +75,7 @@ void main() {
     thread = workspace.startAgent(workspace.projects.first);
     thread.session.attach();
     thread.session.send(const ComposerMessage(text: 'Work before pairing'));
-    host = LinkHost(workspace: workspace, platform: hostPlatform);
+    host = LinkHost(workspace: workspace, platform: hostPlatform, quota: quota);
     client = LinkHost(workspace: clientWorkspace, platform: clientPlatform);
     await host.load();
     await client.load();
@@ -341,6 +351,164 @@ void main() {
     await tester.pumpAndSettle();
     expect(meter, findsNothing);
     expect(panel, findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('previews hosted message links and opens at the cited lines', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('bao-link-preview-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final file = File('${root.path}/docs/notes.txt')
+      ..createSync(recursive: true);
+    file.writeAsStringSync(
+      List.generate(100, (index) => 'Studio file line ${index + 1}').join('\n'),
+    );
+    final image = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    );
+    File('${root.path}/docs/preview.png').writeAsBytesSync(image);
+    await setUpLinks(
+      disposeClientWorkspace: false,
+      projects: [Project('BaoCode', root.path)],
+    );
+    kernel.reportReply(
+      'See [the hosted notes](docs/notes.txt#L82-L83) and `docs/notes.txt:3`. '
+      '[Not on this computer](local:/docs/notes.txt).\n\n'
+      '![Hosted picture](docs/preview.png)',
+    );
+    await tester.pump();
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(thread.title));
+    await tester.pumpAndSettle();
+
+    TapGestureRecognizer? linkInChat(String text) {
+      TapGestureRecognizer? found;
+      for (final paragraph in tester.widgetList<RichText>(
+        find.byType(RichText),
+      )) {
+        paragraph.text.visitChildren((span) {
+          if (span
+              case TextSpan(
+                text: final label?,
+                recognizer: final TapGestureRecognizer tap,
+              )
+              when label.trim() == text) {
+            found = tap;
+          }
+          return found == null;
+        });
+        if (found != null) break;
+      }
+      return found;
+    }
+
+    // The test's link transports in memory, but the preview reads a real file.
+    Future<void> waitFor(bool Function() ready) async {
+      for (var attempt = 0; attempt < 100 && !ready(); attempt++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(ready(), isTrue);
+    }
+
+    final preview = find.byType(TextPreview);
+    expect(linkInChat('Not on this computer'), isNull);
+    linkInChat('the hosted notes')!.onTap!();
+    await waitFor(() => preview.evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextPreview>(preview).range,
+      const FileLineRange(82, 83),
+    );
+    expect(find.text('Studio file line 82').hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await waitFor(() => linkInChat('docs/notes.txt:3') != null);
+    linkInChat('docs/notes.txt:3')!.onTap!();
+    await waitFor(() => preview.evaluate().isNotEmpty);
+    expect(tester.widget<TextPreview>(preview).range, const FileLineRange(3));
+    expect(find.text('Studio file line 3'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('[Hosted picture]'));
+    final picture = find.byWidgetPredicate(
+      (widget) => widget is Image && widget.image is MemoryImage,
+    );
+    await waitFor(() => picture.evaluate().isNotEmpty);
+    expect((tester.widget<Image>(picture).image as MemoryImage).bytes, image);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('shows and refreshes quota on the host for the selected model', (
+    tester,
+  ) async {
+    final quota = _FixtureQuota();
+    addTearDown(quota.dispose);
+    await setUpLinks(disposeClientWorkspace: false, quota: quota);
+    await tester.pump();
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(thread.title));
+    await tester.pumpAndSettle();
+
+    final pill = find.text('5h 75% left');
+    expect(pill, findsOneWidget);
+    expect(quota.requests, [(model: 'lite', forced: false)]);
+    await tester.tap(pill);
+    await tester.pumpAndSettle();
+    expect(find.text('Studio Models'), findsOneWidget);
+    expect(find.text('workspace@example.test'), findsOneWidget);
+    expect(find.text('75% left'), findsOneWidget);
+    await tester.tap(find.byTooltip('Refresh Quota Data'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(quota.requests.last, (model: 'lite', forced: true));
+    expect(find.text('5h 55% left'), findsOneWidget);
+    expect(find.text('55% left'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await pick(tester, 'Fixture Lite', 'Fixture Pro');
+    expect(quota.requests.last, (model: 'pro', forced: false));
+    expect(find.text('5h 55% left'), findsNothing);
+    expect(find.byTooltip('Refresh Quota Data'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     client.desktops.selectHost(null);
@@ -963,6 +1131,48 @@ class _SharedPlatform extends FakeLinkPlatform {
       DeviceInfo(name: name, kind: 'mac', system: 'macOS');
 }
 
+class _FixtureQuota extends LinkQuota {
+  _FixtureQuota()
+    : super(providers: ModelProviders.memory(), codex: CodexUnavailable());
+
+  final requests = <({String? model, bool forced})>[];
+  final _left = ValueNotifier(75);
+  @override
+  Listenable get changes => _left;
+
+  @override
+  Map<String, Object?>? of(ChatSession session) =>
+      session.selected(KernelChoiceKind.model) == 'lite'
+      ? {
+          'provider': 'Studio Models',
+          'accounts': [
+            {
+              'name': 'workspace@example.test',
+              'current': true,
+              'windows': [
+                {'minutes': 300, 'left': _left.value},
+              ],
+            },
+          ],
+        }
+      : null;
+
+  @override
+  Future<void> refresh(ChatSession session, {bool force = true}) async {
+    requests.add((
+      model: session.selected(KernelChoiceKind.model),
+      forced: force,
+    ));
+    if (force) _left.value = 55;
+  }
+
+  void dispose() {
+    _left.dispose();
+    codex.dispose();
+    providers.dispose();
+  }
+}
+
 class _ApprovalKernel
     implements
         AgentKernel,
@@ -1022,6 +1232,13 @@ class _ApprovalKernel
 
   @override
   int contextWindow = 0;
+
+  void reportReply(String text) {
+    const turn = 'file-links';
+    _events.add(TurnStarted(++_seq, turn));
+    _events.add(ItemUpserted(++_seq, turn, AssistantTextItem(text)));
+    _events.add(TurnEnded(++_seq, turn));
+  }
 
   void reportContext(ContextUsage usage) {
     contextWindow = usage.window;

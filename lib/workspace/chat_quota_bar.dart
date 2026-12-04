@@ -246,7 +246,7 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
 }
 
 /// How much the conversation's account has left; a click lists them all.
-class _QuotaPill extends StatefulWidget {
+class _QuotaPill extends StatelessWidget {
   const _QuotaPill({
     required this.provider,
     required this.codex,
@@ -263,26 +263,6 @@ class _QuotaPill extends StatefulWidget {
   /// (Antigravity's groups), only those it draws on show.
   final String? model;
   final VoidCallback onRefresh;
-
-  @override
-  State<_QuotaPill> createState() => _QuotaPillState();
-}
-
-class _QuotaPillState extends State<_QuotaPill> {
-  final _tapRegion = Object();
-  final _focus = FocusNode(skipTraversal: true);
-  bool _open = false;
-
-  void _setOpen(bool open) {
-    if (_open == open) return;
-    setState(() => _open = open);
-  }
-
-  @override
-  void dispose() {
-    _focus.dispose();
-    super.dispose();
-  }
 
   /// Each account's short name: its address's before the @, numbered
   /// where two are alike.
@@ -306,8 +286,6 @@ class _QuotaPillState extends State<_QuotaPill> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final provider = widget.provider;
-    final codex = widget.codex;
     final now = DateTime.now();
     final inUse = [
       for (final account in provider.accounts)
@@ -317,20 +295,16 @@ class _QuotaPillState extends State<_QuotaPill> {
     final free = inUse
         .where(
           (account) =>
-              codex.limitedUntilFor(
-                provider.id,
-                account.id,
-                model: widget.model,
-              ) ==
+              codex.limitedUntilFor(provider.id, account.id, model: model) ==
               null,
         )
         .length;
     final current = codex.accountForModel(
       provider,
-      session: widget.session,
-      model: widget.model,
+      session: session,
+      model: model,
     );
-    final back = codex.backAtFor(provider, model: widget.model);
+    final back = codex.backAtFor(provider, model: model);
     final usage = current == null ? null : codex.usage(provider.id, current.id);
     final String label;
     final bool warn;
@@ -347,17 +321,71 @@ class _QuotaPillState extends State<_QuotaPill> {
         if (usage == null || usage.windows.isEmpty)
           l10n.modelsAccountQuotaUnknown
         else
-          for (final (i, window) in usage.windowsFor(widget.model).indexed)
+          for (final (i, window) in usage.windowsFor(model).indexed)
             l10n.quotaBarWindowLeft(
               quotaLabelBeforeText(l10n, _windowName(l10n, usage, window, i)),
               window.leftPercent.round(),
             ),
         if (inUse.length > 1) l10n.quotaBarAvailable(free, inUse.length),
       ].join(' · ');
-      warn = (usage?.windowsFor(widget.model) ?? const <CodexWindow>[]).any(
+      warn = (usage?.windowsFor(model) ?? const <CodexWindow>[]).any(
         (window) => window.usedPercent >= 90,
       );
     }
+    return QuotaPill(
+      provider: provider.name,
+      label: label,
+      warn: warn,
+      panel: (context) => _QuotaPanel(
+        provider: provider,
+        codex: codex,
+        session: session,
+        model: model,
+        onRefresh: onRefresh,
+      ),
+    );
+  }
+}
+
+/// The shared quota summary and its anchored details panel.
+class QuotaPill extends StatefulWidget {
+  const QuotaPill({
+    super.key,
+    required this.provider,
+    required this.label,
+    required this.warn,
+    required this.panel,
+  });
+
+  final String provider;
+  final String label;
+  final bool warn;
+  final WidgetBuilder panel;
+
+  @override
+  State<QuotaPill> createState() => _QuotaPillState();
+}
+
+class _QuotaPillState extends State<QuotaPill> {
+  final _tapRegion = Object();
+  final _focus = FocusNode(skipTraversal: true);
+  bool _open = false;
+
+  void _setOpen(bool open) {
+    if (_open == open) return;
+    setState(() => _open = open);
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = widget.label;
+    final warn = widget.warn;
     final color = warn ? AppColors.caution : AppColors.textFaint;
     final colors = themeColors;
     Widget pill = HoverBuilder(
@@ -415,7 +443,7 @@ class _QuotaPillState extends State<_QuotaPill> {
         },
         child: Semantics(
           button: true,
-          label: '${provider.name}: $label',
+          label: '${widget.provider}: $label',
           excludeSemantics: true,
           child: pill,
         ),
@@ -425,13 +453,7 @@ class _QuotaPillState extends State<_QuotaPill> {
       visible: _open,
       tapRegionGroupId: _tapRegion,
       onTapOutside: () => _setOpen(false),
-      builder: (context) => _QuotaPanel(
-        provider: provider,
-        codex: codex,
-        session: widget.session,
-        model: widget.model,
-        onRefresh: widget.onRefresh,
-      ),
+      builder: widget.panel,
       child: TapRegion(groupId: _tapRegion, child: pill),
     );
   }
@@ -472,97 +494,132 @@ class _QuotaPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    // Its quota as it comes: in the overlay, it is not built again with
-    // the pill.
     return ListenableBuilder(
       listenable: codex,
       builder: (context, _) {
         final current = codex
             .accountForModel(provider, session: session, model: model)
             ?.id;
-        return Container(
-          width: 320,
-          constraints: const BoxConstraints(maxHeight: 420),
-          decoration: BoxDecoration(
-            color: IdeMenuColors.background,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: IdeMenuColors.border),
-            boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 6, 0),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        provider.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: AppColors.text,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+        return QuotaDetailsPanel(
+          provider: provider.name,
+          onRefresh: onRefresh,
+          children: [
+            for (final account in provider.accounts)
+              if (codex.usage(provider.id, account.id) case final usage)
+                QuotaAccountDetails(
+                  key: ValueKey(account.id),
+                  name: account.displayName,
+                  enabled: account.enabled,
+                  current: account.id == current,
+                  plan: usage?.plan ?? account.plan,
+                  updatedAt: usage?.at,
+                  error: codex.error(provider.id, account.id),
+                  limitedUntil: codex.limitedUntilFor(
+                    provider.id,
+                    account.id,
+                    model: model,
+                  ),
+                  windows: [
+                    if (usage != null)
+                      for (final (i, window) in usage.windows.indexed)
+                        (
+                          label: _windowName(l10n, usage, window, i),
+                          window: window,
                         ),
-                      ),
-                    ),
-                    IdeActionButton(
-                      icon: Codicons.refresh,
-                      tooltip: l10n.quotaBarRefresh,
-                      iconSize: 14,
-                      onPressed: onRefresh,
-                    ),
                   ],
                 ),
-              ),
-              Flexible(
-                child: SingleChildScrollView(
-                  primary: false,
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final account in provider.accounts)
-                        _AccountQuota(
-                          key: ValueKey(account.id),
-                          account: account,
-                          current: account.id == current,
-                          usage: codex.usage(provider.id, account.id),
-                          error: codex.error(provider.id, account.id),
-                          limitedUntil: codex.limitedUntilFor(
-                            provider.id,
-                            account.id,
-                            model: model,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
+          ],
         );
       },
     );
   }
 }
 
-class _AccountQuota extends StatelessWidget {
-  const _AccountQuota({
+class QuotaDetailsPanel extends StatelessWidget {
+  const QuotaDetailsPanel({
     super.key,
-    required this.account,
-    required this.current,
-    required this.usage,
-    required this.error,
-    required this.limitedUntil,
+    required this.provider,
+    required this.onRefresh,
+    required this.children,
   });
 
-  final ProviderAccount account;
+  final String provider;
+  final VoidCallback? onRefresh;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 320,
+    constraints: const BoxConstraints(maxHeight: 420),
+    decoration: BoxDecoration(
+      color: IdeMenuColors.background,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: IdeMenuColors.border),
+      boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 6, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  provider,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.text,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              IdeActionButton(
+                icon: Codicons.refresh,
+                tooltip: context.l10n.quotaBarRefresh,
+                iconSize: 14,
+                onPressed: onRefresh,
+              ),
+            ],
+          ),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class QuotaAccountDetails extends StatelessWidget {
+  const QuotaAccountDetails({
+    super.key,
+    required this.name,
+    required this.windows,
+    this.enabled = true,
+    this.current = false,
+    this.plan,
+    this.updatedAt,
+    this.error,
+    this.limitedUntil,
+  });
+
+  final String? name;
+  final List<({String label, CodexWindow window})> windows;
+  final bool enabled;
   final bool current;
-  final CodexUsage? usage;
+  final String? plan;
+  final DateTime? updatedAt;
   final String? error;
   final DateTime? limitedUntil;
 
@@ -570,56 +627,60 @@ class _AccountQuota extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final now = DateTime.now();
-    final usage = this.usage;
     final faint = TextStyle(color: AppColors.textFaint, fontSize: 11);
     final states = [
-      if (!account.enabled) l10n.modelsAccountDisabled,
+      if (!enabled) l10n.modelsAccountDisabled,
       if (limitedUntil case final until?)
         l10n.quotaBarBackAt(resetTime(until.toLocal(), l10n, now: now)),
     ];
     return Opacity(
-      opacity: account.enabled ? 1 : 0.6,
+      opacity: enabled ? 1 : 0.6,
       child: Padding(
         padding: const EdgeInsets.only(top: 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Flexible(
-                  child: Text(
-                    account.displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: AppColors.text, fontSize: 12),
+            if (name case final name?)
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: AppColors.text, fontSize: 12),
+                    ),
                   ),
-                ),
-                if (current) ...[
-                  const SizedBox(width: 6),
-                  Text(
-                    l10n.quotaBarThisChat,
-                    style: TextStyle(color: AppColors.accent, fontSize: 11),
-                  ),
+                  if (current) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      l10n.quotaBarThisChat,
+                      style: TextStyle(color: AppColors.accent, fontSize: 11),
+                    ),
+                  ],
+                  if (plan case final plan?) ...[
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        plan,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: faint,
+                      ),
+                    ),
+                  ],
                 ],
-                if (usage?.plan ?? account.plan case final plan?) ...[
-                  const SizedBox(width: 6),
-                  Text(plan, style: faint),
-                ],
-              ],
-            ),
+              ),
             if (states.isNotEmpty)
               Text(
                 states.join(' · '),
                 style: TextStyle(color: AppColors.caution, fontSize: 11),
               ),
-            if (usage == null || usage.windows.isEmpty)
+            if (windows.isEmpty)
               Text(l10n.modelsAccountQuotaUnknown, style: faint)
             else
-              for (final (i, window) in usage.windows.indexed)
-                _WindowLine(
-                  name: _windowName(l10n, usage, window, i),
-                  window: window,
-                ),
+              for (final (:label, :window) in windows)
+                _WindowLine(name: label, window: window),
             if (error case final error?)
               Text(
                 error,
@@ -630,10 +691,10 @@ class _AccountQuota extends StatelessWidget {
                   fontSize: 11,
                 ),
               ),
-            if (usage != null)
+            if (updatedAt case final at?)
               Text(
                 l10n.modelsQuotaLastUpdated(
-                  resetTime(usage.at.toLocal(), l10n, now: now),
+                  resetTime(at.toLocal(), l10n, now: now),
                 ),
                 style: faint,
               ),
