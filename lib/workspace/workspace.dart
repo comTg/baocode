@@ -5087,15 +5087,57 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           final catalog?,
           final nativeId?,
         )) {
-          unawaited(
-            stopped.then((_) => catalog.delete(nativeId)).catchError((_) {}),
-          );
+          _deleteKept(catalog, nativeId, history.cwd, after: stopped);
         }
       }
     } else if ((catalog, id) case (final catalog?, final id?)) {
-      unawaited(stopped.then((_) => catalog.delete(id)).catchError((_) {}));
+      _deleteKept(
+        catalog,
+        id,
+        thread.record?.cwd ?? project.path,
+        after: stopped,
+      );
     }
     return true;
+  }
+
+  /// Deletes the session [id] of [catalog], which ran in [cwd], once [after]
+  /// is done; quitting waits for it ([finishPendingDeletes]).
+  void _deleteKept(
+    SessionCatalog catalog,
+    String id,
+    String cwd, {
+    required Future<void> after,
+  }) {
+    late final Future<void> pending;
+    pending = after
+        .then(
+          (_) => switch (catalog) {
+            final DeletesSessionIn scoped => scoped.deleteIn(id, cwd),
+            _ => catalog.delete(id),
+          },
+        )
+        .catchError((Object error) {
+          debugPrint('Session $id not deleted: $error');
+        })
+        .whenComplete(() => _pendingDeletes.remove(pending));
+    _pendingDeletes.add(pending);
+    unawaited(pending);
+  }
+
+  final Set<Future<void>> _pendingDeletes = {};
+
+  /// Waits for in-flight session deletions to finish (e.g. remote SSH RPCs)
+  /// before quitting closes SSH connections.
+  Future<void> finishPendingDeletes({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (_pendingDeletes.isEmpty) return;
+    try {
+      await Future.wait([..._pendingDeletes]).timeout(timeout);
+    } on TimeoutException {
+      // Do not stall quit if a remote host is unreachable.
+    }
   }
 
   void _leaveMany(Set<AgentThread> gone) {
