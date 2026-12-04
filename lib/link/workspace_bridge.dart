@@ -345,6 +345,28 @@ class WorkspaceBridge {
             workspace.listsInSidebar(thread))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final activity = desktop ? workspace.sidebarProjectActivity() : null;
+    final sessions = threads.take(maxSessions);
+    final order = <AgentThread, int>{};
+    if (desktop) {
+      final byProject = <Project, List<AgentThread>>{};
+      for (final thread in sessions) {
+        if (!thread.pinned && workspace.isManuallyOrdered(thread.project)) {
+          (byProject[thread.project] ??= []).add(thread);
+        }
+      }
+      order.addAll({
+        for (final (index, thread)
+            in workspace
+                .inPinnedOrder(sessions.where((thread) => thread.pinned))
+                .indexed)
+          thread: index,
+        for (final entry in byProject.entries)
+          for (final (index, thread)
+              in workspace.inProjectOrder(entry.key, entry.value).indexed)
+            thread: index,
+      });
+    }
     final l10n = workspace.l10n();
     return LinkState(
       device: device(),
@@ -357,12 +379,14 @@ class WorkspaceBridge {
             branch: branchOf?.call(project),
             icon: workspace.iconOf(project)?.toJson(),
             pinned: workspace.isPinnedProject(project),
+            lastActivity: activity?[project],
           ),
       ],
       sessions: [
-        for (final thread in threads.take(maxSessions))
+        for (final thread in sessions)
           SessionSummary(
             id: idOf(thread),
+            sidebarOrder: order[thread],
             alias: _aliasOf(thread),
             project: thread.project.path,
             title: thread.localizedTitle(l10n),

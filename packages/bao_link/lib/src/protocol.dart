@@ -698,6 +698,7 @@ class ProjectInfo {
     this.branch,
     this.icon,
     this.pinned,
+    this.lastActivity,
   });
 
   factory ProjectInfo.fromJson(Map<String, Object?> json) => ProjectInfo(
@@ -710,12 +711,19 @@ class ProjectInfo {
       _ => null,
     },
     pinned: json['pinned'] as bool?,
+    lastActivity: switch (json['lastActivity']) {
+      final int ms => DateTime.fromMillisecondsSinceEpoch(ms),
+      _ => null,
+    },
   );
 
   final String id;
   final String name;
   final String path;
   final String? branch;
+
+  /// Latest conversation activity used when sorting projects across desktops.
+  final DateTime? lastActivity;
 
   /// What it shows in place of its folder, as the desktop keeps it:
   /// `{"type": "emoji", "emoji"}`, `{"type": "codicon", "name", "color"?}`
@@ -736,6 +744,7 @@ class ProjectInfo {
     'branch': ?branch,
     'icon': ?icon,
     'pinned': ?pinned,
+    'lastActivity': ?lastActivity?.millisecondsSinceEpoch,
   };
 }
 
@@ -756,6 +765,7 @@ class SessionSummary {
     this.mode,
     this.permission,
     this.alias,
+    this.sidebarOrder,
   });
 
   factory SessionSummary.fromJson(Map<String, Object?> json) => SessionSummary(
@@ -774,9 +784,13 @@ class SessionSummary {
     mode: json['mode'] as String?,
     permission: json['permission'] as String?,
     alias: json['alias'] as String?,
+    sidebarOrder: json['sidebarOrder'] as int?,
   );
 
   final String id;
+
+  /// The host's order within its Pinned group or a manually ordered project.
+  final int? sidebarOrder;
 
   /// What the agents call it, when it is not [id]: a conversation the
   /// phone was told of before it had a session of its own goes by an id
@@ -807,6 +821,7 @@ class SessionSummary {
     'mode': ?mode,
     'permission': ?permission,
     'alias': ?alias,
+    'sidebarOrder': ?sidebarOrder,
   };
 }
 

@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:bao_link/bao_link.dart'
-    show LinkSessionStatus, ProjectInfo, SessionSummary;
+    show LinkSessionStatus, LinkState, ProjectInfo, SessionSummary;
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -107,14 +108,20 @@ class _Group {
     this.threads, {
     this.project,
     this.archivedOf,
+    this.linkedProject,
+    this.linkedSessions = const [],
   });
 
   final String id;
   final String label;
   final List<AgentThread> threads;
+  final List<_LinkedRow> linkedSessions;
 
   /// Set for a project group, which can start a new agent there.
   final Project? project;
+  final _LinkedProject? linkedProject;
+  bool get isProject => project != null || linkedProject != null;
+  bool get isEmpty => threads.isEmpty && linkedSessions.isEmpty;
 
   /// Set for a group of a folder's archived agents.
   final Project? archivedOf;
@@ -158,9 +165,14 @@ class _Spot {
 
 /// What the list shows of a group: its rows, and how many more there are
 /// (shown on asking), or that all are and can be fewer again.
-typedef _Rows = ({List<AgentThread> threads, int more, bool less});
+typedef _Rows = ({
+  List<AgentThread> threads,
+  List<_LinkedRow> linked,
+  int more,
+  bool less,
+});
 
-enum _ListRowKind { header, thread, more, pinZone }
+enum _ListRowKind { header, thread, linked, more, pinZone }
 
 /// Visible row data, independent of whether the list built its widget.
 class _ListRow {
@@ -170,6 +182,7 @@ class _ListRow {
     this.key,
     this.extent, {
     this.thread,
+    this.linked,
     this.more,
     this.aside = false,
   });
@@ -179,6 +192,7 @@ class _ListRow {
   final Key key;
   final double extent;
   final AgentThread? thread;
+  final _LinkedRow? linked;
   final _Rows? more;
 
   /// Whether [thread] is an aside, under the one it was asked beside.
@@ -384,6 +398,9 @@ class _SidebarState extends State<Sidebar>
 
   bool _rowsDirty = true;
   AgentThread? _listedCurrent;
+  bool _listedDesktop = false;
+  List<(LinkedDesktop, LinkState)> _listedDesktopStates = const [];
+  DesktopSession? _listedDesktopSession;
 
   /// The agent whose row was just clicked to open it: in view, under the
   /// pointer, it is not scrolled to (see [_revealCurrent]).
@@ -500,13 +517,20 @@ class _SidebarState extends State<Sidebar>
     }
     // Customize or the Stash shown: its row is the one picked, not the
     // conversation picked before it.
-    if (_onPage && !(oldWidget.customizing || oldWidget.stashing)) {
+    if ((widget.customizing || widget.stashing) &&
+        !(oldWidget.customizing || oldWidget.stashing)) {
       _listSelection.select(null);
     }
   }
 
-  /// Customize or the Stash is shown in place of the chat.
-  bool get _onPage => widget.customizing || widget.stashing;
+  /// A page or a paired desktop's conversation is shown instead of the local chat.
+  bool get _onPage => widget.customizing || widget.stashing || _showingLinked;
+
+  bool get _showingLinked => widget.linkedDesktop?.host != null;
+  bool get _hasAllHosts =>
+      _workspace.sshHosts.isNotEmpty ||
+      widget.linkedDesktop?.hosts.isNotEmpty == true;
+  bool get _allHosts => _hasAllHosts && _workspace.sidebarAllSelected;
 
   @override
   void dispose() {
@@ -545,7 +569,7 @@ class _SidebarState extends State<Sidebar>
   }
 
   /// Whether [group] folds: not the only project's, which is all there is.
-  bool _collapsible(_Group group) => group.project == null || _projectsShown;
+  bool _collapsible(_Group group) => !group.isProject || _projectsShown;
 
   bool _collapsed(_Group group) =>
       _collapsible(group) && _workspace.isCollapsed(group.id);
@@ -575,6 +599,11 @@ class _SidebarState extends State<Sidebar>
         }
       }
     }
+    for (final row in group.linkedSessions) {
+      if (row.status != ThreadStatus.idle) {
+        counts.update(row.status, (count) => count + 1, ifAbsent: () => 1);
+      }
+    }
     return counts;
   }
 
@@ -582,13 +611,17 @@ class _SidebarState extends State<Sidebar>
   /// too, wherever it is, and those at work or waiting on the user: not to
   /// be lost under "show more").
   _Rows _rows(_Group group) {
-    if (_collapsed(group)) return (threads: const [], more: 0, less: false);
+    if (_collapsed(group)) {
+      return (threads: const [], linked: const [], more: 0, less: false);
+    }
     final all = group.threads;
-    if (group.project == null || all.length <= _recentSessions) {
-      return (threads: all, more: 0, less: false);
+    final linked = group.linkedSessions;
+    final count = all.length + linked.length;
+    if (!group.isProject || count <= _recentSessions) {
+      return (threads: all, linked: linked, more: 0, less: false);
     }
     if (_workspace.isExpanded(group.id)) {
-      return (threads: all, more: 0, less: true);
+      return (threads: all, linked: linked, more: 0, less: true);
     }
     final current = _current;
     final shown = [
@@ -598,7 +631,19 @@ class _SidebarState extends State<Sidebar>
             _statusOf(thread).index <= ThreadStatus.running.index)
           thread,
     ];
-    return (threads: shown, more: all.length - shown.length, less: false);
+    final shownLinked = [
+      for (final (i, row) in linked.indexed)
+        if (i < _recentSessions ||
+            _isLinkedSelected(row) ||
+            row.status.index <= ThreadStatus.running.index)
+          row,
+    ];
+    return (
+      threads: shown,
+      linked: shownLinked,
+      more: count - shown.length - shownLinked.length,
+      less: false,
+    );
   }
 
   /// A new agent nothing was sent to is listed only while it shows: one
@@ -613,6 +658,7 @@ class _SidebarState extends State<Sidebar>
   AgentThread? get _current => widget.current ?? _workspace.current;
 
   void _open(AgentThread thread) {
+    widget.leaveLinkedDesktop?.call();
     (widget.onSelect ?? _workspace.select)(thread);
     widget.onOpened?.call();
   }
@@ -852,7 +898,8 @@ class _SidebarState extends State<Sidebar>
       return false;
     }
     // Space is the list's (toggles a group); no projects, nothing to find.
-    if (_speedQuery.isEmpty && (char == ' ' || _listProjects.isEmpty)) {
+    if (_speedQuery.isEmpty &&
+        (char == ' ' || !_listGroups.any((group) => group.isProject))) {
       return false;
     }
     _speedSearch(_speedQuery + char);
@@ -889,7 +936,7 @@ class _SidebarState extends State<Sidebar>
   void _speedSearch(String query) {
     final hits = <String, ({List<int> indexes, int score})>{};
     for (final group in _listGroups) {
-      if (group.project == null) continue;
+      if (!group.isProject) continue;
       if (fuzzyMatch(group.label, query) case final hit?) {
         hits[group.id] = hit;
       }
@@ -951,6 +998,7 @@ class _SidebarState extends State<Sidebar>
   }
 
   void _create([Project? project]) {
+    widget.leaveLinkedDesktop?.call();
     // Where the sidebar lists: the open agent's project if it is there.
     project ??= switch (_current?.project) {
       final current? when _workspace.listsHost(current.host) => current,
@@ -966,6 +1014,7 @@ class _SidebarState extends State<Sidebar>
 
   List<_Group> _groups() {
     final l10n = context.l10n;
+    final allHosts = _allHosts;
     final threads = [
       for (final thread in _workspace.threads)
         // Archived ones are listed whatever their project: the footer
@@ -1006,90 +1055,96 @@ class _SidebarState extends State<Sidebar>
       for (final thread in active)
         if (!thread.pinned) thread,
     ];
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    int daysAgo(AgentThread thread) {
-      final time = thread.updatedAt;
-      return today.difference(DateTime(time.year, time.month, time.day)).inDays;
-    }
+    final linkedProjects = _linkedProjects();
+    final linkedPinned = _linkedPinned(linkedProjects);
 
     List<_Group> grouped() {
-      switch (_grouping) {
-        case SidebarGrouping.project:
-          final byProject = <Project, List<AgentThread>>{};
-          for (final thread in rest) {
-            (byProject[thread.project] ??= []).add(thread);
-          }
-          return [
-            for (final project in _workspace.sidebarProjectsHere)
-              _Group(
-                Workspace.projectGroup(project.path),
-                // Every host's together: a remote one's says where it is.
-                switch (project.host) {
-                  final host? when _workspace.sidebarAllHosts =>
-                    '${project.name} · ${_workspace.hostLabel(host)}',
-                  _ => project.name,
-                },
-                _workspace.inProjectOrder(
-                  project,
-                  byProject[project] ?? const [],
-                ),
-                project: project,
+      if (_grouping == SidebarGrouping.project) {
+        final byProject = <Project, List<AgentThread>>{};
+        for (final thread in rest) {
+          (byProject[thread.project] ??= []).add(thread);
+        }
+        return _mergeProjectGroups([
+          for (final project in _workspace.sidebarProjectsHere)
+            _Group(
+              Workspace.projectGroup(project.path),
+              switch (project.host) {
+                final host? when allHosts =>
+                  '${project.name} · ${_workspace.hostLabel(host)}',
+                null when allHosts =>
+                  '${project.name} · ${l10n.sidebarThisMachine}',
+                _ => project.name,
+              },
+              _workspace.inProjectOrder(
+                project,
+                byProject[project] ?? const [],
               ),
-          ];
-        case SidebarGrouping.time:
-          final todayList = <AgentThread>[];
-          final yesterdayList = <AgentThread>[];
-          final weekList = <AgentThread>[];
-          final olderList = <AgentThread>[];
-          for (final thread in rest) {
-            final days = daysAgo(thread);
-            if (days <= 0) {
-              todayList.add(thread);
-            } else if (days == 1) {
-              yesterdayList.add(thread);
-            } else if (days <= 7) {
-              weekList.add(thread);
-            } else {
-              olderList.add(thread);
-            }
-          }
-          return [
-            _Group('today', l10n.sidebarToday, todayList),
-            _Group('yesterday', l10n.sidebarYesterday, yesterdayList),
-            _Group('week', l10n.sidebarPrevious7Days, weekList),
-            _Group('older', l10n.sidebarOlder, olderList),
-          ];
-        case SidebarGrouping.status:
-          final needsInput = <AgentThread>[];
-          final running = <AgentThread>[];
-          final unread = <AgentThread>[];
-          final idle = <AgentThread>[];
-          for (final thread in rest) {
-            switch (thread.shownStatus) {
-              case ThreadStatus.needsInput:
-                needsInput.add(thread);
-              case ThreadStatus.running:
-                running.add(thread);
-              case ThreadStatus.unread:
-                unread.add(thread);
-              case ThreadStatus.idle:
-                idle.add(thread);
-            }
-          }
-          return [
-            _Group('needsInput', l10n.sidebarNeedsInput, needsInput),
-            _Group('running', l10n.sidebarRunning, running),
-            _Group('unread', l10n.sidebarUnread, unread),
-            _Group('idle', l10n.sidebarDone, idle),
-          ];
+              project: project,
+            ),
+        ], linkedProjects);
       }
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      String bucket(DateTime time, ThreadStatus status) {
+        if (_grouping == SidebarGrouping.status) return status.name;
+        final days = today
+            .difference(DateTime(time.year, time.month, time.day))
+            .inDays;
+        return days <= 0
+            ? 'today'
+            : days == 1
+            ? 'yesterday'
+            : days <= 7
+            ? 'week'
+            : 'older';
+      }
+
+      final local = <String, List<AgentThread>>{};
+      final linked = <String, List<_LinkedRow>>{};
+      for (final thread in rest) {
+        (local[bucket(thread.updatedAt, thread.shownStatus)] ??= []).add(
+          thread,
+        );
+      }
+      for (final project in linkedProjects) {
+        for (final row in project.rows) {
+          if (row.session.pinned) continue;
+          (linked[bucket(row.session.updatedAt, row.status)] ??= []).add(row);
+        }
+      }
+      final labels = _grouping == SidebarGrouping.time
+          ? {
+              'today': l10n.sidebarToday,
+              'yesterday': l10n.sidebarYesterday,
+              'week': l10n.sidebarPrevious7Days,
+              'older': l10n.sidebarOlder,
+            }
+          : {
+              'needsInput': l10n.sidebarNeedsInput,
+              'running': l10n.sidebarRunning,
+              'unread': l10n.sidebarUnread,
+              'idle': l10n.sidebarDone,
+            };
+      return [
+        for (final MapEntry(:key, :value) in labels.entries)
+          _Group(
+            key,
+            value,
+            local[key] ?? const [],
+            linkedSessions: (linked[key]?..sort(_newerLinkedFirst)) ?? const [],
+          ),
+      ];
     }
 
     return [
       // While an agent is dragged, a place to pin it, if none is yet.
-      if (pinned.isNotEmpty || _pinZone)
-        _Group(_pinnedGroup, l10n.sidebarPinned, pinned),
+      if (pinned.isNotEmpty || linkedPinned.isNotEmpty || _pinZone)
+        _Group(
+          _pinnedGroup,
+          l10n.sidebarPinned,
+          pinned,
+          linkedSessions: linkedPinned,
+        ),
       ...grouped(),
       // By folder, the one talked in last first.
       if (_showArchived)
@@ -1123,14 +1178,14 @@ class _SidebarState extends State<Sidebar>
   }
 
   Widget _buildContent() {
-    if (widget.linkedDesktop case final link? when link.host != null) {
+    if (widget.linkedDesktop case final link? when link.filteredHost != null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (!WindowControls.drawsHeader) _buildTopBar(),
           Expanded(
             child: _LinkedConversations(
-              key: ValueKey(link.host!.id),
+              key: ValueKey(link.filteredHost!.id),
               link: link,
               workspace: _workspace,
               hostSwitcher: _buildHostSwitcher(),
@@ -1423,7 +1478,7 @@ class _SidebarState extends State<Sidebar>
       listenable: hosts,
       builder: (context, _) {
         final current = _workspace.sidebarHost;
-        final all = _workspace.sidebarAllHosts;
+        final all = _allHosts;
         final elsewhere = _needingYou(
           where: (host) => !_workspace.listsHost(host),
         );
@@ -1434,7 +1489,7 @@ class _SidebarState extends State<Sidebar>
             for (final host in _workspace.sshHosts)
               if (hosts[host].down) host,
         ];
-        final linked = widget.linkedDesktop?.host?.name;
+        final linked = widget.linkedDesktop?.filteredHost?.name;
         final icon = linked == null
             ? _HostIcon(
                 key: _hostIconKey,
@@ -1468,7 +1523,7 @@ class _SidebarState extends State<Sidebar>
         }
         final label =
             linked ??
-            (all && _workspace.sshHosts.isNotEmpty
+            (all
                 ? l10n.sidebarAllHosts
                 : current == null
                 ? l10n.sidebarThisMachine
@@ -1586,15 +1641,15 @@ class _SidebarState extends State<Sidebar>
     final add = widget.onAddSshHost;
     final open = widget.onOpenFolderOn;
     final ssh = current == null ? null : hosts[current];
-    final all = _workspace.sidebarAllHosts;
-    final local = widget.linkedDesktop?.host == null;
+    final all = _allHosts;
+    final local = widget.linkedDesktop?.filteredHost == null;
     void selectLocal(VoidCallback select) {
-      widget.leaveLinkedDesktop?.call();
       select();
+      widget.leaveLinkedDesktop?.call();
     }
 
     return [
-      if (_workspace.sshHosts.isNotEmpty)
+      if (_hasAllHosts)
         SidebarMenuItem(
           l10n.sidebarAllHosts,
           leading: _HostIcon(
@@ -1611,8 +1666,7 @@ class _SidebarState extends State<Sidebar>
         l10n.sidebarThisMachine,
         leading: _HostIcon(workspace: _workspace, host: null, attention: null),
         detail: waiting(null),
-        checked:
-            local && current == null && (!all || _workspace.sshHosts.isEmpty),
+        checked: local && current == null && !all,
         onSelected: () => selectLocal(() => _workspace.sidebarHost = null),
       ),
       for (final host in _workspace.sshHosts)
@@ -1961,14 +2015,33 @@ class _SidebarState extends State<Sidebar>
 
   void _ensureRows() {
     final switched = !identical(_listedCurrent, _current);
-    if (switched) _rowsDirty = true;
-    if (!_rowsDirty) return;
+    final switchedDesktop = _listedDesktop != _showingLinked;
+    final link = widget.linkedDesktop;
+    final session = link?.session;
+    // A streaming remote chat also rebuilds the workbench, but its list of
+    // projects and sessions only changes when the host sends a snapshot.
+    final desktopStates = [
+      if (link != null &&
+          _workspace.sidebarAllSelected &&
+          link.filteredHost == null)
+        for (final host in link.hosts)
+          if (link.stateOf(host.id) case final state?) (host, state),
+    ];
+    if (!(_rowsDirty ||
+        switched ||
+        switchedDesktop ||
+        !identical(_listedDesktopSession, session) ||
+        !listEquals(_listedDesktopStates, desktopStates))) {
+      return;
+    }
     _listedCurrent = _current;
+    _listedDesktop = _showingLinked;
+    _listedDesktopSession = session;
+    _listedDesktopStates = desktopStates;
     final all = [
       for (final group in _groups())
         // Empty projects stay to start an agent in; other empty groups go.
-        if (group.threads.isNotEmpty || group.project != null || group.pinned)
-          group,
+        if (!group.isEmpty || group.isProject || group.pinned) group,
     ];
     _listGroups = all;
     _listProjects = [for (final group in all) ?group.project];
@@ -1982,13 +2055,38 @@ class _SidebarState extends State<Sidebar>
     final rows = <_ListRow>[];
     for (final group in groups) {
       rows.add(_ListRow(_ListRowKind.header, group, ValueKey(group.id), 32));
-      if (group.pinned && group.threads.isEmpty) {
+      if (group.pinned && group.threads.isEmpty && _pinZone) {
         rows.add(
           _ListRow(_ListRowKind.pinZone, group, const ValueKey(#pinZone), 30),
         );
       }
       final shown = _rows(group);
+      var linkedIndex = 0;
+      void addLinked() {
+        final row = shown.linked[linkedIndex++];
+        rows.add(
+          _ListRow(
+            _ListRowKind.linked,
+            group,
+            row.key,
+            _rowHeight,
+            linked: row,
+          ),
+        );
+      }
+
+      // Date and status groups use the same activity order across computers.
+      // Pinned and project groups keep their respective manual orders.
+      final byActivity =
+          !group.pinned && !group.isProject && group.archivedOf == null;
       for (final thread in shown.threads) {
+        while (byActivity &&
+            linkedIndex < shown.linked.length &&
+            shown.linked[linkedIndex].session.updatedAt.isAfter(
+              thread.updatedAt,
+            )) {
+          addLinked();
+        }
         rows.add(
           _ListRow(
             _ListRowKind.thread,
@@ -2010,6 +2108,9 @@ class _SidebarState extends State<Sidebar>
             ),
           );
         }
+      }
+      while (linkedIndex < shown.linked.length) {
+        addLinked();
       }
       if (shown.more > 0 || shown.less) {
         rows.add(
@@ -2035,7 +2136,10 @@ class _SidebarState extends State<Sidebar>
     };
     // Another agent shown, opened from wherever (a new one, the search,
     // a shortcut): the rows picked follow it, not left on the one before.
-    if (switched && !_listSelection.values.contains(_current)) {
+    if (switchedDesktop && _showingLinked) {
+      _listSelection.select(null);
+    } else if ((switched || switchedDesktop) &&
+        !_listSelection.values.contains(_current)) {
       _listSelection.select(
         _onPage || !_threadIndices.containsKey(_current) ? null : _current,
       );
@@ -2136,6 +2240,10 @@ class _SidebarState extends State<Sidebar>
                             row.group,
                             aside: row.aside,
                           ),
+                          _ListRowKind.linked => _buildMergedLinkedRow(
+                            row.linked!,
+                            showProject: !row.group.isProject,
+                          ),
                           _ListRowKind.pinZone => _PinZone(
                             height: _rowHeight,
                             active: _spot?.group.id == row.group.id,
@@ -2214,11 +2322,14 @@ class _SidebarState extends State<Sidebar>
 
   Widget _buildHeader(_Group group, List<Project> projects) {
     final project = group.project;
+    final linked = group.linkedProject;
     final collapsible = _collapsible(group);
     final header = _GroupHeader(
       label: group.label,
-      count: group.threads.length,
+      count: group.threads.length + group.linkedSessions.length,
       project: project,
+      projectPath: linked?.info.path,
+      showFullTitleOnHover: group.isProject && _allHosts,
       // Every host's together: how each remote project's host is, which
       // the heading does not say then.
       host: switch (project?.host) {
@@ -2235,7 +2346,7 @@ class _SidebarState extends State<Sidebar>
               _workspace.toggleCollapsed(group.id);
             }
           : null,
-      onCreate: project == null ? null : () => _create(project),
+      onCreate: project == null ? _newChatOn(linked) : () => _create(project),
       // Dragged onto the panes, beside them; not in an agent's window,
       // which has its one conversation.
       dragNew: switch ((project, widget.drag)) {
@@ -2266,10 +2377,14 @@ class _SidebarState extends State<Sidebar>
           (group.id == _speedFound && _speedHits.containsKey(group.id)) ||
           (_speedQuery.isEmpty &&
               _collapsed(group) &&
-              group.threads.contains(_current)),
-      pinned: project != null && _workspace.isPinnedProject(project),
+              (_showingLinked
+                  ? group.linkedSessions.any(_isLinkedSelected)
+                  : group.threads.contains(_current))),
+      pinned: _isPinnedProject(group),
       icon: project == null
-          ? null
+          ? (linked == null
+                ? null
+                : _linkedProjectIcon(linked.info, _workspace))
           : _Slot(
               slot: _iconSlot(project),
               slots: _slots,
@@ -2714,7 +2829,10 @@ class _SidebarState extends State<Sidebar>
     if (index == null) return null;
     final row = _listRows[index];
     final group = row.group;
-    if (!_takes(group, threads) || row.kind == _ListRowKind.more || row.aside) {
+    if (!_takes(group, threads) ||
+        row.kind == _ListRowKind.more ||
+        row.kind == _ListRowKind.linked ||
+        row.aside) {
       return null;
     }
     final thread = row.thread;
@@ -2767,7 +2885,16 @@ class _SidebarState extends State<Sidebar>
   }
 
   /// Several projects in the sidebar: their groups fold.
-  bool get _projectsShown => _workspace.sidebarProjectsHere.length > 1;
+  bool get _projectsShown {
+    var count = _workspace.sidebarProjectsHere.length;
+    if (widget.linkedDesktop case final link? when _allHosts) {
+      for (final host in link.hosts) {
+        count += link.stateOf(host.id)?.projects.length ?? 0;
+        if (count > 1) return true;
+      }
+    }
+    return count > 1;
+  }
 
   /// Whether [thread] is listed where the sidebar is (this machine, or the
   /// SSH host switched to).
@@ -3148,6 +3275,7 @@ class _GroupHeader extends StatelessWidget {
     required this.onToggle,
     this.project,
     this.projectPath,
+    this.showFullTitleOnHover = false,
     this.host,
     this.statuses = const {},
     this.light = false,
@@ -3167,6 +3295,7 @@ class _GroupHeader extends StatelessWidget {
   final int count;
   final Project? project;
   final String? projectPath;
+  final bool showFullTitleOnHover;
   final bool collapsed;
 
   bool get _isProject => project != null || projectPath != null;
@@ -3421,11 +3550,15 @@ class _GroupHeader extends StatelessWidget {
         fontWeight: FontWeight.w500,
       ),
     );
+    final title = showFullTitleOnHover ? this.label : null;
     if (project == null) {
       final path = projectPath;
       return path == null
           ? label
-          : _RowHover(content: (context) => Text(path), child: label);
+          : _RowHover(
+              content: (context) => Text([?title, path].join('\n')),
+              child: label,
+            );
     }
     if (folders case final folders?) {
       // A workspace: how many folders after its name, which they are over
@@ -3434,6 +3567,7 @@ class _GroupHeader extends StatelessWidget {
       return _RowHover(
         content: (context) => Text(
           [
+            ?title,
             context.l10n.workspaceHover(
               folders.map(RemoteLocation.nameOf).join(', '),
             ),
@@ -3469,7 +3603,11 @@ class _GroupHeader extends StatelessWidget {
       final color = AppColors.textFaint;
       return _RowHover(
         content: (context) => Text(
-          [project.path, for (final folder in added) '+ $folder'].join('\n'),
+          [
+            ?title,
+            project.path,
+            for (final folder in added) '+ $folder',
+          ].join('\n'),
         ),
         child: Align(
           alignment: Alignment.centerLeft,
@@ -3519,6 +3657,7 @@ class _GroupHeader extends StatelessWidget {
         return _RowHover(
           content: (context) => Text(
             [
+              ?title,
               project.root,
               context.l10n.remoteProjectTooltip(
                 RemoteLocation.reachedBy(host),

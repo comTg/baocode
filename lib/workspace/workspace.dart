@@ -2185,9 +2185,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     ];
   }
 
-  /// [projects] by their latest agent's time, the most recent first; those
-  /// with none yet (their agents not read yet, say) after, as they were.
-  List<Project> _byActivity(List<Project> projects) {
+  /// The latest conversation activity of each project, for sidebar sorting.
+  Map<Project, DateTime> sidebarProjectActivity() {
     final latest = <Project, DateTime>{};
     for (final thread in _threads) {
       // Only one asked something: a new agent, still empty, is no activity.
@@ -2197,6 +2196,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         latest[thread.project] = thread.updatedAt;
       }
     }
+    return latest;
+  }
+
+  /// [projects] by their latest agent's time, the most recent first; those
+  /// with none yet (their agents not read yet, say) after, as they were.
+  List<Project> _byActivity(List<Project> projects) {
+    final latest = sidebarProjectActivity();
     final at = {for (final (i, project) in projects.indexed) project: i};
     return [...projects]..sort((a, b) {
       final (ta, tb) = (latest[a], latest[b]);
@@ -2278,7 +2284,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Whether the sidebar lists the projects and agents of this machine and
   /// of every SSH host together (while there are hosts).
-  bool get sidebarAllHosts => _sidebarAll && _isSshHost(null);
+  bool get sidebarAllHosts => sidebarAllSelected && _isSshHost(null);
+
+  /// The saved All selection, including when only paired desktops are listed.
+  bool get sidebarAllSelected => _sidebarAll;
   bool _sidebarAll = false;
 
   /// Whether [host] is among [sshHosts] (any is, for null), without

@@ -167,7 +167,7 @@ void main() {
     expect(workspace.sidebarAllHosts, isTrue);
     expect(workspace.sidebarHost, isNull);
     expect(inSidebar(find.text('All')), findsWidgets);
-    expect(inSidebar(find.text('project')), findsOneWidget);
+    expect(inSidebar(find.text('project · This Computer')), findsOneWidget);
     expect(inSidebar(find.text('app · dev')), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());

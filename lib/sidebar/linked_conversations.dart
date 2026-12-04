@@ -1,5 +1,193 @@
 part of 'sidebar.dart';
 
+class _LinkedProject {
+  _LinkedProject(this.host, this.info);
+
+  final LinkedDesktop host;
+  final ProjectInfo info;
+  final List<_LinkedRow> rows = [];
+
+  String get id => _linkedGroupId(host.id, info.id);
+  String get label => '${info.name} · ${host.name}';
+  DateTime? get activity =>
+      info.lastActivity ?? rows.firstOrNull?.session.updatedAt;
+}
+
+class _LinkedRow {
+  const _LinkedRow(this.project, this.session);
+
+  final _LinkedProject project;
+  final SessionSummary session;
+
+  Key get key => ValueKey((project.host.id, session.id));
+  ThreadStatus get status => _linkedStatus(session);
+}
+
+String _linkedGroupId(String host, String project) =>
+    'linkedDesktop:$host:$project';
+
+int _newerLinkedFirst(_LinkedRow a, _LinkedRow b) =>
+    b.session.updatedAt.compareTo(a.session.updatedAt);
+
+int _linkedSidebarOrder(_LinkedRow a, _LinkedRow b) =>
+    switch ((a.session.sidebarOrder, b.session.sidebarOrder)) {
+      (final a?, final b?) => a.compareTo(b),
+      (null, final int _) => -1,
+      (final int _, null) => 1,
+      _ => _newerLinkedFirst(a, b),
+    };
+
+extension _MergedLinkedConversations on _SidebarState {
+  List<_LinkedProject> _linkedProjects() {
+    final link = widget.linkedDesktop;
+    if (!_workspace.sidebarAllSelected ||
+        link == null ||
+        link.filteredHost != null) {
+      return const [];
+    }
+    final result = <_LinkedProject>[];
+    for (final host in link.hosts) {
+      final snapshot = link.stateOf(host.id);
+      if (snapshot == null) continue;
+      final projects = {
+        for (final info in snapshot.projects)
+          info.id: _LinkedProject(host, info),
+      };
+      for (final session in snapshot.sessions) {
+        if (projects[session.project] case final project?) {
+          project.rows.add(_LinkedRow(project, session));
+        }
+      }
+      result.addAll(projects.values);
+    }
+    return result;
+  }
+
+  List<_LinkedRow> _linkedPinned(List<_LinkedProject> projects) {
+    final byHost = <String, List<_LinkedRow>>{};
+    for (final project in projects) {
+      for (final row in project.rows) {
+        if (row.session.pinned) (byHost[project.host.id] ??= []).add(row);
+      }
+    }
+    return [
+      for (final rows in byHost.values) ...(rows..sort(_linkedSidebarOrder)),
+    ];
+  }
+
+  bool _isPinnedProject(_Group group) => switch (group.project) {
+    final project? => _workspace.isPinnedProject(project),
+    null => group.linkedProject?.info.pinned == true,
+  };
+
+  List<_Group> _mergeProjectGroups(
+    List<_Group> local,
+    List<_LinkedProject> linked,
+  ) {
+    if (linked.isEmpty) return local;
+    final remote = [
+      for (final project in linked)
+        _Group(
+          project.id,
+          project.label,
+          const [],
+          linkedProject: project,
+          linkedSessions: [
+            for (final row in project.rows)
+              if (!row.session.pinned) row,
+          ]..sort(_linkedSidebarOrder),
+        ),
+    ];
+    // Keep each machine's pin and manual order. Remote projects can't be
+    // dragged into the local manual order, so show them before that order.
+    final pinned = [
+      ...local.where(_isPinnedProject),
+      ...remote.where(_isPinnedProject),
+    ];
+    final localRest = local.where((group) => !_isPinnedProject(group));
+    final remoteRest = remote.where((group) => !_isPinnedProject(group));
+    if (_workspace.projectSort == ProjectSort.manual) {
+      return [...pinned, ...remoteRest, ...localRest];
+    }
+    final rest = [...localRest, ...remoteRest];
+    final activity = _workspace.sidebarProjectActivity();
+    final ranked =
+        [
+          for (final (index, group) in rest.indexed)
+            (
+              index: index,
+              group: group,
+              time: group.linkedProject?.activity ?? activity[group.project],
+            ),
+        ]..sort((a, b) {
+          final (ta, tb) = (a.time, b.time);
+          if (ta != null && tb != null && ta != tb) return tb.compareTo(ta);
+          if ((ta == null) != (tb == null)) return ta == null ? 1 : -1;
+          return a.index.compareTo(b.index);
+        });
+    return [...pinned, for (final entry in ranked) entry.group];
+  }
+
+  bool _isLinkedSelected(_LinkedRow row) {
+    final link = widget.linkedDesktop;
+    return link?.host?.id == row.project.host.id &&
+        link?.session?.id == row.session.id;
+  }
+
+  Widget _buildMergedLinkedRow(_LinkedRow row, {required bool showProject}) =>
+      _LinkedSessionRow(
+        session: row.session,
+        selected: _isLinkedSelected(row),
+        status: row.status,
+        projectLabel: showProject ? row.project.label : null,
+        onTap: () {
+          widget.linkedDesktop!.openSessionOn(
+            row.project.host.id,
+            row.session.id,
+          );
+          widget.onOpened?.call();
+        },
+      );
+
+  VoidCallback? _newChatOn(_LinkedProject? project) {
+    final link = widget.linkedDesktop;
+    final create = widget.onNewLinkedChat;
+    if (project == null ||
+        link == null ||
+        create == null ||
+        !link.canCreateSessionOn(project.host.id)) {
+      return null;
+    }
+    return () {
+      if (!link.canCreateSessionOn(project.host.id)) return;
+      link.focusHost(project.host.id);
+      create(project.info);
+    };
+  }
+}
+
+Widget _linkedProjectIcon(ProjectInfo project, Workspace workspace) {
+  final icon = ProjectIcon.fromJson(project.icon);
+  return SizedBox.square(
+    dimension: 24,
+    child: Center(
+      child: ProjectIconView(
+        icon: icon is LibraryIcon ? null : icon,
+        library: workspace.icons,
+        size: 22,
+        color: AppColors.textMuted,
+      ),
+    ),
+  );
+}
+
+ThreadStatus _linkedStatus(SessionSummary session) => switch (session.status) {
+  LinkSessionStatus.running => ThreadStatus.running,
+  LinkSessionStatus.needsInput => ThreadStatus.needsInput,
+  LinkSessionStatus.idle =>
+    session.unread ? ThreadStatus.unread : ThreadStatus.idle,
+};
+
 class _LinkedConversations extends StatefulWidget {
   const _LinkedConversations({
     super.key,
@@ -28,7 +216,7 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
   Workspace get _workspace => widget.workspace;
 
   String _groupId(ProjectInfo project) =>
-      'linkedDesktop:${widget.link.host!.id}:${project.id}';
+      _linkedGroupId(widget.link.host!.id, project.id);
 
   void _closeSearch() => setState(() {
     _searching = false;
@@ -176,13 +364,12 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
     final statuses = <ThreadStatus, int>{};
     if (collapsed) {
       for (final session in sessions) {
-        final status = _status(session);
+        final status = _linkedStatus(session);
         if (status != ThreadStatus.idle) {
           statuses.update(status, (count) => count + 1, ifAbsent: () => 1);
         }
       }
     }
-    final icon = ProjectIcon.fromJson(project.icon);
     yield SliverToBoxAdapter(
       key: ValueKey(id),
       child: _GroupHeader(
@@ -198,17 +385,7 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
             ? null
             : () => _workspace.toggleCollapsed(id),
         onCreate: newChat == null ? null : () => newChat(project),
-        icon: SizedBox.square(
-          dimension: 24,
-          child: Center(
-            child: ProjectIconView(
-              icon: icon is LibraryIcon ? null : icon,
-              library: _workspace.icons,
-              size: 22,
-              color: AppColors.textMuted,
-            ),
-          ),
-        ),
+        icon: _linkedProjectIcon(project, _workspace),
       ),
     );
     if (collapsed || sessions.isEmpty) return;
@@ -234,7 +411,7 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
           key: ValueKey(session.id),
           session: session,
           selected: session.id == selected,
-          status: _status(session),
+          status: _linkedStatus(session),
           onTap: () {
             widget.link.openSession(session.id);
             widget.onOpened?.call();
@@ -256,14 +433,6 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
       );
     }
   }
-
-  static ThreadStatus _status(SessionSummary session) =>
-      switch (session.status) {
-        LinkSessionStatus.running => ThreadStatus.running,
-        LinkSessionStatus.needsInput => ThreadStatus.needsInput,
-        LinkSessionStatus.idle =>
-          session.unread ? ThreadStatus.unread : ThreadStatus.idle,
-      };
 }
 
 class _LinkedSessionRow extends StatelessWidget {
@@ -273,12 +442,14 @@ class _LinkedSessionRow extends StatelessWidget {
     required this.selected,
     required this.status,
     required this.onTap,
+    this.projectLabel,
   });
 
   final SessionSummary session;
   final bool selected;
   final ThreadStatus status;
   final VoidCallback onTap;
+  final String? projectLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -324,8 +495,14 @@ class _LinkedSessionRow extends StatelessWidget {
                 GiveWay.fill(
                   minWidth: _ThreadRow._titleMinWidth,
                   _RowHover(
-                    content: (context) =>
-                        Text([session.title, ?statusLabel, time].join('\n')),
+                    content: (context) => Text(
+                      [
+                        session.title,
+                        ?projectLabel,
+                        ?statusLabel,
+                        time,
+                      ].join('\n'),
+                    ),
                     child: Text(
                       session.title,
                       maxLines: 1,
@@ -341,6 +518,22 @@ class _LinkedSessionRow extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (projectLabel case final label?)
+                  GiveWay(
+                    priority: 2,
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppColors.textFaint,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                  ),
                 if (SidebarTimes.shown.value &&
                     status != ThreadStatus.needsInput)
                   GiveWay(

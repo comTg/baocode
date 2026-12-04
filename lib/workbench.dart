@@ -1349,9 +1349,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     ];
   }
 
+  /// Leaves a remote conversation opened from All without changing the filter.
+  void _leaveMergedDesktop() {
+    if (_desktopLink case final link?
+        when link.host != null && link.filteredHost == null) {
+      link.selectHost(null);
+    }
+  }
+
   /// Opens [thread] (in the focused pane, unless it is shown in one) and
   /// focuses its input.
   void _openAgent(AgentThread thread) {
+    _leaveMergedDesktop();
     _closeDrawer();
     _closeCustomize();
     if (!identical(thread, _workspace.current)) _workspace.select(thread);
@@ -1424,6 +1433,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   void _newAgent() {
+    _leaveMergedDesktop();
     _closeDrawer();
     _closeCustomize();
     _focusChat(_workspace.create());
@@ -1432,6 +1442,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _newLinkedChat([ProjectInfo? project]) {
     final link = _desktopLink;
     if (link == null || !link.canCreateSession) return;
+    _closeCustomize();
     final projects = link.state!.projects;
     final host = link.host?.id;
     if (project != null || projects.length == 1) {
@@ -1492,6 +1503,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   final Map<String, CustomizationStore> _hostCustomizations = {};
 
   void _showCustomize([CustomizationKind? kind]) {
+    _leaveMergedDesktop();
     _closeDrawer();
     if (kind != null) _customizeKey.currentState?.show(kind);
     setState(() {
@@ -1524,6 +1536,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Shows the stashes, [id]'s if given.
   void _showStash([int? id]) {
     if (StashController.current == null) return;
+    _leaveMergedDesktop();
     _closeDrawer();
     if (id != null) _stashKey.currentState?.show(id);
     setState(() {
@@ -3075,21 +3088,22 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final folder = _ideFolder;
     // An IDE window has its folder's alone.
     if (_ideWindow) return _buildIde(folder, _ideSpace(folder), shown: true);
-    if (_desktopLink case final link? when link.host != null) {
-      final sidebarHidden = narrow || !_sidebarDocked;
-      final body = DesktopConversationView(
-        link: link,
-        host: link.host!,
-        sidebarToggle: sidebarHidden ? _showSidebarButton() : null,
-        sidebarAtRight: _sidebarAtRight,
-        titleBarInset: sidebarHidden || _sidebarAtRight
-            ? AppMetrics.trafficLightsWidth + 8
-            : 12,
-        titleBarEnd: _titleBarEnd,
-      );
-      return narrow ? _buildNarrow(body: body) : _buildWide(body: body);
-    }
-    final ide = _showsIde;
+    final link = _desktopLink;
+    final desktop = link?.host;
+    final sidebarHidden = narrow || !_sidebarDocked;
+    final remote = desktop == null
+        ? null
+        : DesktopConversationView(
+            link: link!,
+            host: desktop,
+            sidebarToggle: sidebarHidden ? _showSidebarButton() : null,
+            sidebarAtRight: _sidebarAtRight,
+            titleBarInset: sidebarHidden || _sidebarAtRight
+                ? AppMetrics.trafficLightsWidth + 8
+                : 12,
+            titleBarEnd: _titleBarEnd,
+          );
+    final ide = remote == null && _showsIde;
     if (ide) _ideSpace(folder);
     _hiddenIdes.removeWhere((path, _) => !_ideSpaces.containsKey(path));
     return Stack(
@@ -3104,12 +3118,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           // do not go back first).
           MouseNavigation(
             onBack: () {
+              if (remote != null) return false;
               if (!_replacingChat) return _workspace.navigate(back: true);
               _closeCustomize();
               return true;
             },
-            onForward: () => _workspace.navigate(back: false),
-            child: narrow ? _buildNarrow() : _buildWide(),
+            onForward: () => remote == null && _workspace.navigate(back: false),
+            child: narrow
+                ? _buildNarrow(body: remote)
+                : _buildWide(body: remote),
           ),
       ],
     );
@@ -3469,7 +3486,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             SidebarMenuItem(
               linked.name,
               icon: Codicons.deviceDesktop,
-              checked: desktop?.id == linked.id,
+              checked: link.filteredHost?.id == linked.id,
               onSelected: () {
                 _closeCustomize();
                 _closeDrawer();
@@ -4132,6 +4149,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   Future<void> _openedFolder(String location) async {
+    _leaveMergedDesktop();
     final thread = await _workspace.openFolder(location);
     _closeDrawer();
     if (mounted) _watchFirstTurn(thread);

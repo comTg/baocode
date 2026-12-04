@@ -31,8 +31,8 @@ class DesktopPairing {
   final DateTime expires;
 }
 
-/// The active outgoing link. The host owns the workspace and the underlying
-/// iroh endpoint; this client owns only the remote view and its subscriptions.
+/// Outgoing links to paired desktops. Several hosts can supply summaries, but
+/// only the active host supplies the selected conversation.
 class DesktopLink extends ChangeNotifier {
   DesktopLink({
     required this._connect,
@@ -46,42 +46,59 @@ class DesktopLink extends ChangeNotifier {
   final DeviceInfo Function() _device;
   final Future<void> Function() _save;
   final Map<String, LinkedDesktop> _hosts = {};
+  final Map<String, _DesktopConnection> _connections = {};
+  final Set<String> _dials = {};
+  final Set<LinkPeer> _pairingPeers = {};
+  final Map<String, LinkPeer> _confirming = {};
 
   List<LinkedDesktop> get hosts => List.unmodifiable(_hosts.values);
   LinkedDesktop? get host => _hosts[_activeId];
+  LinkedDesktop? get filteredHost => _hosts[_filteredId];
 
   String? _activeId;
-  LinkState? state;
+  String? _filteredId;
+  bool _watchAll = false;
+  bool _disposed = false;
+
+  _DesktopConnection? get _active => _connections[_activeId];
+  LinkPeer? get _peer => _active?.peer;
+  LinkState? get state => _active?.state;
+  LinkPathKind get path => _active?.path ?? LinkPathKind.none;
+  Object? get connectionError => _active?.error;
+  bool get connecting => _peer == null && _dials.contains(_activeId);
+  bool get connected => _active?.connected ?? false;
+
   DesktopSession? session;
-  LinkPathKind path = LinkPathKind.none;
-  Object? connectionError;
   Object? sessionError;
-  bool connecting = false;
   bool readingEarlier = false;
-  bool get connected => _peer?.isClosed == false;
-  bool get canCreateSession =>
-      connected && _creatingOn == null && state?.projects.isNotEmpty == true;
+  int _selection = 0;
+
+  /// A snapshot from this host's current, authenticated connection only.
+  LinkState? stateOf(String id) => _connections[id]?.liveState;
+
+  bool get canCreateSession => switch (_activeId) {
+    final id? => canCreateSessionOn(id),
+    null => false,
+  };
+
+  bool canCreateSessionOn(String id) {
+    final link = _connections[id];
+    return link != null &&
+        !link.creating &&
+        !link.forgetting &&
+        link.liveState?.projects.isNotEmpty == true;
+  }
+
   bool supportsChoice(String kind) =>
       connected &&
       switch (kind) {
-        'model' || 'effort' => _modelChoices,
-        'mode' || 'permission' => _sessionChoices,
+        'model' || 'effort' => _active!.modelChoices,
+        'mode' || 'permission' => _active!.sessionChoices,
         _ => false,
       };
 
-  LinkPeer? _peer;
-  bool _modelChoices = false;
-  bool _sessionChoices = false;
-  LinkPeer? _creatingOn;
-  StreamSubscription<LinkEvent>? _events;
-  StreamSubscription<LinkPath>? _paths;
-  Timer? _retry;
-  int _attempt = 0;
-  int _generation = 0;
-  int _stateRevision = 0;
-  bool _disposed = false;
-
   void restore(Object? json) {
+    if (_disposed) return;
     for (final entry in json is List ? json : const []) {
       if (entry
           case {
@@ -92,6 +109,7 @@ class DesktopLink extends ChangeNotifier {
         _hosts[id] = LinkedDesktop(id, DeviceInfo.fromJson(device));
       }
     }
+    _syncConnections();
     notifyListeners();
   }
 
@@ -114,9 +132,14 @@ class DesktopLink extends ChangeNotifier {
     addrs: host.device.addrs,
   );
 
-  Future<LinkPeer> _dial(LinkedDesktop host) async {
+  Future<LinkPeer> _dial(
+    LinkedDesktop host, {
+    void Function(LinkConnection)? onConnection,
+  }) async {
     final connection = await _connect(_address(host));
     try {
+      if (_disposed) throw const LinkClosedException('Link unavailable');
+      onConnection?.call(connection);
       if (connection.remote != host.id) {
         throw const LinkClosedException('Unexpected device');
       }
@@ -128,6 +151,7 @@ class DesktopLink extends ChangeNotifier {
   }
 
   Future<DesktopPairing> beginPairing(String link) async {
+    if (_disposed) throw const LinkClosedException('Link unavailable');
     final PairingOffer offer;
     try {
       offer = PairingOffer.parse(link);
@@ -155,6 +179,9 @@ class DesktopLink extends ChangeNotifier {
     );
     final peer = await _dial(host);
     try {
+      if (_disposed) throw const LinkClosedException('Link unavailable');
+      _pairingPeers.add(peer);
+      unawaited(peer.done.then((_) => _pairingPeers.remove(peer)));
       final response = await peer.call(LinkMethods.hello, {
         ..._hello(),
         'token': encodeKey(offer.token),
@@ -183,65 +210,141 @@ class DesktopLink extends ChangeNotifier {
     }
   }
 
-  void cancelPairing(DesktopPairing pairing) =>
-      unawaited(pairing._peer.close());
+  void cancelPairing(DesktopPairing pairing) {
+    if (_pairingPeers.remove(pairing._peer)) unawaited(pairing._peer.close());
+  }
 
   Future<void> confirmPairing(DesktopPairing pairing) async {
     final remaining = pairing.expires.difference(DateTime.now());
     if (remaining <= Duration.zero) {
       throw const LinkRemoteException('expiredLink', 'Invitation expired');
     }
-    final result = await pairing._peer.call(
-      LinkMethods.confirm,
-      const {},
-      remaining,
-    );
-    if (_disposed) throw const LinkClosedException('Link unavailable');
-    if (result case {
-      'desktop': true,
-      'device': final Map<String, Object?> device,
-    }) {
-      final linked = LinkedDesktop(
-        pairing.host.id,
-        DeviceInfo.fromJson(device),
-      );
-      _hosts[linked.id] = linked;
-      _activate(linked.id);
-      _attach(pairing._peer, result);
-      unawaited(_save());
-      return;
+    final id = pairing.host.id;
+    final peer = pairing._peer;
+    if (_disposed ||
+        !_pairingPeers.contains(peer) ||
+        _confirming.containsKey(id) ||
+        _connections[id]?.forgetting == true) {
+      throw const LinkClosedException('Link unavailable');
     }
-    throw const LinkRemoteException(
-      'desktopInvite',
-      'Use a desktop invitation',
-    );
+    _confirming[id] = peer;
+    // An old dial must not authenticate after the pairing, since the host
+    // keeps only the last authenticated connection for this client.
+    _connections[id]?.pending?.close();
+    try {
+      final result = await peer.call(LinkMethods.confirm, const {}, remaining);
+      if (!_pairingPeers.contains(peer) || peer.isClosed) {
+        throw const LinkClosedException('Link unavailable');
+      }
+      if (result case {
+        'desktop': true,
+        'device': final Map<String, Object?> device,
+      }) {
+        _hosts[id] = LinkedDesktop(id, DeviceInfo.fromJson(device));
+        _activate(id, reset: true);
+        _connections.remove(id)?.detach();
+        _filteredId = id;
+        final link = _connections[id] = _DesktopConnection(id);
+        _pairingPeers.remove(peer);
+        _attach(link, peer, result);
+        unawaited(_save());
+      } else {
+        throw const LinkRemoteException(
+          'desktopInvite',
+          'Use a desktop invitation',
+        );
+      }
+    } finally {
+      _confirming.remove(id);
+      if (!_disposed) {
+        _syncConnections();
+        notifyListeners();
+      }
+    }
   }
 
-  void _activate(String? id) {
-    _generation++;
-    _retry?.cancel();
-    _attempt = 0;
-    _detach();
+  void _activate(String? id, {bool reset = false}) {
+    if (_activeId == id && !reset) return;
+    if (session case final previous?) _unfollow(previous);
+    if (_active case final previous? when previous.liveState == null) {
+      previous.state = null;
+    }
     _activeId = id;
-    state = null;
     _clearSession();
-    connectionError = null;
-    connecting = false;
   }
 
+  /// Chooses a sidebar filter and the corresponding conversation host.
+  /// Null clears both, without dropping the live summaries in All mode.
   void selectHost(String? id) {
-    if (_activeId == id || (id != null && !_hosts.containsKey(id))) return;
+    if (_disposed || (id != null && !_hosts.containsKey(id))) return;
+    if (_activeId == id && _filteredId == id) return;
+    _filteredId = id;
     _activate(id);
-    if (id == null) {
-      notifyListeners();
-    } else {
-      unawaited(_reconnect());
+    _syncConnections();
+    notifyListeners();
+  }
+
+  /// Changes the conversation host without changing the sidebar filter.
+  void focusHost(String id) {
+    if (_disposed || !_hosts.containsKey(id) || _activeId == id) return;
+    _activate(id);
+    _syncConnections();
+    notifyListeners();
+  }
+
+  /// Opens a conversation without changing the sidebar filter.
+  void openSessionOn(String hostId, String sessionId) {
+    if (_disposed || !_hosts.containsKey(hostId)) return;
+    _activate(hostId);
+    _syncConnections();
+    _selectSession(sessionId);
+  }
+
+  /// Keeps every paired host's summaries live when no desktop is filtered.
+  /// Can be set before [restore]; no host is dialed until it is known.
+  set watchAll(bool value) {
+    if (_disposed || _watchAll == value) return;
+    _watchAll = value;
+    _syncConnections();
+    notifyListeners();
+  }
+
+  bool get _watchingAll => _watchAll && _filteredId == null;
+
+  void _syncConnections() {
+    final wanted = {?_activeId, ?_filteredId, if (_watchingAll) ..._hosts.keys};
+    for (final link in _connections.values.toList()) {
+      // Let an in-flight unpair finish even if focus or the filter changes.
+      if (!wanted.contains(link.id) && !link.forgetting) {
+        _connections.remove(link.id);
+        link.detach();
+      }
+    }
+    for (final id in wanted) {
+      final link = _connections.putIfAbsent(id, () => _DesktopConnection(id));
+      if (link.unpaired && !_watchingAll) link.cancelRetry();
+      if (link.retry != null) continue;
+      if (link.unpaired) {
+        // The same response also means the remote link is temporarily off.
+        _retryLater(link);
+      } else {
+        _startDial(link);
+      }
     }
   }
 
   Future<void> forget(String id) async {
-    final peer = _activeId == id ? _peer : null;
-    if (peer != null) {
+    if (_disposed || !_hosts.containsKey(id)) return;
+    if (_confirming[id] case final peer?) {
+      _pairingPeers.remove(peer);
+      unawaited(peer.close());
+    }
+    final link = _connections[id];
+    if (link != null && link.forgetting) return;
+    final peer = link?.peer;
+    if (link != null && peer != null && !peer.isClosed) {
+      link.forgetting = true;
+      link.cancelRetry();
       try {
         await peer.call(
           LinkMethods.unpair,
@@ -251,6 +354,7 @@ class DesktopLink extends ChangeNotifier {
       } on Object {
         // Forget locally even if the host went away.
       }
+      if (_disposed || _connections[id] != link) return;
     }
     _removeHost(id);
   }
@@ -258,35 +362,55 @@ class DesktopLink extends ChangeNotifier {
   void _removeHost(String id) {
     if (_hosts.remove(id) == null) return;
     if (_activeId == id) _activate(null);
+    if (_filteredId == id) _filteredId = null;
+    _connections.remove(id)?.detach();
+    _syncConnections();
     unawaited(_save());
     notifyListeners();
   }
 
   void reconnect() {
-    if (connecting || connected) return;
-    _retry?.cancel();
-    unawaited(_reconnect());
+    final link = _active;
+    if (link == null || connecting || connected) return;
+    link.cancelRetry();
+    if (_startDial(link)) notifyListeners();
   }
 
-  Future<void> _reconnect() async {
-    final host = this.host;
-    if (host == null || _disposed) return;
-    final generation = _generation;
-    connecting = true;
-    connectionError = null;
-    notifyListeners();
+  bool _startDial(_DesktopConnection link) {
+    if (link.peer != null ||
+        link.forgetting ||
+        _confirming.containsKey(link.id)) {
+      return false;
+    }
+    // An uncancelable dial may still be unwinding after this host left and
+    // reentered the watched set. Never authenticate a second dial alongside it.
+    if (!_dials.add(link.id)) return false;
+    link.error = null;
+    unawaited(_reconnect(link, _hosts[link.id]!));
+    return true;
+  }
+
+  Future<void> _reconnect(_DesktopConnection link, LinkedDesktop host) async {
+    bool current() =>
+        _connections[link.id] == link && !_confirming.containsKey(link.id);
     LinkPeer? peer;
     try {
-      peer = await _dial(host);
-      if (generation != _generation) return;
+      peer = await _dial(
+        host,
+        onConnection: (connection) {
+          if (!current()) throw const LinkClosedException('Link unavailable');
+          link.pending = connection;
+        },
+      );
+      if (!current()) return;
       final reply = await peer.call(LinkMethods.hello, _hello());
-      if (generation != _generation) return;
+      if (!current()) return;
       if (reply case {
         'desktop': true,
         'device': final Map<String, Object?> device,
       }) {
-        _hosts[host.id] = LinkedDesktop(host.id, DeviceInfo.fromJson(device));
-        _attach(peer, reply);
+        _hosts[link.id] = LinkedDesktop(link.id, DeviceInfo.fromJson(device));
+        _attach(link, peer, reply);
         unawaited(_save());
         peer = null;
       } else {
@@ -296,40 +420,52 @@ class DesktopLink extends ChangeNotifier {
         );
       }
     } on Object catch (error) {
-      if (generation != _generation) return;
-      connecting = false;
-      connectionError = error;
-      if (error is! LinkRemoteException || error.code != LinkErrors.unpaired) {
-        _retryLater();
+      if (current()) {
+        link.error = error;
+        _retryLater(link);
       }
-      notifyListeners();
     } finally {
+      _dials.remove(link.id);
+      link.pending = null;
       if (peer != null) unawaited(peer.close());
+      if (!_disposed) {
+        // If the dial was superseded, start any replacement that waited for it.
+        if (_connections[link.id] != link) _syncConnections();
+        notifyListeners();
+      }
     }
   }
 
-  void _retryLater() {
-    final delay = 2 << _attempt.clamp(0, 4);
-    _attempt++;
-    _retry = Timer(Duration(seconds: delay), reconnect);
+  void _retryLater(_DesktopConnection link) {
+    if (link.forgetting || (link.unpaired && !_watchingAll)) return;
+    final delay = 2 << link.attempt.clamp(0, 4);
+    link.attempt++;
+    link.retry = Timer(Duration(seconds: delay), () {
+      link.retry = null;
+      if (_startDial(link)) notifyListeners();
+    });
   }
 
-  void _attach(LinkPeer peer, Map<Object?, Object?> hello) {
-    _peer = peer;
-    _modelChoices = hello['modelChoices'] == true;
-    _sessionChoices = hello['sessionChoices'] == true;
-    _attempt = 0;
-    connecting = false;
-    connectionError = null;
-    _events = peer.events.listen((event) => _event(peer, event));
+  void _attach(
+    _DesktopConnection link,
+    LinkPeer peer,
+    Map<Object?, Object?> hello,
+  ) {
+    link
+      ..peer = peer
+      ..modelChoices = hello['modelChoices'] == true
+      ..sessionChoices = hello['sessionChoices'] == true
+      ..attempt = 0
+      ..error = null
+      ..events = peer.events.listen((event) => _event(link, peer, event));
     void updatePath(LinkPath point) {
-      if (_peer != peer || _disposed || path == point.kind) return;
-      path = point.kind;
-      notifyListeners();
+      if (link.peer != peer || link.path == point.kind) return;
+      link.path = point.kind;
+      if (_active == link) notifyListeners();
     }
 
     var receivedPath = false;
-    _paths = peer.connection.paths.listen((point) {
+    link.paths = peer.connection.paths.listen((point) {
       receivedPath = true;
       updatePath(point);
     }, onError: (Object _) {});
@@ -341,39 +477,50 @@ class DesktopLink extends ChangeNotifier {
     );
     unawaited(
       peer.done.then((_) {
-        if (_peer != peer || _disposed) return;
-        _detach();
-        _retryLater();
+        if (link.peer != peer) return;
+        link.detach();
+        if (_active == link) {
+          if (session case final current?) {
+            current.ready = false;
+            current.opening = false;
+            current.resyncing = false;
+          }
+          readingEarlier = false;
+        } else {
+          link.state = null;
+        }
+        _retryLater(link);
         notifyListeners();
       }),
     );
-    unawaited(_refresh(peer));
-    notifyListeners();
+    unawaited(_refresh(link, peer));
   }
 
-  Future<void> _refresh(LinkPeer peer) async {
-    final revision = _stateRevision;
+  Future<void> _refresh(_DesktopConnection link, LinkPeer peer) async {
+    final revision = link.stateRevision;
     try {
       final json = await peer.call(LinkMethods.state);
-      if (_peer != peer) return;
-      if (revision == _stateRevision && json is Map<String, Object?>) {
-        _applyState(json);
+      if (link.peer != peer || peer.isClosed) return;
+      if (revision == link.stateRevision && json is Map<String, Object?>) {
+        _applyState(link, json);
       }
-      if (session case final current? when !current.ready && !current.opening) {
+      if ((_peer, session) case (final active?, final current?)
+          when active == peer && !current.ready && !current.opening) {
         unawaited(_open(peer, current));
       }
     } on Object catch (error) {
-      if (_peer != peer) return;
-      connectionError = error;
+      if (link.peer != peer) return;
+      link.error = error;
       unawaited(peer.close());
-      notifyListeners();
     }
   }
 
-  void _applyState(Map<String, Object?> data) {
-    final snapshot = state = LinkState.fromJson(data);
-    _stateRevision++;
-    if (session case final current?) {
+  void _applyState(_DesktopConnection link, Map<String, Object?> data) {
+    final snapshot = link.state = LinkState.fromJson(data);
+    link.hasLiveState = true;
+    link.stateRevision++;
+    if (_active == link && session != null) {
+      final current = session!;
       if (snapshot.sessions.any((summary) => summary.id == current.id)) {
         current.draftProject = null;
       } else if (current.draftProject == null ||
@@ -385,18 +532,19 @@ class DesktopLink extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _event(LinkPeer peer, LinkEvent event) {
-    if (_peer != peer || _disposed) return;
+  void _event(_DesktopConnection link, LinkPeer peer, LinkEvent event) {
+    if (link.peer != peer) return;
     if (event.name == LinkEvents.unpaired) {
-      if (host case final linked?) _removeHost(linked.id);
+      _removeHost(link.id);
       return;
     }
     final data = event.data;
-    if (data is! Map<String, Object?>) return;
+    if (peer.isClosed || data is! Map<String, Object?>) return;
     if (event.name == LinkEvents.state) {
-      _applyState(data);
+      _applyState(link, data);
       return;
     }
+    if (_active != link) return;
     final current = session;
     if (current == null || data['session'] != current.id) return;
     switch (event.name) {
@@ -417,36 +565,52 @@ class DesktopLink extends ChangeNotifier {
 
   /// Opens a draft in [project] if the host and selection are still active.
   Future<bool> createSession(ProjectInfo project) async {
-    final peer = _peer;
-    if (peer == null || !canCreateSession) return false;
-    final previous = session;
-    _creatingOn = peer;
+    final link = _active;
+    final peer = link?.peer;
+    if (link == null || peer == null || !canCreateSessionOn(link.id)) {
+      return false;
+    }
+    final selection = _selection;
+    link.creating = true;
     notifyListeners();
+    bool selected() =>
+        _peer == peer &&
+        !peer.isClosed &&
+        _selection == selection &&
+        !link.forgetting;
     try {
+      if (!selected()) return false;
       final reply = await peer.call(LinkMethods.draft, {'project': project.id});
-      if (_peer != peer || session != previous) return false;
+      if (!selected()) {
+        return false;
+      }
       if (reply case {'session': final String id} when id.isNotEmpty) {
         _selectSession(id, draftProject: project.id);
         return true;
       }
       throw const LinkClosedException('No conversation returned');
     } finally {
-      if (_creatingOn == peer) {
-        _creatingOn = null;
+      if (link.peer == peer) {
+        link.creating = false;
         notifyListeners();
       }
     }
   }
 
-  void openSession(String id) => _selectSession(id);
+  void openSession(String id) {
+    if (!_disposed) _selectSession(id);
+  }
 
   void _selectSession(String id, {String? draftProject}) {
     if (session?.id == id) return;
     if (session case final old?) _unfollow(old);
     _clearSession();
     final current = session = DesktopSession(id, draftProject: draftProject);
-    if (_peer case final peer?) unawaited(_open(peer, current));
-    notifyListeners();
+    if (_peer case final peer? when !peer.isClosed) {
+      unawaited(_open(peer, current));
+    } else {
+      notifyListeners();
+    }
   }
 
   void _unfollow(DesktopSession current) {
@@ -460,6 +624,7 @@ class DesktopLink extends ChangeNotifier {
   }
 
   void _clearSession() {
+    _selection++;
     session?.dispose();
     session = null;
     sessionError = null;
@@ -475,12 +640,13 @@ class DesktopLink extends ChangeNotifier {
   Future<void> _open(LinkPeer peer, DesktopSession current) async {
     current.opening = true;
     sessionError = null;
-    notifyListeners();
     try {
-      await peer.call(LinkMethods.open, {
+      final opening = peer.call(LinkMethods.open, {
         'session': current.id,
         'window': current.wireCount < 100 ? 100 : current.wireCount,
       });
+      notifyListeners();
+      await opening;
     } on Object catch (error) {
       if (_peer == peer && session == current) sessionError = error;
     } finally {
@@ -489,7 +655,10 @@ class DesktopLink extends ChangeNotifier {
         notifyListeners();
         // The mirror delivers the open response before this continuation.
         // If it asked for a resync, retry once with its cleared baseline.
-        if (!current.ready && sessionError == null) {
+        if (_peer == peer &&
+            session == current &&
+            !current.ready &&
+            sessionError == null) {
           if (current.resyncing) {
             sessionError = const LinkClosedException(
               'Conversation could not be synchronized',
@@ -518,7 +687,7 @@ class DesktopLink extends ChangeNotifier {
         'count': 50,
       });
     } finally {
-      if (!_disposed && session == current) {
+      if (_peer == peer && session == current) {
         readingEarlier = false;
         notifyListeners();
       }
@@ -573,30 +742,68 @@ class DesktopLink extends ChangeNotifier {
     });
   }
 
-  void _detach() {
-    final peer = _peer;
-    _peer = null;
-    _creatingOn = null;
-    unawaited(_events?.cancel());
-    unawaited(_paths?.cancel());
-    _events = null;
-    _paths = null;
-    if (peer != null) unawaited(peer.close());
-    path = LinkPathKind.none;
-    if (session case final current?) {
-      current.ready = false;
-      current.opening = false;
-    }
-  }
-
   @override
   void dispose() {
     _disposed = true;
-    _generation++;
-    _retry?.cancel();
-    _detach();
+    for (final peer in _pairingPeers) {
+      unawaited(peer.close());
+    }
+    _pairingPeers.clear();
+    for (final link in _connections.values) {
+      link.detach();
+    }
+    _connections.clear();
     _clearSession();
     super.dispose();
+  }
+}
+
+/// One attachment per wanted host, independent of conversation selection.
+class _DesktopConnection {
+  _DesktopConnection(this.id);
+
+  final String id;
+  LinkConnection? pending;
+  LinkPeer? peer;
+  LinkState? state;
+  int stateRevision = 0;
+  bool hasLiveState = false;
+  bool get connected => peer?.isClosed == false;
+  LinkState? get liveState => connected && hasLiveState ? state : null;
+  LinkPathKind path = LinkPathKind.none;
+  Object? error;
+  bool get unpaired => switch (error) {
+    LinkRemoteException(code: LinkErrors.unpaired) => true,
+    _ => false,
+  };
+  bool forgetting = false;
+  bool creating = false;
+  bool modelChoices = false;
+  bool sessionChoices = false;
+  StreamSubscription<LinkEvent>? events;
+  StreamSubscription<LinkPath>? paths;
+  Timer? retry;
+  int attempt = 0;
+
+  void cancelRetry() {
+    retry?.cancel();
+    retry = null;
+  }
+
+  void detach() {
+    cancelRetry();
+    final old = peer;
+    peer = null;
+    pending?.close();
+    pending = null;
+    if (old != null) unawaited(old.close());
+    unawaited(events?.cancel());
+    unawaited(paths?.cancel());
+    events = null;
+    paths = null;
+    path = LinkPathKind.none;
+    hasLiveState = false;
+    creating = false;
   }
 }
 

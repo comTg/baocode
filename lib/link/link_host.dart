@@ -314,6 +314,9 @@ class LinkHost extends ChangeNotifier {
     save: _save,
   );
 
+  void _syncDesktopSidebar() =>
+      desktops.watchAll = workspace.sidebarAllSelected;
+
   Future<LinkConnection> _dialDesktop(LinkAddress address) async {
     if (!ready || _disposed) {
       throw const LinkClosedException('Link unavailable');
@@ -630,7 +633,10 @@ class LinkHost extends ChangeNotifier {
       });
     }
     _device = await platform.device();
+    if (_disposed) return;
     desktops.restore(identity == null ? null : json['desktopHosts']);
+    workspace.addListener(_syncDesktopSidebar);
+    _syncDesktopSidebar();
     if (save) await _save();
     notifyListeners();
     if (_needsNode) await _start();
@@ -1893,6 +1899,7 @@ class LinkHost extends ChangeNotifier {
     screenHost.removeListener(_onScreenHostChanged);
     _expiry?.cancel();
     _desktopExpiry?.cancel();
+    workspace.removeListener(_syncDesktopSidebar);
     desktops.dispose();
     _syncPush();
     unawaited(_stop());

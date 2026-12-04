@@ -31,6 +31,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'fake_link_platform.dart';
 
 void main() {
+  late MemoryLinkNetwork network;
   late _SharedPlatform clientPlatform;
   late _SharedPlatform hostPlatform;
   late LinkHost client;
@@ -43,8 +44,9 @@ void main() {
   Future<void> setUpLinks({
     bool disposeClientWorkspace = true,
     List<Project> projects = const [Project('BaoCode', '/project')],
+    List<Project> clientProjects = const [],
   }) async {
-    final network = MemoryLinkNetwork();
+    network = MemoryLinkNetwork();
     hostPlatform = _SharedPlatform(network, 'Studio');
     clientPlatform = _SharedPlatform(network, 'Laptop');
     late final KernelDescriptor descriptor;
@@ -56,7 +58,10 @@ void main() {
       create: (_) => kernel = _ApprovalKernel(descriptor),
     );
     workspace = Workspace(projects: projects, kernels: [descriptor]);
-    clientWorkspace = Workspace(kernels: [descriptor]);
+    clientWorkspace = Workspace(
+      projects: clientProjects,
+      kernels: [descriptor],
+    );
     thread = workspace.startAgent(workspace.projects.first);
     thread.session.attach();
     thread.session.send(const ComposerMessage(text: 'Work before pairing'));
@@ -554,6 +559,173 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets(
+    'All merges live paired desktops without changing the filter on open',
+    (tester) async {
+      const localProject = Project('Local project', '/local');
+      await setUpLinks(
+        disposeClientWorkspace: false,
+        clientProjects: const [localProject],
+      );
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pump();
+
+      final now = DateTime.now();
+      const sharedId = 'same-session-id';
+      kernel.sessionId = sharedId;
+      workspace.rename(thread, 'Studio chat');
+      thread.updatedAt = now.subtract(const Duration(hours: 2));
+      final local = clientWorkspace.startAgent(localProject);
+      local.session.attach();
+      kernel.sessionId = 'local-session';
+      clientWorkspace.rename(local, 'Local chat');
+      local.updatedAt = now.subtract(const Duration(hours: 1));
+
+      // Same project path and session ID on two different paired computers.
+      final otherWorkspace = Workspace(
+        projects: [thread.project],
+        kernels: [thread.kernel],
+      );
+      final otherThread = otherWorkspace.startAgent(thread.project);
+      otherThread.session.attach();
+      kernel.sessionId = sharedId;
+      otherThread.session.send(const ComposerMessage(text: 'Only on Office'));
+      await tester.pump();
+      otherWorkspace.rename(otherThread, 'Office chat');
+      otherThread.updatedAt = now;
+      final office = LinkHost(
+        workspace: otherWorkspace,
+        platform: _SharedPlatform(network, 'Office'),
+      );
+      addTearDown(() {
+        office.dispose();
+        otherWorkspace.dispose();
+      });
+      await office.load();
+      for (final remote in [host, office]) {
+        final offer = (await remote.beginDesktopPairing())!;
+        final pairing = await client.desktops.beginPairing(offer.uri);
+        remote.approveDesktopPairing();
+        await client.desktops.confirmPairing(pairing);
+      }
+
+      final locale = AppLocale();
+      addTearDown(locale.dispose);
+      await tester.pumpWidget(
+        BaoCodeApp(
+          workspace: clientWorkspace,
+          settings: AppSettings(locale: locale, link: client),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Finder row(String title, {bool exact = true}) => find.descendant(
+        of: find.byType(Sidebar),
+        matching: exact ? find.text(title) : find.textContaining(title),
+      );
+      double top(String title, {bool exact = true}) =>
+          tester.getTopLeft(row(title, exact: exact)).dy;
+
+      expect(clientWorkspace.sshHosts, isEmpty);
+      expect(row('Office chat'), findsOneWidget);
+      expect(row('Studio chat'), findsNothing);
+      expect(row('Local chat'), findsNothing);
+      await tester.tap(row('Office'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('All').last);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(row('All'), findsOneWidget);
+      expect(
+        top('BaoCode · Office'),
+        lessThan(top('Local project · This Computer')),
+      );
+      expect(
+        top('Local project · This Computer'),
+        lessThan(top('BaoCode · Studio')),
+      );
+      expect(row('Studio chat'), findsOneWidget);
+      expect(row('Office chat'), findsOneWidget);
+
+      await tester.tap(row('Studio chat'));
+      await tester.pumpAndSettle();
+      expect(client.desktops.host?.id, host.id);
+      expect(client.desktops.session?.id, sharedId);
+      expect(client.desktops.session?.ready, isTrue);
+      expect(row('All'), findsOneWidget);
+      expect(row('Office chat'), findsOneWidget);
+      expect(row('Local chat'), findsOneWidget);
+
+      await tester.tap(row('Office chat'));
+      await tester.pumpAndSettle();
+      expect(client.desktops.host?.id, office.id);
+      final selected = client.desktops.session!;
+      expect(selected.id, sharedId);
+      expect(selected.ready, isTrue);
+      expect(
+        [for (var i = 0; i < selected.itemCount; i++) selected.itemAt(i)]
+            .whereType<UserMessageItem>()
+            .map((item) => item.text),
+        contains('Only on Office'),
+      );
+      await tester.tap(row('Local chat'));
+      await tester.pumpAndSettle();
+      expect(client.desktops.host, isNull);
+      expect(clientWorkspace.current, same(local));
+      expect(row('All'), findsOneWidget);
+
+      workspace.rename(thread, 'Studio renamed');
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(row('Studio renamed'), findsOneWidget);
+
+      final older = workspace.startAgent(thread.project);
+      older.session.attach();
+      kernel.sessionId = 'older-on-studio';
+      workspace.rename(older, 'Older on Studio');
+      older.updatedAt = now.subtract(const Duration(days: 2));
+      workspace.reorder(thread.project, [older, thread]);
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(top('Older on Studio'), lessThan(top('Studio renamed')));
+
+      workspace.setPinnedProject(thread.project, true);
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(top('BaoCode · Studio'), lessThan(top('BaoCode · Office')));
+
+      await pick(tester, 'By project', 'Date');
+      final localTop = top('Local chat', exact: false);
+      expect(top('Office chat'), lessThan(localTop));
+      expect(localTop, lessThan(top('Studio renamed')));
+
+      // Losing a background connection hides stale rows until it reconnects.
+      hostPlatform.node!.connections.last.close();
+      await tester.pumpAndSettle();
+      expect(row('Studio renamed'), findsNothing);
+      expect(row('Office chat'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(row('Studio renamed'), findsOneWidget);
+
+      // Revoking one background connection removes only that computer's rows.
+      office.forgetDesktopClient(client.id);
+      await tester.pumpAndSettle();
+      expect(row('Office chat'), findsNothing);
+      expect(row('Studio renamed'), findsOneWidget);
+      expect(row('Local chat', exact: false), findsOneWidget);
+      await pick(tester, 'All', 'This Computer');
+      expect(row('Studio renamed'), findsNothing);
+      expect(row('Local chat', exact: false), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      unawaited(host.setDesktopEnabled(false));
+      unawaited(office.setDesktopEnabled(false));
+      await tester.pumpAndSettle();
+    },
+  );
+
   test('persists a directional pairing, reconnects the selected session and revokes access', () async {
     await setUpLinks();
     await pumpEventQueue();
@@ -846,7 +1018,7 @@ class _ApprovalKernel
   KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
 
   @override
-  String? get sessionId => null;
+  String? sessionId;
 
   @override
   int contextWindow = 0;
