@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 
 import '../chat/chat_session.dart';
 import '../chat/floating/floating_layer.dart';
@@ -11,6 +12,8 @@ import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart' show IdeMenuColors;
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/qoder/qoder_balance.dart';
+import '../kernel/qoder/qoder_edition.dart';
 import '../l10n/l10n.dart';
 import '../models/codex/codex_quota_format.dart';
 import '../models/codex/codex_service.dart';
@@ -18,17 +21,16 @@ import '../models/codex/codex_usage.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import '../models/model_runtime.dart' show codexService;
+import '../platform/app_platform.dart';
+import '../remote/remote_location.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
-/// Under the composer: its branch and, on a model of ChatGPT accounts,
-/// how much quota is left: the conversation's account's, and how many
-/// can take a request; a click lists them all.
-///
-/// Kept fresh while shown: the account a reply came from by its headers,
-/// the others asked again each [CodexService.usageMaxAge], and as a
-/// window of one starts over.
+/// Under the composer: its branch and the selected provider's quota.
+/// Account-based upstreams show their available windows and accounts;
+/// Qoder shows account Credits and the current conversation's ACP rounds.
+/// Refreshes only while shown, and on demand from the details panel.
 class ChatQuotaBar extends StatefulWidget {
   const ChatQuotaBar({
     super.key,
@@ -36,12 +38,14 @@ class ChatQuotaBar extends StatefulWidget {
     required this.branch,
     this.providers,
     this.codex,
+    this.qoderBalance,
   });
 
   final ChatSession session;
   final Widget branch;
   final ModelProviders? providers;
   final CodexService? codex;
+  final QoderBalanceService? qoderBalance;
 
   @override
   State<ChatQuotaBar> createState() => _ChatQuotaBarState();
@@ -51,12 +55,17 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     with WidgetsBindingObserver {
   late ModelProviders _providers;
   late CodexService _codex;
+  late QoderBalanceService _qoderBalance;
 
   /// The provider of the model picked, when its accounts are shown.
   String? _providerId;
   String? _modelId;
+  QoderEdition? _edition;
+  int? _qoderRounds;
+  int _lastTurnEnd = 0;
   Timer? _poll;
   Timer? _reset;
+  Timer? _qoderPoll;
   bool _hidden = false;
 
   @override
@@ -69,18 +78,23 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   void _listen() {
     _providers = widget.providers ?? ModelProviders.current;
     _codex = widget.codex ?? codexService;
+    _qoderBalance = widget.qoderBalance ?? QoderBalanceService.current;
     widget.session.addListener(_sessionChanged);
     _providers.addListener(_providersChanged);
     _codex.addListener(_quotaChanged);
+    _qoderBalance.addListener(_qoderChanged);
     _providerId = _provider?.id;
     _modelId = _model;
+    _readQoderSelection();
     _watch();
+    _watchQoder();
   }
 
   void _unlisten(ChatSession session) {
     session.removeListener(_sessionChanged);
     _providers.removeListener(_providersChanged);
     _codex.removeListener(_quotaChanged);
+    _qoderBalance.removeListener(_qoderChanged);
   }
 
   @override
@@ -88,7 +102,8 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.session != widget.session ||
         oldWidget.providers != widget.providers ||
-        oldWidget.codex != widget.codex) {
+        oldWidget.codex != widget.codex ||
+        oldWidget.qoderBalance != widget.qoderBalance) {
       _unlisten(oldWidget.session);
       _listen();
     }
@@ -100,6 +115,7 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     _unlisten(widget.session);
     _poll?.cancel();
     _reset?.cancel();
+    _qoderPoll?.cancel();
     super.dispose();
   }
 
@@ -114,34 +130,78 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     };
   }
 
-  /// The model picked, by its id at its provider.
-  String? get _model =>
-      parseModelRef(widget.session.selected(KernelChoiceKind.model))?.model;
+  String? get _modelRef => widget.session.selected(KernelChoiceKind.model);
 
-  /// The session tells of each streamed word: only another provider or
-  /// model picked matters here (the windows shown are the model's, where
-  /// an account's quota is of some); the account a reply took, the quota
-  /// tells.
-  void _sessionChanged() {
+  /// The model picked, by its id at its provider.
+  String? get _model => parseModelRef(_modelRef)?.model;
+
+  QoderEdition? get _qoderEdition {
+    if (!AppPlatform.isDesktop) return null;
+    final cwd = widget.session.kernelContext.cwd;
+    if (cwd != null && RemoteLocation.hostOf(cwd) != null) return null;
+    return switch (_providers.resolve(_modelRef)) {
+      (final provider, final model) => provider.protocolOf(model).qoderEdition,
+      _ => null,
+    };
+  }
+
+  void _readQoderSelection() {
+    _edition = _qoderEdition;
+    _qoderRounds = switch (_edition) {
+      final edition? => widget.session.qoderRoundCount(edition),
+      _ => null,
+    };
+    _lastTurnEnd = widget.session.lastTurnEndSeq;
+  }
+
+  void _qoderChanged() {
+    if (_edition != null) setState(() {});
+  }
+
+  void _watchQoder() {
+    _qoderPoll?.cancel();
+    _qoderPoll = null;
+    final edition = _edition;
+    if (edition == null || _hidden) return;
+    unawaited(_qoderBalance.refresh(edition));
+    _qoderPoll = Timer.periodic(QoderBalanceService.maxAge, (_) {
+      unawaited(_qoderBalance.refresh(edition));
+    });
+  }
+
+  /// Ignore streamed text. Selection, round count and turn completion are
+  /// the only conversation changes relevant to the quota bar.
+  void _sessionChanged({bool providersChanged = false}) {
     final id = _provider?.id;
     final model = _model;
-    if (id == _providerId && model == _modelId) return;
-    _modelId = model;
-    if (id == _providerId) {
+    final previousEdition = _edition;
+    final previousRounds = _qoderRounds;
+    final previousEnd = _lastTurnEnd;
+    _readQoderSelection();
+    final providerChanged = id != _providerId;
+    if (providersChanged ||
+        providerChanged ||
+        model != _modelId ||
+        _edition != previousEdition ||
+        _qoderRounds != previousRounds) {
+      _providerId = id;
+      _modelId = model;
       setState(() {});
-      return;
     }
-    _providerId = id;
-    setState(() {});
-    _watch();
+    if (providersChanged || providerChanged) _watch();
+    if (_edition != previousEdition) {
+      _watchQoder();
+    } else if (_edition case final edition?
+        when !_hidden && _lastTurnEnd != previousEnd) {
+      // A turn may have changed the balance. Limit refreshes across chats.
+      unawaited(
+        _qoderBalance.refresh(edition, age: const Duration(seconds: 30)),
+      );
+    }
   }
 
   /// An account added or taken out of use: its quota asked for.
-  void _providersChanged() {
-    _providerId = _provider?.id;
-    setState(() {});
-    _watch();
-  }
+  void _providersChanged() => _sessionChanged(providersChanged: true);
 
   /// One learned may start over at another time.
   void _quotaChanged() {
@@ -158,6 +218,7 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     if (hidden == _hidden) return;
     _hidden = hidden;
     _watch();
+    _watchQoder();
   }
 
   /// Asks for the quota not known or old ([ask]), and times the next
@@ -213,8 +274,25 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
 
   @override
   Widget build(BuildContext context) {
-    final provider = _provider;
-    if (provider == null) return widget.branch;
+    final Widget pill;
+    if (_edition case final edition?) {
+      pill = _QoderQuotaPill(
+        key: ValueKey(edition),
+        edition: edition,
+        rounds: _qoderRounds,
+        service: _qoderBalance,
+      );
+    } else if (_provider case final provider?) {
+      pill = _QuotaPill(
+        provider: provider,
+        codex: _codex,
+        session: widget.session.sessionId,
+        model: _model,
+        onRefresh: () => _refresh(provider, force: true),
+      );
+    } else {
+      return widget.branch;
+    }
     return LayoutBuilder(
       builder: (context, constraints) => Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -229,16 +307,76 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
           Padding(
             padding: const EdgeInsets.only(left: 2),
             child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: constraints.maxWidth - 2),
-              child: _QuotaPill(
-                provider: provider,
-                codex: _codex,
-                session: widget.session.sessionId,
-                model: _model,
-                onRefresh: () => _refresh(provider, force: true),
+              constraints: BoxConstraints(
+                maxWidth: math.max(0, constraints.maxWidth - 2),
               ),
+              child: pill,
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Separate account-wide Credits from this conversation's ACP rounds.
+class _QoderQuotaPill extends StatelessWidget {
+  const _QoderQuotaPill({
+    super.key,
+    required this.edition,
+    required this.rounds,
+    required this.service,
+  });
+
+  final QoderEdition edition;
+  final int? rounds;
+  final QoderBalanceService service;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final snapshot = service.snapshot(edition);
+    final balance = snapshot?.balance;
+    final busy = service.loading(edition);
+    final format = NumberFormat.decimalPattern(l10n.localeName);
+    final roundLabel = switch (rounds) {
+      final n? => l10n.qoderUsageRounds(n),
+      _ => l10n.qoderUsageRoundsUnavailable,
+    };
+    final buckets = [
+      if (balance?.plan case final n?) (l10n.qoderUsagePlan, n),
+      if (balance?.addOn case final n?) (l10n.qoderUsageAddOn, n),
+      if (balance?.organization case final n?) (l10n.qoderUsageOrganization, n),
+    ];
+    final unavailable = busy
+        ? l10n.qoderUsageLoading
+        : l10n.modelsAccountQuotaUnknown;
+    final summary = buckets.isEmpty
+        ? unavailable
+        : l10n.qoderUsageCredits(
+            buckets.first.$1,
+            format.format(buckets.first.$2),
+          );
+    final warn = balance?.exceeded == true;
+    return QuotaPill(
+      provider: edition.label,
+      label: '${edition.label} · $summary · $roundLabel',
+      warn: warn,
+      panel: (context) => QuotaDetailsPanel(
+        provider: edition.label,
+        onRefresh: busy
+            ? null
+            : () => unawaited(service.refresh(edition, force: true)),
+        children: [
+          const SizedBox(height: 6),
+          if (buckets.isEmpty)
+            Text(unavailable)
+          else
+            for (final (name, amount) in buckets)
+              Text(l10n.qoderUsageCredits(name, format.format(amount))),
+          if (warn) Text(l10n.qoderUsageExceeded),
+          const Divider(),
+          Text(roundLabel),
         ],
       ),
     );

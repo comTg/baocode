@@ -39,6 +39,8 @@ class ComposerPicker extends StatefulWidget {
     this.label,
     this.describes = true,
     this.descriptionAside = false,
+    this.rowAccessory,
+    this.onOpened,
     this.settingsOf,
     this.submenuOf,
     this.checks,
@@ -66,6 +68,10 @@ class ComposerPicker extends StatefulWidget {
   /// With [describes], each description at its row's end, on the label's
   /// line: rows as low as without.
   final bool descriptionAside;
+
+  /// Optional information beside a row's label, not in the closed pill.
+  final Widget? Function(KernelOption option)? rowAccessory;
+  final VoidCallback? onOpened;
 
   /// The settings picked beside an option, e.g. a model's effort: in a
   /// menu at its side, shown when it is pointed at.
@@ -430,6 +436,7 @@ class ComposerPickerState extends State<ComposerPicker> {
         if (mounted) _setOpen(false);
       }, onKey: _handleKey);
       _revealSelected();
+      widget.onOpened?.call();
     } else {
       FloatingRegistry.closePopover(this);
     }
@@ -1100,6 +1107,7 @@ class ComposerPickerState extends State<ComposerPicker> {
             height: _rowHeight,
             describes: widget.describes,
             aside: widget.descriptionAside,
+            accessory: widget.rowAccessory?.call(option),
             hasSettings: _settingsFor(i).isNotEmpty,
             settingsAside:
                 widget.settingsOf != null || widget.submenuOf != null,
@@ -1461,6 +1469,7 @@ class _PickerRow extends StatelessWidget {
     required this.height,
     required this.describes,
     this.aside = false,
+    this.accessory,
     required this.hasSettings,
     this.settingsAside = false,
     required this.selected,
@@ -1479,6 +1488,7 @@ class _PickerRow extends StatelessWidget {
 
   /// Its description at its end, on its label's line.
   final bool aside;
+  final Widget? accessory;
 
   /// Has settings of its own, at its side.
   final bool hasSettings;
@@ -1572,12 +1582,19 @@ class _PickerRow extends StatelessWidget {
                     children: [label, if (describes) description],
                   ),
                 ),
+              if (accessory case final widget?)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: widget,
+                ),
               if (selected)
                 Icon(
                   Icons.check_rounded,
                   size: 15,
                   color: caution ? AppColors.caution : IdeMenuColors.foreground,
-                ),
+                )
+              else if (accessory != null)
+                const SizedBox(width: 15),
               if (hasSettings)
                 Padding(
                   padding: EdgeInsets.only(left: 4),

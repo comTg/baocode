@@ -38,6 +38,7 @@ import '../kernel_types.dart';
 import '../transcript.dart';
 import '../queued_messages.dart';
 import '../qoder/qoder_edition.dart';
+import '../qoder/qoder_rounds.dart';
 import 'claude_code_transport.dart';
 import 'claude_code_translator.dart';
 import 'claude_elicitation.dart';
@@ -135,6 +136,7 @@ class ClaudeCodeKernel
         SuggestsFiles,
         ReportsContext,
         ReportsUsage,
+        ReportsQoderRounds,
         ReportsUsageLimit,
         RunsBackgroundTasks,
         QueuesMessages,
@@ -330,6 +332,17 @@ class ClaudeCodeKernel
   /// sent) in this conversation, oldest first: detects live kernel switches
   /// and restores the prior kernel on rewind.
   final List<({String promptId, String kernelId})> _turnKernels = [];
+  final _qoderRounds = QoderRounds();
+  late bool _qoderRoundHistoryKnown = _context.resume == null;
+
+  @override
+  int? qoderRoundCount(QoderEdition edition) =>
+      _qoderRoundHistoryKnown ? _qoderRounds.count(edition) : null;
+
+  void _restoreQoderRounds(List<Map<String, Object?>> entries) {
+    _qoderRounds.restore(entries);
+    _qoderRoundHistoryKnown = true;
+  }
 
   /// Fallback kernel when a replayed page had assistant entries before any
   /// prompt (mid-turn page cut) and no prompt turns after them.
@@ -2267,6 +2280,12 @@ class ClaudeCodeKernel
           emitInfoChanged();
         }
         _translator.translate(message);
+      case 'system' when message['subtype'] == QoderRounds.sentEvent:
+        if ((_launched?.qoder, message['prompt_uuid'])
+            case (final edition?, final String id)
+            when _qoderRounds.add(id, edition)) {
+          emitInfoChanged();
+        }
       case 'system' when message['subtype'] == 'session_state_changed':
         _cliWorking = message['state'] != 'idle';
         // A turn's checks of the goal are all kept by now.
@@ -3234,7 +3253,9 @@ class ClaudeCodeKernel
       // And what came while it was read.
       _results = whole..takeNewer(_results);
       _resultsKnown = true;
+      _restoreQoderRounds(lines);
       _reportContext();
+      if (_qoder != null) emitInfoChanged();
     } on Object {
       // Claude Code's breakdown stays shown.
     }
@@ -3525,6 +3546,7 @@ class ClaudeCodeKernel
           }
         }
       }
+      if (page.earlier == null) _restoreQoderRounds(page.entries);
       if (whole) {
         _resultsKnown = true;
       } else {

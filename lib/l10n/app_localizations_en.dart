@@ -7228,6 +7228,45 @@ class AppLocalizationsEn extends AppLocalizations {
   String get quotaBarRefresh => 'Refresh Quota Data';
 
   @override
+  String get qoderUsagePlan => 'Plan';
+
+  @override
+  String get qoderUsageAddOn => 'Add-on';
+
+  @override
+  String get qoderUsageOrganization => 'Shared organization quota';
+
+  @override
+  String qoderUsageCredits(String bucket, String amount) {
+    return '$bucket: $amount Credits left';
+  }
+
+  @override
+  String get qoderUsageLoading => 'Checking Credits…';
+
+  @override
+  String get qoderUsageExceeded => 'Account quota exhausted';
+
+  @override
+  String qoderUsageRounds(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count rounds',
+      one: '1 round',
+    );
+    return 'This chat: $_temp0';
+  }
+
+  @override
+  String get qoderUsageRoundsUnavailable => 'Chat rounds unavailable';
+
+  @override
+  String qoderUsageFactor(String factor) {
+    return 'Credits reference: $factor×. Actual charges depend on the model and usage.';
+  }
+
+  @override
   String modelsQuotaResetsIn(String time) {
     return 'resets in $time';
   }

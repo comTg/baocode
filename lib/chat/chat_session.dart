@@ -9,6 +9,8 @@ import '../kernel/kernel_event.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/prompt_suggestions.dart';
+import '../kernel/qoder/qoder_edition.dart';
+import '../kernel/qoder/qoder_rounds.dart';
 import '../kernel/transcript.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
@@ -862,6 +864,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   UsageStats? get stats => switch (_kernel) {
     final ReportsUsage kernel =>
       _transcript.stats ?? UsageStats(limits: kernel.accountLimits),
+    _ => null,
+  };
+
+  int? qoderRoundCount(QoderEdition edition) => switch (_kernel) {
+    final ReportsQoderRounds kernel => kernel.qoderRoundCount(edition),
     _ => null,
   };
 

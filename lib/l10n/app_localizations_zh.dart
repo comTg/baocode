@@ -6805,6 +6805,39 @@ class AppLocalizationsZh extends AppLocalizations {
   String get quotaBarRefresh => '刷新额度数据';
 
   @override
+  String get qoderUsagePlan => '套餐';
+
+  @override
+  String get qoderUsageAddOn => '加购';
+
+  @override
+  String get qoderUsageOrganization => '组织共享额度';
+
+  @override
+  String qoderUsageCredits(String bucket, String amount) {
+    return '$bucket剩余 $amount Credits';
+  }
+
+  @override
+  String get qoderUsageLoading => '正在查额度…';
+
+  @override
+  String get qoderUsageExceeded => '账号额度已用尽';
+
+  @override
+  String qoderUsageRounds(int count) {
+    return '本对话 $count 轮';
+  }
+
+  @override
+  String get qoderUsageRoundsUnavailable => '对话轮次暂不可用';
+
+  @override
+  String qoderUsageFactor(String factor) {
+    return 'Credits 消耗参考倍率：$factor×。实际扣费取决于使用的模型和用量。';
+  }
+
+  @override
   String modelsQuotaResetsIn(String time) {
     return '$time后重置';
   }

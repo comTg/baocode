@@ -9,6 +9,7 @@ import '../claude_code/claude_code_transport.dart';
 import '../claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import 'qoder_edition.dart';
 import 'qoder_models.dart';
+import 'qoder_rounds.dart';
 
 typedef _Json = Map<String, Object?>;
 
@@ -40,7 +41,7 @@ class QoderTransport implements ClaudeCodeTransport {
     });
   }
 
-  static const sessionNote = 'qoder-acp-session';
+  static const sessionNote = QoderRounds.sessionNote;
 
   /// The original CN-only notes did not have a kernel id. Never pass a
   /// session id from one edition into the other edition's CLI.
@@ -577,7 +578,12 @@ class QoderTransport implements ClaudeCodeTransport {
           _pendingTitle = null;
         }
       }
-      _store.append({'type': 'user', 'uuid': user['uuid'], 'message': message});
+      final prompt = _store.append({
+        'type': 'user',
+        'uuid': user['uuid'],
+        'kernelId': _edition.kernelId,
+        'message': message,
+      });
       if (!_publishedId && launch.persist) {
         _publishedId = true;
         _emitInit();
@@ -590,7 +596,7 @@ class QoderTransport implements ClaudeCodeTransport {
       // ACP has no system message. Supply workspace instructions as a separate
       // text block once, never as a subprocess argument or in our transcript.
       final instructions = launch.systemPrompt;
-      final response = await _acp.request('session/prompt', {
+      final pending = _acp.request('session/prompt', {
         'sessionId': _session,
         'prompt': [
           if (_sendInstructions && instructions.isNotEmpty)
@@ -601,6 +607,12 @@ class QoderTransport implements ClaudeCodeTransport {
           ...blocks,
         ],
       });
+      _emit({
+        'type': 'system',
+        'subtype': QoderRounds.sentEvent,
+        'prompt_uuid': prompt['uuid'],
+      });
+      final response = await pending;
       _sendInstructions = false;
       if (response['stopReason'] case final String value) reason = value;
       switch (reason) {

@@ -11,6 +11,7 @@ import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/kernel/qoder/qoder_edition.dart';
+import 'package:baocode/kernel/qoder/qoder_rounds.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/settings/user_settings.dart';
@@ -211,7 +212,7 @@ void main() {
     test(
       'uses its agent with default approvals, not an HTTP environment',
       () async {
-        final (:kernel, :launches, :environments, clis: _) = start(providers, {
+        final (:kernel, :launches, :environments, :clis) = start(providers, {
           'model': ref,
           'mode': 'plan',
           'permission': 'bypassPermissions',
@@ -225,6 +226,17 @@ void main() {
         expect(kernel.contextSize.optionsFor(ref), isEmpty);
         kernel.send(const KernelTurn(id: 'q1', text: 'hello'));
         await pumpEventQueue();
+        expect(kernel.qoderRoundCount(QoderEdition.cn), 0);
+        for (var i = 0; i < 2; i++) {
+          clis.single.push({
+            'type': 'system',
+            'subtype': QoderRounds.sentEvent,
+            'prompt_uuid': 'q1',
+          });
+        }
+        await pumpEventQueue();
+        expect(kernel.qoderRoundCount(QoderEdition.cn), 1);
+        expect(kernel.qoderRoundCount(QoderEdition.global), 0);
         expect(launches.single.qoder, QoderEdition.cn);
         expect(launches.single.copyWith(cwd: '/p2').qoder, QoderEdition.cn);
         expect(launches.single.agy, isFalse);

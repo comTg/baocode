@@ -5153,6 +5153,31 @@
   "quotaBarNone": "No account can be used",
   "quotaBarThisChat": "This chat",
   "quotaBarRefresh": "Refresh Quota Data",
+  "qoderUsagePlan": "Plan",
+  "qoderUsageAddOn": "Add-on",
+  "qoderUsageOrganization": "Shared organization quota",
+  "qoderUsageCredits": "{bucket}: {amount} Credits left",
+  "@qoderUsageCredits": {
+    "placeholders": {
+      "bucket": { "type": "String" },
+      "amount": { "type": "String" }
+    }
+  },
+  "qoderUsageLoading": "Checking Credits…",
+  "qoderUsageExceeded": "Account quota exhausted",
+  "qoderUsageRounds": "This chat: {count, plural, one{1 round} other{{count} rounds}}",
+  "@qoderUsageRounds": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "qoderUsageRoundsUnavailable": "Chat rounds unavailable",
+  "qoderUsageFactor": "Credits reference: {factor}×. Actual charges depend on the model and usage.",
+  "@qoderUsageFactor": {
+    "placeholders": {
+      "factor": { "type": "String" }
+    }
+  },
   "modelsQuotaResetsIn": "resets in {time}",
   "@modelsQuotaResetsIn": {
     "placeholders": {

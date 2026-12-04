@@ -5,6 +5,7 @@ import 'package:bao_agent/bao_agent.dart' show SessionStore;
 import 'package:bao_remote/acp.dart' show AcpExit, AcpTransport;
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/qoder/qoder_edition.dart';
+import 'package:baocode/kernel/qoder/qoder_rounds.dart';
 import 'package:baocode/kernel/qoder/qoder_transport_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -151,6 +152,11 @@ void main() {
     expect(result['result'], 'hello world');
     expect(result['is_error'], false);
     expect(store.chain.first['uuid'], 'user-1');
+    expect(store.chain.first['kernelId'], 'qoder-cn-acp');
+    final counted = seen.singleWhere(
+      (m) => m['subtype'] == QoderRounds.sentEvent,
+    );
+    expect(counted['prompt_uuid'], 'user-1');
     final toolUse = _content(store.chain[2]);
     final toolResult = _content(store.chain[3]);
     expect(toolUse['type'], 'tool_use');
@@ -747,6 +753,28 @@ void main() {
         };
       await _start(wire, _launch, store, resume: 'qoder-id');
       expect(wire.params('session/resume')['sessionId'], 'qoder-id');
+    },
+  );
+
+  test(
+    'counts dispatched rounds, not prompts taken back from the queue',
+    () async {
+      final transport = await _start(wire, _launch, store);
+      final seen = <_Json>[];
+      transport.messages.listen(seen.add);
+      transport.write(_user);
+      transport.write({..._user, 'uuid': 'retracted'});
+      transport.write(
+        _control('cancel_async_message', {'message_uuid': 'retracted'}),
+      );
+      wire.finish();
+      await pumpEventQueue();
+      final rounds = seen.where(
+        (message) => message['subtype'] == QoderRounds.sentEvent,
+      );
+      expect(rounds.map((message) => message['prompt_uuid']), ['user-1']);
+      expect(store.prompts.map((prompt) => prompt['uuid']), ['user-1']);
+      transport.close();
     },
   );
 

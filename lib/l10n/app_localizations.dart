@@ -11691,6 +11691,60 @@ abstract class AppLocalizations {
   /// **'Refresh Quota Data'**
   String get quotaBarRefresh;
 
+  /// No description provided for @qoderUsagePlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan'**
+  String get qoderUsagePlan;
+
+  /// No description provided for @qoderUsageAddOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Add-on'**
+  String get qoderUsageAddOn;
+
+  /// No description provided for @qoderUsageOrganization.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared organization quota'**
+  String get qoderUsageOrganization;
+
+  /// No description provided for @qoderUsageCredits.
+  ///
+  /// In en, this message translates to:
+  /// **'{bucket}: {amount} Credits left'**
+  String qoderUsageCredits(String bucket, String amount);
+
+  /// No description provided for @qoderUsageLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking Credits…'**
+  String get qoderUsageLoading;
+
+  /// No description provided for @qoderUsageExceeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Account quota exhausted'**
+  String get qoderUsageExceeded;
+
+  /// No description provided for @qoderUsageRounds.
+  ///
+  /// In en, this message translates to:
+  /// **'This chat: {count, plural, one{1 round} other{{count} rounds}}'**
+  String qoderUsageRounds(int count);
+
+  /// No description provided for @qoderUsageRoundsUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat rounds unavailable'**
+  String get qoderUsageRoundsUnavailable;
+
+  /// No description provided for @qoderUsageFactor.
+  ///
+  /// In en, this message translates to:
+  /// **'Credits reference: {factor}×. Actual charges depend on the model and usage.'**
+  String qoderUsageFactor(String factor);
+
   /// No description provided for @modelsQuotaResetsIn.
   ///
   /// In en, this message translates to:

@@ -13,6 +13,7 @@ import '../claude_code/claude_code_transport.dart';
 import '../claude_code/claude_haiku.dart';
 import 'qoder_edition.dart';
 import 'qoder_transport_core.dart';
+import 'qoder_usage_daemon.dart';
 
 Future<ClaudeCodeTransport> startQoder(
   ClaudeLaunch launch,
@@ -80,6 +81,24 @@ Future<List<RemoteModel>> listQoderModels(QoderEdition edition) =>
       } finally {
         await _close(adapter);
       }
+    });
+
+Future<QoderAccountData?> queryQoderAccount(QoderEdition edition) =>
+    _inScratch((cwd) async {
+      final environment = _editionEnvironment(
+        await ClaudeEnvironment.of(),
+        edition,
+      );
+      final wire = await _spawn(cwd, edition, environment, [
+        '--sdk',
+        '--tools',
+        '',
+        '--strict-mcp-config',
+      ], sdk: true);
+      return readQoderAccountUsage(
+        wire,
+        token: _environmentValue(environment, edition.tokenVariable),
+      );
     });
 
 Future<ClaudeTimedAnswer> timeQoderAnswer(
@@ -206,16 +225,35 @@ Future<AcpTransport> _start(
   QoderEdition edition, {
   required Map<String, String> environment,
   bool noTools = false,
-}) async {
+}) => _spawn(cwd, edition, _editionEnvironment(environment, edition), [
+  '--acp',
+  '--permission-mode',
+  'default',
+  if (noTools) ...['--tools', '', '--strict-mcp-config'],
+]);
+
+Map<String, String> _editionEnvironment(
+  Map<String, String> environment,
+  QoderEdition edition,
+) {
   final other = edition == QoderEdition.global
       ? QoderEdition.cn
       : QoderEdition.global;
-  final env = <String, String>{
+  return {
     for (final entry in environment.entries)
       if (_environmentKey(entry.key) != other.tokenVariable)
         entry.key: entry.value,
   };
-  final executable = _locate(env, edition);
+}
+
+Future<AcpTransport> _spawn(
+  String cwd,
+  QoderEdition edition,
+  Map<String, String> environment,
+  List<String> arguments, {
+  bool sdk = false,
+}) async {
+  final executable = _locate(environment, edition);
   if (executable == null) {
     throw ClaudeUnavailable(
       '${edition.label} CLI (${edition.command}) is not installed or not on PATH.',
@@ -227,14 +265,9 @@ Future<AcpTransport> _start(
     return AcpProcessTransport(
       await Process.start(
         executable,
-        [
-          '--acp',
-          '--permission-mode',
-          'default',
-          if (noTools) ...['--tools', '', '--strict-mcp-config'],
-        ],
+        arguments,
         workingDirectory: cwd,
-        environment: env,
+        environment: {...environment, if (sdk) 'QODER_AGENT_SDK_DAEMON': '1'},
         includeParentEnvironment: false,
         // Only the installed npm shim and constant arguments enter cmd.exe.
         // PAT stays in the environment; prompt and model go through ACP stdin.

@@ -1,15 +1,22 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../../channel/channel_setup.dart' show ChannelSetup;
 import '../../kernel/agent_kernel.dart';
 import '../../kernel/kernel_types.dart';
+import '../../kernel/qoder/qoder_balance.dart';
+import '../../kernel/qoder/qoder_edition.dart';
+import '../../kernel/qoder/qoder_models.dart';
 import '../../l10n/l10n.dart';
-import '../../models/model_provider.dart' show ProviderProtocol, parseModelRef;
+import '../../models/model_provider.dart'
+    show ProviderModel, ProviderProtocol, parseModelRef;
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart' show codexService;
 import '../../models/model_welcome.dart';
+import '../../platform/app_platform.dart';
+import '../../remote/remote_location.dart';
 import '../../settings/settings_dialog.dart'
     show SettingsOpener, SettingsSection;
 import '../../theme/app_theme.dart';
@@ -31,9 +38,17 @@ class SessionModelPicker extends StatelessWidget {
     this.tooltip,
     this.tapRegionGroupId,
     this.focusNode,
+    this.qoderBalance,
+    this.providers,
   });
 
   final ChatSession session;
+  final QoderBalanceService? qoderBalance;
+  final ModelProviders? providers;
+
+  QoderBalanceService get _qoderService =>
+      qoderBalance ?? QoderBalanceService.current;
+  ModelProviders get _providers => providers ?? ModelProviders.current;
 
   /// The picker's own, to open it from a keybinding.
   final GlobalKey<ComposerPickerState>? pickerKey;
@@ -93,7 +108,7 @@ class SessionModelPicker extends StatelessWidget {
   /// Beside a model of ChatGPT accounts, last: whether an account out of
   /// quota uses up a reset credit of its own by itself.
   ModelSettingChoice? _autoResetCredits(BuildContext context, String model) {
-    final providers = ModelProviders.current;
+    final providers = _providers;
     final provider = providers.provider(parseModelRef(model)?.provider);
     // Reset credits are ChatGPT's.
     if (provider == null || provider.protocol != ProviderProtocol.codex) {
@@ -124,12 +139,23 @@ class SessionModelPicker extends StatelessWidget {
     );
   }
 
+  (QoderEdition, ProviderModel)? _qoderModel(KernelOption option) {
+    // Options already use the endpoint's exact model ref. Do not fall back
+    // to another model (as resolve() can) when attaching a price to a row.
+    final ref = parseModelRef(option.id);
+    final provider = _providers.provider(ref?.provider);
+    final model = ref == null ? null : provider?.model(ref.model);
+    if (provider == null || model == null) return null;
+    final edition = provider.protocolOf(model).qoderEdition;
+    return edition == null ? null : (edition, model);
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    // Its switches turned, as settings.json says.
     listenable: Listenable.merge([
       ?ResumeAfterResetSetting.changes,
-      ModelProviders.current,
+      _providers,
+      if (AppPlatform.isDesktop) _qoderService,
     ]),
     builder: (context, _) => _build(context),
   );
@@ -148,15 +174,54 @@ class SessionModelPicker extends StatelessWidget {
     // the picked one a click away.
     final fallback = session.fallbackModel;
     final picked = model.selected.label;
+    final cwd = session.kernelContext.cwd;
+    final local =
+        AppPlatform.isDesktop &&
+        (cwd == null || RemoteLocation.hostOf(cwd) == null);
+    final format = local ? NumberFormat.decimalPattern(l10n.localeName) : null;
     return ComposerPicker(
       key: pickerKey,
       options: model.options,
       selected: model.selected,
       label: _label(model.selected, model.options, fallback: fallback),
       foreground: fallback == null ? null : AppColors.caution,
-      // Each its name alone, one line; its maker's logo and its upstream's
-      // heading tell the rest.
       describes: false,
+      onOpened: !local
+          ? null
+          : () {
+              // Ask when the user opens the picker, including from a non-Qoder model.
+              for (final edition
+                  in model.options
+                      .map(_qoderModel)
+                      .nonNulls
+                      .map((m) => m.$1)
+                      .toSet()) {
+                unawaited(_qoderService.refresh(edition));
+              }
+            },
+      rowAccessory: format == null
+          ? null
+          : (option) {
+              if (_qoderModel(option) case (final edition, final model)
+                  when model.id != QoderModels.automatic.id ||
+                      model.label != QoderModels.automatic.label) {
+                if (_qoderService.snapshot(edition)?.modelFactors[model.id]
+                    case final factor?) {
+                  final value = format.format(factor);
+                  return Tooltip(
+                    message: l10n.qoderUsageFactor(value),
+                    child: Text(
+                      '$value×',
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 11,
+                      ),
+                    ),
+                  );
+                }
+              }
+              return null;
+            },
       settingsOf: (option) => [
         ...session.modelSettings(option.id),
         ?_resumeAfterLimit(context, option.id),
