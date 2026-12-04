@@ -14581,6 +14581,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopLinkFilePreviewBinary => '此文件类型不支持预览。';
 
   @override
+  String get desktopLinkHtmlPreviewHint => '浏览器可能会运行网页中的脚本，请只打开你信任的 HTML 文件。';
+
+  @override
+  String get desktopLinkHtmlPreviewError => '无法在浏览器中打开此 HTML 文件。';
+
+  @override
   String get desktopLinkNewChatError => '无法在远程电脑上新建会话。';
 
   @override

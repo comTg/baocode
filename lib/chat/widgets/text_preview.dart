@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 import '../../base/smooth_scroll.dart';
+import '../../ide/ide_button.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
@@ -13,6 +14,7 @@ import '../../theme/workbench_theme.dart' show themeColors;
 import '../side_panel/file_link.dart';
 import '../side_panel/file_open.dart';
 import 'code_citation.dart' show CodeBlockIconButton;
+import 'markdown_view.dart';
 
 /// Shows [text] whole: what a tag or a row shows shortened (a long paste,
 /// lines of a file, a stash). Where the chat's files open (the side panel,
@@ -31,22 +33,29 @@ Future<void> showTextPreview(
   return showTextDialog(context, title: title, text: text);
 }
 
-/// [text] whole, over the window, under [title]. Selectable, with its
-/// lines numbered and a button to copy all of it; Esc, the close button or
-/// a click beside it closes it.
+/// [text] whole, over the window, under [title]. Selectable, with a button
+/// to copy all of it. [markdown] renders it by default, except when [range]
+/// asks for numbered source lines. [banner] adds controls above the content.
 Future<void> showTextDialog(
   BuildContext context, {
   required String title,
   required String text,
   FileLineRange? range,
+  bool markdown = false,
+  WidgetBuilder? banner,
 }) => showGeneralDialog<void>(
   context: context,
   barrierDismissible: true,
   barrierLabel: context.l10n.commonDismiss,
   barrierColor: const Color(0x80000000),
   transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) =>
-      TextPreview(title: title, text: text, range: range),
+  pageBuilder: (context, _, _) => TextPreview(
+    title: title,
+    text: text,
+    range: range,
+    markdown: markdown,
+    banner: banner,
+  ),
 );
 
 class TextPreview extends StatefulWidget {
@@ -55,11 +64,15 @@ class TextPreview extends StatefulWidget {
     required this.title,
     required this.text,
     this.range,
+    this.markdown = false,
+    this.banner,
   });
 
   final String title;
   final String text;
   final FileLineRange? range;
+  final bool markdown;
+  final WidgetBuilder? banner;
 
   @override
   State<TextPreview> createState() => _TextPreviewState();
@@ -69,6 +82,7 @@ class _TextPreviewState extends State<TextPreview> {
   late final List<String> _lines = widget.text.split('\n');
   final _scroll = SmoothScrollController();
   final _list = ListController();
+  late bool _source = !widget.markdown || widget.range != null;
   bool _copied = false;
   Timer? _copiedTimer;
 
@@ -79,6 +93,15 @@ class _TextPreviewState extends State<TextPreview> {
   @override
   void initState() {
     super.initState();
+    _jumpToRange();
+  }
+
+  void _toggleSource() {
+    setState(() => _source = !_source);
+    if (_source) _jumpToRange();
+  }
+
+  void _jumpToRange() {
     if (widget.range case final range?) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_list.isAttached || !_scroll.hasClients) return;
@@ -190,6 +213,16 @@ class _TextPreviewState extends State<TextPreview> {
                             ),
                           ),
                         ),
+                        if (widget.markdown) ...[
+                          IdeButton(
+                            label: _source
+                                ? l10n.markdownShowPreview
+                                : l10n.sidePanelSource,
+                            secondary: true,
+                            onPressed: _toggleSource,
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         CodeBlockIconButton(
                           icon: _copied ? Codicons.check : Codicons.copy,
                           tooltip: l10n.commonCopy,
@@ -208,11 +241,23 @@ class _TextPreviewState extends State<TextPreview> {
                     height: 1,
                     color: themeColors['editorWidget.border'],
                   ),
+                  if (widget.banner case final banner?) banner(context),
                   Flexible(
                     child: SelectionArea(
                       child: Scrollbar(
                         controller: _scroll,
-                        child: range == null
+                        child: !_source
+                            ? SingleChildScrollView(
+                                controller: _scroll,
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  10,
+                                  16,
+                                  12,
+                                ),
+                                child: MarkdownView(widget.text),
+                              )
+                            : range == null
                             ? ListView.builder(
                                 controller: _scroll,
                                 shrinkWrap: shrinkWrap,

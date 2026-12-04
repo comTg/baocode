@@ -242,6 +242,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     with ChatKeyTarget<_DesktopSessionView> {
   final _draft = TextEditingController();
   final _inputFocus = FocusNode();
+  late final AppLifecycleListener _lifecycle;
   bool _sending = false;
   bool _choosing = false;
   bool _contextPanelOpen = false;
@@ -471,7 +472,28 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   }
 
   @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: () => setState(() {}));
+  }
+
+  void _markVisibleSeen(DesktopSession current) {
+    final token = current.pendingReadToken;
+    if (!_ready || token == null) return;
+    final binding = WidgetsBinding.instance;
+    bool foreground() => switch (binding.lifecycleState) {
+      null || AppLifecycleState.resumed => true,
+      _ => false,
+    };
+    if (!foreground()) return;
+    binding.addPostFrameCallback((_) {
+      if (mounted && foreground()) widget.link.markSeen(current, token);
+    });
+  }
+
+  @override
   void dispose() {
+    _lifecycle.dispose();
     _draft.dispose();
     _inputFocus.dispose();
     super.dispose();
@@ -486,6 +508,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   Widget _buildSession(BuildContext context) {
     final l10n = context.l10n;
     final current = widget.session;
+    _markVisibleSeen(current);
     final width = ChatWidth.current.value;
     final link = widget.link;
     final enabled = _ready;

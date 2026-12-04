@@ -3932,6 +3932,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
               },
             });
 
+  /// Clears [thread]'s unread status without opening it in this window or
+  /// changing its activity time. Used when a linked computer shows it.
+  void markThreadSeen(AgentThread thread) {
+    if (!_threads.contains(thread) || !thread.unread) return;
+    _setSeen(thread);
+    notifyListeners();
+  }
+
+  void _setSeen(AgentThread thread) {
+    thread._markSeen();
+    _snapshots[thread] = thread._snapshot;
+  }
+
   /// Marks every unread agent listed in the sidebar as seen without
   /// touching those waiting on the user ([ThreadStatus.needsInput]).
   void markAllUnreadSeen() {
@@ -3943,8 +3956,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           thread.shownStatus != ThreadStatus.unread) {
         continue;
       }
-      thread._markSeen();
-      _snapshots[thread] = thread._snapshot;
+      _setSeen(thread);
       changed = true;
     }
     if (changed) notifyListeners();
@@ -3957,8 +3969,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     var changed = false;
     for (final thread in _threads) {
       if (!thread.unread || !isShown(thread)) continue;
-      thread._markSeen();
-      _snapshots[thread] = thread._snapshot;
+      _setSeen(thread);
       changed = true;
     }
     return changed;

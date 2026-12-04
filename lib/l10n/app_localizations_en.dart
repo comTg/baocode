@@ -15437,6 +15437,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'This file type doesn\'t have a preview.';
 
   @override
+  String get desktopLinkHtmlPreviewHint =>
+      'Only open HTML you trust. The browser may run scripts in the page.';
+
+  @override
+  String get desktopLinkHtmlPreviewError =>
+      'Unable to open this HTML file in the browser.';
+
+  @override
   String get desktopLinkNewChatError =>
       'Unable to create a conversation on the connected computer.';
 

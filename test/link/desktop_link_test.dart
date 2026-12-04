@@ -14,19 +14,23 @@ import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
 import 'package:baocode/chat/reply_suggestions.dart';
 import 'package:baocode/chat/side_panel/file_link.dart';
+import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/widgets/chat_minimap.dart';
 import 'package:baocode/chat/widgets/context_meter.dart';
+import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/chat/widgets/text_preview.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart' hide TextPreview;
 import 'package:baocode/kernel/prompt_suggestions.dart';
+import 'package:baocode/link/desktop_file_links.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/link_quota.dart';
 import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/models/codex/codex_service.dart';
 import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/app_settings.dart';
 import 'package:baocode/sidebar/sidebar.dart';
@@ -93,6 +97,17 @@ void main() {
     await tester.tap(find.text(to));
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpAndSettle();
+  }
+
+  // The link transports in memory, but previews read from the real filesystem.
+  Future<void> waitForFile(WidgetTester tester, bool Function() ready) async {
+    for (var attempt = 0; attempt < 100 && !ready(); attempt++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(ready(), isTrue);
   }
 
   testWidgets(
@@ -283,6 +298,96 @@ void main() {
     },
   );
 
+  testWidgets('clears linked unread only after the conversation is shown', (
+    tester,
+  ) async {
+    await setUpLinks(disposeClientWorkspace: false);
+    workspace.windowActive = false;
+    kernel.reportReply('Unread before opening');
+    await tester.pump();
+    expect(thread.status, ThreadStatus.unread);
+
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    clientWorkspace.sidebarAllHosts = true;
+    client.desktops.selectHost(null);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final title = find.descendant(
+      of: find.byType(Sidebar),
+      matching: find.text(thread.title),
+    );
+    final unread = find.descendant(
+      of: find.byType(Sidebar),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is StatusIndicator && widget.status == ThreadStatus.unread,
+      ),
+    );
+    expect(title, findsOneWidget);
+    expect(
+      client.desktops.stateOf(pairing.host.id)?.sessions.single.unread,
+      isTrue,
+    );
+    expect(unread, findsOneWidget);
+    final updatedAt = thread.updatedAt;
+    await tester.tap(title);
+    // Let the history load with the viewing computer in the background.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(client.desktops.session?.ready, isTrue);
+    expect(thread.status, ThreadStatus.unread);
+    expect(unread, findsOneWidget);
+
+    Future<void> syncReadState() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+    }
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await syncReadState();
+    expect(thread.status, ThreadStatus.idle);
+    expect(thread.updatedAt, updatedAt);
+    expect(unread, findsNothing);
+
+    kernel.reportReply('A new reply while reading');
+    await syncReadState();
+    await syncReadState();
+    expect(
+      find.text('A new reply while reading', findRichText: true),
+      findsOneWidget,
+    );
+    expect(thread.status, ThreadStatus.idle);
+    expect(unread, findsNothing);
+
+    client.desktops.selectHost(null);
+    await tester.pumpAndSettle();
+    kernel.reportReply('A reply after leaving');
+    await syncReadState();
+    expect(thread.status, ThreadStatus.unread);
+    expect(unread, findsOneWidget);
+
+    clientWorkspace.sidebarAllHosts = false;
+    await tester.pumpWidget(const SizedBox.shrink());
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('shows the linked conversation’s live context usage', (
     tester,
   ) async {
@@ -419,21 +524,10 @@ void main() {
       return found;
     }
 
-    // The test's link transports in memory, but the preview reads a real file.
-    Future<void> waitFor(bool Function() ready) async {
-      for (var attempt = 0; attempt < 100 && !ready(); attempt++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-      expect(ready(), isTrue);
-    }
-
     final preview = find.byType(TextPreview);
     expect(linkInChat('Not on this computer'), isNull);
     linkInChat('the hosted notes')!.onTap!();
-    await waitFor(() => preview.evaluate().isNotEmpty);
+    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
     await tester.pumpAndSettle();
     expect(
       tester.widget<TextPreview>(preview).range,
@@ -443,9 +537,9 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
 
-    await waitFor(() => linkInChat('docs/notes.txt:3') != null);
+    await waitForFile(tester, () => linkInChat('docs/notes.txt:3') != null);
     linkInChat('docs/notes.txt:3')!.onTap!();
-    await waitFor(() => preview.evaluate().isNotEmpty);
+    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
     expect(tester.widget<TextPreview>(preview).range, const FileLineRange(3));
     expect(find.text('Studio file line 3'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -455,8 +549,130 @@ void main() {
     final picture = find.byWidgetPredicate(
       (widget) => widget is Image && widget.image is MemoryImage,
     );
-    await waitFor(() => picture.evaluate().isNotEmpty);
+    await waitForFile(tester, () => picture.evaluate().isNotEmpty);
     expect((tester.widget<Image>(picture).image as MemoryImage).bytes, image);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('renders linked Markdown and opens HTML only on request', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('bao-link-formats-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final hostRoot = Directory('${root.path}/host')..createSync();
+    final viewerData = DataDirectory('${root.path}/viewer');
+    final previous = DataDirectory.current;
+    DataDirectory.current = viewerData;
+    addTearDown(() => DataDirectory.current = previous);
+    const markdown = '# Rendered heading\n\nA paragraph with **bold** text.';
+    const html = '<!doctype html><h1>网页预览</h1>';
+    File('${hostRoot.path}/README.MARKDOWN').writeAsStringSync(markdown);
+    File('${hostRoot.path}/report.HTM').writeAsStringSync(html);
+
+    await setUpLinks(projects: [Project('Fixture', hostRoot.path)]);
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    await tester.pumpAndSettle();
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await tester.pumpAndSettle();
+
+    final opened = <String>[];
+    var launchSucceeds = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DesktopFileLinks(
+            link: client.desktops,
+            session: client.desktops.session!,
+            project: client.desktops.state!.projects.single,
+            openBrowser: (path) async {
+              opened.add(path);
+              return launchSucceeds;
+            },
+            child: Builder(
+              builder: (context) {
+                final files = FileOpenScope.find(context)!;
+                return Column(
+                  children: [
+                    TextButton(
+                      onPressed: () =>
+                          files.openLink(const FileLink('README.MARKDOWN')),
+                      child: const Text('Read Markdown'),
+                    ),
+                    TextButton(
+                      onPressed: () => files.openLink(
+                        const FileLink('README.MARKDOWN', FileLineRange(3)),
+                      ),
+                      child: const Text('Cite Markdown'),
+                    ),
+                    TextButton(
+                      onPressed: () =>
+                          files.openLink(const FileLink('report.HTM')),
+                      child: const Text('Read HTML'),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final preview = find.byType(TextPreview);
+    final rendered = find.byType(MarkdownView);
+    final source = find.text('A paragraph with **bold** text.');
+    await tester.tap(find.text('Read Markdown'));
+    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
+    expect(rendered, findsOneWidget);
+    expect(find.text('Rendered heading', findRichText: true), findsOneWidget);
+    expect(source, findsNothing);
+    await tester.tap(find.text('Source'));
+    await tester.pumpAndSettle();
+    expect(rendered, findsNothing);
+    expect(source, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Cite Markdown'));
+    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
+    expect(rendered, findsNothing);
+    expect(source.hitTestable(), findsOneWidget);
+    expect(tester.widget<TextPreview>(preview).range, const FileLineRange(3));
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
+    expect(rendered, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Read HTML'));
+    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
+    expect(opened, isEmpty);
+    expect(find.text(html), findsOneWidget);
+    final browser = find.text('Open in Browser');
+    await tester.tap(browser);
+    await tester.pumpAndSettle();
+    final local = File(opened.single);
+    expect(local.parent.parent.parent.path, viewerData.cacheDir);
+    expect(local.uri.pathSegments.last, 'preview.html');
+    expect(local.readAsBytesSync(), [0xef, 0xbb, 0xbf, ...utf8.encode(html)]);
+
+    launchSucceeds = false;
+    await tester.tap(browser);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Unable to open this HTML file in the browser.'),
+      findsOneWidget,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text(html).hitTestable(), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     client.desktops.selectHost(null);
@@ -1234,7 +1450,7 @@ class _ApprovalKernel
   int contextWindow = 0;
 
   void reportReply(String text) {
-    const turn = 'file-links';
+    final turn = 'fixture-reply-${_seq + 1}';
     _events.add(TurnStarted(++_seq, turn));
     _events.add(ItemUpserted(++_seq, turn, AssistantTextItem(text)));
     _events.add(TurnEnded(++_seq, turn));

@@ -662,6 +662,7 @@ class WorkspaceBridge {
           quota: quota,
           acks: acks,
           maxInFlight: maxInFlight,
+          readReceipts: desktop,
         );
         return follow.startAsync(
           have: [
@@ -685,6 +686,16 @@ class WorkspaceBridge {
       case LinkMethods.close:
         if (params['session'] case final String id) {
           _follows.remove(id)?.dispose();
+        }
+        return null;
+      case LinkMethods.markSeen when desktop:
+        final thread = _thread(params['session']);
+        final follow = _follows[idOf(thread)];
+        if (params['readToken'] case final String token
+            when follow != null &&
+                token == follow.readToken &&
+                identical(follow.session, thread.session)) {
+          workspace.markThreadSeen(thread);
         }
         return null;
       case LinkMethods.send:
@@ -1788,6 +1799,7 @@ class _Follow {
     this.quota,
     this.acks = false,
     this.maxInFlight = 2,
+    this.readReceipts = false,
   });
 
   final String id;
@@ -1796,6 +1808,13 @@ class _Follow {
   final Duration throttle;
   final bool acks;
   final int maxInFlight;
+  final bool readReceipts;
+
+  // A follow (including after a reload) has its own key, so receipts from
+  // an earlier follow cannot clear unread state even if its sequence matches.
+  late final _readKey = encodeKey(randomBytes(12));
+  String? get readToken =>
+      readReceipts ? '$_readKey:${session.lastTurnEndSeq}' : null;
 
   /// The same following, of [session] (its conversation read anew).
   _Follow over(ChatSession session) => _Follow(
@@ -1809,6 +1828,7 @@ class _Follow {
     quota: quota,
     acks: acks,
     maxInFlight: maxInFlight,
+    readReceipts: readReceipts,
   );
 
   /// How many of the last items the phone follows at first, if it pages
@@ -2333,6 +2353,7 @@ class _Follow {
               {'id': id, 'item': _encode(item)},
           ]
         : null;
+    final token = readToken;
     final rest = <Object?>[
       earlier,
       goal,
@@ -2344,6 +2365,7 @@ class _Follow {
       [for (final task in tasks) task.toJson()],
       quota,
       queued,
+      token,
     ];
     if (!full &&
         start == count &&
@@ -2377,6 +2399,7 @@ class _Follow {
       context: context,
       quota: quota,
       queued: queued,
+      readToken: token,
     );
   }
 

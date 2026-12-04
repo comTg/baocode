@@ -1668,6 +1668,7 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.open:
       case LinkMethods.earlier:
       case LinkMethods.close:
+      case LinkMethods.markSeen:
       case LinkMethods.quota:
       case LinkMethods.filePreview:
         return bridge.handle(method, params);

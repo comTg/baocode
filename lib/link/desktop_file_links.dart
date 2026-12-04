@@ -7,13 +7,19 @@ import 'package:flutter/material.dart';
 import '../chat/chat_models.dart' show ImageAttachment;
 import '../chat/side_panel/file_link.dart';
 import '../chat/side_panel/file_open.dart';
+import '../chat/side_panel/shown_files.dart';
+import '../chat/side_panel/web_page_opener.dart';
 import '../chat/widgets/code_citation.dart' show CodeCitationScope;
 import '../chat/widgets/image_thumbnails.dart' show showImagePreview;
 import '../chat/widgets/text_preview.dart' show showTextDialog;
 import '../ide/host_paths.dart';
+import '../ide/ide_button.dart';
 import '../ide/ide_dialog.dart';
+import '../ide/markdown/markdown_preview.dart' show isMarkdownPath;
 import '../l10n/l10n.dart';
 import '../remote/remote_location.dart';
+import '../theme/app_theme.dart';
+import '../workspace/editor_launcher.dart' show openExternal;
 import 'desktop_link.dart';
 
 /// File links in a linked session ask that host for a read-only preview.
@@ -24,12 +30,14 @@ class DesktopFileLinks extends StatefulWidget {
     required this.session,
     required this.project,
     required this.child,
+    this.openBrowser = openExternal,
   });
 
   final DesktopLink link;
   final DesktopSession session;
   final ProjectInfo project;
   final Widget child;
+  final Future<bool> Function(String) openBrowser;
 
   @override
   State<DesktopFileLinks> createState() => _DesktopFileLinksState();
@@ -58,22 +66,27 @@ class _DesktopFileLinksState extends State<DesktopFileLinks> {
 
   Future<void> _preview(FileOpenRequest request) async {
     final id = ++_request;
-    bool current() => mounted && id == _request;
     final paths = hostPathsFor(widget.project.path);
     try {
       final reply = await widget.link.filePreview(widget.session, request.path);
-      if (!current() || reply == null) return;
+      if (!mounted || id != _request || reply == null) return;
       final path = switch (reply['path']) {
         final String path when path.isNotEmpty => path,
         _ => request.path,
       };
       switch (reply) {
         case {'text': final String text}:
+          final name = paths.basename(path);
+          final openBrowser = widget.openBrowser;
           await showTextDialog(
             context,
-            title: paths.basename(path),
+            title: name,
             text: text,
             range: request.range,
+            markdown: isMarkdownPath(name),
+            banner: webPageOpener.matches(name)
+                ? (context) => _htmlBanner(context, text, openBrowser)
+                : null,
           );
         case {'data': final String data, 'type': final String type}:
           showImagePreview(
@@ -92,7 +105,7 @@ class _DesktopFileLinksState extends State<DesktopFileLinks> {
           await _error(context.l10n.desktopLinkFilePreviewError, path);
       }
     } on Object {
-      if (current()) {
+      if (mounted && id == _request) {
         await _error(context.l10n.desktopLinkFilePreviewError, request.path);
       }
     }
@@ -124,5 +137,51 @@ class _DesktopFileLinksState extends State<DesktopFileLinks> {
           _open(FileOpenRequest(path, range: FileLineRange(start, end))),
       child: widget.child,
     ),
+  );
+}
+
+Widget _htmlBanner(
+  BuildContext context,
+  String text,
+  Future<bool> Function(String) openBrowser,
+) => Padding(
+  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+  child: Wrap(
+    spacing: 10,
+    runSpacing: 6,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      IdeButton(
+        label: context.l10n.fileLinkOpenInBrowser,
+        onPressed: () => unawaited(_openHtml(context, text, openBrowser)),
+      ),
+      Text(
+        context.l10n.desktopLinkHtmlPreviewHint,
+        style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+      ),
+    ],
+  ),
+);
+
+Future<void> _openHtml(
+  BuildContext context,
+  String text,
+  Future<bool> Function(String) openBrowser,
+) async {
+  try {
+    // Pass only a local cache path to the platform opener, never the host's
+    // filename. The BOM keeps UTF-8 when the document declares no charset.
+    final path = ShownFiles.text('\uFEFF$text', name: 'preview.html');
+    if (path != null && await openBrowser(path)) return;
+  } on Exception {
+    // The source remains available if caching or opening fails.
+  }
+  if (!context.mounted) return;
+  await showIdeDialog(
+    context,
+    message: context.l10n.desktopLinkHtmlPreviewError,
+    buttons: [context.l10n.commonClose],
+    cancel: null,
+    type: IdeDialogType.error,
   );
 }

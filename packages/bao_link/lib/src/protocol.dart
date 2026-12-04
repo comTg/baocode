@@ -54,6 +54,12 @@ abstract final class LinkMethods {
   /// `{"session"}`: no longer followed.
   static const close = 'close';
 
+  /// Paired desktops only. `{"session", "readToken"}`: the followed
+  /// conversation update was shown in the foreground. An old token does not
+  /// mark a later reply as read. Hosts that support this send
+  /// [LinkSessionUpdate.readToken].
+  static const markSeen = 'markSeen';
+
   /// `{"session"?, "project"?, "bot"?, "text", "images"?, "mentions"?,
   /// "now"?, "id"?, "suggest"?}`: a message to the bot's conversation ([LinkBot.id]),
   /// started if it has none; else to the session; with neither, to a new
@@ -1074,6 +1080,7 @@ class LinkSessionUpdate {
     this.context,
     this.quota,
     this.queued,
+    this.readToken,
   });
 
   factory LinkSessionUpdate.fromJson(Map<String, Object?> json) =>
@@ -1116,6 +1123,7 @@ class LinkSessionUpdate {
           final List<Object?> list => [for (final entry in list) _map(entry)],
           _ => null,
         },
+        readToken: json['readToken'] as String?,
       );
 
   final String session;
@@ -1172,6 +1180,9 @@ class LinkSessionUpdate {
   /// session's kernel support server-side queueing; null when they do not.
   final List<Map<String, Object?>>? queued;
 
+  /// What [LinkMethods.markSeen] acknowledges, when the host supports it.
+  final String? readToken;
+
   Map<String, Object?> toJson() => {
     'session': session,
     'start': start,
@@ -1187,6 +1198,7 @@ class LinkSessionUpdate {
     'context': ?context,
     'quota': ?quota,
     'queued': ?queued,
+    'readToken': ?readToken,
   };
 }
 

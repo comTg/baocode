@@ -25003,6 +25003,18 @@ abstract class AppLocalizations {
   /// **'This file type doesn\'t have a preview.'**
   String get desktopLinkFilePreviewBinary;
 
+  /// No description provided for @desktopLinkHtmlPreviewHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Only open HTML you trust. The browser may run scripts in the page.'**
+  String get desktopLinkHtmlPreviewHint;
+
+  /// No description provided for @desktopLinkHtmlPreviewError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to open this HTML file in the browser.'**
+  String get desktopLinkHtmlPreviewError;
+
   /// No description provided for @desktopLinkNewChatError.
   ///
   /// In en, this message translates to:

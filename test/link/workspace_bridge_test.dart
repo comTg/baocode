@@ -268,6 +268,55 @@ void main() {
     await expectLater(preview(text.path), notFound);
   });
 
+  test(
+    'a desktop read receipt cannot clear a newer or reopened reply',
+    () async {
+      final thread = workspace.threads.single;
+      workspace.windowActive = false;
+      workspace.rename(thread, 'Read receipts');
+      final (viewer, host) = await peers();
+      final receipts = WorkspaceBridge(
+        workspace: workspace,
+        peer: host,
+        device: bridge.device,
+        desktop: true,
+        throttle: const Duration(milliseconds: 10),
+      );
+      addTearDown(() async {
+        receipts.dispose();
+        await viewer.close();
+        await host.close();
+      });
+
+      Future<Object?> openForRead() =>
+          receipts.handle(LinkMethods.open, {'session': id});
+      Future<void> seen(Object? token) async {
+        await receipts.handle(LinkMethods.markSeen, {
+          'session': id,
+          'readToken': token,
+        });
+      }
+
+      final initial = (await openForRead() as Map)['readToken'];
+      expect(initial, isA<String>());
+      thread.session.send(const ComposerMessage(text: 'new turn'));
+      await settle();
+      cli.push({'type': 'result', 'is_error': false});
+      await settle();
+      expect(thread.unread, isTrue);
+      await seen(initial);
+      expect(thread.unread, isTrue);
+
+      final followed = (await openForRead() as Map)['readToken'];
+      final reopened = (await openForRead() as Map)['readToken'];
+      expect(followed, isNot(reopened));
+      await seen(followed);
+      expect(thread.unread, isTrue);
+      await seen(reopened);
+      expect(thread.unread, isFalse);
+    },
+  );
+
   group('without a window', () {
     test('gives everything, and says nothing of earlier', () async {
       final opened = await open();

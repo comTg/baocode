@@ -677,6 +677,35 @@ class DesktopLink extends ChangeNotifier {
     }
   }
 
+  /// Acknowledges the last turn actually displayed by the foreground view.
+  void markSeen(DesktopSession current, String token) {
+    final peer = _peer;
+    if (peer == null ||
+        peer.isClosed ||
+        session != current ||
+        current.pendingReadToken != token) {
+      return;
+    }
+    current._lastReadToken = token;
+    unawaited(
+      peer
+          .call(LinkMethods.markSeen, {
+            'session': current.id,
+            'readToken': token,
+          })
+          .then<void>(
+            (_) {},
+            onError: (Object _) {
+              if (_peer == peer &&
+                  session == current &&
+                  current._lastReadToken == token) {
+                current._lastReadToken = null;
+              }
+            },
+          ),
+    );
+  }
+
   Future<void> earlier() async {
     if (readingEarlier) return;
     final current = session;
@@ -854,6 +883,10 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
   bool opening = false;
   bool resyncing = false;
   bool hasEarlier = false;
+  String? _readToken;
+  String? _lastReadToken;
+  String? get pendingReadToken =>
+      ready && _readToken != _lastReadToken ? _readToken : null;
   Map<String, Object?>? interaction;
   ContextUsage? _context;
   ContextUsage? get context => _context;
@@ -883,6 +916,7 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
     _choices = update.choices;
     _context = _decodeContext(update.context);
     _quota = update.quota;
+    _readToken = update.readToken;
     hasEarlier = update.earlier == true;
     ready = true;
     isStreaming = update.live;
