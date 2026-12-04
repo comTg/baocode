@@ -3523,7 +3523,7 @@ class AppLocalizationsEn extends AppLocalizations {
       other: '$count queued',
       one: '1 queued',
     );
-    return '$_temp0 · sent when the agent is done';
+    return '$_temp0';
   }
 
   @override
@@ -15494,6 +15494,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get desktopLinkSendError =>
       'Message not confirmed. Try sending it again.';
+
+  @override
+  String get desktopLinkQueueError =>
+      'Unable to update the queue on the connected computer.';
 
   @override
   String get desktopLinkAnswerError =>

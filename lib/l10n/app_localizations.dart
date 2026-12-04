@@ -6023,7 +6023,7 @@ abstract class AppLocalizations {
   /// No description provided for @queuedMessages.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{1 queued} other{{count} queued}} · sent when the agent is done'**
+  /// **'{count, plural, =1{1 queued} other{{count} queued}}'**
   String queuedMessages(int count);
 
   /// No description provided for @queuedImages.
@@ -25086,6 +25086,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Message not confirmed. Try sending it again.'**
   String get desktopLinkSendError;
+
+  /// No description provided for @desktopLinkQueueError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to update the queue on the connected computer.'**
+  String get desktopLinkQueueError;
 
   /// No description provided for @desktopLinkAnswerError.
   ///

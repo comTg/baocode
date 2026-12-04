@@ -15,6 +15,7 @@ import '../chat/composer/kernel_option_text.dart';
 import '../chat/composer/qoder_factor_label.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/panels/context_usage_panel.dart';
+import '../chat/panels/queue_panel.dart';
 import '../chat/panels/reply_suggestion_bar.dart';
 import '../chat/widgets/chat_minimap.dart';
 import '../chat/widgets/context_meter.dart';
@@ -246,6 +247,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   late final AppLifecycleListener _lifecycle;
   bool _sending = false;
   bool _choosing = false;
+  bool _changingQueue = false;
   bool _contextPanelOpen = false;
   String? _sendId;
   String? _pendingText;
@@ -309,6 +311,21 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       if (mounted) setState(() => _error = context.l10n.desktopLinkSendError);
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _changeQueue(Future<void> Function() change) async {
+    if (!_ready || _changingQueue || !widget.link.supportsQueueActions) return;
+    setState(() {
+      _changingQueue = true;
+      _error = null;
+    });
+    try {
+      await change();
+    } on Object {
+      if (mounted) setState(() => _error = context.l10n.desktopLinkQueueError);
+    } finally {
+      if (mounted) setState(() => _changingQueue = false);
     }
   }
 
@@ -531,6 +548,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final width = ChatWidth.current.value;
     final link = widget.link;
     final enabled = _ready;
+    final queueActions = enabled && link.supportsQueueActions;
     final interaction = current.interaction;
     final usage = current.context;
     LinkChoice? choice(String kind) => switch (current.choice(kind)) {
@@ -652,6 +670,44 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                   child: ContextUsagePanel(
                     usage: usage,
                     onClose: _toggleContextPanel,
+                  ),
+                ),
+              if (current.queued.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: QueuePanel(
+                    messages: current.queued,
+                    enabled: !_changingQueue,
+                    onMove: queueActions
+                        ? (id, index) => unawaited(
+                            _changeQueue(
+                              () => link.moveQueued(current, id, index),
+                            ),
+                          )
+                        : null,
+                    onSendNow: queueActions
+                        ? (id) => unawaited(
+                            _changeQueue(() => link.sendQueuedNow(current, id)),
+                          )
+                        : null,
+                    onRemove: queueActions
+                        ? (id) => unawaited(
+                            _changeQueue(() async {
+                              final cancelled = await link.cancelQueued(
+                                current,
+                                id,
+                              );
+                              if (!cancelled &&
+                                  mounted &&
+                                  current.queued.any((row) => row.$1 == id)) {
+                                setState(
+                                  () => _error =
+                                      context.l10n.desktopLinkQueueError,
+                                );
+                              }
+                            }),
+                          )
+                        : null,
                   ),
                 ),
               ListenableBuilder(

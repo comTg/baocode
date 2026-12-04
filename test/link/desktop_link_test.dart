@@ -11,6 +11,7 @@ import 'package:baocode/chat/chat_session.dart'
 import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/composer/composer_surface.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
+import 'package:baocode/chat/panels/queue_panel.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
 import 'package:baocode/chat/reply_suggestions.dart';
 import 'package:baocode/chat/side_panel/file_link.dart';
@@ -19,13 +20,16 @@ import 'package:baocode/chat/widgets/chat_minimap.dart';
 import 'package:baocode/chat/widgets/context_meter.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/chat/widgets/text_preview.dart';
+import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart' hide TextPreview;
 import 'package:baocode/kernel/prompt_suggestions.dart';
 import 'package:baocode/kernel/qoder/qoder_balance.dart';
 import 'package:baocode/kernel/qoder/qoder_edition.dart';
 import 'package:baocode/kernel/qoder/qoder_rounds.dart';
+import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/link/desktop_file_links.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/link_quota.dart';
@@ -38,6 +42,7 @@ import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/app_settings.dart';
 import 'package:baocode/sidebar/sidebar.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
@@ -45,6 +50,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../kernel_test.dart' show FakeCli;
 import 'fake_link_platform.dart';
 
 void main() {
@@ -61,6 +67,7 @@ void main() {
   Future<void> setUpLinks({
     bool disposeClientWorkspace = true,
     LinkQuota? quota,
+    KernelDescriptor? hostKernel,
     List<Project> projects = const [Project('BaoCode', '/project')],
     List<Project> clientProjects = const [],
   }) async {
@@ -75,7 +82,10 @@ void main() {
       icon: Icons.bolt,
       create: (_) => kernel = _ApprovalKernel(descriptor),
     );
-    workspace = Workspace(projects: projects, kernels: [descriptor]);
+    workspace = Workspace(
+      projects: projects,
+      kernels: [hostKernel ?? descriptor],
+    );
     clientWorkspace = Workspace(
       projects: clientProjects,
       kernels: [descriptor],
@@ -301,6 +311,156 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('linked desktops show and manage messages queued while working', (
+    tester,
+  ) async {
+    final previous = QueuedMessages.current;
+    addTearDown(() => QueuedMessages.current = previous);
+    QueuedMessages.current = () => QueuedMessages.afterTurn;
+    final cli = FakeCli(
+      answers: {
+        'cancel_async_message': {'cancelled': true},
+      },
+    );
+    late final KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.bolt,
+      description: '',
+      create: (context) =>
+          ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+    );
+    await setUpLinks(disposeClientWorkspace: false, hostKernel: descriptor);
+    await tester.pump();
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(thread.title));
+    await tester.pumpAndSettle();
+    final remote = client.desktops.session!;
+    expect(remote.isStreaming, isTrue);
+    expect(client.desktops.supportsQueueActions, isTrue);
+
+    final composer = find.widgetWithText(
+      TextField,
+      'Continue this conversation…',
+    );
+    final panel = find.byType(QueuePanel);
+    Finder button(IconData icon) =>
+        find.descendant(of: panel, matching: find.byIcon(icon));
+    List<String> queued() => [for (final (_, item) in remote.queued) item.text];
+    List<String> prompts() => [
+      for (var i = 0; i < remote.itemCount; i++)
+        if (remote.itemAt(i) case UserMessageItem(:final text)) text,
+    ];
+    Future<void> sync() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+    }
+
+    Future<void> send(String text) async {
+      await tester.enterText(composer, text);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await sync();
+    }
+
+    void takeUp(String id) => cli.push({
+      'type': 'command_lifecycle',
+      'command_uuid': id,
+      'state': 'started',
+    });
+
+    expect(panel, findsNothing);
+    await send('Queued from the laptop');
+    thread.session.send(const ComposerMessage(text: 'Queued on the host'));
+    await send('Another from the laptop');
+    expect(find.text('3 queued'), findsOneWidget);
+    expect(queued(), [
+      'Queued from the laptop',
+      'Queued on the host',
+      'Another from the laptop',
+    ]);
+    expect(prompts(), ['Work before pairing']);
+    expect(cli.users.last['priority'], 'later');
+
+    final drag = await tester.startGesture(
+      tester.getCenter(find.text('Another from the laptop')),
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await drag.moveBy(const Offset(0, -15));
+    await tester.pump();
+    await drag.moveBy(const Offset(0, -15));
+    await tester.pump();
+    await drag.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await sync();
+    expect(queued(), [
+      'Queued from the laptop',
+      'Another from the laptop',
+      'Queued on the host',
+    ]);
+    await tester.tap(button(Codicons.trash).last);
+    await sync();
+    expect(queued(), ['Queued from the laptop', 'Another from the laptop']);
+
+    final first = remote.queued.first.$1;
+    await tester.tap(button(Codicons.arrowUp).first);
+    await sync();
+    expect(cli.requests('interrupt'), hasLength(1));
+    takeUp(first);
+    await sync();
+    expect(queued(), ['Another from the laptop']);
+    expect(prompts(), ['Work before pairing', 'Queued from the laptop']);
+
+    cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    takeUp(remote.queued.single.$1);
+    await sync();
+    expect(panel, findsNothing);
+    expect(remote.isStreaming, isTrue);
+    expect(prompts().last, 'Another from the laptop');
+
+    // The host's setting inserts the next message before the active turn ends.
+    QueuedMessages.current = () => QueuedMessages.duringTurn;
+    await send('Add this to the current task');
+    expect(queued(), ['Add this to the current task']);
+    expect(cli.users.last['priority'], 'next');
+    takeUp(remote.queued.single.$1);
+    await sync();
+    expect(panel, findsNothing);
+    expect(remote.isStreaming, isTrue);
+    expect(cli.requests('interrupt'), hasLength(1));
+    expect(
+      prompts().where((text) => text == 'Add this to the current task'),
+      hasLength(1),
+    );
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is UserMessageBubble &&
+            widget.text == 'Add this to the current task',
+      ),
+      findsWidgets, // The live header also shows a sticky copy of the bubble.
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('clears linked unread only after the conversation is shown', (
     tester,

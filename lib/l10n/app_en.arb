@@ -2259,7 +2259,7 @@
   "mcpNoLog": "It wrote nothing.",
   "mcpSignInHint": "Sign in from a chat's MCP servers panel, or with /mcp.",
   "mcpProbeNote": "Started and greeted with MCP's initialize, as `claude mcp list` checks it.",
-  "queuedMessages": "{count, plural, =1{1 queued} other{{count} queued}} · sent when the agent is done",
+  "queuedMessages": "{count, plural, =1{1 queued} other{{count} queued}}",
   "@queuedMessages": {
     "placeholders": {
       "count": {
@@ -9688,5 +9688,6 @@
   "desktopLinkNewChatError": "Unable to create a conversation on the connected computer.",
   "desktopLinkChooseError": "Unable to change the conversation settings on the connected computer.",
   "desktopLinkSendError": "Message not confirmed. Try sending it again.",
+  "desktopLinkQueueError": "Unable to update the queue on the connected computer.",
   "desktopLinkAnswerError": "Unable to apply this decision. The request may already have been handled."
 }

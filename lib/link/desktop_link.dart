@@ -91,6 +91,8 @@ class DesktopLink extends ChangeNotifier {
 
   bool get supportsFilePreview => connected && _active!.filePreview;
 
+  bool get supportsQueueActions => connected && _active!.queueActions;
+
   bool supportsChoice(String kind) =>
       connected &&
       switch (kind) {
@@ -457,6 +459,7 @@ class DesktopLink extends ChangeNotifier {
       ..peer = peer
       ..modelChoices = hello['modelChoices'] == true
       ..sessionChoices = hello['sessionChoices'] == true
+      ..queueActions = hello['queueActions'] == true
       ..filePreview = hello['filePreview'] == true
       ..qoderUsage = hello['qoderUsage'] == true
       ..attempt = 0
@@ -749,6 +752,39 @@ class DesktopLink extends ChangeNotifier {
     });
   }
 
+  Future<bool> cancelQueued(DesktopSession current, String id) async {
+    final reply = await _queueAction(current, LinkMethods.cancelQueued, id);
+    return switch (reply) {
+      {'cancelled': true} => true,
+      _ => false,
+    };
+  }
+
+  Future<void> sendQueuedNow(DesktopSession current, String id) async {
+    await _queueAction(current, LinkMethods.sendQueuedNow, id);
+  }
+
+  Future<void> moveQueued(DesktopSession current, String id, int index) async {
+    await _queueAction(current, LinkMethods.moveQueued, id, index: index);
+  }
+
+  Future<Object?> _queueAction(
+    DesktopSession current,
+    String method,
+    String id, {
+    int? index,
+  }) {
+    final peer = _sessionPeer(current);
+    if (!supportsQueueActions) {
+      throw const LinkRemoteException(LinkErrors.unsupported, 'Queue actions');
+    }
+    return peer.call(method, {
+      'session': current.id,
+      'id': id,
+      'index': ?index,
+    });
+  }
+
   /// A preview (or existence check) from the host currently following [current].
   /// Null if the host or conversation switched while the request was in flight.
   Future<Map<String, Object?>?> filePreview(
@@ -849,6 +885,7 @@ class _DesktopConnection {
   bool creating = false;
   bool modelChoices = false;
   bool sessionChoices = false;
+  bool queueActions = false;
   bool filePreview = false;
   bool qoderUsage = false;
   StreamSubscription<LinkEvent>? events;
@@ -901,6 +938,11 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
   Map<String, Object?>? _quota;
   Map<String, Object?>? get quota => _quota;
   List<LinkChoice> _choices = const [];
+  List<Map<String, Object?>>? _wireQueue;
+  List<(String, UserMessageItem)> _queued = const [];
+
+  /// The host's waiting messages, in execution order, separate from history.
+  List<(String, UserMessageItem)> get queued => _queued;
 
   LinkChoice? choice(String kind) =>
       _choices.where((choice) => choice.kind == kind).firstOrNull;
@@ -924,11 +966,25 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
     _choices = update.choices;
     _context = _decodeContext(update.context);
     _quota = update.quota;
+    _applyQueue(update.queued);
     _readToken = update.readToken;
     hasEarlier = update.earlier == true;
     ready = true;
     isStreaming = update.live;
     notifyListeners();
+  }
+
+  void _applyQueue(List<Map<String, Object?>>? queue) {
+    // The mirror reuses the entries on streaming updates with no queue change.
+    if (listEquals(_wireQueue, queue)) return;
+    _wireQueue = queue;
+    _queued = List.unmodifiable([
+      for (final entry in queue ?? const <Map<String, Object?>>[])
+        if (entry case {'id': final String id, 'item': final Object item}
+            when id.isNotEmpty)
+          if (ChatCodec.decode(item) case final UserMessageItem message)
+            (id, message),
+    ]);
   }
 
   static ContextUsage? _decodeContext(Map<String, Object?>? json) {

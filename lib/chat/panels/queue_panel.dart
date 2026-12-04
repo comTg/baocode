@@ -17,20 +17,24 @@ class QueuePanel extends StatefulWidget {
   const QueuePanel({
     super.key,
     required this.messages,
-    required this.onMove,
-    required this.onEdit,
-    required this.onSendNow,
-    required this.onRemove,
+    this.enabled = true,
+    this.onMove,
+    this.onEdit,
+    this.onSendNow,
+    this.onRemove,
   });
 
   /// With their ids, the next first.
   final List<(String, UserMessageItem)> messages;
 
+  /// Whether queue actions can be taken (previews are always available).
+  final bool enabled;
+
   /// Puts the message [id] at [index] among those queued.
-  final void Function(String id, int index) onMove;
-  final ValueChanged<String> onEdit;
-  final ValueChanged<String> onSendNow;
-  final ValueChanged<String> onRemove;
+  final void Function(String id, int index)? onMove;
+  final ValueChanged<String>? onEdit;
+  final ValueChanged<String>? onSendNow;
+  final ValueChanged<String>? onRemove;
 
   @override
   State<QueuePanel> createState() => _QueuePanelState();
@@ -54,13 +58,34 @@ class _QueuePanelState extends State<QueuePanel> {
     });
   }
 
+  VoidCallback? _action(ValueChanged<String>? callback, String id) =>
+      callback == null ? null : () => callback(id);
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final messages = widget.messages;
+    final move = widget.onMove;
     // UiZoom.zoomed multiplies the media ratio by the window's UI scale.
     final viewRatio = View.of(context).devicePixelRatio;
     final zoom = MediaQuery.devicePixelRatioOf(context) / viewRatio;
+    final padding = const EdgeInsets.fromLTRB(4, 0, 4, 4) * zoom;
+    final rows = [
+      for (final (index, (id, message)) in messages.indexed)
+        _QueuedRow(
+          key: ValueKey(id),
+          index: index,
+          zoom: zoom,
+          message: message,
+          expanded: _expanded.contains(id),
+          movable: widget.onMove != null,
+          enabled: widget.enabled,
+          onToggle: () => _toggle(id),
+          onEdit: _action(widget.onEdit, id),
+          onSendNow: _action(widget.onSendNow, id),
+          onRemove: _action(widget.onRemove, id),
+        ),
+    ];
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
@@ -96,42 +121,31 @@ class _QueuePanelState extends State<QueuePanel> {
           _QueueViewport(
             zoom: zoom,
             maxHeight: _expanded.isEmpty ? 150 : 280,
-            child: ReorderableListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 4) * zoom,
-              buildDefaultDragHandles: false,
-              proxyDecorator: (child, index, animation) {
-                final proxy = Material(
-                  color: AppColors.surface,
-                  elevation: 3,
-                  borderRadius: BorderRadius.circular(5 * zoom),
-                  child: child,
-                );
-                return zoom == 1
-                    ? proxy
-                    : ExcludeSemantics(
-                        child: _QueueDragProxy(zoom: zoom, child: proxy),
+            child: move == null
+                ? ListView(shrinkWrap: true, padding: padding, children: rows)
+                : ReorderableListView(
+                    shrinkWrap: true,
+                    padding: padding,
+                    buildDefaultDragHandles: false,
+                    proxyDecorator: (child, index, animation) {
+                      final proxy = Material(
+                        color: AppColors.surface,
+                        elevation: 3,
+                        borderRadius: BorderRadius.circular(5 * zoom),
+                        child: child,
                       );
-              },
-              // The index given is where it goes, the one it came from
-              // already taken out.
-              onReorderItem: (oldIndex, newIndex) =>
-                  widget.onMove(messages[oldIndex].$1, newIndex),
-              children: [
-                for (var i = 0; i < messages.length; i++)
-                  _QueuedRow(
-                    key: ValueKey(messages[i].$1),
-                    index: i,
-                    zoom: zoom,
-                    message: messages[i].$2,
-                    expanded: _expanded.contains(messages[i].$1),
-                    onToggle: () => _toggle(messages[i].$1),
-                    onEdit: () => widget.onEdit(messages[i].$1),
-                    onSendNow: () => widget.onSendNow(messages[i].$1),
-                    onRemove: () => widget.onRemove(messages[i].$1),
+                      return zoom == 1
+                          ? proxy
+                          : ExcludeSemantics(
+                              child: _QueueDragProxy(zoom: zoom, child: proxy),
+                            );
+                    },
+                    // The target index is after the source is taken out.
+                    onReorderItem: (oldIndex, newIndex) {
+                      if (widget.enabled) move(messages[oldIndex].$1, newIndex);
+                    },
+                    children: rows,
                   ),
-              ],
-            ),
           ),
         ],
       ),
@@ -212,6 +226,8 @@ class _QueuedRow extends StatelessWidget {
     required this.zoom,
     required this.message,
     required this.expanded,
+    required this.movable,
+    required this.enabled,
     required this.onToggle,
     required this.onEdit,
     required this.onSendNow,
@@ -223,10 +239,12 @@ class _QueuedRow extends StatelessWidget {
   final double zoom;
   final UserMessageItem message;
   final bool expanded;
+  final bool movable;
+  final bool enabled;
   final VoidCallback onToggle;
-  final VoidCallback onEdit;
-  final VoidCallback onSendNow;
-  final VoidCallback onRemove;
+  final VoidCallback? onEdit;
+  final VoidCallback? onSendNow;
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context) {
@@ -254,22 +272,26 @@ class _QueuedRow extends StatelessWidget {
                 ? CrossAxisAlignment.start
                 : CrossAxisAlignment.center,
             children: [
-              // The handle says the row drags; the whole row does.
-              Padding(
-                padding: EdgeInsets.only(top: expanded ? 3 : 0),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.grab,
-                  child: Opacity(
-                    opacity: hovered ? 0.9 : 0.45,
-                    child: Icon(
-                      Codicons.gripper,
-                      size: 13,
-                      color: AppColors.textMuted,
+              if (movable) ...[
+                // The handle says the row drags; the whole row does.
+                Padding(
+                  padding: EdgeInsets.only(top: expanded ? 3 : 0),
+                  child: MouseRegion(
+                    cursor: enabled
+                        ? SystemMouseCursors.grab
+                        : MouseCursor.defer,
+                    child: Opacity(
+                      opacity: enabled && hovered ? 0.9 : 0.45,
+                      child: Icon(
+                        Codicons.gripper,
+                        size: 13,
+                        color: AppColors.textMuted,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 4),
+                const SizedBox(width: 4),
+              ],
               Expanded(
                 // A click previews the full message in place; editing is via
                 // the pencil button so tapping never pulls it out of order.
@@ -323,22 +345,26 @@ class _QueuedRow extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
-              _Action(
-                icon: Codicons.edit,
-                tooltip: l10n.queuedEdit,
-                onTap: onEdit,
-              ),
-              _Action(
-                icon: Codicons.arrowUp,
-                tooltip: l10n.queuedSendNow,
-                onTap: onSendNow,
-              ),
-              _Action(
-                icon: Codicons.trash,
-                tooltip: l10n.queuedRemove,
-                onTap: onRemove,
-              ),
+              if (onEdit != null || onSendNow != null || onRemove != null)
+                const SizedBox(width: 6),
+              if (onEdit case final edit?)
+                _Action(
+                  icon: Codicons.edit,
+                  tooltip: l10n.queuedEdit,
+                  onTap: enabled ? edit : null,
+                ),
+              if (onSendNow case final sendNow?)
+                _Action(
+                  icon: Codicons.arrowUp,
+                  tooltip: l10n.queuedSendNow,
+                  onTap: enabled ? sendNow : null,
+                ),
+              if (onRemove case final remove?)
+                _Action(
+                  icon: Codicons.trash,
+                  tooltip: l10n.queuedRemove,
+                  onTap: enabled ? remove : null,
+                ),
             ],
           ),
         ),
@@ -349,13 +375,14 @@ class _QueuedRow extends StatelessWidget {
 
   /// Drags the row at once with a mouse; after a long press with a finger,
   /// where dragging would otherwise scroll the list.
-  Widget _draggable(BuildContext context, Widget child) => switch (Theme.of(
-    context,
-  ).platform) {
-    TargetPlatform.iOS || TargetPlatform.android || TargetPlatform.fuchsia =>
-      ReorderableDelayedDragStartListener(index: index, child: child),
-    _ => ReorderableDragStartListener(index: index, child: child),
-  };
+  Widget _draggable(BuildContext context, Widget child) {
+    if (!movable || !enabled) return child;
+    return switch (Theme.of(context).platform) {
+      TargetPlatform.iOS || TargetPlatform.android || TargetPlatform.fuchsia =>
+        ReorderableDelayedDragStartListener(index: index, child: child),
+      _ => ReorderableDragStartListener(index: index, child: child),
+    };
+  }
 }
 
 class _Action extends StatelessWidget {
@@ -370,9 +397,10 @@ class _Action extends StatelessWidget {
     return IdeHover(
       message: tooltip,
       child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
+        cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
         builder: (context, hovered) => Semantics(
           button: true,
+          enabled: onTap != null,
           label: tooltip,
           child: GestureDetector(
             onTap: onTap,

@@ -3407,7 +3407,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String queuedMessages(int count) {
-    return '$count 条排队中 · 当前任务结束后依次发送';
+    return '$count 条排队中';
   }
 
   @override
@@ -14627,6 +14627,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkSendError => '未收到发送确认，可以重试。';
+
+  @override
+  String get desktopLinkQueueError => '无法更新所连接电脑上的消息队列。';
 
   @override
   String get desktopLinkAnswerError => '无法提交审批结果，请求可能已在主机上处理。';

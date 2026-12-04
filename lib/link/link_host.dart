@@ -1636,6 +1636,7 @@ class LinkHost extends ChangeNotifier {
     'desktop': true,
     'modelChoices': true,
     'sessionChoices': true,
+    'queueActions': true,
     'filePreview': true,
     if (quota != null) 'qoderUsage': true,
     'device': _deviceInfo().toJson(),
@@ -1680,6 +1681,10 @@ class LinkHost extends ChangeNotifier {
           'id': params['id'],
           if (params['suggest'] case final bool suggest) 'suggest': suggest,
         });
+      case LinkMethods.cancelQueued:
+      case LinkMethods.sendQueuedNow:
+      case LinkMethods.moveQueued:
+        return bridge.handle(method, params);
       case LinkMethods.choose:
         if (params case {
           'kind': 'model' || 'effort' || 'mode' || 'permission',
