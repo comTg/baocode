@@ -291,23 +291,28 @@ void main() {
     expect(transcript.length, 4);
   });
 
-  test('a turn done is timed on its message; a stopped one is not', () {
-    const worked = Duration(minutes: 4, seconds: 32);
-    Duration? workedOn(Transcript transcript) =>
-        (transcript.itemAt(0) as UserMessageItem).worked;
-    final done = Transcript()
-      ..apply(const TurnStarted(1, 'u'))
-      ..apply(const ItemUpserted(2, 'u', UserMessageItem(text: 'hi')))
-      ..apply(const TurnEnded(3, 'u', worked: worked));
-    expect(workedOn(done), worked);
-    expect((done.itemAt(0) as UserMessageItem).text, 'hi');
+  test(
+    'a turn is timed on its message, and a stopped turn is marked stopped',
+    () {
+      const worked = Duration(minutes: 4, seconds: 32);
+      UserMessageItem promptOf(Transcript transcript) =>
+          transcript.itemAt(0) as UserMessageItem;
+      final done = Transcript()
+        ..apply(const TurnStarted(1, 'u'))
+        ..apply(const ItemUpserted(2, 'u', UserMessageItem(text: 'hi')))
+        ..apply(const TurnEnded(3, 'u', worked: worked));
+      expect(promptOf(done).worked, worked);
+      expect(promptOf(done).stopped, isFalse);
+      expect(promptOf(done).text, 'hi');
 
-    final stopped = Transcript()
-      ..apply(const TurnStarted(1, 'u'))
-      ..apply(const ItemUpserted(2, 'u', UserMessageItem(text: 'hi')))
-      ..apply(const TurnEnded(3, 'u', interrupted: true, worked: worked));
-    expect(workedOn(stopped), isNull);
-  });
+      final stopped = Transcript()
+        ..apply(const TurnStarted(1, 'u'))
+        ..apply(const ItemUpserted(2, 'u', UserMessageItem(text: 'hi')))
+        ..apply(const TurnEnded(3, 'u', interrupted: true, worked: worked));
+      expect(promptOf(stopped).worked, worked);
+      expect(promptOf(stopped).stopped, isTrue);
+    },
+  );
 
   test('a turn finished normally marks its trailing answer as finalReply; '
       'an interrupted turn does not (#709)', () {
