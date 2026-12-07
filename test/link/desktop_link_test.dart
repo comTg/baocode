@@ -1276,6 +1276,108 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('previews files outside the project and downloads the rest', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('bao-link-download-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final hostRoot = Directory('${root.path}/host')..createSync();
+    final elsewhere = Directory('${root.path}/elsewhere')..createSync();
+    final downloads = '${root.path}/downloads';
+    const apk = [0x50, 0x4b, 0x03, 0x04, 0, 1, 2, 3];
+    File('${hostRoot.path}/app.apk').writeAsBytesSync(apk);
+    final log = File('${elsewhere.path}/build.log')
+      ..writeAsStringSync('Built outside the project');
+
+    await setUpLinks(projects: [Project('Fixture', hostRoot.path)]);
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    await tester.pumpAndSettle();
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await tester.pumpAndSettle();
+    expect(client.desktops.supportsFileDownload, isTrue);
+
+    final opened = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DesktopFileLinks(
+            link: client.desktops,
+            session: client.desktops.session!,
+            project: client.desktops.state!.projects.single,
+            openFile: (path) async {
+              opened.add(path);
+              return true;
+            },
+            downloads: downloads,
+            child: Builder(
+              builder: (context) {
+                final files = FileOpenScope.find(context)!;
+                return Column(
+                  children: [
+                    TextButton(
+                      onPressed: () => files.openLink(FileLink(log.path)),
+                      child: const Text('Read log'),
+                    ),
+                    TextButton(
+                      onPressed: () =>
+                          files.openLink(const FileLink('app.apk')),
+                      child: const Text('Get APK'),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final preview = find.byType(TextPreview);
+    await tester.tap(find.text('Read log'));
+    await waitForAsync(tester, () => preview.evaluate().isNotEmpty);
+    expect(find.text('Built outside the project'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Get APK'));
+    final download = find.text('Download');
+    await waitForAsync(tester, () => download.evaluate().isNotEmpty);
+    expect(
+      find.text('This file type doesn\'t have a preview.'),
+      findsOneWidget,
+    );
+    await tester.tap(download);
+    final saved = p.join(downloads, 'app.apk');
+    final done = find.text('Downloaded to $saved');
+    await waitForAsync(tester, () => done.evaluate().isNotEmpty);
+    expect(File(saved).readAsBytesSync(), apk);
+    expect(File('$saved.download').existsSync(), isFalse);
+    await tester.tap(find.text('Open in Default App'));
+    await tester.pumpAndSettle();
+    expect(opened, [saved]);
+
+    // Downloaded again: kept beside the first.
+    await tester.tap(find.text('Get APK'));
+    await waitForAsync(tester, () => download.evaluate().isNotEmpty);
+    await tester.tap(download);
+    final again = p.join(downloads, 'app (2).apk');
+    await waitForAsync(
+      tester,
+      () => find.text('Downloaded to $again').evaluate().isNotEmpty,
+    );
+    expect(File(again).readAsBytesSync(), apk);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('shows and refreshes quota on the host for the selected model', (
     tester,
   ) async {

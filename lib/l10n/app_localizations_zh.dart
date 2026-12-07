@@ -14624,6 +14624,22 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopLinkFilePreviewBinary => '此文件类型不支持预览。';
 
   @override
+  String get desktopLinkFileDownload => '下载到本机';
+
+  @override
+  String desktopLinkFileDownloading(String name) {
+    return '正在下载“$name”…';
+  }
+
+  @override
+  String desktopLinkFileDownloaded(String path) {
+    return '已下载到 $path';
+  }
+
+  @override
+  String get desktopLinkFileDownloadError => '无法从远程电脑下载这个文件。';
+
+  @override
   String get desktopLinkHtmlPreviewHint => '浏览器可能会运行网页中的脚本，请只打开你信任的 HTML 文件。';
 
   @override

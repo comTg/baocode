@@ -15498,6 +15498,23 @@ class AppLocalizationsEn extends AppLocalizations {
       'This file type doesn\'t have a preview.';
 
   @override
+  String get desktopLinkFileDownload => 'Download';
+
+  @override
+  String desktopLinkFileDownloading(String name) {
+    return 'Downloading $name...';
+  }
+
+  @override
+  String desktopLinkFileDownloaded(String path) {
+    return 'Downloaded to $path';
+  }
+
+  @override
+  String get desktopLinkFileDownloadError =>
+      'Unable to download this file from the connected computer.';
+
+  @override
   String get desktopLinkHtmlPreviewHint =>
       'Only open HTML you trust. The browser may run scripts in the page.';
 

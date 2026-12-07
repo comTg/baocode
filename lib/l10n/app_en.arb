@@ -9700,6 +9700,25 @@
   "desktopLinkFilePreviewError": "Unable to preview this file from the connected computer.",
   "desktopLinkFilePreviewTooLarge": "This file is too large to preview.",
   "desktopLinkFilePreviewBinary": "This file type doesn't have a preview.",
+  "desktopLinkFileDownload": "Download",
+  "@desktopLinkFileDownload": {
+    "description": "Button of the dialog saying a file of the connected computer has no preview (an APK, a PDF, one too large): saves it in this computer's Downloads folder."
+  },
+  "desktopLinkFileDownloading": "Downloading {name}...",
+  "@desktopLinkFileDownloading": {
+    "description": "Progress notification while a file of the connected computer is saved on this one; the percentage follows.",
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "desktopLinkFileDownloaded": "Downloaded to {path}",
+  "@desktopLinkFileDownloaded": {
+    "description": "Notification once a file of the connected computer is saved on this one, with buttons to open it or show it in the file manager.",
+    "placeholders": {
+      "path": {"type": "String"}
+    }
+  },
+  "desktopLinkFileDownloadError": "Unable to download this file from the connected computer.",
   "desktopLinkHtmlPreviewHint": "Only open HTML you trust. The browser may run scripts in the page.",
   "desktopLinkHtmlPreviewError": "Unable to open this HTML file in the browser.",
   "desktopLinkNewChatError": "Unable to create a conversation on the connected computer.",

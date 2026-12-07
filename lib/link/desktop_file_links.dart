@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:bao_link/bao_link.dart';
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
 import '../chat/chat_models.dart' show ImageAttachment;
 import '../chat/side_panel/file_link.dart';
@@ -15,11 +16,15 @@ import '../chat/widgets/text_preview.dart' show showTextDialog;
 import '../ide/host_paths.dart';
 import '../ide/ide_button.dart';
 import '../ide/ide_dialog.dart';
+import '../ide/ide_notifications.dart';
 import '../ide/markdown/markdown_preview.dart' show isMarkdownPath;
+import '../ide/transfer_progress.dart';
 import '../l10n/l10n.dart';
 import '../remote/remote_location.dart';
 import '../theme/app_theme.dart';
 import '../workspace/editor_launcher.dart' show openExternal;
+import '../workspace/window_controls.dart';
+import 'desktop_downloads.dart';
 import 'desktop_link.dart';
 
 /// File links in a linked session ask that host for a read-only preview.
@@ -31,6 +36,8 @@ class DesktopFileLinks extends StatefulWidget {
     required this.project,
     required this.child,
     this.openBrowser = openExternal,
+    this.openFile = openExternal,
+    this.downloads,
   });
 
   final DesktopLink link;
@@ -38,6 +45,13 @@ class DesktopFileLinks extends StatefulWidget {
   final ProjectInfo project;
   final Widget child;
   final Future<bool> Function(String) openBrowser;
+
+  /// Opens a file downloaded from the host in its default app here.
+  final Future<bool> Function(String) openFile;
+
+  /// Where files downloaded from the host go; the user's Downloads folder
+  /// when null.
+  final String? downloads;
 
   @override
   State<DesktopFileLinks> createState() => _DesktopFileLinksState();
@@ -98,9 +112,9 @@ class _DesktopFileLinksState extends State<DesktopFileLinks> {
             ),
           );
         case {'tooLarge': true}:
-          await _error(context.l10n.desktopLinkFilePreviewTooLarge, path);
+          await _noPreview(context.l10n.desktopLinkFilePreviewTooLarge, path);
         case {'binary': true}:
-          await _error(context.l10n.desktopLinkFilePreviewBinary, path);
+          await _noPreview(context.l10n.desktopLinkFilePreviewBinary, path);
         default:
           await _error(context.l10n.desktopLinkFilePreviewError, path);
       }
@@ -109,6 +123,102 @@ class _DesktopFileLinksState extends State<DesktopFileLinks> {
         await _error(context.l10n.desktopLinkFilePreviewError, request.path);
       }
     }
+  }
+
+  /// [path] has no preview here ([message] says why): offered to be saved
+  /// on this computer instead, where the host can send it.
+  Future<void> _noPreview(String message, String path) async {
+    if (!canSaveDownloads || !widget.link.supportsFileDownload) {
+      return _error(message, path);
+    }
+    final l10n = context.l10n;
+    final choice = await showIdeDialog(
+      context,
+      message: message,
+      detail: path,
+      buttons: [l10n.desktopLinkFileDownload, l10n.commonClose],
+      cancel: null,
+      type: IdeDialogType.info,
+    );
+    if (choice == 0 && mounted) await _download(path);
+  }
+
+  Future<void> _download(String path) async {
+    final l10n = context.l10n;
+    final notifications = IdeNotificationsScope.maybeOf(context);
+    final name = hostPathsFor(widget.project.path).basename(path);
+    final String? saved;
+    try {
+      saved = await withTransferProgress(
+        context,
+        (_, _) => l10n.desktopLinkFileDownloading(name),
+        (transfer) async {
+          final pieces = await widget.link.fileDownload(widget.session, path);
+          transfer.onProgress(0, 1);
+          return saveDownload(
+            name,
+            pieces,
+            folder: widget.downloads,
+            onProgress: (received) => transfer.onFile(received, pieces.size),
+            cancel: transfer.cancel,
+          );
+        },
+        cancellable: true,
+      );
+    } on Object {
+      if (mounted) await _error(l10n.desktopLinkFileDownloadError, path);
+      return;
+    }
+    if (saved == null) return; // Given up.
+    final file = saved;
+    final openFile = widget.openFile;
+    Future<void> open() async {
+      if (await openFile(file)) return;
+      notifications?.notify(
+        IdeSeverity.error,
+        l10n.openInDefaultAppFailed(p.basename(file)),
+      );
+    }
+
+    Future<void> reveal() async {
+      if (await WindowControls.revealInFileManager(file)) return;
+      notifications?.notify(
+        IdeSeverity.error,
+        l10n.revealFailed(p.basename(file)),
+      );
+    }
+
+    if (notifications != null) {
+      // The user may be elsewhere by now: told, not interrupted.
+      notifications.notify(
+        IdeSeverity.info,
+        l10n.desktopLinkFileDownloaded(file),
+        primary: [
+          IdeNotificationAction(l10n.openInDefaultApp, () => unawaited(open())),
+          if (WindowControls.canRevealInFileManager)
+            IdeNotificationAction(
+              l10n.revealInFileManager,
+              () => unawaited(reveal()),
+            ),
+        ],
+      );
+      return;
+    }
+    if (!mounted) return;
+    final reveals = WindowControls.canRevealInFileManager;
+    final choice = await showIdeDialog(
+      context,
+      message: l10n.desktopLinkFileDownloaded(file),
+      buttons: [
+        l10n.openInDefaultApp,
+        if (reveals) l10n.revealInFileManager,
+        l10n.commonClose,
+      ],
+      cancel: null,
+      type: IdeDialogType.info,
+    );
+    if (choice == 0) await open();
+    if (choice == 1 && reveals) await reveal();
   }
 
   Future<void> _error(String message, String path) async {

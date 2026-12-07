@@ -25069,6 +25069,30 @@ abstract class AppLocalizations {
   /// **'This file type doesn\'t have a preview.'**
   String get desktopLinkFilePreviewBinary;
 
+  /// Button of the dialog saying a file of the connected computer has no preview (an APK, a PDF, one too large): saves it in this computer's Downloads folder.
+  ///
+  /// In en, this message translates to:
+  /// **'Download'**
+  String get desktopLinkFileDownload;
+
+  /// Progress notification while a file of the connected computer is saved on this one; the percentage follows.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading {name}...'**
+  String desktopLinkFileDownloading(String name);
+
+  /// Notification once a file of the connected computer is saved on this one, with buttons to open it or show it in the file manager.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded to {path}'**
+  String desktopLinkFileDownloaded(String path);
+
+  /// No description provided for @desktopLinkFileDownloadError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to download this file from the connected computer.'**
+  String get desktopLinkFileDownloadError;
+
   /// No description provided for @desktopLinkHtmlPreviewHint.
   ///
   /// In en, this message translates to:

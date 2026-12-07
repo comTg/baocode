@@ -18,7 +18,8 @@ abstract final class LinkMethods {
   /// explicit approval on the host. `"modelChoices": true` in the desktop
   /// reply means it supports [choose] for models and reasoning effort,
   /// `"sessionChoices": true` for modes and approval permissions, and
-  /// `"filePreview": true` for [filePreview]. `"qoderUsage": true` opts into
+  /// `"filePreview": true` for [filePreview], `"fileDownload": true` for
+  /// [fileDownload]. `"qoderUsage": true` opts into
   /// the model catalog refresh variant of [quota].
   static const hello = 'hello';
 
@@ -194,13 +195,21 @@ abstract final class LinkMethods {
   /// added it), or `{"binary": true}`, or `{"tooLarge": true, "size"}`.
   static const read = 'read';
 
-  /// Paired desktops only. `{"session", "path", "stat"?}`: a file within
-  /// a project folder of an accessible, followed session. A stat returns
-  /// `{"exists": true}` without reading the file. A preview returns
+  /// Paired desktops only. `{"session", "path", "stat"?}`: a file of an
+  /// accessible, followed session's machine, as the phone opens one: a
+  /// relative path in the project's folders, a full path anywhere. A stat
+  /// returns `{"exists": true}` without reading the file. A preview returns
   /// `{"text", "path"}`, `{"data", "type", "path"}` (base64 bitmap),
-  /// `{"binary": true}`, or `{"tooLarge": true}`. Missing or out-of-scope
-  /// files return `notFound`.
+  /// `{"binary": true}`, or `{"tooLarge": true}`. Missing files (and hosts
+  /// before full paths, ones outside the project's folders) return
+  /// `notFound`.
   static const filePreview = 'filePreview';
+
+  /// Paired desktops only. `{"session", "path"}`: the file [filePreview]
+  /// finds, however large, to save on the desktop (one with no preview: an
+  /// APK, a PDF): `{"size", "pieces": true}`, then its bytes ([LinkPieces]).
+  /// Hosts that support it send `"fileDownload": true` in [hello].
+  static const fileDownload = 'fileDownload';
 
   /// `{}`: Claude Code's customizations on the desktop, the user's and
   /// its projects': `{"items": [LinkExtension]}`.
@@ -372,6 +381,7 @@ abstract final class LinkMethods {
   static const bulk = {
     read,
     filePreview,
+    fileDownload,
     image,
     download,
     upload,

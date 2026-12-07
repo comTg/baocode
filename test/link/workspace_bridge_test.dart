@@ -151,7 +151,7 @@ void main() {
     await pumpEventQueue();
   }
 
-  test('desktop previews only files in the followed project roots', () async {
+  test('desktop previews files of the followed session’s machine', () async {
     final temp = await Directory.systemTemp.createTemp('desktop-preview-');
     addTearDown(() => temp.delete(recursive: true));
     final root = await Directory(p.join(temp.path, 'project')).create();
@@ -244,28 +244,53 @@ void main() {
     });
     expect(await preview('fake.png'), {'binary': true});
     await expectLater(preview(root.path, stat: true), notFound);
-    await expectLater(preview(secret.path, stat: true), notFound);
+    // A full path is any file of the machine, as the phone opens it (a
+    // screenshot an agent left in the temporary folder).
+    expect(await preview(secret.path, stat: true), {'exists': true});
+    expect(await preview(secret.path), {
+      'path': secret.path,
+      'text': 'private',
+    });
+    // A relative one is still only looked for in the project's folders.
     await expectLater(preview('../project-other/secret.txt'), notFound);
     await expectLater(preview('missing.txt'), notFound);
+    await expectLater(preview(p.join(outside.path, 'missing.txt')), notFound);
     if (!Platform.isWindows) {
       final escape = await Link(p.join(root.path, 'escape'))
           .create(outside.path);
       final shortcut = await Link(p.join(root.path, 'inside.txt'))
           .create(text.path);
-      await expectLater(
-        preview(p.join(escape.path, 'secret.txt'), stat: true),
-        notFound,
-      );
-      await expectLater(preview(p.join(escape.path, 'secret.txt')), notFound);
+      expect(await preview(p.join(escape.path, 'secret.txt')), {
+        'path': p.join(escape.path, 'secret.txt'),
+        'text': 'private',
+      });
       expect(await preview(shortcut.path), {
         'path': shortcut.path,
         'text': 'hi',
       });
     }
+
+    Future<List<int>> download(String path) async {
+      final pieces = await viewer.fetch(LinkMethods.fileDownload, {
+        'session': draft,
+        'path': path,
+      }) as LinkPieces;
+      final bytes = [for (final piece in await pieces.bytes.toList()) ...piece];
+      expect(bytes, hasLength(pieces.size));
+      return bytes;
+    }
+
+    expect(await download('binary'), [0, 1]);
+    expect(await download(secret.path), utf8.encode('private'));
+    expect(await download('big.txt'), hasLength(LinkLimits.file + 1));
+    await expectLater(download('missing.txt'), notFound);
+
     shared.removeFolder(project.path, extra.path);
-    await expectLater(preview(other.path), notFound);
+    await expectLater(preview('other.txt'), notFound);
+    expect(await preview(other.path), {'path': other.path, 'text': 'ok'});
     await viewer.call(LinkMethods.close, {'session': draft});
     await expectLater(preview(text.path), notFound);
+    await expectLater(download(text.path), notFound);
   });
 
   test(

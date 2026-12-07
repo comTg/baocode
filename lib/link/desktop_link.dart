@@ -93,6 +93,8 @@ class DesktopLink extends ChangeNotifier {
 
   bool get supportsFilePreview => connected && _active!.filePreview;
 
+  bool get supportsFileDownload => connected && _active!.fileDownload;
+
   bool get supportsQueueActions => connected && _active!.queueActions;
 
   /// Kept while reconnecting so an open question can keep its draft answers.
@@ -467,6 +469,7 @@ class DesktopLink extends ChangeNotifier {
       ..queueActions = hello['queueActions'] == true
       ..questionAnswers = hello['questionAnswers'] == true
       ..filePreview = hello['filePreview'] == true
+      ..fileDownload = hello['fileDownload'] == true
       ..qoderUsage = hello['qoderUsage'] == true
       ..attempt = 0
       ..error = null
@@ -837,6 +840,19 @@ class DesktopLink extends ChangeNotifier {
     }
   }
 
+  /// The file [path] of [current]'s host, however large, its bytes as they
+  /// come ([LinkMethods.fileDownload]); they go on coming should the user
+  /// go to another conversation meanwhile.
+  Future<LinkPieces> fileDownload(DesktopSession current, String path) async {
+    if (!supportsFileDownload) {
+      throw const LinkRemoteException(LinkErrors.unsupported, 'Downloads');
+    }
+    final reply = await _sessionPeer(current)
+        .fetch(LinkMethods.fileDownload, {'session': current.id, 'path': path});
+    if (reply is LinkPieces) return reply;
+    throw const FormatException('Invalid file download');
+  }
+
   Future<void> refreshQuota(DesktopSession current) async {
     await _sessionPeer(current)
         .call(LinkMethods.quota, {'session': current.id});
@@ -922,6 +938,7 @@ class _DesktopConnection {
   bool queueActions = false;
   bool questionAnswers = false;
   bool filePreview = false;
+  bool fileDownload = false;
   bool qoderUsage = false;
   StreamSubscription<LinkEvent>? events;
   StreamSubscription<LinkPath>? paths;

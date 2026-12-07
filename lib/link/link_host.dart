@@ -1639,6 +1639,7 @@ class LinkHost extends ChangeNotifier {
     'queueActions': true,
     'questionAnswers': true,
     'filePreview': true,
+    'fileDownload': true,
     if (quota != null) 'qoderUsage': true,
     'device': _deviceInfo().toJson(),
   };
@@ -1674,6 +1675,7 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.markSeen:
       case LinkMethods.quota:
       case LinkMethods.filePreview:
+      case LinkMethods.fileDownload:
         return bridge.handle(method, params);
       case LinkMethods.send:
         return bridge.handle(method, {
