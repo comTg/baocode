@@ -300,7 +300,8 @@ class _ActivityStripState extends State<ActivityStrip> {
                           },
                           onStop: switch (widget.onStopTask) {
                             final stop?
-                                when widget.canStopTask?.call(task) ?? true =>
+                                when widget.canStopTask?.call(task) ??
+                                    task.stoppable =>
                               () => stop(task),
                             _ => null,
                           },

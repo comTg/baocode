@@ -5464,6 +5464,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get termStopAllTasks => 'Stop All Running Tasks';
 
   @override
+  String get termStopTaskUnsupported =>
+      'Cannot stop directly; ask the agent to stop it';
+
+  @override
   String get termRunInNewTerminal => 'Run in New Terminal';
 
   @override
