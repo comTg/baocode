@@ -32,6 +32,7 @@ import 'package:baocode/kernel/qoder/qoder_rounds.dart';
 import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/link/desktop_file_links.dart';
 import 'package:baocode/link/link_host.dart';
+import 'package:baocode/link/link_platform_io.dart';
 import 'package:baocode/link/link_quota.dart';
 import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/main.dart';
@@ -50,6 +51,7 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 import '../kernel_test.dart' show FakeCli;
 import 'fake_link_platform.dart';
@@ -316,6 +318,103 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('shows the host checkout in the footer and refreshes it', (
+    tester,
+  ) async {
+    final temp = Directory.systemTemp.createTempSync('bao-link-branch-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final root = p.join(temp.path, 'repo');
+    final git = p.join(root, '.git');
+    final worktree = p.join(temp.path, 'review');
+    final worktreeGit = p.join(git, 'worktrees', 'review');
+    File write(List<String> components, String content) {
+      final file = File(p.joinAll(components))..createSync(recursive: true);
+      file.writeAsStringSync(content);
+      return file;
+    }
+
+    final mainHead = write([git, 'HEAD'], 'ref: refs/heads/host-main\n');
+    final worktreeHead = write([
+      worktreeGit,
+      'HEAD',
+    ], 'ref: refs/heads/topic/review\n');
+    final dotGit = write([worktree, '.git'], 'gitdir: $worktreeGit\n');
+    write([worktreeGit, 'gitdir'], '${dotGit.path}\n');
+    write([worktreeGit, 'commondir'], '../..\n');
+
+    await setUpLinks(
+      disposeClientWorkspace: false,
+      projects: [Project('Repo', root)],
+    );
+    hostPlatform.readSessionBranch = IoLinkPlatform().sessionBranchOf;
+    await tester.pump();
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(thread.title));
+    await tester.pumpAndSettle();
+    final composer = find.widgetWithText(
+      TextField,
+      'Continue this conversation…',
+    );
+    expect(find.text('host-main'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('host-main')).dy,
+      greaterThan(tester.getBottomLeft(composer).dy),
+    );
+    expect(find.text('Running on Studio'), findsOneWidget);
+
+    kernel.reportWorkPath(p.join(worktree, 'src'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(find.text('topic/review'), findsOneWidget);
+    expect(find.text('host-main'), findsNothing);
+
+    // HEAD changes outside the app, with no new chat events.
+    worktreeHead.writeAsStringSync('ref: refs/heads/topic/updated\n');
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(find.text('topic/updated'), findsOneWidget);
+    expect(find.text('topic/review'), findsNothing);
+
+    worktreeHead.writeAsStringSync(
+      'abcdef0123456789abcdef0123456789abcdef01\n',
+    );
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(find.text('abcdef0'), findsOneWidget);
+
+    kernel.reportWorkPath(p.join(root, 'src'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(find.text('host-main'), findsOneWidget);
+    mainHead.deleteSync();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(find.text('host-main'), findsNothing);
+    expect(find.text('Running on Studio'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('Windows pastes and sends images to a linked conversation', (
     tester,
@@ -1807,6 +1906,12 @@ class _SharedPlatform extends FakeLinkPlatform {
   @override
   MemoryLinkNetwork get network => _network;
 
+  String? Function(String, String?)? readSessionBranch;
+
+  @override
+  String? sessionBranchOf(String folder, String? workPath) =>
+      readSessionBranch?.call(folder, workPath);
+
   @override
   Future<DeviceInfo> device() async =>
       DeviceInfo(name: name, kind: 'mac', system: 'macOS');
@@ -1932,6 +2037,19 @@ class _ApprovalKernel
     final turn = 'fixture-reply-${_seq + 1}';
     _events.add(TurnStarted(++_seq, turn));
     _events.add(ItemUpserted(++_seq, turn, AssistantTextItem(text)));
+    _events.add(TurnEnded(++_seq, turn));
+  }
+
+  void reportWorkPath(String path) {
+    final turn = 'fixture-work-${_seq + 1}';
+    _events.add(TurnStarted(++_seq, turn));
+    _events.add(
+      ItemUpserted(
+        ++_seq,
+        turn,
+        TerminalItem(command: 'cd "$path"', output: ''),
+      ),
+    );
     _events.add(TurnEnded(++_seq, turn));
   }
 

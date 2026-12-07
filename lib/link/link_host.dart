@@ -1726,6 +1726,7 @@ class LinkHost extends ChangeNotifier {
         reachHost: reachHost,
         quota: quota,
         desktop: true,
+        sessionBranchOf: platform?.sessionBranchOf,
         acks: acks,
       )..start());
     notifyListeners();

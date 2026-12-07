@@ -412,7 +412,10 @@ class _ChatBranchBarState extends State<ChatBranchBar> {
     final l10n = context.l10n;
     if (widget.workspace) {
       if (widget.repositories.isEmpty) {
-        return _Label(icon: Codicons.folderLibrary, label: widget.name);
+        return ChatBranchLabel(
+          icon: Codicons.folderLibrary,
+          label: widget.name,
+        );
       }
       return _buildWorkspacePicker(context);
     }
@@ -607,7 +610,7 @@ class _FolderLabelState extends State<_FolderLabel> {
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(5),
             ),
-            child: _Label(
+            child: ChatBranchLabel(
               icon: _copied
                   ? Codicons.check
                   : host == null
@@ -622,10 +625,13 @@ class _FolderLabelState extends State<_FolderLabel> {
   }
 }
 
-/// The pill's look with nothing to open: the name of a workspace without a
-/// repository.
-class _Label extends StatelessWidget {
-  const _Label({required this.icon, required this.label});
+/// A footer pill with nothing to open: a read-only checkout or a folder.
+class ChatBranchLabel extends StatelessWidget {
+  const ChatBranchLabel({
+    super.key,
+    this.icon = Codicons.gitBranch,
+    required this.label,
+  });
 
   final IconData icon;
   final String label;

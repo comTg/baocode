@@ -30,6 +30,7 @@ import '../kernel/qoder/qoder_edition.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
+import '../workspace/agent_work_path.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'chat_codec.dart';
@@ -87,6 +88,7 @@ class WorkspaceBridge {
     required this.peer,
     required this.device,
     this.branchOf,
+    this.sessionBranchOf,
     this.filesOf = hostFilesOf,
     this.reachHost = reachProjectHost,
     this.uploadsOf = phoneUploadsOf,
@@ -109,6 +111,9 @@ class WorkspaceBridge {
 
   /// A project's Git branch, if it is a repository and it can be told.
   final String? Function(Project project)? branchOf;
+
+  /// The checkout below a linked desktop conversation, read on the host.
+  final String? Function(String folder, String? workPath)? sessionBranchOf;
 
   /// A project's files: none but the projects listed are given out.
   final ProjectFiles Function(Project project) filesOf;
@@ -337,6 +342,23 @@ class WorkspaceBridge {
       _files[project.path] ??= filesOf(project);
 
   // --- State ----------------------------------------------------------------
+
+  String? _sessionBranch(Project project, String? workPath) {
+    final read = sessionBranchOf;
+    if (read == null || project.host != null) return null;
+    final folders = workspace.multiRootAt(project.path)?.folders;
+    if (folders == null) return read(project.root, workPath);
+    final branches = {
+      for (final folder in folders) folder: ?read(folder, workPath),
+    };
+    if (branches.isEmpty) return null;
+    final labels = branches.values.toSet();
+    return labels.length == 1
+        ? labels.first
+        : branches.entries
+              .map((e) => '${p.basename(e.key)}: ${e.value}')
+              .join(', ');
+  }
 
   LinkState state() {
     final projects = workspace.sidebarProjects;
@@ -671,6 +693,10 @@ class WorkspaceBridge {
           acks: acks,
           maxInFlight: maxInFlight,
           desktop: desktop,
+          branchOf:
+              desktop && sessionBranchOf != null && thread.project.host == null
+              ? (workPath) => _sessionBranch(thread.project, workPath)
+              : null,
         );
         return follow.startAsync(
           have: [
@@ -1812,6 +1838,7 @@ class _Follow {
     this.acks = false,
     this.maxInFlight = 2,
     this.desktop = false,
+    this.branchOf,
   });
 
   final String id;
@@ -1821,6 +1848,7 @@ class _Follow {
   final bool acks;
   final int maxInFlight;
   final bool desktop;
+  final String? Function(String? workPath)? branchOf;
 
   // A follow (including after a reload) has its own key, so receipts from
   // an earlier follow cannot clear unread state even if its sequence matches.
@@ -1841,6 +1869,7 @@ class _Follow {
     acks: acks,
     maxInFlight: maxInFlight,
     desktop: desktop,
+    branchOf: branchOf,
   );
 
   /// How many of the last items the phone follows at first, if it pages
@@ -1946,6 +1975,27 @@ class _Follow {
     session.addListener(_sessionChanged);
     quota?.changes.addListener(_quotaChanged);
     _refreshQuota();
+    if (branchOf case final read?) {
+      final workPath = _workPath = AgentWorkPath(session);
+      _branch = read(workPath.path ?? session.root);
+      workPath.addListener(_refreshBranch);
+      // A checkout in another window or terminal does not change the chat.
+      _branchPoll = Timer.periodic(
+        const Duration(seconds: 3),
+        (_) => _refreshBranch(),
+      );
+    }
+  }
+
+  AgentWorkPath? _workPath;
+  Timer? _branchPoll;
+  String? _branch;
+
+  void _refreshBranch() {
+    final branch = branchOf?.call(_workPath?.path ?? session.root);
+    if (branch == _branch) return;
+    _branch = branch;
+    _changed();
   }
 
   String? _quotaModel;
@@ -2412,6 +2462,7 @@ class _Follow {
       queued,
       token,
       acceptsImages,
+      _branch,
     ];
     if (!full &&
         start == count &&
@@ -2447,6 +2498,7 @@ class _Follow {
       queued: queued,
       readToken: token,
       acceptsImages: acceptsImages,
+      branch: _branch,
     );
   }
 
@@ -2615,6 +2667,8 @@ class _Follow {
     _disposed = true;
     _timer?.cancel();
     _qoderPoll?.cancel();
+    _branchPoll?.cancel();
+    _workPath?.dispose();
     if (_listening) {
       _listening = false;
       session.removeListener(_sessionChanged);

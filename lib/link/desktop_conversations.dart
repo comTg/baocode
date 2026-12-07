@@ -23,6 +23,7 @@ import '../chat/widgets/chat_minimap.dart';
 import '../chat/widgets/context_meter.dart';
 import '../chat/widgets/hover_scroll_text.dart';
 import '../ide/ide_button.dart';
+import '../ide/ide_hover.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/kernel_types.dart';
 import '../kernel/prompt_suggestions.dart';
@@ -31,6 +32,7 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
+import '../workspace/chat_branch_bar.dart' show ChatBranchLabel;
 import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
@@ -168,13 +170,16 @@ class DesktopConversationView extends StatelessWidget {
             ),
           ),
         ),
-        _connectionStatus(context),
+        _connectionStatus(context, session),
       ],
     );
   }
 
-  Widget _connectionStatus(BuildContext context) {
+  Widget _connectionStatus(BuildContext context, DesktopSession? session) {
     final l10n = context.l10n;
+    final branch = link.connected && session?.ready == true
+        ? session?.branch
+        : null;
     final status = link.connecting
         ? l10n.sidebarHostConnecting
         : link.connected
@@ -196,28 +201,50 @@ class DesktopConversationView extends StatelessWidget {
           style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
           child: Row(
             children: [
-              Icon(
-                Codicons.circleFilled,
-                size: 7,
-                color: link.connected
-                    ? const Color(0xff61bf6b)
-                    : AppColors.textFaint,
-              ),
-              const SizedBox(width: 6),
+              if (branch != null) ...[
+                Expanded(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: IdeHover(
+                      message: branch,
+                      child: ChatBranchLabel(label: branch),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               Expanded(
-                child: Text(
-                  status,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                child: Row(
+                  mainAxisAlignment: branch == null
+                      ? MainAxisAlignment.start
+                      : MainAxisAlignment.end,
+                  children: [
+                    Icon(
+                      Codicons.circleFilled,
+                      size: 7,
+                      color: link.connected
+                          ? const Color(0xff61bf6b)
+                          : AppColors.textFaint,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      fit: branch == null ? FlexFit.tight : FlexFit.loose,
+                      child: Text(
+                        status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (path != null) ...[const SizedBox(width: 8), Text(path)],
+                    if (!link.connected && !link.connecting)
+                      IdeButton(
+                        label: l10n.remoteRetry,
+                        onPressed: link.reconnect,
+                        secondary: true,
+                      ),
+                  ],
                 ),
               ),
-              if (path != null) Text(path),
-              if (!link.connected && !link.connecting)
-                IdeButton(
-                  label: l10n.remoteRetry,
-                  onPressed: link.reconnect,
-                  secondary: true,
-                ),
             ],
           ),
         ),

@@ -63,6 +63,9 @@ class FakeLinkPlatform implements LinkPlatform {
   @override
   String? branchOf(String folder) => 'main';
 
+  @override
+  String? sessionBranchOf(String folder, String? workPath) => null;
+
   /// What was posted ([postJson]), the latest last; answered with
   /// [answer] (204 by default).
   final List<(Uri, Map<String, Object?>)> posted = [];

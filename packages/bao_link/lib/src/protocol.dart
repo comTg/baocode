@@ -1093,6 +1093,7 @@ class LinkSessionUpdate {
     this.queued,
     this.readToken,
     this.acceptsImages,
+    this.branch,
   });
 
   factory LinkSessionUpdate.fromJson(Map<String, Object?> json) =>
@@ -1137,6 +1138,7 @@ class LinkSessionUpdate {
         },
         readToken: json['readToken'] as String?,
         acceptsImages: json['acceptsImages'] as bool?,
+        branch: json['branch'] as String?,
       );
 
   final String session;
@@ -1202,6 +1204,9 @@ class LinkSessionUpdate {
   /// Whether the session's agent takes pictures; null when not advertised.
   final bool? acceptsImages;
 
+  /// The host's checkout label for this conversation, if known.
+  final String? branch;
+
   Map<String, Object?> toJson() => {
     'session': session,
     'start': start,
@@ -1219,6 +1224,7 @@ class LinkSessionUpdate {
     'queued': ?queued,
     'readToken': ?readToken,
     'acceptsImages': ?acceptsImages,
+    'branch': ?branch,
   };
 }
 

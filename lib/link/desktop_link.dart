@@ -949,6 +949,7 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
 
   // Older hosts omit this capability and discard send's images field.
   bool acceptsImages = false;
+  String? branch;
   String? _readToken;
   String? _lastReadToken;
   String? get pendingReadToken =>
@@ -990,6 +991,7 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
     _applyQueue(update.queued);
     _readToken = update.readToken;
     acceptsImages = update.acceptsImages == true;
+    branch = update.branch;
     hasEarlier = update.earlier == true;
     ready = true;
     isStreaming = update.live;
