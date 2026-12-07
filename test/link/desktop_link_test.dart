@@ -565,16 +565,19 @@ void main() {
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=',
     );
     var picture = false;
+    List<Map<String, Object?>>? pictures;
     String? clipboardText = 'pasted text';
     final messenger = tester.binding.defaultBinaryMessenger;
     const window = MethodChannel('baocode/window');
     messenger.setMockMethodCallHandler(
       window,
       (call) async => switch (call.method) {
-        'readPasteboardImages' => [
-          if (picture)
-            {'bytes': png, 'type': 'image/png', 'name': 'screenshot.png'},
-        ],
+        'readPasteboardImages' =>
+          pictures ??
+              [
+                if (picture)
+                  {'bytes': png, 'type': 'image/png', 'name': 'screenshot.png'},
+              ],
         _ => null,
       },
     );
@@ -666,6 +669,74 @@ void main() {
     expect(kernel.sent.last.images.single.bytes, png);
     expect(controller.text, isEmpty);
     expect(attachment, findsNothing);
+
+    // The host's agent switched to one without pictures after one was
+    // pasted: the draft waits for it to be removed.
+    final view = find.ancestor(
+      of: composer,
+      matching: find.byWidgetPredicate(
+        (widget) => widget.runtimeType.toString() == '_DesktopSessionView',
+      ),
+    );
+    final remote = client.desktops.session!;
+    await ctrlV();
+    await waitForAsync(tester, () => attachment.evaluate().isNotEmpty);
+    remote.acceptsImages = false;
+    tester.element(view).markNeedsBuild();
+    await tester.pump();
+    final refused = find.text(
+      "The agent on the connected computer doesn't accept images. "
+      'Remove them to send.',
+    );
+    expect(refused, findsOneWidget);
+    await tester.tap(composer);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(kernel.sent, hasLength(3));
+    expect(attachment, findsOneWidget);
+    await tester.tap(
+      find.descendant(of: attachment, matching: find.byTooltip('Delete')),
+    );
+    await tester.pumpAndSettle();
+    expect(refused, findsNothing);
+    remote.acceptsImages = true;
+    tester.element(view).markNeedsBuild();
+    await tester.pump();
+
+    // A message's pictures go in one request: what would pass its limit
+    // is left out.
+    final big = Uint8List(3000000)..setAll(0, png);
+    pictures = [
+      for (var i = 1; i <= 3; i++)
+        {'bytes': big, 'type': 'image/png', 'name': 'big-$i.png'},
+    ];
+    await tester.tap(composer);
+    await ctrlV();
+    final tooLarge = find.text(
+      'Images sent to the connected computer can total at most 8 MB per '
+      "message. Some weren't attached.",
+    );
+    await waitForAsync(tester, () => tooLarge.evaluate().isNotEmpty);
+    expect(find.widgetWithText(InputChip, 'big-1.png'), findsOneWidget);
+    expect(find.widgetWithText(InputChip, 'big-2.png'), findsOneWidget);
+    expect(find.widgetWithText(InputChip, 'big-3.png'), findsNothing);
+    await expectLater(
+      client.desktops.send(
+        remote,
+        'Too much',
+        'too-much',
+        suggestReplies: false,
+        images: [
+          for (var i = 0; i < 2; i++)
+            ImageAttachment(
+              bytes: Uint8List(LinkLimits.sendImages ~/ 2 + 1),
+              mediaType: 'image/png',
+            ),
+        ],
+      ),
+      throwsA(isA<LinkRemoteException>()),
+    );
+    expect(kernel.sent, hasLength(3));
 
     await tester.pumpWidget(const SizedBox.shrink());
     client.desktops.selectHost(null);

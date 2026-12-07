@@ -415,6 +415,10 @@ abstract final class LinkLimits {
   /// before [LinkMethods.uploadPieces]: as [download].
   static const upload = 8 * 1024 * 1024;
 
+  /// A message's pictures' bytes together, in one [LinkMethods.send] from
+  /// a desktop: as [upload], since they go base64 in that one message.
+  static const sendImages = 8 * 1024 * 1024;
+
   /// A piece's bytes ([LinkPieces]): one message each, well under a
   /// message's most.
   static const piece = 1024 * 1024;

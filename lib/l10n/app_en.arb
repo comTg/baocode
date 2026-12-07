@@ -9689,5 +9689,8 @@
   "desktopLinkChooseError": "Unable to change the conversation settings on the connected computer.",
   "desktopLinkSendError": "Message not confirmed. Try sending it again.",
   "desktopLinkQueueError": "Unable to update the queue on the connected computer.",
-  "desktopLinkAnswerError": "Unable to submit this response. The request may already have been handled."
+  "desktopLinkAnswerError": "Unable to submit this response. The request may already have been handled.",
+  "desktopLinkImagesTooLarge": "Images sent to the connected computer can total at most {size} per message. Some weren't attached.",
+  "@desktopLinkImagesTooLarge": {"placeholders": {"size": {"type": "String"}}},
+  "desktopLinkImagesUnsupported": "The agent on the connected computer doesn't accept images. Remove them to send."
 }

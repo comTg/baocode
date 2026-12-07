@@ -297,6 +297,17 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       _ready && widget.session.acceptsImages && WindowControls.isDesktop;
   bool get _hasDraft => _draft.text.trim().isNotEmpty || _images.isNotEmpty;
 
+  /// Pictures pasted before the host's agent was switched to one that
+  /// takes none: the draft cannot go until they are removed.
+  bool get _imagesRefused =>
+      _images.isNotEmpty && _ready && !widget.session.acceptsImages;
+
+  int get _imageBytes =>
+      _images.fold(0, (sum, image) => sum + image.bytes.length);
+
+  static const _sendImagesLimit =
+      '${LinkLimits.sendImages ~/ (1024 * 1024)} MB';
+
   @override
   Object? chatContextKey(String key) => switch (key) {
     ChatContextKeys.inChat ||
@@ -330,11 +341,22 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
         clipboard.take(maxComposerImages - _images.length).map(prepareImage),
       );
       if (!mounted || !_ready) return;
-      if (images.nonNulls.isEmpty || !_canPasteImages) {
+      final prepared = images.nonNulls.toList();
+      if (prepared.isEmpty || !_canPasteImages) {
         pasteText();
       } else {
-        _images = [..._images, ...images.nonNulls];
-        _error = null;
+        // A message's pictures all go base64 in its one request.
+        var room = LinkLimits.sendImages - _imageBytes;
+        final fitting = <ImageAttachment>[];
+        for (final image in prepared) {
+          if (image.bytes.length > room) continue;
+          room -= image.bytes.length;
+          fitting.add(image);
+        }
+        _images = [..._images, ...fitting];
+        _error = fitting.length < prepared.length
+            ? context.l10n.desktopLinkImagesTooLarge(_sendImagesLimit)
+            : null;
         _inputFocus.requestFocus();
       }
     } on PlatformException {
@@ -401,19 +423,20 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
             ),
             onDeleted: _sending
                 ? null
-                : () => setState(
-                    () => _images = [
+                : () => setState(() {
+                    _images = [
                       for (final other in _images)
                         if (!identical(other, image)) other,
-                    ],
-                  ),
+                    ];
+                    _error = null;
+                  }),
           ),
       ],
     ),
   );
 
   Future<void> _send() async {
-    if (!_hasDraft || !_canSend) return;
+    if (!_hasDraft || !_canSend || _imagesRefused) return;
     final draft = (_draft.text.trim(), _images);
     final (text, images) = draft;
     final reply = widget.session.suggestedReply?.item;
@@ -443,8 +466,18 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       _images = const [];
       _pendingDraft = null;
       _sendId = null;
-    } on Object {
-      if (mounted) setState(() => _error = context.l10n.desktopLinkSendError);
+    } on Object catch (error) {
+      if (mounted) {
+        setState(
+          () => _error =
+              error is LinkRemoteException &&
+                  error.code == LinkErrors.unsupported &&
+                  images.isNotEmpty
+              // The host switched agents before this desktop heard of it.
+              ? context.l10n.desktopLinkImagesUnsupported
+              : context.l10n.desktopLinkSendError,
+        );
+      }
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -828,7 +861,8 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                     l10n.desktopLinkOtherInteraction(widget.host.name),
                   ),
                 ),
-              if (_error case final error?)
+              if ((_imagesRefused ? l10n.desktopLinkImagesUnsupported : _error)
+                  case final error?)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
                   child: Text(
@@ -984,7 +1018,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                           ValueListenableBuilder(
                             valueListenable: _draft,
                             builder: (context, _, _) => ComposerSendButton(
-                              enabled: _canSend && _hasDraft,
+                              enabled: _canSend && _hasDraft && !_imagesRefused,
                               onSend: () => unawaited(_send()),
                               tooltip: ChatKeys.titleWithKey(
                                 l10n.desktopLinkSend,

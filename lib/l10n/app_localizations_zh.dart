@@ -14633,4 +14633,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkAnswerError => '无法提交回应，请求可能已在主机上处理。';
+
+  @override
+  String desktopLinkImagesTooLarge(String size) {
+    return '发送到所连接电脑的图片，每条消息合计不能超过 $size，部分图片未添加。';
+  }
+
+  @override
+  String get desktopLinkImagesUnsupported => '所连接电脑上的 agent 不接收图片，移除图片后才能发送。';
 }

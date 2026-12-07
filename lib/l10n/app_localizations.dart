@@ -25098,6 +25098,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unable to submit this response. The request may already have been handled.'**
   String get desktopLinkAnswerError;
+
+  /// No description provided for @desktopLinkImagesTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Images sent to the connected computer can total at most {size} per message. Some weren\'t attached.'**
+  String desktopLinkImagesTooLarge(String size);
+
+  /// No description provided for @desktopLinkImagesUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'The agent on the connected computer doesn\'t accept images. Remove them to send.'**
+  String get desktopLinkImagesUnsupported;
 }
 
 class _AppLocalizationsDelegate

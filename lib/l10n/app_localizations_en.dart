@@ -15502,4 +15502,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get desktopLinkAnswerError =>
       'Unable to submit this response. The request may already have been handled.';
+
+  @override
+  String desktopLinkImagesTooLarge(String size) {
+    return 'Images sent to the connected computer can total at most $size per message. Some weren\'t attached.';
+  }
+
+  @override
+  String get desktopLinkImagesUnsupported =>
+      'The agent on the connected computer doesn\'t accept images. Remove them to send.';
 }

@@ -758,6 +758,10 @@ class DesktopLink extends ChangeNotifier {
         'The linked session does not accept images',
       );
     }
+    if (images.fold(0, (sum, image) => sum + image.bytes.length) >
+        LinkLimits.sendImages) {
+      throw const LinkRemoteException('bad', 'The images are too large');
+    }
     await peer.call(LinkMethods.send, {
       'session': current.id,
       'text': message,
