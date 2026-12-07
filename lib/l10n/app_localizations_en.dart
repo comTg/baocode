@@ -15501,5 +15501,5 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get desktopLinkAnswerError =>
-      'Unable to apply this decision. The request may already have been handled.';
+      'Unable to submit this response. The request may already have been handled.';
 }

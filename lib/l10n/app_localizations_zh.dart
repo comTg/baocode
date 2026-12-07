@@ -14632,5 +14632,5 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopLinkQueueError => '无法更新所连接电脑上的消息队列。';
 
   @override
-  String get desktopLinkAnswerError => '无法提交审批结果，请求可能已在主机上处理。';
+  String get desktopLinkAnswerError => '无法提交回应，请求可能已在主机上处理。';
 }

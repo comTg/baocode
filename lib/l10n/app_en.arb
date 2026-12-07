@@ -9689,5 +9689,5 @@
   "desktopLinkChooseError": "Unable to change the conversation settings on the connected computer.",
   "desktopLinkSendError": "Message not confirmed. Try sending it again.",
   "desktopLinkQueueError": "Unable to update the queue on the connected computer.",
-  "desktopLinkAnswerError": "Unable to apply this decision. The request may already have been handled."
+  "desktopLinkAnswerError": "Unable to submit this response. The request may already have been handled."
 }

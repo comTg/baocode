@@ -808,17 +808,27 @@ class WorkspaceBridge {
       case LinkMethods.answer:
         final session = _thread(params['session']).session;
         final pending = session.pendingInteraction;
-        final answer = InteractionCodec.decodeAnswer(params['answer']);
         if (pending == null || pending.id != params['request']) {
           throw const LinkRemoteException(
             LinkErrors.notFound,
             'Nothing is asked',
           );
         }
-        if (answer == null || (desktop && pending is! ApprovalRequest)) {
-          throw const LinkRemoteException('bad', 'Not an answer');
+        final answer = InteractionCodec.decodeAnswer(params['answer']);
+        switch ((pending, answer)) {
+          case (QuestionRequest(:final questions), final QuestionAnswer answer)
+              when !desktop ||
+                  answer.skipped ||
+                  answer.picks.length == questions.length:
+            session.answer(answer);
+          case (ApprovalRequest(), final ApprovalAnswer answer):
+            session.answer(answer);
+          default:
+            throw const LinkRemoteException(
+              'bad',
+              'Not an answer to this request',
+            );
         }
-        session.answer(answer);
         return null;
       case LinkMethods.startPlan:
         final session = _thread(params['session']).session;

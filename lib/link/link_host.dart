@@ -1637,6 +1637,7 @@ class LinkHost extends ChangeNotifier {
     'modelChoices': true,
     'sessionChoices': true,
     'queueActions': true,
+    'questionAnswers': true,
     'filePreview': true,
     if (quota != null) 'qoderUsage': true,
     'device': _deviceInfo().toJson(),
@@ -1695,10 +1696,9 @@ class LinkHost extends ChangeNotifier {
           return bridge.handle(method, params);
         }
       case LinkMethods.answer:
-        if (params['answer'] case {
-          't': 'approval',
-          'decision': 'allowOnce' || 'deny',
-        }) {
+        if (params['answer']
+            case {'t': 'question'} ||
+                {'t': 'approval', 'decision': 'allowOnce' || 'deny'}) {
           return bridge.handle(method, params);
         }
     }

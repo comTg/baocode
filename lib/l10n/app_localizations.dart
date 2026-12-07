@@ -25096,7 +25096,7 @@ abstract class AppLocalizations {
   /// No description provided for @desktopLinkAnswerError.
   ///
   /// In en, this message translates to:
-  /// **'Unable to apply this decision. The request may already have been handled.'**
+  /// **'Unable to submit this response. The request may already have been handled.'**
   String get desktopLinkAnswerError;
 }
 

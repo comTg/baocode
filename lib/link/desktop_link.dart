@@ -10,6 +10,7 @@ import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
 import '../kernel/kernel_types.dart';
 import 'chat_codec.dart';
+import 'interaction_codec.dart';
 
 /// A host authorized to be opened from this device.
 class LinkedDesktop {
@@ -93,6 +94,9 @@ class DesktopLink extends ChangeNotifier {
   bool get supportsFilePreview => connected && _active!.filePreview;
 
   bool get supportsQueueActions => connected && _active!.queueActions;
+
+  /// Kept while reconnecting so an open question can keep its draft answers.
+  bool get supportsQuestionAnswers => _active?.questionAnswers == true;
 
   bool supportsChoice(String kind) =>
       connected &&
@@ -461,6 +465,7 @@ class DesktopLink extends ChangeNotifier {
       ..modelChoices = hello['modelChoices'] == true
       ..sessionChoices = hello['sessionChoices'] == true
       ..queueActions = hello['queueActions'] == true
+      ..questionAnswers = hello['questionAnswers'] == true
       ..filePreview = hello['filePreview'] == true
       ..qoderUsage = hello['qoderUsage'] == true
       ..attempt = 0
@@ -856,12 +861,19 @@ class DesktopLink extends ChangeNotifier {
   Future<void> answer(
     DesktopSession current,
     String request,
-    ApprovalDecision decision,
+    InteractionAnswer answer,
   ) async {
-    await _sessionPeer(current).call(LinkMethods.answer, {
+    final peer = _sessionPeer(current);
+    if (answer is QuestionAnswer && !supportsQuestionAnswers) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'Question answers',
+      );
+    }
+    await peer.call(LinkMethods.answer, {
       'session': current.id,
       'request': request,
-      'answer': {'t': 'approval', 'decision': decision.name},
+      'answer': InteractionCodec.encodeAnswer(answer),
     });
   }
 
@@ -904,6 +916,7 @@ class _DesktopConnection {
   bool modelChoices = false;
   bool sessionChoices = false;
   bool queueActions = false;
+  bool questionAnswers = false;
   bool filePreview = false;
   bool qoderUsage = false;
   StreamSubscription<LinkEvent>? events;

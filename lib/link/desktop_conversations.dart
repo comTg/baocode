@@ -17,6 +17,7 @@ import '../chat/composer/kernel_option_text.dart';
 import '../chat/composer/qoder_factor_label.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/panels/context_usage_panel.dart';
+import '../chat/panels/interaction_panel.dart';
 import '../chat/panels/queue_panel.dart';
 import '../chat/panels/reply_suggestion_bar.dart';
 import '../chat/widgets/chat_minimap.dart';
@@ -40,6 +41,7 @@ import 'desktop_file_links.dart';
 import 'desktop_link.dart';
 import 'desktop_pairing_dialog.dart';
 import 'desktop_quota_bar.dart';
+import 'interaction_codec.dart';
 
 class DesktopConversationView extends StatelessWidget {
   const DesktopConversationView({
@@ -618,17 +620,24 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     );
   }
 
-  Future<void> _answer(String request, ApprovalDecision decision) async {
-    if (_answering != null || _answered == request) return;
+  Future<void> _answer(String request, InteractionAnswer answer) async {
+    bool stillAsked() => widget.session.interaction?['id'] == request;
+    if (!mounted ||
+        !_ready ||
+        _answering != null ||
+        _answered == request ||
+        !stillAsked()) {
+      return;
+    }
     setState(() {
       _answering = request;
       _error = null;
     });
     try {
-      await widget.link.answer(widget.session, request, decision);
-      if (mounted) setState(() => _answered = request);
+      await widget.link.answer(widget.session, request, answer);
+      if (mounted && stillAsked()) _answered = request;
     } on Object {
-      if (mounted) setState(() => _error = context.l10n.desktopLinkAnswerError);
+      if (mounted && stillAsked()) _error = context.l10n.desktopLinkAnswerError;
     } finally {
       if (mounted) setState(() => _answering = null);
     }
@@ -649,6 +658,12 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onResume: () => setState(() {}));
+  }
+
+  @override
+  void didUpdateWidget(covariant _DesktopSessionView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_answered != widget.session.interaction?['id']) _answered = null;
   }
 
   void _markVisibleSeen(DesktopSession current) {
@@ -688,6 +703,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final enabled = _ready;
     final queueActions = enabled && link.supportsQueueActions;
     final interaction = current.interaction;
+    final question = link.supportsQuestionAnswers
+        ? InteractionCodec.decodeQuestion(interaction)
+        : null;
+    final canAnswer = enabled && _answering == null;
     final usage = current.context;
     LinkChoice? choice(String kind) => switch (current.choice(kind)) {
       final choice?
@@ -779,10 +798,27 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                   when _answered != request)
                 _DesktopApproval(
                   request: interaction,
-                  enabled: enabled && _answering == null,
-                  onAnswer: (decision) => unawaited(_answer(request, decision)),
+                  enabled: canAnswer,
+                  onAnswer: (decision) =>
+                      unawaited(_answer(request, ApprovalAnswer(decision))),
                 )
-              else if (interaction case {'t': 'question'})
+              else if (question != null && _answered != question.id)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: ExcludeFocus(
+                    excluding: !canAnswer,
+                    child: IgnorePointer(
+                      ignoring: !canAnswer,
+                      child: InteractionPanel(
+                        key: ValueKey(question.id),
+                        request: question,
+                        onAnswer: (answer) =>
+                            unawaited(_answer(question.id, answer)),
+                      ),
+                    ),
+                  ),
+                )
+              else if (question == null && interaction?['t'] == 'question')
                 Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,

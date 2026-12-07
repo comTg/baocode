@@ -11,6 +11,7 @@ import 'package:baocode/chat/chat_session.dart'
 import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/composer/composer_surface.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
+import 'package:baocode/chat/panels/interaction_panel.dart';
 import 'package:baocode/chat/panels/queue_panel.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
 import 'package:baocode/chat/reply_suggestions.dart';
@@ -318,6 +319,124 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('answers and skips agent questions from a linked desktop', (
+    tester,
+  ) async {
+    await setUpLinks(disposeClientWorkspace: false);
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await tester.pumpAndSettle();
+    final composer = find.widgetWithText(
+      TextField,
+      'Continue this conversation…',
+    );
+    await tester.enterText(composer, 'Keep this chat draft');
+
+    Future<void> sync() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+    }
+
+    const request = QuestionRequest(
+      id: 'questions',
+      title: 'A few choices before continuing',
+      questions: [
+        Question(
+          prompt: 'Which layout?',
+          header: 'Layout',
+          options: [
+            QuestionOption('Compact', preview: 'Option layout preview'),
+          ],
+          allowOther: false,
+        ),
+        Question(
+          prompt: 'Which targets?',
+          options: [QuestionOption('Desktop'), QuestionOption('Web')],
+          allowMultiple: true,
+          allowOther: false,
+        ),
+        Question(prompt: 'Any special instructions?', options: []),
+      ],
+    );
+    final panel = find.byType(InteractionPanel);
+    Finder inPanel(String label) => find.descendant(
+      of: panel,
+      matching: find.text(label, findRichText: true),
+    );
+
+    kernel.ask(request);
+    await sync();
+    expect(find.text(request.title), findsOneWidget);
+    expect(inPanel('Option layout preview'), findsOneWidget);
+    expect(inPanel('Other'), findsNothing);
+    await tester.tap(inPanel('Compact'));
+    await tester.pumpAndSettle();
+    await tester.tap(inPanel('Desktop'));
+    await tester.pump();
+    await tester.tap(inPanel('Web'));
+    await tester.pump();
+    await tester.tap(inPanel('Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(inPanel('Other'));
+    await tester.pumpAndSettle();
+    final answerField = find.widgetWithText(TextField, 'Type your answer');
+    const custom = 'Preserve the existing settings';
+    await tester.enterText(answerField, custom);
+
+    hostPlatform.node!.connections.last.close();
+    await sync();
+    expect(client.desktops.connected, isFalse);
+    await tester.tap(inPanel('Submit'), warnIfMissed: false);
+    await sync();
+    expect(kernel.questionAnswers, isEmpty);
+
+    client.desktops.reconnect();
+    await waitForAsync(tester, () => client.desktops.session?.ready == true);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(answerField).controller!.text, custom);
+    await tester.tap(inPanel('Submit'));
+    await sync();
+
+    expect(kernel.questionAnswers.single.picks, [
+      ['Compact'],
+      ['Desktop', 'Web'],
+      ['Preserve the existing settings'],
+    ]);
+    expect(thread.session.pendingInteraction, isNull);
+    expect(panel, findsNothing);
+    expect(
+      tester.widget<TextField>(composer).controller!.text,
+      'Keep this chat draft',
+    );
+
+    kernel.ask(request);
+    await sync();
+    await tester.tap(inPanel('Skip'));
+    await sync();
+    expect(kernel.questionAnswers, hasLength(2));
+    expect(kernel.questionAnswers.last.skipped, isTrue);
+    expect(panel, findsNothing);
+    expect(kernel.sent, hasLength(1));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('shows the host checkout in the footer and refreshes it', (
     tester,
@@ -1321,7 +1440,7 @@ void main() {
     await client.desktops.answer(
       session,
       'approval',
-      ApprovalDecision.allowOnce,
+      const ApprovalAnswer(ApprovalDecision.allowOnce),
     );
     await pumpEventQueue();
 
@@ -1874,6 +1993,45 @@ void main() {
           LinkErrors.notFound,
         ),
       );
+      const question = QuestionRequest(
+        id: 'question',
+        title: 'Choose a layout',
+        questions: [Question(prompt: 'Which layout?', options: [])],
+      );
+      kernel.ask(question);
+      await pumpEventQueue();
+      final badAnswer = throwsA(
+        isA<LinkRemoteException>().having((error) => error.code, 'code', 'bad'),
+      );
+      Future<Object?> answer(String request, Map<String, Object?> payload) =>
+          desktop.call(LinkMethods.answer, {
+            'session': session,
+            'request': request,
+            'answer': payload,
+          });
+      await expectLater(
+        answer('old-question', {'t': 'question', 'skipped': true}),
+        notFound,
+      );
+      await expectLater(
+        answer(question.id, {'t': 'approval', 'decision': 'allowOnce'}),
+        badAnswer,
+      );
+      await expectLater(
+        answer(question.id, {
+          't': 'question',
+          'picks': [true],
+        }),
+        badAnswer,
+      );
+      await expectLater(
+        answer(question.id, {'t': 'question', 'picks': []}),
+        badAnswer,
+      );
+      expect(thread.session.pendingInteraction, same(question));
+      expect(kernel.questionAnswers, isEmpty);
+      expect(kernel.decisions, isEmpty);
+
       await expectLater(
         desktop.call(LinkMethods.draft, {'project': '/unshared'}),
         notFound,
@@ -1985,6 +2143,7 @@ class _ApprovalKernel
   final sentChoices =
       <({String? model, String? effort, String? mode, String? permission})>[];
   final decisions = <ApprovalDecision>[];
+  final questionAnswers = <QuestionAnswer>[];
   final _events = StreamController<KernelEvent>.broadcast();
   int _seq = 0;
 
@@ -2020,6 +2179,9 @@ class _ApprovalKernel
       mode.selected == 'ask' ? _readOnlyPermission : _permission;
 
   void _infoChanged() => _events.add(KernelInfoChanged(++_seq));
+
+  void ask(InteractionRequest request) =>
+      _events.add(InteractionRequested(++_seq, request));
 
   @override
   Stream<KernelEvent> get events => _events.stream;
@@ -2106,7 +2268,12 @@ class _ApprovalKernel
 
   @override
   void answer(String requestId, InteractionAnswer answer) {
-    if (answer is ApprovalAnswer) decisions.add(answer.decision);
+    switch (answer) {
+      case ApprovalAnswer(:final decision):
+        decisions.add(decision);
+      case QuestionAnswer():
+        questionAnswers.add(answer);
+    }
     _events.add(InteractionResolved(++_seq, requestId));
     if (sent.last.notes.any(
       (note) => note == ReplySuggestions.on || note == ReplySuggestions.stillOn,
