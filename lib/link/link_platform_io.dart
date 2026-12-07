@@ -236,19 +236,52 @@ class IoLinkPlatform implements LinkPlatform {
     }
   }
 
+  /// The Git directory each followed conversation's HEAD is read from (null:
+  /// no repository), by folder and work path, and when it was found.
+  /// Finding it lists the repository's worktrees: done again only after a
+  /// while, or once that HEAD is gone. HEAD itself is read on every call.
+  final Map<(String, String?), (DateTime, String?)> _sessionGitDirs = {};
+
   @override
   String? sessionBranchOf(String folder, String? workPath) {
-    try {
-      for (var root = p.normalize(folder); ;) {
-        if (_gitDirAt(root) case final git?) {
-          return _headOf(_worktreeGitDir(git, workPath) ?? git);
-        }
-        final parent = p.dirname(root);
-        if (parent == root) return null;
-        root = parent;
+    final key = (folder, workPath);
+    final now = DateTime.now();
+    final String? git;
+    if (_sessionGitDirs[key] case (final at, final found)
+        when now.difference(at) < const Duration(seconds: 30)) {
+      git = found;
+    } else {
+      // Work paths come and go as agents move: keep the recent ones.
+      if (_sessionGitDirs.length >= 64) _sessionGitDirs.clear();
+      try {
+        git = _sessionGitDir(folder, workPath);
+      } on FileSystemException {
+        return null; // Not kept: tried again on the next call.
       }
+      _sessionGitDirs[key] = (now, git);
+    }
+    if (git == null) return null;
+    String? head;
+    try {
+      head = _headOf(git);
     } on FileSystemException {
-      return null;
+      head = null;
+    }
+    // A worktree removed, say: found anew on the next call.
+    if (head == null) _sessionGitDirs.remove(key);
+    return head;
+  }
+
+  /// The Git directory of [folder]'s repository, or of its worktree that
+  /// [workPath] is in. Throws [FileSystemException] when it cannot tell.
+  static String? _sessionGitDir(String folder, String? workPath) {
+    for (var root = p.normalize(folder); ;) {
+      if (_gitDirAt(root) case final git?) {
+        return _worktreeGitDir(git, workPath) ?? git;
+      }
+      final parent = p.dirname(root);
+      if (parent == root) return null;
+      root = parent;
     }
   }
 
