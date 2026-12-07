@@ -1679,6 +1679,8 @@ class LinkHost extends ChangeNotifier {
           'session': params['session'] is String ? params['session'] : '',
           'text': params['text'],
           'id': params['id'],
+          if (params['images'] case final List<Object?> images)
+            'images': images,
           if (params['suggest'] case final bool suggest) 'suggest': suggest,
         });
       case LinkMethods.cancelQueued:

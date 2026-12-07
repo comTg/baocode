@@ -2,13 +2,15 @@ import 'dart:async';
 
 import 'package:bao_link/bao_link.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../chat/chat_history_view.dart';
 import '../chat/chat_keys.dart';
-import '../chat/chat_models.dart' show AssistantTextItem;
+import '../chat/chat_models.dart' show AssistantTextItem, ImageAttachment;
 import '../chat/chat_screen.dart' show ChatScreen, ConversationColumn;
 import '../chat/chat_width.dart';
 import '../chat/composer/composer.dart' show ComposerSendButton;
+import '../chat/composer/composer_images.dart';
 import '../chat/composer/composer_picker.dart';
 import '../chat/composer/composer_surface.dart';
 import '../chat/composer/kernel_option_text.dart';
@@ -245,12 +247,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   final _draft = TextEditingController();
   final _inputFocus = FocusNode();
   late final AppLifecycleListener _lifecycle;
+  late final _pasteAction = _DesktopPasteAction(_paste);
+  List<ImageAttachment> _images = const [];
+  bool _pasting = false;
   bool _sending = false;
   bool _choosing = false;
   bool _changingQueue = false;
   bool _contextPanelOpen = false;
   String? _sendId;
-  String? _pendingText;
+  (String, List<ImageAttachment>)? _pendingDraft;
   List<String> _pickedReplies = const [];
   AssistantTextItem? _sentSuggestionReply;
   String? _answering;
@@ -258,13 +263,16 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   String? _error;
 
   bool get _ready => widget.link.connected && widget.session.ready;
-  bool get _canSend => _ready && !_sending && !_choosing;
+  bool get _canSend => _ready && !_sending && !_choosing && !_pasting;
+  bool get _canPasteImages =>
+      _ready && widget.session.acceptsImages && WindowControls.isDesktop;
+  bool get _hasDraft => _draft.text.trim().isNotEmpty || _images.isNotEmpty;
 
   @override
   Object? chatContextKey(String key) => switch (key) {
     ChatContextKeys.inChat ||
     ChatContextKeys.inChatInput => _inputFocus.hasFocus,
-    ChatContextKeys.inputHasText => _draft.text.trim().isNotEmpty,
+    ChatContextKeys.inputHasText => _hasDraft,
     _ => null,
   };
 
@@ -279,13 +287,110 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     setState(() => _contextPanelOpen = !_contextPanelOpen);
   }
 
+  Future<void> _paste(VoidCallback pasteText) async {
+    if (_pasting) return;
+    if (!_canPasteImages || _sending || _images.length >= maxComposerImages) {
+      pasteText();
+      return;
+    }
+    setState(() => _pasting = true);
+    try {
+      final clipboard = await WindowControls.readPasteboardImages();
+      if (!mounted || !_ready) return;
+      final images = await Future.wait(
+        clipboard.take(maxComposerImages - _images.length).map(prepareImage),
+      );
+      if (!mounted || !_ready) return;
+      if (images.nonNulls.isEmpty || !_canPasteImages) {
+        pasteText();
+      } else {
+        _images = [..._images, ...images.nonNulls];
+        _error = null;
+        _inputFocus.requestFocus();
+      }
+    } on PlatformException {
+      if (mounted && _ready) pasteText();
+    } finally {
+      if (mounted) setState(() => _pasting = false);
+    }
+  }
+
+  Widget _pasteMenu(BuildContext context, EditableTextState editor) {
+    if (!_canPasteImages) {
+      return AdaptiveTextSelectionToolbar.editableText(
+        editableTextState: editor,
+      );
+    }
+    final items = editor.contextMenuButtonItems;
+    final index = items.indexWhere(
+      (item) => item.type == ContextMenuButtonType.paste,
+    );
+    final paste = ContextMenuButtonItem(
+      type: ContextMenuButtonType.paste,
+      onPressed: () {
+        editor.hideToolbar();
+        unawaited(
+          _paste(
+            () => unawaited(editor.pasteText(SelectionChangedCause.toolbar)),
+          ),
+        );
+      },
+    );
+    if (index < 0) {
+      items.add(paste);
+    } else {
+      items[index] = paste;
+    }
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: editor.contextMenuAnchors,
+      buttonItems: items,
+    );
+  }
+
+  Widget _imageAttachments() => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    child: Row(
+      spacing: 6,
+      children: [
+        for (final image in _images)
+          InputChip(
+            key: ObjectKey(image),
+            avatar: Image.memory(
+              image.bytes,
+              width: 20,
+              height: 20,
+              fit: BoxFit.cover,
+            ),
+            label: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 140),
+              child: Text(
+                image.name ?? context.l10n.agentImageUntitled,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            onDeleted: _sending
+                ? null
+                : () => setState(
+                    () => _images = [
+                      for (final other in _images)
+                        if (!identical(other, image)) other,
+                    ],
+                  ),
+          ),
+      ],
+    ),
+  );
+
   Future<void> _send() async {
-    final text = _draft.text.trim();
-    if (text.isEmpty || !_canSend) return;
+    if (!_hasDraft || !_canSend) return;
+    final draft = (_draft.text.trim(), _images);
+    final (text, images) = draft;
     final reply = widget.session.suggestedReply?.item;
-    if (_pendingText != text) {
+    if (_pendingDraft != draft) {
       _sendId = encodeKey(randomBytes(16));
-      _pendingText = text;
+      _pendingDraft = draft;
     }
     setState(() {
       _sending = true;
@@ -297,6 +402,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
         text,
         _sendId!,
         suggestReplies: PromptSuggestions.current(),
+        images: images,
       );
       if (!mounted) return;
       // The send can be confirmed before the next history update arrives.
@@ -305,7 +411,8 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
         _pickedReplies = const [];
         _draft.clear();
       }
-      _pendingText = null;
+      _images = const [];
+      _pendingDraft = null;
       _sendId = null;
     } on Object {
       if (mounted) setState(() => _error = context.l10n.desktopLinkSendError);
@@ -330,7 +437,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   }
 
   Widget _replySuggestions(TextEditingValue draft) {
-    if (!_ready || _sending || !PromptSuggestions.current()) {
+    if (!_ready ||
+        _sending ||
+        _images.isNotEmpty ||
+        !PromptSuggestions.current()) {
       return const SizedBox.shrink();
     }
     final picked = draft.text == _pickedReplies.join('\n')
@@ -346,6 +456,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
 
     bool putIn(List<String> replies) {
       if (!_canSend ||
+          _images.isNotEmpty ||
           !identical(widget.session.suggestedReply?.item, reply.item) ||
           (_draft.text.trim().isNotEmpty &&
               _draft.text != _pickedReplies.join('\n'))) {
@@ -732,34 +843,41 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    TextField(
-                      controller: _draft,
-                      focusNode: _inputFocus,
-                      enabled: enabled,
-                      minLines: 2,
-                      maxLines: 4,
-                      style: TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 13.5,
-                      ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        contentPadding: const EdgeInsets.fromLTRB(
-                          12,
-                          10,
-                          12,
-                          6,
+                    Actions(
+                      actions: {
+                        if (_canPasteImages) PasteTextIntent: _pasteAction,
+                      },
+                      child: TextField(
+                        controller: _draft,
+                        focusNode: _inputFocus,
+                        enabled: enabled,
+                        contextMenuBuilder: _pasteMenu,
+                        minLines: 2,
+                        maxLines: 4,
+                        style: TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 13.5,
                         ),
-                        border: InputBorder.none,
-                        hintText: current.draftProject == null
-                            ? l10n.desktopLinkContinue
-                            : l10n.desktopLinkFirstMessage,
-                        hintStyle: TextStyle(
-                          color:
-                              themeColors['agentsChatInput.placeholderForeground'],
+                        decoration: InputDecoration(
+                          isDense: true,
+                          contentPadding: const EdgeInsets.fromLTRB(
+                            12,
+                            10,
+                            12,
+                            6,
+                          ),
+                          border: InputBorder.none,
+                          hintText: current.draftProject == null
+                              ? l10n.desktopLinkContinue
+                              : l10n.desktopLinkFirstMessage,
+                          hintStyle: TextStyle(
+                            color:
+                                themeColors['agentsChatInput.placeholderForeground'],
+                          ),
                         ),
                       ),
                     ),
+                    if (_images.isNotEmpty) _imageAttachments(),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
                       child: Row(
@@ -802,8 +920,8 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                           ],
                           ValueListenableBuilder(
                             valueListenable: _draft,
-                            builder: (context, draft, _) => ComposerSendButton(
-                              enabled: _canSend && draft.text.trim().isNotEmpty,
+                            builder: (context, _, _) => ComposerSendButton(
+                              enabled: _canSend && _hasDraft,
                               onSend: () => unawaited(_send()),
                               tooltip: ChatKeys.titleWithKey(
                                 l10n.desktopLinkSend,
@@ -837,6 +955,27 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Lets the text field handle normal text pastes (selection, undo, IME),
+/// including when the clipboard has no image we can attach.
+class _DesktopPasteAction extends ContextAction<PasteTextIntent> {
+  _DesktopPasteAction(this.paste);
+
+  final Future<void> Function(VoidCallback pasteText) paste;
+
+  @override
+  void invoke(PasteTextIntent intent, [BuildContext? context]) {
+    // EditableText's fallback is only exposed while this action is invoked.
+    final fallback = callingAction;
+    unawaited(
+      paste(() {
+        if (fallback != null) {
+          const ActionDispatcher().invokeAction(fallback, intent, context);
+        }
+      }),
     );
   }
 }

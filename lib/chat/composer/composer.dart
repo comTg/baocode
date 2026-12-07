@@ -384,7 +384,7 @@ class ChatComposerState extends State<ChatComposer>
           ) +
           1,
       currentImageCount: _images.length,
-      maxImages: _maxImages,
+      maxImages: maxComposerImages,
       nextPastedNumber: _nextPastedNumber(),
       nextQuoteNumber: _nextPastedNumber(quoted: true),
       targetRoot: _localRoot,
@@ -464,11 +464,6 @@ class ChatComposerState extends State<ChatComposer>
 
   // --- Images --------------------------------------------------------------
 
-  /// At most this many per message: the API takes 100 a request on its
-  /// 200K-context models (600 on the others), each made small enough
-  /// ([prepareImage]) for its limit on requests of over 20.
-  static const _maxImages = 100;
-
   /// The numbers of the images the text refers to, in its order, with
   /// where each reference is.
   Iterable<({int number, int offset})> _references() sync* {
@@ -508,7 +503,7 @@ class ChatComposerState extends State<ChatComposer>
     var next =
         math.max(widget.session.lastImageNumber, _pool.keys.fold(0, math.max)) +
         1;
-    var room = _maxImages - _images.length;
+    var room = maxComposerImages - _images.length;
     final numbered = [
       for (final image in prepared)
         image != null && room-- > 0 ? image.withNumber(next++) : null,

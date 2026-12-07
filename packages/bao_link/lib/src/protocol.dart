@@ -1092,6 +1092,7 @@ class LinkSessionUpdate {
     this.quota,
     this.queued,
     this.readToken,
+    this.acceptsImages,
   });
 
   factory LinkSessionUpdate.fromJson(Map<String, Object?> json) =>
@@ -1135,6 +1136,7 @@ class LinkSessionUpdate {
           _ => null,
         },
         readToken: json['readToken'] as String?,
+        acceptsImages: json['acceptsImages'] as bool?,
       );
 
   final String session;
@@ -1197,6 +1199,9 @@ class LinkSessionUpdate {
   /// What [LinkMethods.markSeen] acknowledges, when the host supports it.
   final String? readToken;
 
+  /// Whether the session's agent takes pictures; null when not advertised.
+  final bool? acceptsImages;
+
   Map<String, Object?> toJson() => {
     'session': session,
     'start': start,
@@ -1213,6 +1218,7 @@ class LinkSessionUpdate {
     'quota': ?quota,
     'queued': ?queued,
     'readToken': ?readToken,
+    'acceptsImages': ?acceptsImages,
   };
 }
 

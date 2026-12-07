@@ -45,7 +45,8 @@ import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
-import 'package:flutter/gestures.dart' show TapGestureRecognizer;
+import 'package:flutter/gestures.dart'
+    show TapGestureRecognizer, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -66,6 +67,7 @@ void main() {
 
   Future<void> setUpLinks({
     bool disposeClientWorkspace = true,
+    bool acceptsImages = false,
     LinkQuota? quota,
     KernelDescriptor? hostKernel,
     List<Project> projects = const [Project('BaoCode', '/project')],
@@ -80,7 +82,9 @@ void main() {
       label: 'Fixture',
       description: '',
       icon: Icons.bolt,
-      create: (_) => kernel = _ApprovalKernel(descriptor),
+      create: (_) => kernel = acceptsImages
+          ? _ImageApprovalKernel(descriptor)
+          : _ApprovalKernel(descriptor),
     );
     workspace = Workspace(
       projects: projects,
@@ -113,8 +117,8 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  // The link transports in memory, but previews read from the real filesystem.
-  Future<void> waitForFile(WidgetTester tester, bool Function() ready) async {
+  // Flush image decoding and filesystem work, which run off the test clock.
+  Future<void> waitForAsync(WidgetTester tester, bool Function() ready) async {
     for (var attempt = 0; attempt < 100 && !ready(); attempt++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
@@ -184,6 +188,7 @@ void main() {
       );
       final remote = client.desktops.session!;
       expect(remote.ready, isTrue);
+      expect(remote.acceptsImages, isFalse);
       expect(remote.itemCount, greaterThan(0));
       final history = [
         for (var i = 0; i < remote.itemCount; i++) remote.itemAt(i),
@@ -311,6 +316,144 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('Windows pastes and sends images to a linked conversation', (
+    tester,
+  ) async {
+    await setUpLinks(disposeClientWorkspace: false, acceptsImages: true);
+    await tester.pump();
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(thread.title));
+    await tester.pumpAndSettle();
+    expect(client.desktops.session?.acceptsImages, isTrue);
+    final composer = find.widgetWithText(
+      TextField,
+      'Continue this conversation…',
+    );
+    final controller = tester.widget<TextField>(composer).controller!;
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=',
+    );
+    var picture = false;
+    String? clipboardText = 'pasted text';
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const window = MethodChannel('baocode/window');
+    messenger.setMockMethodCallHandler(
+      window,
+      (call) async => switch (call.method) {
+        'readPasteboardImages' => [
+          if (picture)
+            {'bytes': png, 'type': 'image/png', 'name': 'screenshot.png'},
+        ],
+        _ => null,
+      },
+    );
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async => switch (call.method) {
+        'Clipboard.getData' =>
+          clipboardText == null ? null : {'text': clipboardText},
+        'Clipboard.hasStrings' => {'value': clipboardText != null},
+        _ => null,
+      },
+    );
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(window, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    Future<void> ctrlV() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+    }
+
+    await tester.tap(composer);
+    await ctrlV();
+    expect(controller.text, 'pasted text');
+    expect(find.byType(InputChip), findsNothing);
+
+    picture = true;
+    clipboardText = null;
+    await ctrlV();
+    final attachment = find.widgetWithText(InputChip, 'screenshot.png');
+    await waitForAsync(tester, () => attachment.evaluate().isNotEmpty);
+    expect(controller.text, 'pasted text');
+    expect(kernel.sent, hasLength(1)); // Pasting drafts, not sends.
+    await tester.tap(
+      find.descendant(of: attachment, matching: find.byTooltip('Delete')),
+    );
+    await tester.pumpAndSettle();
+    expect(attachment, findsNothing);
+
+    await tester.enterText(composer, '');
+    final mouse = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await mouse.down(tester.getCenter(composer));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Paste'));
+    await waitForAsync(tester, () => attachment.evaluate().isNotEmpty);
+    expect(controller.text, isEmpty);
+    expect(tester.widget<TextField>(composer).focusNode?.hasFocus, isTrue);
+    expect(thread.session.canSend, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await waitForAsync(tester, () => kernel.sent.length == 2);
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+
+    final turn = kernel.sent.last;
+    expect(turn.text, '[Image #1]');
+    expect(turn.images.single.number, 1);
+    expect(turn.images.single.name, 'screenshot.png');
+    expect(turn.images.single.mediaType, 'image/png');
+    expect(turn.images.single.bytes, png);
+    expect(attachment, findsNothing);
+    expect(client.desktops.session?.acceptsImages, isTrue);
+
+    // A rejected send must leave both the note and its attachment in place.
+    await tester.enterText(composer, 'Another screenshot');
+    await ctrlV();
+    await waitForAsync(tester, () => attachment.evaluate().isNotEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    final sendError = find.text('Message not confirmed. Try sending it again.');
+    await waitForAsync(tester, () => sendError.evaluate().isNotEmpty);
+    expect(kernel.sent, hasLength(2));
+    expect(controller.text, 'Another screenshot');
+    expect(attachment, findsOneWidget);
+
+    await tester.tap(find.text('Allow once'));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    await tester.tap(composer);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await waitForAsync(tester, () => kernel.sent.length == 3);
+    await tester.pumpAndSettle();
+    expect(kernel.sent.last.text, 'Another screenshot\n[Image #2]');
+    expect(kernel.sent.last.images.single.bytes, png);
+    expect(controller.text, isEmpty);
+    expect(attachment, findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 
   testWidgets('linked desktops show and manage messages queued while working', (
     tester,
@@ -691,7 +834,7 @@ void main() {
     final preview = find.byType(TextPreview);
     expect(linkInChat('Not on this computer'), isNull);
     linkInChat('the hosted notes')!.onTap!();
-    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
+    await waitForAsync(tester, () => preview.evaluate().isNotEmpty);
     await tester.pumpAndSettle();
     expect(
       tester.widget<TextPreview>(preview).range,
@@ -701,9 +844,9 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
 
-    await waitForFile(tester, () => linkInChat('docs/notes.txt:3') != null);
+    await waitForAsync(tester, () => linkInChat('docs/notes.txt:3') != null);
     linkInChat('docs/notes.txt:3')!.onTap!();
-    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
+    await waitForAsync(tester, () => preview.evaluate().isNotEmpty);
     expect(tester.widget<TextPreview>(preview).range, const FileLineRange(3));
     expect(find.text('Studio file line 3'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -713,7 +856,7 @@ void main() {
     final picture = find.byWidgetPredicate(
       (widget) => widget is Image && widget.image is MemoryImage,
     );
-    await waitForFile(tester, () => picture.evaluate().isNotEmpty);
+    await waitForAsync(tester, () => picture.evaluate().isNotEmpty);
     expect((tester.widget<Image>(picture).image as MemoryImage).bytes, image);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -793,7 +936,7 @@ void main() {
     final rendered = find.byType(MarkdownView);
     final source = find.text('A paragraph with **bold** text.');
     await tester.tap(find.text('Read Markdown'));
-    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
+    await waitForAsync(tester, () => preview.evaluate().isNotEmpty);
     expect(rendered, findsOneWidget);
     expect(find.text('Rendered heading', findRichText: true), findsOneWidget);
     expect(source, findsNothing);
@@ -805,7 +948,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Cite Markdown'));
-    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
+    await waitForAsync(tester, () => preview.evaluate().isNotEmpty);
     expect(rendered, findsNothing);
     expect(source.hitTestable(), findsOneWidget);
     expect(tester.widget<TextPreview>(preview).range, const FileLineRange(3));
@@ -816,7 +959,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Read HTML'));
-    await waitForFile(tester, () => preview.evaluate().isNotEmpty);
+    await waitForAsync(tester, () => preview.evaluate().isNotEmpty);
     expect(opened, isEmpty);
     expect(find.text(html), findsOneWidget);
     final browser = find.text('Open in Browser');
@@ -1715,6 +1858,10 @@ class _FixtureQuota extends LinkQuota {
   }
 }
 
+class _ImageApprovalKernel extends _ApprovalKernel implements AcceptsImages {
+  _ImageApprovalKernel(super.descriptor);
+}
+
 class _ApprovalKernel
     implements
         AgentKernel,
@@ -1804,7 +1951,11 @@ class _ApprovalKernel
     ));
     _events.add(TurnStarted(++_seq, turn.id));
     _events.add(
-      ItemUpserted(++_seq, turn.id, UserMessageItem(text: turn.text)),
+      ItemUpserted(
+        ++_seq,
+        turn.id,
+        UserMessageItem(text: turn.text, images: turn.images),
+      ),
     );
     if (sent.length == 1) {
       _events.add(

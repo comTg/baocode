@@ -600,8 +600,9 @@ class WorkspaceBridge {
   /// Sends [params]' message ([LinkMethods.send]).
   Future<Object?> _send(Map<String, Object?> params) async {
     final text = (params['text'] as String? ?? '').trim();
-    if (text.isEmpty && _images(params['images']).isEmpty) return null;
-    final images = await _compacted(params['images']);
+    final pictures = _images(params['images']);
+    if (text.isEmpty && pictures.isEmpty) return null;
+    final images = await Future.wait(pictures.map(compactImage));
     final AgentThread thread;
     var notes = const <String>[];
     if (params['bot'] case final Object id) {
@@ -623,6 +624,12 @@ class WorkspaceBridge {
       );
     }
     final session = thread.session;
+    if (desktop && images.isNotEmpty && !session.acceptsImages) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'The agent does not accept images',
+      );
+    }
     if (!session.canSend) {
       throw const LinkRemoteException('busy', 'The agent is at work');
     }
@@ -1196,7 +1203,7 @@ class WorkspaceBridge {
     return null;
   }
 
-  /// What the phone sent ([LinkMethods.send], [LinkMethods.edit]) as the
+  /// What the client sent ([LinkMethods.send], [LinkMethods.edit]) as the
   /// composer would send it to [thread]: its files named by their paths as
   /// the agent finds them, its pictures numbered on from the
   /// conversation's and named in the text.
@@ -2391,6 +2398,7 @@ class _Follow {
           ]
         : null;
     final token = readToken;
+    final acceptsImages = desktop ? session.acceptsImages : null;
     final rest = <Object?>[
       earlier,
       goal,
@@ -2403,6 +2411,7 @@ class _Follow {
       quota,
       queued,
       token,
+      acceptsImages,
     ];
     if (!full &&
         start == count &&
@@ -2437,6 +2446,7 @@ class _Follow {
       quota: quota,
       queued: queued,
       readToken: token,
+      acceptsImages: acceptsImages,
     );
   }
 

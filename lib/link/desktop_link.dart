@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:bao_link/bao_link.dart';
 import 'package:flutter/foundation.dart';
@@ -743,12 +744,29 @@ class DesktopLink extends ChangeNotifier {
     String message,
     String id, {
     required bool suggestReplies,
+    List<ImageAttachment> images = const [],
   }) async {
-    await _sessionPeer(current).call(LinkMethods.send, {
+    final peer = _sessionPeer(current);
+    if (images.isNotEmpty && !current.acceptsImages) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'The linked session does not accept images',
+      );
+    }
+    await peer.call(LinkMethods.send, {
       'session': current.id,
       'text': message,
       'id': id,
       'suggest': suggestReplies,
+      if (images.isNotEmpty)
+        'images': [
+          for (final image in images)
+            {
+              'data': base64Encode(image.bytes),
+              'type': image.mediaType,
+              'name': ?image.name,
+            },
+        ],
     });
   }
 
@@ -928,6 +946,9 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
   bool opening = false;
   bool resyncing = false;
   bool hasEarlier = false;
+
+  // Older hosts omit this capability and discard send's images field.
+  bool acceptsImages = false;
   String? _readToken;
   String? _lastReadToken;
   String? get pendingReadToken =>
@@ -968,6 +989,7 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
     _quota = update.quota;
     _applyQueue(update.queued);
     _readToken = update.readToken;
+    acceptsImages = update.acceptsImages == true;
     hasEarlier = update.earlier == true;
     ready = true;
     isStreaming = update.live;
