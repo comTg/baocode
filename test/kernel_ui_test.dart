@@ -35,6 +35,7 @@ import 'package:baocode/chat/composer/composer_images.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
@@ -233,6 +234,28 @@ void main() {
     expect(session.isStreaming, isTrue);
   });
 
+  testWidgets('the queue says when its messages are taken up, where known', (
+    tester,
+  ) async {
+    const messages = [('q', UserMessageItem(text: 'next'))];
+    Future<void> show(QueuedMessages? takenUp) => tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: QueuePanel(messages: messages, takenUp: takenUp),
+        ),
+      ),
+    );
+
+    await show(QueuedMessages.afterTurn);
+    expect(find.text('1 queued · sent when the agent is done'), findsOneWidget);
+    await show(QueuedMessages.duringTurn);
+    expect(find.text('1 queued · joins the current task'), findsOneWidget);
+    // A linked computer's: taken up as its own setting has it.
+    await show(null);
+    expect(find.text('1 queued'), findsOneWidget);
+  });
+
   testWidgets('messages sent while the agent works wait over the composer, '
       'to be taken back to edit, sent now or removed', (tester) async {
     final (:session, :cli) = await pumpScripted(
@@ -277,6 +300,14 @@ void main() {
       findsOneWidget,
     );
     expect(session.queued, hasLength(3));
+    // By default they wait for the turn running, and the header says so.
+    expect(
+      find.descendant(
+        of: panel,
+        matching: find.text('3 queued · sent when the agent is done'),
+      ),
+      findsOneWidget,
+    );
 
     // Tapping again collapses the preview.
     await tester.tap(

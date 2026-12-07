@@ -305,6 +305,10 @@ abstract interface class RunsBackgroundTasks {
 
 /// Takes messages while busy, and runs them in turn.
 abstract interface class QueuesMessages {
+  /// When the messages queued now are taken up: after the turn running,
+  /// or within it.
+  QueuedMessages get queuedMessages;
+
   /// Takes back a queued message not yet started; completes with whether
   /// it was (it may have started meanwhile).
   Future<bool> cancelQueued(String turnId);

@@ -9,6 +9,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/codex/codex_agent_setting.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
@@ -635,6 +636,8 @@ class _Kernel
     return queue.length != before;
   }
 
+  @override
+  QueuedMessages get queuedMessages => QueuedMessages.afterTurn;
   @override
   void sendQueuedNow(String turnId) {}
   @override

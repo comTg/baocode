@@ -707,7 +707,8 @@ class ClaudeCodeKernel
 
   /// When the messages sent while it works are taken up: as its workspace
   /// would have them, else as the user set.
-  QueuedMessages get _queuedMessages =>
+  @override
+  QueuedMessages get queuedMessages =>
       _workspace?.queuedMessages ?? QueuedMessages.current();
 
   /// Starts the process, if not yet, and waits until it is ready.
@@ -1251,7 +1252,7 @@ class ClaudeCodeKernel
   bool get _holds {
     final waiting = _queued.where((id) => !_held.containsKey(id));
     return waiting.any((id) => _sent[id]?.now ?? false) ||
-        (waiting.isNotEmpty && _queuedMessages == QueuedMessages.afterTurn);
+        (waiting.isNotEmpty && queuedMessages == QueuedMessages.afterTurn);
   }
 
   /// Gives the CLI the messages held for it, as far as [_holds] lets it: one
@@ -1287,7 +1288,7 @@ class ClaudeCodeKernel
         // CLI's own default).
         'priority': spareBackground
             ? 'now'
-            : switch (_queuedMessages) {
+            : switch (queuedMessages) {
                 QueuedMessages.afterTurn => 'later',
                 QueuedMessages.duringTurn => 'next',
               },

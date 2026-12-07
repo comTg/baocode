@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../ide/ide_hover.dart';
+import '../../kernel/queued_messages.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
@@ -17,6 +18,7 @@ class QueuePanel extends StatefulWidget {
   const QueuePanel({
     super.key,
     required this.messages,
+    this.takenUp,
     this.enabled = true,
     this.onMove,
     this.onEdit,
@@ -26,6 +28,10 @@ class QueuePanel extends StatefulWidget {
 
   /// With their ids, the next first.
   final List<(String, UserMessageItem)> messages;
+
+  /// When they are taken up, as the header says; null where that is not
+  /// known (a linked computer's queue, taken up as its own setting has it).
+  final QueuedMessages? takenUp;
 
   /// Whether queue actions can be taken (previews are always available).
   final bool enabled;
@@ -107,12 +113,23 @@ class _QueuePanelState extends State<QueuePanel> {
                   color: AppColors.textMuted,
                 ),
                 const SizedBox(width: 6),
-                Text(
-                  l10n.queuedMessages(messages.length),
-                  style: TextStyle(
-                    color: AppColors.textMuted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
+                Flexible(
+                  child: Text(
+                    switch (widget.takenUp) {
+                      QueuedMessages.afterTurn => l10n.queuedMessagesAfterTurn(
+                        messages.length,
+                      ),
+                      QueuedMessages.duringTurn =>
+                        l10n.queuedMessagesDuringTurn(messages.length),
+                      null => l10n.queuedMessages(messages.length),
+                    },
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
               ],

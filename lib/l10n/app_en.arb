@@ -2261,6 +2261,23 @@
   "mcpProbeNote": "Started and greeted with MCP's initialize, as `claude mcp list` checks it.",
   "queuedMessages": "{count, plural, =1{1 queued} other{{count} queued}}",
   "@queuedMessages": {
+    "description": "Queued messages whose timing is not known here, e.g. a linked computer's.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queuedMessagesAfterTurn": "{count, plural, =1{1 queued} other{{count} queued}} · sent when the agent is done",
+  "@queuedMessagesAfterTurn": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queuedMessagesDuringTurn": "{count, plural, =1{1 queued} other{{count} queued}} · joins the current task",
+  "@queuedMessagesDuringTurn": {
     "placeholders": {
       "count": {
         "type": "int"

@@ -3411,6 +3411,16 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String queuedMessagesAfterTurn(int count) {
+    return '$count 条排队中 · 当前任务结束后依次发送';
+  }
+
+  @override
+  String queuedMessagesDuringTurn(int count) {
+    return '$count 条排队中 · 将插入当前任务';
+  }
+
+  @override
   String queuedImages(int count) {
     return '$count 张图片';
   }

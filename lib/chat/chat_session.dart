@@ -11,6 +11,7 @@ import '../kernel/kernel_types.dart';
 import '../kernel/prompt_suggestions.dart';
 import '../kernel/qoder/qoder_edition.dart';
 import '../kernel/qoder/qoder_rounds.dart';
+import '../kernel/queued_messages.dart';
 import '../kernel/transcript.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
@@ -988,6 +989,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Messages can be sent while the agent works.
   bool get canQueue => _kernel is QueuesMessages;
+
+  /// When the messages [queued] now are taken up; null with none queued.
+  QueuedMessages? get queuedMessages => switch (_kernel) {
+    final QueuesMessages kernel => kernel.queuedMessages,
+    _ => null,
+  };
 
   bool get canRename => _kernel is RenamesSession;
 

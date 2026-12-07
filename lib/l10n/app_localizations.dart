@@ -6020,11 +6020,23 @@ abstract class AppLocalizations {
   /// **'Started and greeted with MCP\'s initialize, as `claude mcp list` checks it.'**
   String get mcpProbeNote;
 
-  /// No description provided for @queuedMessages.
+  /// Queued messages whose timing is not known here, e.g. a linked computer's.
   ///
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 queued} other{{count} queued}}'**
   String queuedMessages(int count);
+
+  /// No description provided for @queuedMessagesAfterTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 queued} other{{count} queued}} · sent when the agent is done'**
+  String queuedMessagesAfterTurn(int count);
+
+  /// No description provided for @queuedMessagesDuringTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 queued} other{{count} queued}} · joins the current task'**
+  String queuedMessagesDuringTurn(int count);
 
   /// No description provided for @queuedImages.
   ///
