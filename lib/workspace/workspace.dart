@@ -21,6 +21,7 @@ import '../kernel/codex/codex_agent_setting.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
+import '../models/model_provider.dart' show parseModelRef;
 import '../models/model_providers.dart';
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
 import '../remote/remote_location.dart';
@@ -3821,6 +3822,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _keepAside(thread);
     final before = _snapshots[thread];
     final snapshot = thread._snapshot;
+    final contextPick = session.takeContextPick();
     final history = session.handoff;
     final handoffChanged =
         history != null &&
@@ -3830,9 +3832,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       history.title = thread.title;
       _indexHandoff(history);
     }
-    if (snapshot == before && !handoffChanged) return;
+    if (snapshot == before && !handoffChanged && contextPick == null) return;
     var changed = _keepChoices(thread, snapshot) || handoffChanged;
     // Picked for an agent of the app's own (a bot's): its alone.
+    if (contextPick case (final model, final option)
+        when !isAppFolder(thread.project.path)) {
+      final key = modelSettingKey(KernelChoiceKind.context, model);
+      if (_settings[key] != option) {
+        _settings[key] = option;
+        changed = true;
+      }
+      // Keep the last built-in context as a fallback where a model has no
+      // choice of its own. Provider-specific sizes do not apply to it.
+      if (parseModelRef(model) == null &&
+          _settings[KernelChoiceKind.context.name] != option) {
+        _settings[KernelChoiceKind.context.name] = option;
+        changed = true;
+      }
+    }
     if (before != null && !isAppFolder(thread.project.path)) {
       void remember(String key, String? was, String? now) {
         if (now != null && was != null && now != was) {
@@ -3870,26 +3887,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             before.effort,
             snapshot.effort,
           );
-          remember(
-            KernelChoiceKind.context.name,
-            before.context,
-            snapshot.context,
-          );
-          // And each model's own, for it to go back to (see
-          // modelSettingKey): its context only as picked with it, not as it
-          // came with a switch to it (its upstream's, else another model's),
-          // for it to follow its upstream until one is (#914).
-          if (snapshot.model case final model?) {
-            for (final (kind, value) in [
-              (KernelChoiceKind.effort, snapshot.effort),
-              if (before.model == model)
-                (KernelChoiceKind.context, snapshot.context),
-            ]) {
-              final key = modelSettingKey(kind, model);
-              if (value != null && _settings[key] != value) {
-                _settings[key] = value;
-                changed = true;
-              }
+          // Remember each model's effort. Its context is remembered only
+          // when the user explicitly picks it, above.
+          if ((snapshot.model, snapshot.effort) case (
+            final model?,
+            final value?,
+          )) {
+            final key = modelSettingKey(KernelChoiceKind.effort, model);
+            if (_settings[key] != value) {
+              _settings[key] = value;
+              changed = true;
             }
           }
         }

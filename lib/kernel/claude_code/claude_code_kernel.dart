@@ -217,6 +217,13 @@ class ClaudeCodeKernel
     if (_model case final model? when !_pickedFast.containsKey(model)) {
       _pickedFast[model] = settings[KernelChoiceKind.fast.name] == 'fast';
     }
+    // A new chat inherits the chosen Claude Code model's own context, not
+    // the generic context last used by some other model. Resumed chats keep
+    // their own saved context instead.
+    final model = _model ?? 'default';
+    if (_context.resume == null && parseModelRef(model) == null) {
+      _window = _pickedWindows[_baseOf(model)] ?? _window;
+    }
     // A provider's model goes by what was picked for it, else its own
     // (#914): a session resumed on one, on the context it had; a new one
     // not on the context another model was last on. Antigravity ACP manages
@@ -469,12 +476,31 @@ class ClaudeCodeKernel
   }
 
   /// The models [modelCache] kept, as the CLI listed them.
-  static List<_ModelInfo> _keptModels() => [
-    for (final raw
-        in _modelCache?.get<List<Object?>>(modelCacheKey) ?? const [])
-      if (raw is Map && raw['value'] is String)
-        _ModelInfo.from(raw.cast<String, Object?>()),
-  ];
+  static List<_ModelInfo> _keptModels() =>
+      _listedModels(_modelCache?.get<List<Object?>>(modelCacheKey))
+          .map(_ModelInfo.from)
+          .toList();
+
+  static List<Map<String, Object?>> _listedModels(List<Object?>? raw) {
+    final models = [
+      for (final entry in raw ?? const [])
+        if (entry is Map && entry['value'] is String)
+          entry.cast<String, Object?>(),
+    ];
+    // Launching a bare model ID can make the CLI append a synthetic row even
+    // when it has already listed that model as a [1m] variant.
+    bool synthetic(Map<String, Object?> model) =>
+        model['description'] == 'Custom model' &&
+        !_isLong(model['value'] as String);
+    final realBases = {
+      for (final model in models)
+        if (!synthetic(model)) _baseOf(model['value'] as String),
+    };
+    return [
+      for (final model in models)
+        if (!synthetic(model) || !realBases.contains(model['value'])) model,
+    ];
+  }
 
   /// Keeps [models] (the CLI's own, as listed) in [modelCache], when they
   /// changed.
@@ -716,7 +742,7 @@ class ClaudeCodeKernel
           fast: _pickedFast[_model] ?? false,
         ),
         null when parseModelRef(_model) != null => null,
-        null => _model,
+        null => _builtinLaunchModel,
       },
       effort: effort,
       window: _autocompact,
@@ -919,7 +945,6 @@ class ClaudeCodeKernel
             .catchError((_) => const <String, Object?>{});
       }
       _syncContextWindow();
-      unawaited(_refreshContext(completed: _onAcp));
     } on ClaudeUnavailable catch (error) {
       _fail(
         error.message,
@@ -3746,19 +3771,11 @@ class ClaudeCodeKernel
     if (_planName(response['account']) case final plan?) {
       _usage?.providerName = plan;
     }
-    final listed = [
-      for (final raw in response['models'] as List? ?? const [])
-        if (raw is Map) raw.cast<Object?, Object?>(),
-    ];
+    final listed = _listedModels(response['models'] as List?);
     if (own) _keepModels(listed);
     _catalog = _lastCatalog = _catalog.copyWith(
       commands: _commandsFrom(response['commands']),
-      models: own
-          ? [
-              for (final raw in listed)
-                _ModelInfo.from(raw.cast<String, Object?>()),
-            ]
-          : _lastCatalog.models,
+      models: own ? listed.map(_ModelInfo.from).toList() : _lastCatalog.models,
     );
     // Its mode is the one it was started in: what it changes later comes
     // in `init` and `status` messages.
@@ -3786,20 +3803,43 @@ class ClaudeCodeKernel
   List<KernelCommand>? _commandCache;
 
   /// What the CLI counted, once it runs with the window now picked; before
-  /// that, the window it is to start with (200K when none is picked; 0 on
-  /// Antigravity ACP until agy reports the model's real window), so the
-  /// context reads the same before the first message as after it.
+  /// that, the window picked or the CLI's expected default (0 on ACP until
+  /// the agent reports its real window).
   @override
   int get contextWindow => _contextReported && _launchedWindow == _autocompact
       ? _contextWindow
-      : _autocompact ?? (_onAcp ? 0 : 200000);
+      : _autocompact ??
+            (_onAcp
+                ? 0
+                : _knownLongModel
+                ? _windows[_long]!
+                : _windows['200k']!);
+
+  bool get _knownLongModel =>
+      _currentModel?.long == true || _isLong(_model ?? '');
+
+  /// A saved bare ID can stand for a model the CLI only lists with [1m].
+  String? get _builtinLaunchModel {
+    final model = _model;
+    if (model == null) return null;
+    final variants = _models[_baseOf(model)];
+    if (variants == null || variants.any((v) => !v.long)) return model;
+    return variants.first.value;
+  }
 
   _ModelInfo? get _currentModel {
+    final target = _model ?? 'default';
     final models = _catalog.models;
-    return models.where((m) => m.value == (_model ?? 'default')).firstOrNull ??
+    return models.where((m) => m.value == target).firstOrNull ??
+        _variantFor(_baseOf(target), long: _wantsLongContext) ??
         models.where((m) => m.resolved == _reportedModel).firstOrNull ??
         models.firstOrNull;
   }
+
+  bool get _wantsLongContext => switch (_window) {
+    final window? => window > _windows['200k']!,
+    null => _isLong(_model ?? ''),
+  };
 
   static const _long = '1m';
 
@@ -4329,6 +4369,12 @@ class ClaudeCodeKernel
   /// The contexts offered, by option id.
   static const _windows = {'200k': 200000, '400k': 400000, _long: 1000000};
 
+  static String? _contextOption(int? window) => switch (window) {
+    final window? when window >= _windows[_long]! => _long,
+    _ =>
+      _windows.entries.where((entry) => entry.value == window).firstOrNull?.key,
+  };
+
   /// The context the conversation fills before it is compacted: up to the
   /// model's own window. A model with a 1M variant uses it past 200K.
   @override
@@ -4362,17 +4408,17 @@ class ClaudeCodeKernel
         if (provider.protocolOf(info).isAcp) return null;
         return '${_windowFor(info)}';
       }
-      // Shown as picked until the process restarts with it, as the next
-      // message is sent.
-      final window = _window != _launchedWindow
-          ? _window
-          : _contextReported
-          ? _contextWindow
-          : _launchedWindow;
-      return _windows.entries
-          .where((entry) => entry.value == window)
-          .firstOrNull
-          ?.key;
+      // The picker shows the preference; the meter separately shows the
+      // window the CLI reports. With no preference, follow the CLI (or a
+      // known [1m] model before its first report).
+      return _contextOption(
+        _window ??
+            (_contextReported
+                ? _contextWindow
+                : _knownLongModel
+                ? _windows[_long]
+                : null),
+      );
     },
     selectedFor: (model) {
       if (model == this.model.selected) return contextSize.selected;
@@ -4381,11 +4427,7 @@ class ClaudeCodeKernel
         final picked = _pickedWindows[model];
         return '${info.contextOptions.contains(picked) ? picked : info.initialContext}';
       }
-      final window = _pickedWindows[model] ?? _window;
-      return _windows.entries
-          .where((entry) => entry.value == window)
-          .firstOrNull
-          ?.key;
+      return _contextOption(_pickedWindows[model] ?? _window);
     },
     select: (model, id) {
       if (_providers.resolve(model) case (final provider, final info)

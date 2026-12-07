@@ -801,9 +801,27 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
               .where((o) => o.id == setting.selectedFor(model))
               .firstOrNull,
           toggle: setting.toggle,
-          onSelected: (option) => setting.select(model, option.id),
+          onSelected: (option) {
+            setting.select(model, option.id);
+            if (kind == KernelChoiceKind.context &&
+                models?.selected.id == model &&
+                setting.selectedFor(model) == option.id) {
+              _pickedContext = (model, option.id);
+              notifyListeners();
+            }
+          },
         ),
   ];
+
+  (String, String)? _pickedContext;
+
+  /// A user's explicit model/context choice, not a size reported by the CLI
+  /// or restored with the conversation.
+  (String model, String option)? takeContextPick() {
+    final picked = _pickedContext;
+    _pickedContext = null;
+    return picked;
+  }
 
   List<(KernelChoiceKind, ModelSetting)> get _modelSettings => [
     if (_kernel case final SelectsContextSize kernel)

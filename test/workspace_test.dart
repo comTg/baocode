@@ -803,6 +803,58 @@ void main() {
     );
   });
 
+  testWidgets('opening a project restores an explicit Opus context choice', (
+    tester,
+  ) async {
+    final key = modelSettingKey(KernelChoiceKind.context, 'opus');
+    final store = MemoryPreferenceStore({
+      'settings': {'model': 'sonnet', 'context': '200k'},
+      'agents': {
+        FakeCatalog.kept.id: {'model': 'opus', 'context': '200k'},
+      },
+    });
+    final workspace = await pumpLoaded(tester, preferences: store);
+    final initial = await workspace.openFolder('/tmp/initial-context-project');
+    final first = initial.session;
+    await tester.pumpAndSettle();
+    expect(first.models!.selected.id, 'sonnet');
+    expect((store.preferences['settings'] as Map)[key], isNull);
+
+    // Pick Opus's context directly from its submenu, without selecting Opus first.
+    final context = first
+        .modelSettings('opus')
+        .firstWhere((setting) => setting.kind == KernelChoiceKind.context);
+    context.onSelected(
+      context.options.firstWhere((option) => option.id == '1m'),
+    );
+    await tester.pump();
+    expect(first.models!.selected.id, 'opus');
+    expect((store.preferences['settings'] as Map)[key], '1m');
+
+    final kept = workspace.threads.firstWhere(
+      (thread) => thread.record?.id == FakeCatalog.kept.id,
+    );
+    workspace.select(kept);
+    await tester.pump();
+    expect(kept.session.selected(KernelChoiceKind.context), '200k');
+    kept.session.modes!.onSelected(
+      kept.session.modes!.options.firstWhere((option) => option.id == 'ask'),
+    );
+    await tester.pump();
+    expect((store.preferences['settings'] as Map)[key], '1m');
+    await tester.pump(const Duration(seconds: 1));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    final reopened = await pumpLoaded(tester, preferences: store);
+    await tester.runAsync(
+      () => reopened.openFolder('/tmp/opus-context-project'),
+    );
+    await tester.pumpAndSettle();
+    final fresh = reopened.selected.session;
+    expect(fresh.models!.selected.id, 'opus');
+    expect(fresh.selected(KernelChoiceKind.context), '1m');
+  });
+
   testWidgets('Fast stays with its conversation, not the next agent', (
     tester,
   ) async {

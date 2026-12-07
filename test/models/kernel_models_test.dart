@@ -603,6 +603,122 @@ void main() {
     onProvider.dispose();
   });
 
+  for (final longOnly in [false, true]) {
+    test('restores the selected Opus 5.5 context on project open '
+        '(1M-only catalog: $longOnly)', () async {
+      const opus = {'value': 'opus', 'displayName': 'Opus 5.5'};
+      const opusLong = {
+        'value': 'opus[1m]',
+        'resolvedModel': 'claude-opus-5-5',
+        'displayName': 'Opus 5.5 (1M context)',
+      };
+      const defaultModel = {'value': 'default', 'displayName': 'Default'};
+      final catalog = [defaultModel, if (!longOnly) opus, opusLong];
+      final folder = await Directory.systemTemp.createTemp('opus_context');
+      final storage = GlobalStorage('${folder.path}/storage.json');
+      await storage.load();
+      await storage.set(ClaudeCodeKernel.modelCacheKey, catalog);
+      ClaudeCodeKernel.modelCache = storage;
+      addTearDown(() async {
+        ClaudeCodeKernel.modelCache = null;
+        await folder.delete(recursive: true);
+      });
+
+      final launches = <ClaudeLaunch>[];
+      late FakeCli cli;
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        KernelContext(
+          cwd: '/p',
+          settings: {
+            'model': 'opus',
+            'context': '200k', // the overall default, not Opus's own choice
+            modelSettingKey(KernelChoiceKind.context, 'opus'): '1m',
+          },
+        ),
+        start: (launch) async {
+          launches.add(launch);
+          return cli = FakeCli(
+            answers: {
+              'initialize': {
+                'models': [
+                  ...catalog,
+                  if (longOnly)
+                    {
+                      'value': 'opus',
+                      'displayName': 'opus',
+                      'description': 'Custom model',
+                    },
+                ],
+              },
+              'get_context_usage': {'maxTokens': 200000, 'totalTokens': 1000},
+            },
+          );
+        },
+        providers: providers,
+      );
+      addTearDown(kernel.dispose);
+
+      expect(kernel.model.selected, 'opus');
+      expect(kernel.contextSize.selected, '1m');
+      expect(kernel.contextWindow, 1000000);
+      kernel.prepare();
+      await pumpEventQueue();
+
+      expect(launches.single.autocompact, 1000000);
+      expect(launches.single.model, longOnly ? 'opus[1m]' : 'opus');
+      final opusOption = kernel.model.options.singleWhere(
+        (o) => o.id == 'opus',
+      );
+      expect(opusOption.label, longOnly ? 'Opus 5.5 (1M context)' : 'Opus 5.5');
+      expect(kernel.model.selected, 'opus');
+      expect(kernel.contextSize.selected, '1m');
+      // The meter still reflects what the CLI actually reports.
+      expect(kernel.contextWindow, 200000);
+      expect(cli.requests('get_context_usage'), hasLength(1));
+      if (!longOnly) {
+        expect(cli.requests('set_model').single['model'], 'opus[1m]');
+        final requests = [
+          for (final msg in cli.written)
+            if (msg['type'] == 'control_request')
+              (msg['request'] as Map)['subtype'],
+        ];
+        expect(
+          requests.indexOf('set_model'),
+          lessThan(requests.indexOf('get_context_usage')),
+        );
+      }
+    });
+  }
+
+  test('uses the CLI-reported Opus context when none was picked', () async {
+    final launches = <ClaudeLaunch>[];
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      const KernelContext(cwd: '/p', settings: {'model': 'opus'}),
+      start: (launch) async {
+        launches.add(launch);
+        return FakeCli(
+          answers: {
+            'initialize': {
+              'models': [
+                {'value': 'opus', 'displayName': 'Opus 5.5'},
+              ],
+            },
+            'get_context_usage': {'maxTokens': 1048576, 'totalTokens': 1000},
+          },
+        );
+      },
+      providers: providers,
+    );
+    addTearDown(kernel.dispose);
+    kernel.prepare();
+    await pumpEventQueue();
+    expect(launches.single.autocompact, isNull);
+    expect(kernel.contextSize.selected, '1m');
+    expect(kernel.contextWindow, 1048576);
+  });
+
   test('a provider\'s model offers every effort and context, unless it has '
       'its own; Medium and its default context are picked', () async {
     final (:kernel, :launches, clis: _, environments: _) = start(providers, {
