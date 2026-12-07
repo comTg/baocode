@@ -26,6 +26,7 @@ import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/chat/widgets/text_preview.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/ide/file_service.dart';
+import 'package:baocode/ide/ide_code_diff.dart';
 import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
@@ -1511,6 +1512,8 @@ void main() {
     await waitForAsync(tester, () => row('notes.txt').evaluate().isNotEmpty);
     expect(row('lib'), findsOneWidget);
     expect(row('app.apk'), findsOneWidget);
+    expect(find.byKey(const ValueKey(SidePanelSection.changes)), findsNothing);
+    expect(find.byKey(const ValueKey(SidePanelSection.terminal)), findsNothing);
 
     await tester.tap(row('notes.txt'));
     final text = find.textContaining('Hosted notes', findRichText: true);
@@ -1541,6 +1544,159 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('shows read-only Git diffs and live command logs on a link', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final temp = Directory.systemTemp.createTempSync('bao-link-tools-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final root = Directory(p.join(temp.path, 'project'))..createSync();
+    final file = File(p.join(root.path, 'example.txt'))
+      ..writeAsStringSync('before\n');
+    void git(List<String> args) {
+      final result = Process.runSync('git', args, workingDirectory: root.path);
+      expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+    }
+
+    git(['init', '-q']);
+    git(['config', 'core.autocrlf', 'false']);
+    git(['add', 'example.txt']);
+    git([
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '-qm',
+      'Initial',
+    ]);
+    file.writeAsStringSync('staged\n');
+    git(['add', 'example.txt']);
+    file.writeAsStringSync('working\n');
+    File(p.join(root.path, 'new.txt')).writeAsStringSync('untracked\n');
+    final log = File(p.join(temp.path, 'test.output'))
+      ..writeAsStringSync('Started on host\n');
+
+    await setUpLinks(projects: [Project('Fixture', root.path)]);
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final link = client.desktops;
+    link.openSession(WorkspaceBridge.idOf(thread));
+    final task = KernelTask(
+      id: 'build',
+      description: 'Run fixture tests',
+      kind: KernelTaskKind.command,
+      status: CommandStatus.running,
+      startedAt: DateTime.now(),
+      outputFile: log.path,
+    );
+    void report(KernelTask state) => kernel._events.add(
+      TasksReported(++kernel._seq, [
+        state,
+        KernelTask(
+          id: 'other',
+          description: 'Subagent fixture',
+          kind: KernelTaskKind.agent,
+          status: CommandStatus.running,
+          startedAt: task.startedAt,
+        ),
+      ]),
+    );
+    report(task);
+    await tester.pumpAndSettle();
+    await waitForAsync(
+      tester,
+      () => link.session?.commandTasks.isNotEmpty == true,
+    );
+
+    final remote = link.session!;
+    final files = link.projectFilesOf(link.projectOf(remote)!)!;
+    final tools = link.toolsOf(remote)!;
+    expect(tools.gitChanges, isTrue);
+    expect(tools.taskOutput, isTrue);
+    final panel = AgentSidePanel();
+    addTearDown(panel.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Material(
+          child: AgentSidePanelArea(
+            panel: panel,
+            builder: (context) => LinkedSidePanelView(
+              panel: panel,
+              conversation: remote,
+              session: remote,
+              tools: tools,
+              files: files,
+              root: root.path,
+              paths: files.paths,
+              title: 'Fixture',
+              explorerKey: 'link:tools-fixture',
+            ),
+            child: const SizedBox.expand(),
+          ),
+        ),
+      ),
+    );
+    panel.show();
+    await tester.pump();
+    Finder section(SidePanelSection value) => find.byKey(ValueKey(value));
+    await tester.tap(section(SidePanelSection.changes));
+    await waitForAsync(
+      tester,
+      () => find.text('new.txt').evaluate().isNotEmpty,
+    );
+    expect(find.text('Staged Changes'), findsOneWidget);
+    expect(find.text('Untracked Files'), findsOneWidget);
+    expect(find.text('example.txt'), findsNWidgets(2));
+    await tester.tap(find.text('example.txt').first);
+    final diff = find.byType(IdeCodeDiff);
+    await waitForAsync(tester, () => diff.evaluate().isNotEmpty);
+    final shown = tester.widget<IdeCodeDiff>(diff);
+    expect(shown.original, 'before\n');
+    expect(shown.modified, 'staged\n');
+    expect(shown.onEdit, isNull);
+    expect(file.readAsStringSync(), 'working\n');
+
+    await tester.tap(section(SidePanelSection.terminal));
+    Finder output(String text) => find.textContaining(text, findRichText: true);
+    await waitForAsync(
+      tester,
+      () => output('Started on host').evaluate().isNotEmpty,
+    );
+    expect(find.text('Subagent fixture'), findsNothing);
+    expect(
+      tester
+          .widgetList<EditableText>(find.byType(EditableText))
+          .every((e) => e.readOnly),
+      isTrue,
+    );
+    log.writeAsStringSync('Tests running\n', mode: FileMode.append);
+    await tester.pump(const Duration(seconds: 1));
+    await waitForAsync(
+      tester,
+      () => output('Tests running').evaluate().isNotEmpty,
+    );
+    log.writeAsStringSync('All passed\n', mode: FileMode.append);
+    report(task.copyWith(status: CommandStatus.succeeded));
+    await waitForAsync(
+      tester,
+      () => output('All passed').evaluate().isNotEmpty,
+    );
+    expect(find.text('Completed'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    link.selectHost(null);
     unawaited(host.setDesktopEnabled(false));
     await tester.pumpAndSettle();
   });
@@ -2258,9 +2414,26 @@ void main() {
           ),
         ),
       );
+      final needsFollow = throwsA(
+        isA<LinkRemoteException>().having(
+          (error) => error.code,
+          'code',
+          LinkErrors.notFound,
+        ),
+      );
       host.approveDesktopPairing();
       await desktop.call(LinkMethods.confirm);
-
+      await expectLater(
+        desktop.call(LinkMethods.gitStatus, {'session': session}),
+        needsFollow,
+      );
+      await expectLater(
+        desktop.call(LinkMethods.desktopTaskOutput, {
+          'session': session,
+          'task': 'arbitrary',
+        }),
+        needsFollow,
+      );
       await expectLater(desktop.call(LinkMethods.screenStatus), blocked);
       await expectLater(
         desktop.call(LinkMethods.choose, {

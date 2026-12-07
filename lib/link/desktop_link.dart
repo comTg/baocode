@@ -12,6 +12,7 @@ import '../kernel/kernel_types.dart';
 import 'chat_codec.dart';
 import 'interaction_codec.dart';
 import 'linked_project_files.dart';
+import 'linked_session_tools.dart';
 
 /// A host authorized to be opened from this device.
 class LinkedDesktop {
@@ -127,6 +128,30 @@ class DesktopLink extends ChangeNotifier {
       peer,
       project: project.id,
       root: project.path,
+    );
+  }
+
+  LinkedSessionTools? toolsOf(DesktopSession current) {
+    final link = _active;
+    final peer = link?.peer;
+    if (link == null ||
+        peer == null ||
+        !connected ||
+        session != current ||
+        (!link.gitChanges && !link.taskOutput)) {
+      return null;
+    }
+    final kept = link.sessionTools;
+    if (kept != null &&
+        identical(kept.peer, peer) &&
+        kept.session == current.id) {
+      return kept;
+    }
+    return link.sessionTools = LinkedSessionTools(
+      peer,
+      current.id,
+      gitChanges: link.gitChanges,
+      taskOutput: link.taskOutput,
     );
   }
 
@@ -505,6 +530,8 @@ class DesktopLink extends ChangeNotifier {
       ..questionAnswers = hello['questionAnswers'] == true
       ..filePreview = hello['filePreview'] == true
       ..projectFiles = hello['projectFiles'] == true
+      ..gitChanges = hello['gitChanges'] == true
+      ..taskOutput = hello['taskOutput'] == true
       ..qoderUsage = hello['qoderUsage'] == true
       ..attempt = 0
       ..error = null
@@ -961,6 +988,9 @@ class _DesktopConnection {
   bool questionAnswers = false;
   bool filePreview = false;
   bool projectFiles = false;
+  bool gitChanges = false;
+  bool taskOutput = false;
+  LinkedSessionTools? sessionTools;
 
   /// [DesktopLink.projectFilesOf], by project: each over the [peer] it was
   /// made with.
@@ -1020,6 +1050,7 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
   Map<String, Object?>? _quota;
   Map<String, Object?>? get quota => _quota;
   List<LinkChoice> _choices = const [];
+  List<LinkTask> commandTasks = const [];
   List<Map<String, Object?>>? _wireQueue;
   List<(String, UserMessageItem)> _queued = const [];
 
@@ -1046,6 +1077,11 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
     _visible = _items.whereType<ChatItem>().toList();
     interaction = update.interaction;
     _choices = update.choices;
+    commandTasks = List.unmodifiable(
+      update.tasks.where(
+        (task) => task.kind == 'command' && task.id.isNotEmpty,
+      ),
+    );
     _context = _decodeContext(update.context);
     _quota = update.quota;
     _applyQueue(update.queued);

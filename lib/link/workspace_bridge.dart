@@ -36,8 +36,11 @@ import '../workspace/workspace.dart';
 import 'chat_codec.dart';
 import 'desktop_file_preview_stub.dart'
     if (dart.library.io) 'desktop_file_preview.dart';
+import 'desktop_task_output_stub.dart'
+    if (dart.library.io) 'desktop_task_output.dart';
 import 'interaction_codec.dart';
 import 'link_quota.dart';
+import 'linked_git_host_stub.dart' if (dart.library.io) 'linked_git_host.dart';
 import 'screen_host_service.dart';
 
 /// A project's files, on its host, and how it spells their paths.
@@ -972,6 +975,11 @@ class WorkspaceBridge {
         );
       case LinkMethods.filePreview when desktop:
         return _filePreview(params);
+      case LinkMethods.gitStatus ||
+              LinkMethods.gitDiff ||
+              LinkMethods.desktopTaskOutput
+          when desktop:
+        return _desktopSidePanel(method, params);
       case LinkMethods.read:
         return _readFile(
           _filesProject(params),
@@ -1635,6 +1643,75 @@ class WorkspaceBridge {
         for (final entry in entries)
           if (!entry.isDirectory) entry.name,
       ],
+    };
+  }
+
+  Future<Map<String, Object?>> _desktopSidePanel(
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    final thread = _thread(params['session']);
+    final id = idOf(thread);
+    final project = thread.project;
+    final follow = _follows[id];
+    void checkFollow() {
+      if (_disposed ||
+          follow == null ||
+          !identical(_follows[id], follow) ||
+          !identical(thread.session, follow.session) ||
+          _thread(id).project != project) {
+        throw const LinkRemoteException(
+          LinkErrors.notFound,
+          'No agent followed',
+        );
+      }
+    }
+
+    checkFollow();
+    await _reach(project);
+    checkFollow();
+    final result = switch ((method, params)) {
+      (LinkMethods.gitStatus, _) => await linkedGitStatus(workspace, thread),
+      (
+        LinkMethods.gitDiff,
+        {
+          'repository': final String repository,
+          'path': final String path,
+          'group': final String group,
+        },
+      ) =>
+        await linkedGitDiff(
+          workspace,
+          thread,
+          repository: repository,
+          path: path,
+          group: group,
+        ),
+      (LinkMethods.desktopTaskOutput, {'task': final String task}) =>
+        await _desktopTaskOutput(thread, task, params['have']),
+      _ => throw const LinkRemoteException(LinkErrors.notFound, 'No such item'),
+    };
+    checkFollow();
+    return result;
+  }
+
+  Future<Map<String, Object?>> _desktopTaskOutput(
+    AgentThread thread,
+    String id,
+    Object? have,
+  ) async {
+    final task = _task(thread.session, id);
+    if (task == null || task.kind != KernelTaskKind.command) {
+      throw const LinkRemoteException(LinkErrors.notFound, 'No command task');
+    }
+    final path = task.outputFile;
+    final (:text, :truncated) = path == null
+        ? (text: '', truncated: false)
+        : await desktopTaskTail(_filesOf(thread.project).files, path);
+    final revision = linkDigest([text, truncated]);
+    return {
+      'revision': revision,
+      if (have != revision) ...{'text': text, if (truncated) 'truncated': true},
     };
   }
 

@@ -14612,6 +14612,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopLinkSessionError => '无法加载此会话。';
 
   @override
+  String get desktopLinkGitStatusError => '无法读取远程电脑上的 Git 变更。';
+
+  @override
+  String get desktopLinkGitDiffError => '无法读取此差异。请刷新变更列表后重试。';
+
+  @override
+  String get desktopLinkGitClean => '没有未提交的变更';
+
+  @override
+  String get desktopLinkGitTruncated => '仅显示部分变更。';
+
+  @override
+  String get desktopLinkGitSelectChange => '选择文件以查看差异';
+
+  @override
+  String get desktopLinkGitUntracked => '未跟踪的文件';
+
+  @override
+  String get desktopLinkTaskOutput => '任务输出';
+
+  @override
+  String get desktopLinkTaskOutputTruncated => '仅显示日志末尾。';
+
+  @override
   String get desktopLinkQuotaRefreshError => '无法刷新远程电脑上的额度。';
 
   @override

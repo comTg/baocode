@@ -1640,6 +1640,8 @@ class LinkHost extends ChangeNotifier {
     'questionAnswers': true,
     'filePreview': true,
     'projectFiles': true,
+    'gitChanges': true,
+    'taskOutput': true,
     if (quota != null) 'qoderUsage': true,
     'device': _deviceInfo().toJson(),
   };
@@ -1675,6 +1677,9 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.markSeen:
       case LinkMethods.quota:
       case LinkMethods.filePreview:
+      case LinkMethods.gitStatus:
+      case LinkMethods.gitDiff:
+      case LinkMethods.desktopTaskOutput:
         return bridge.handle(method, params);
       // A project's files, as the phone browses them (the side panel's):
       // a project's only, not a bot's folder.

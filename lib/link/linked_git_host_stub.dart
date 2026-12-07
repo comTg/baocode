@@ -1,0 +1,18 @@
+import 'package:bao_link/bao_link.dart';
+
+import '../workspace/workspace.dart';
+
+const _unsupported = LinkRemoteException(LinkErrors.unsupported, 'Git changes');
+
+Future<Map<String, Object?>> linkedGitStatus(
+  Workspace workspace,
+  AgentThread thread,
+) async => throw _unsupported;
+
+Future<Map<String, Object?>> linkedGitDiff(
+  Workspace workspace,
+  AgentThread thread, {
+  required String repository,
+  required String path,
+  required String group,
+}) async => throw _unsupported;

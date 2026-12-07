@@ -20,8 +20,9 @@ abstract final class LinkMethods {
   /// `"sessionChoices": true` for modes and approval permissions, and
   /// `"filePreview": true` for [filePreview], `"projectFiles": true` for the
   /// phone's [files], [folder], [read], [image] and [download] (a project's
-  /// files browsed in a side panel). `"qoderUsage": true` opts into the
-  /// model catalog refresh variant of [quota].
+  /// files browsed in a side panel). `"gitChanges": true` and
+  /// `"taskOutput": true` offer [gitStatus]/[gitDiff] and [desktopTaskOutput].
+  /// `"qoderUsage": true` opts into the model catalog refresh variant of [quota].
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
@@ -206,6 +207,18 @@ abstract final class LinkMethods {
   /// `notFound`.
   static const filePreview = 'filePreview';
 
+  /// Desktop only, `{"session"}`: the followed session's repositories and
+  /// their staged, unstaged, untracked and conflicting changes.
+  static const gitStatus = 'gitStatus';
+
+  /// Desktop only, `{"session", "repository", "path", "group"}`: a listed
+  /// change's original and modified text, or `binary`/`tooLarge` flags.
+  static const gitDiff = 'gitDiff';
+
+  /// Desktop only, `{"session", "task", "have"?}`: the tail of a followed
+  /// session's command log. Only a revision is returned when it matches `have`.
+  static const desktopTaskOutput = 'desktopTaskOutput';
+
   /// `{}`: Claude Code's customizations on the desktop, the user's and
   /// its projects': `{"items": [LinkExtension]}`.
   static const extensions = 'extensions';
@@ -377,6 +390,9 @@ abstract final class LinkMethods {
   static const bulk = {
     read,
     filePreview,
+    gitStatus,
+    gitDiff,
+    desktopTaskOutput,
     image,
     download,
     upload,

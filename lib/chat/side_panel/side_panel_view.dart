@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:bao_link/bao_link.dart' show LinkTask;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,6 +23,7 @@ import '../../ide/ide_dialog.dart';
 import '../../ide/ide_explorer.dart';
 import '../../ide/ide_agent_edits.dart' show IdeAgentEdit;
 import '../../ide/ide_code_editor.dart' show IdeTextFormatter;
+import '../../ide/ide_code_diff.dart' show IdeCodeDiff;
 import '../../ide/ide_hover.dart';
 import '../../ide/file_views.dart';
 import '../../ide/search/ide_search_view.dart';
@@ -42,6 +44,8 @@ import '../../ide/terminal/links/terminal_links.dart' show TerminalLink;
 import '../../ide/terminal/terminal_hosts.dart';
 import '../../ide/terminal/terminal_service.dart';
 import '../../ide/terminal/terminal_view.dart';
+import '../../ide/terminal/shell_integration/shell_integration_addon.dart'
+    show removeAnsiEscapeCodes;
 import '../../workspace/islands.dart';
 import '../../workspace/terminal_deck.dart';
 import '../../workspace/title_bar_double_click.dart';
@@ -51,6 +55,8 @@ import '../chat_models.dart' show CommandStatus;
 import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
+import '../../link/desktop_link.dart' show DesktopSession;
+import '../../link/linked_session_tools.dart';
 import '../../sidebar/sidebar.dart' show SidebarIconButton;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
@@ -73,6 +79,8 @@ import '../../theme/svg_icons.dart';
 import '../../remote/remote_location.dart';
 import '../../remote/ports_view.dart';
 import 'chat_layout_picker.dart';
+
+part 'linked_side_panel_pages.dart';
 
 /// [child] (the conversations) and, at its right (its left, as [panel] is
 /// [AgentSidePanel.atLeft]) while [panel] shows, the side panel [builder]
@@ -1449,11 +1457,8 @@ class AgentSidePanelView extends StatelessWidget {
   );
 }
 
-/// The side panel of a linked desktop's conversation ([conversation]): its
-/// project's files on that desktop ([files]), as a local conversation's
-/// files page has them (the tree; the files opened from it, or from the
-/// conversation, in tabs over their preview), only looked at: nothing made,
-/// changed or deleted there.
+/// The linked conversation's files, Git changes and command logs, all read
+/// on the paired desktop without changing anything there.
 class LinkedSidePanelView extends StatelessWidget {
   const LinkedSidePanelView({
     super.key,
@@ -1464,6 +1469,8 @@ class LinkedSidePanelView extends StatelessWidget {
     required this.paths,
     required this.title,
     required this.explorerKey,
+    this.session,
+    this.tools,
     this.colorize,
     this.onOpenInDefaultApp,
     this.titleBarInset = 0,
@@ -1492,6 +1499,8 @@ class LinkedSidePanelView extends StatelessWidget {
   /// desktop's, apart from a project here of the same path.
   final String explorerKey;
   final CodeColorizer? colorize;
+  final DesktopSession? session;
+  final LinkedSessionTools? tools;
 
   /// Open in Default App of one of its files (downloaded first).
   final ValueChanged<String>? onOpenInDefaultApp;
@@ -1507,24 +1516,64 @@ class LinkedSidePanelView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: panel,
+    listenable: Listenable.merge([panel, session]),
     builder: (context, _) {
-      // Its only page.
-      final tabs = panel.tabsOf(conversation)..section = SidePanelSection.files;
+      final remote = session;
+      final tools = this.tools;
+      final tabs = panel.tabsOf(
+        conversation,
+        initialSection: SidePanelSection.files,
+      );
+      final sections = [
+        SidePanelSection.files,
+        if (tools?.gitChanges == true) SidePanelSection.changes,
+        if (tools?.taskOutput == true) SidePanelSection.terminal,
+      ];
+      if (!sections.contains(tabs.section)) {
+        tabs.section = SidePanelSection.files;
+      }
       return IslandTabbedCard(
         tabsHeight: AppMetrics.titleBarHeight,
         color: AppColors.code,
         tabs: _SectionBar(
           panel: panel,
           conversation: conversation,
-          sections: const [SidePanelSection.files],
+          sections: sections,
           tabs: tabs,
           changes: 0,
+          terminalLabel: context.l10n.desktopLinkTaskOutput,
+          runningTasks: remote?.commandTasks
+              .where((task) => task.status == 'running')
+              .length,
           inset: titleBarInset,
           leading: leading,
           windowTitleBar: windowTitleBar,
         ),
-        body: _filesPage(context, tabs),
+        body: switch (tabs.shown) {
+          SidePanelSection.changes
+              when remote?.ready == true && tools != null =>
+            _LinkedChangesPage(
+              key: ObjectKey(tools),
+              panel: panel,
+              tools: tools,
+              running: remote!.isStreaming,
+              branch: remote.branch,
+            ),
+          SidePanelSection.terminal
+              when remote?.ready == true && tools != null =>
+            _LinkedTasksPage(
+              key: ObjectKey(tools),
+              panel: panel,
+              conversation: conversation,
+              tools: tools,
+              tasks: remote!.commandTasks,
+              selected: tabs.terminal,
+            ),
+          SidePanelSection.changes || SidePanelSection.terminal => const Center(
+            child: CircularProgressIndicator(),
+          ),
+          _ => _filesPage(context, tabs),
+        },
       );
     },
   );
@@ -1920,6 +1969,8 @@ class _SectionBar extends StatelessWidget {
     this.sections,
     required this.tabs,
     required this.changes,
+    this.terminalLabel,
+    this.runningTasks,
     this.inset = 0,
     this.leading,
     this.windowTitleBar = true,
@@ -1951,6 +2002,8 @@ class _SectionBar extends StatelessWidget {
 
   /// How many files Git has changed.
   final int changes;
+  final String? terminalLabel;
+  final int? runningTasks;
 
   /// Moving the panel and the close button, at the right.
   static const _actionsWidth = 2 * 22.0 + 2 + 6;
@@ -1975,6 +2028,7 @@ class _SectionBar extends StatelessWidget {
     BuildContext context,
     List<SidePanelSection> sections,
     Map<SidePanelSection, int> counts,
+    String Function(SidePanelSection) labelOf,
   ) {
     final inherited = DefaultTextStyle.of(context).style;
     final scaler = MediaQuery.textScalerOf(context);
@@ -1998,7 +2052,7 @@ class _SectionBar extends StatelessWidget {
           2 * _SectionTab.padding +
           _SectionTab.iconSize +
           _SectionTab.gap +
-          measure(section.label(context), _SectionTab.labelStyle) +
+          measure(labelOf(section), _SectionTab.labelStyle) +
           _SectionTab.spacing;
       final count = counts[section] ?? 0;
       if (count > 0) {
@@ -2017,10 +2071,14 @@ class _SectionBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final running =
+        runningTasks ??
         session?.terminalTasks
             .where((task) => task.status == CommandStatus.running)
             .length ??
         0;
+    String labelOf(SidePanelSection section) =>
+        (section == SidePanelSection.terminal ? terminalLabel : null) ??
+        section.label(context);
     // On macOS it is part of the window's top, as the conversation's title
     // bar beside it: its empty part drags the window, and a double click
     // there does what one on the system's title bar does.
@@ -2035,7 +2093,7 @@ class _SectionBar extends StatelessWidget {
               _fullWidth(context, sections, {
                     SidePanelSection.changes: changes,
                     SidePanelSection.terminal: running,
-                  }) +
+                  }, labelOf) +
                   _actionsWidth +
                   inset +
                   (leading == null ? 0 : _leadingWidth);
@@ -2058,6 +2116,7 @@ class _SectionBar extends StatelessWidget {
                   ),
                 _SectionTab(
                   section: section,
+                  label: labelOf(section),
                   atStart: i == 0 && inset == 0 && leading == null,
                   selected: shown == section,
                   compact: compact,
@@ -2119,6 +2178,7 @@ class _SectionBar extends StatelessWidget {
 class _SectionTab extends StatelessWidget {
   const _SectionTab({
     required this.section,
+    required this.label,
     this.atStart = false,
     required this.selected,
     required this.compact,
@@ -2127,6 +2187,7 @@ class _SectionTab extends StatelessWidget {
   });
 
   final SidePanelSection section;
+  final String label;
 
   /// See [IslandTab.atStart].
   final bool atStart;
@@ -2146,7 +2207,6 @@ class _SectionTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final label = section.label(context);
     final tab = IslandTab(
       key: ValueKey(section),
       active: selected,

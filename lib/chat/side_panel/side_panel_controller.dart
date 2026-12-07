@@ -374,8 +374,10 @@ class AgentSidePanel extends ChangeNotifier {
   }
 
   /// The tabs open for [conversation] (its session).
-  SidePanelTabs tabsOf(Object conversation) =>
-      _tabs[conversation] ??= SidePanelTabs();
+  SidePanelTabs tabsOf(
+    Object conversation, {
+    SidePanelSection initialSection = SidePanelSection.changes,
+  }) => _tabs[conversation] ??= (SidePanelTabs()..section = initialSection);
 
   /// [to] has [from]'s panel as it was, its tabs and its being shown: the
   /// same conversation read anew.

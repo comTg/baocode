@@ -25045,6 +25045,54 @@ abstract class AppLocalizations {
   /// **'Unable to load this conversation.'**
   String get desktopLinkSessionError;
 
+  /// No description provided for @desktopLinkGitStatusError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to read Git changes on the connected computer.'**
+  String get desktopLinkGitStatusError;
+
+  /// No description provided for @desktopLinkGitDiffError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to read this diff. Refresh the changes list and try again.'**
+  String get desktopLinkGitDiffError;
+
+  /// No description provided for @desktopLinkGitClean.
+  ///
+  /// In en, this message translates to:
+  /// **'No uncommitted changes'**
+  String get desktopLinkGitClean;
+
+  /// No description provided for @desktopLinkGitTruncated.
+  ///
+  /// In en, this message translates to:
+  /// **'Only some changes are shown.'**
+  String get desktopLinkGitTruncated;
+
+  /// No description provided for @desktopLinkGitSelectChange.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a file to see its changes'**
+  String get desktopLinkGitSelectChange;
+
+  /// No description provided for @desktopLinkGitUntracked.
+  ///
+  /// In en, this message translates to:
+  /// **'Untracked Files'**
+  String get desktopLinkGitUntracked;
+
+  /// No description provided for @desktopLinkTaskOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Task Output'**
+  String get desktopLinkTaskOutput;
+
+  /// No description provided for @desktopLinkTaskOutputTruncated.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing the end of the log.'**
+  String get desktopLinkTaskOutputTruncated;
+
   /// No description provided for @desktopLinkQuotaRefreshError.
   ///
   /// In en, this message translates to:

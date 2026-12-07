@@ -4281,6 +4281,19 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   void _showSidePanelSection(SidePanelSection section) {
+    if (_desktopLink case final link? when link.host != null) {
+      if (_linkedFiles(link) case final linked?) {
+        final tools = link.toolsOf(linked.session);
+        final supported = switch (section) {
+          SidePanelSection.files => true,
+          SidePanelSection.changes => tools?.gitChanges == true,
+          SidePanelSection.terminal => tools?.taskOutput == true,
+          _ => false,
+        };
+        if (supported) _sidePanel.showSection(linked.conversation, section);
+      }
+      return;
+    }
     final thread = _agentThread ?? _workspace.current;
     if (thread != null) _sidePanel.showSection(thread.session, section);
   }
@@ -4389,10 +4402,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// desktop and the conversation: the same however often it is opened.
   final Map<(String, String), Object> _linkedConversations = {};
 
-  /// The linked desktop's conversation shown (its side panel's key, see
-  /// [_linkedConversations]), its project and that project's files there;
-  /// null where the desktop lets none be browsed.
-  ({Object conversation, ProjectInfo project, LinkedProjectFiles files})?
+  /// The linked conversation and its project files, with a separate side
+  /// panel key for each host and conversation.
+  ({
+    Object conversation,
+    DesktopSession session,
+    ProjectInfo project,
+    LinkedProjectFiles files,
+  })?
   _linkedFiles(DesktopLink link) {
     final host = link.host;
     final session = link.session;
@@ -4406,13 +4423,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         host.id,
         session.id,
       ), Object.new),
+      session: session,
       project: project,
       files: files,
     );
   }
 
-  /// [child], the linked desktop's conversations, with the side panel of
-  /// the one shown: its project's files there ([LinkedSidePanelView]).
+  /// [child] and the linked conversation's read-only side panel.
   Widget _withLinkedSidePanel(DesktopLink link, Widget child) =>
       AgentSidePanelArea(
         panel: _sidePanel,
@@ -4432,6 +4449,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             panel: _sidePanel,
             conversation: linked.conversation,
             files: files,
+            session: linked.session,
+            tools: link.toolsOf(linked.session),
             root: linked.project.path,
             paths: files.paths,
             title: linked.project.name,

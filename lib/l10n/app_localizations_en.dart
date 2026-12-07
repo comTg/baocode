@@ -15482,6 +15482,32 @@ class AppLocalizationsEn extends AppLocalizations {
   String get desktopLinkSessionError => 'Unable to load this conversation.';
 
   @override
+  String get desktopLinkGitStatusError =>
+      'Unable to read Git changes on the connected computer.';
+
+  @override
+  String get desktopLinkGitDiffError =>
+      'Unable to read this diff. Refresh the changes list and try again.';
+
+  @override
+  String get desktopLinkGitClean => 'No uncommitted changes';
+
+  @override
+  String get desktopLinkGitTruncated => 'Only some changes are shown.';
+
+  @override
+  String get desktopLinkGitSelectChange => 'Select a file to see its changes';
+
+  @override
+  String get desktopLinkGitUntracked => 'Untracked Files';
+
+  @override
+  String get desktopLinkTaskOutput => 'Task Output';
+
+  @override
+  String get desktopLinkTaskOutputTruncated => 'Showing the end of the log.';
+
+  @override
   String get desktopLinkQuotaRefreshError =>
       'Unable to refresh quota on the connected computer.';
 
