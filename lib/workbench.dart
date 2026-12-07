@@ -101,8 +101,11 @@ import 'keybindings/window_keybindings.dart';
 import 'l10n/command_titles.dart';
 import 'l10n/l10n.dart';
 import 'link/desktop_conversations.dart';
+import 'link/desktop_downloads.dart' show canSaveDownloads;
+import 'link/desktop_file_links.dart' show downloadLinkedFile;
 import 'link/desktop_link.dart';
 import 'link/desktop_pairing_dialog.dart';
+import 'link/linked_project_files.dart';
 import 'link/screen_host_service.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_service.dart';
@@ -336,7 +339,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// The side panel shown for a conversation, beside the docked sidebar:
   /// the window's, or (agents side by side) the focused pane's.
   bool get _sidePanelWanted =>
-      _sidePanel.isShown && (_agentThread ?? _workspace.current) != null;
+      _sidePanel.isShown &&
+      switch (_desktopLink) {
+        // A linked desktop's conversation's, where it has one.
+        final link? when link.host != null => _linkedFiles(link) != null,
+        _ => (_agentThread ?? _workspace.current) != null,
+      };
 
   /// Whether the window has the docked sidebar, at its least, beside the
   /// conversations and the side panel, at theirs.
@@ -532,7 +540,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// beside their pane (see [AgentSidePanel.pane]): not one window's
   /// beside them all.
   bool get _panesSidePanels =>
-      _agentThread == null && !_replacingChat && _workspace.grid.length > 1;
+      _agentThread == null &&
+      !_replacingChat &&
+      // A linked desktop's conversation, in their place, has the window's.
+      _desktopLink?.host == null &&
+      _workspace.grid.length > 1;
   bool _sidePanelShown = false;
   late ChatLayout _layout = _sidePanel.layout;
 
@@ -3091,17 +3103,44 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final link = _desktopLink;
     final desktop = link?.host;
     final sidebarHidden = narrow || !_sidebarDocked;
+    final linked = link == null ? null : _linkedFiles(link);
     final remote = desktop == null
         ? null
-        : DesktopConversationView(
-            link: link!,
-            host: desktop,
-            sidebarToggle: sidebarHidden ? _showSidebarButton() : null,
-            sidebarAtRight: _sidebarAtRight,
-            titleBarInset: sidebarHidden || _sidebarAtRight
-                ? AppMetrics.trafficLightsWidth + 8
-                : 12,
-            titleBarEnd: _titleBarEnd,
+        : _withLinkedSidePanel(
+            link!,
+            DesktopConversationView(
+              link: link,
+              host: desktop,
+              sidebarToggle: sidebarHidden ? _showSidebarButton() : null,
+              sidebarAtRight: _sidebarAtRight,
+              titleBarInset: sidebarHidden || _sidebarAtRight
+                  ? AppMetrics.trafficLightsWidth + 8
+                  : 12,
+              titleBarEnd: _titleBarEnd,
+              // Windows' is the header's (see [_buildHeader]).
+              sidePanelToggle: linked == null || WindowControls.drawsHeader
+                  ? null
+                  : SidePanelToggle(
+                      shown:
+                          _sidePanel.isShown &&
+                          !_sidePanelHidden &&
+                          !_sidePanel.givenWay,
+                      onTap: _toggleSidePanel,
+                      size: 22,
+                    ),
+              // From the conversation: the file alone, its list out of the
+              // way, as a local conversation's.
+              onOpenInPanel: linked == null
+                  ? null
+                  : (request) {
+                      _closeCustomize();
+                      _sidePanel.open(
+                        linked.conversation,
+                        request,
+                        listAway: true,
+                      );
+                    },
+            ),
           );
     final ide = remote == null && _showsIde;
     if (ide) _ideSpace(folder);
@@ -3738,7 +3777,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           : _toggleTerminal,
       sidePanelShown:
           _sidePanel.isShown && !_sidePanelHidden && !_sidePanel.givenWay,
-      onToggleSidePanel: linked || ide || (agent ?? _workspace.current) == null
+      // A linked desktop's conversation's: where its files can be browsed.
+      onToggleSidePanel:
+          (linked
+              ? _linkedFiles(_desktopLink!) == null
+              : ide || (agent ?? _workspace.current) == null)
           ? null
           : _toggleSidePanel,
       chatTools: !linked && (ide || (!_toolsInPanes && _titleInHeader)),
@@ -4274,6 +4317,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// Close Tab, from the side panel; the focus stays there, for the next.
   void _closeSidePanelTab() {
+    // A linked desktop's conversation's: its files only looked at, none
+    // with changes to save.
+    if (_desktopLink case final link? when link.host != null) {
+      if (_linkedFiles(link) case final linked?) {
+        _sidePanel.closeCurrent(linked.conversation);
+      }
+      return;
+    }
     final thread = _agentThread ?? _workspace.current;
     if (thread == null) return;
     final focus = _sidePanelFocusOf(thread);
@@ -4330,6 +4381,70 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             ),
           final thread? => _buildSidePanel(thread),
           null => const SizedBox.shrink(),
+        },
+        child: child,
+      );
+
+  /// The side panel's key of each linked desktop's conversation, by the
+  /// desktop and the conversation: the same however often it is opened.
+  final Map<(String, String), Object> _linkedConversations = {};
+
+  /// The linked desktop's conversation shown (its side panel's key, see
+  /// [_linkedConversations]), its project and that project's files there;
+  /// null where the desktop lets none be browsed.
+  ({Object conversation, ProjectInfo project, LinkedProjectFiles files})?
+  _linkedFiles(DesktopLink link) {
+    final host = link.host;
+    final session = link.session;
+    if (host == null || session == null) return null;
+    final project = link.projectOf(session);
+    if (project == null) return null;
+    final files = link.projectFilesOf(project);
+    if (files == null) return null;
+    return (
+      conversation: _linkedConversations.putIfAbsent((
+        host.id,
+        session.id,
+      ), Object.new),
+      project: project,
+      files: files,
+    );
+  }
+
+  /// [child], the linked desktop's conversations, with the side panel of
+  /// the one shown: its project's files there ([LinkedSidePanelView]).
+  Widget _withLinkedSidePanel(DesktopLink link, Widget child) =>
+      AgentSidePanelArea(
+        panel: _sidePanel,
+        bottom: Islands.belowHeight,
+        hidden:
+            _linkedFiles(link) == null || _sidePanelHidden || _replacingChat,
+        roomComing: _sidebarGivingWay,
+        builder: (context) {
+          final linked = _linkedFiles(link);
+          if (linked == null) return const SizedBox.shrink();
+          final files = linked.files;
+          final atWindowLeft =
+              _sidePanel.atLeft &&
+              !WindowControls.drawsHeader &&
+              (_narrow || !_sidebarDocked || _sidebarAtRight);
+          return LinkedSidePanelView(
+            panel: _sidePanel,
+            conversation: linked.conversation,
+            files: files,
+            root: linked.project.path,
+            paths: files.paths,
+            title: linked.project.name,
+            explorerKey: 'link:${link.host?.id}:${linked.project.id}',
+            colorize: _colorizeCode,
+            // Downloaded here first, how far shown in the window's toasts.
+            onOpenInDefaultApp: canSaveDownloads
+                ? (path) => unawaited(
+                    downloadLinkedFile(context, files, path, open: true),
+                  )
+                : null,
+            titleBarInset: atWindowLeft ? AppMetrics.trafficLightsWidth : 0,
+          );
         },
         child: child,
       );

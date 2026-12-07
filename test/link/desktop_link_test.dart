@@ -17,11 +17,16 @@ import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
 import 'package:baocode/chat/reply_suggestions.dart';
 import 'package:baocode/chat/side_panel/file_link.dart';
 import 'package:baocode/chat/side_panel/file_open.dart';
+import 'package:baocode/chat/side_panel/file_preview.dart';
+import 'package:baocode/chat/side_panel/side_panel_controller.dart';
+import 'package:baocode/chat/side_panel/side_panel_view.dart';
 import 'package:baocode/chat/widgets/chat_minimap.dart';
 import 'package:baocode/chat/widgets/context_meter.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/chat/widgets/text_preview.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
+import 'package:baocode/ide/file_service.dart';
+import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
@@ -44,6 +49,7 @@ import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/app_settings.dart';
 import 'package:baocode/sidebar/sidebar.dart';
+import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -1062,6 +1068,10 @@ void main() {
   testWidgets('previews hosted message links and opens at the cited lines', (
     tester,
   ) async {
+    // Room for the side panel beside the conversation.
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final root = Directory.systemTemp.createTempSync('bao-link-preview-');
     addTearDown(() => root.deleteSync(recursive: true));
     final file = File('${root.path}/docs/notes.txt')
@@ -1120,26 +1130,30 @@ void main() {
       return found;
     }
 
-    final preview = find.byType(TextPreview);
+    // The host lets its project's files be browsed: they open in the side
+    // panel, as a local conversation's, only looked at.
+    final preview = find.byType(FilePreview);
+    FileOpenRequest shown() => tester.widget<FilePreview>(preview).request;
     expect(linkInChat('Not on this computer'), isNull);
     linkInChat('the hosted notes')!.onTap!();
-    await waitForAsync(tester, () => preview.evaluate().isNotEmpty);
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<TextPreview>(preview).range,
-      const FileLineRange(82, 83),
+    final line82 = find.textContaining(
+      'Studio file line 82',
+      findRichText: true,
     );
-    expect(find.text('Studio file line 82').hitTestable(), findsOneWidget);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
+    await waitForAsync(tester, () => line82.evaluate().isNotEmpty);
+    expect(shown().range, const FileLineRange(82, 83));
+    expect(shown().readOnly, isTrue);
+    expect(shown().path, p.join(root.path, 'docs', 'notes.txt'));
 
     await waitForAsync(tester, () => linkInChat('docs/notes.txt:3') != null);
     linkInChat('docs/notes.txt:3')!.onTap!();
-    await waitForAsync(tester, () => preview.evaluate().isNotEmpty);
-    expect(tester.widget<TextPreview>(preview).range, const FileLineRange(3));
-    expect(find.text('Studio file line 3'), findsOneWidget);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
+    await waitForAsync(tester, () => shown().range == const FileLineRange(3));
+    // Scrolled back up to it.
+    final line3 = find.textContaining(
+      RegExp(r'Studio file line 3$'),
+      findRichText: true,
+    );
+    await waitForAsync(tester, () => line3.evaluate().isNotEmpty);
 
     await tester.tap(find.text('[Hosted picture]'));
     final picture = find.byWidgetPredicate(
@@ -1297,7 +1311,7 @@ void main() {
     await tester.pumpAndSettle();
     client.desktops.openSession(WorkspaceBridge.idOf(thread));
     await tester.pumpAndSettle();
-    expect(client.desktops.supportsFileDownload, isTrue);
+    expect(client.desktops.supportsProjectFiles, isTrue);
 
     final opened = <String>[];
     await tester.pumpWidget(
@@ -1371,6 +1385,159 @@ void main() {
     expect(File(again).readAsBytesSync(), apk);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('browses the host project read-only in the side panel', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final root = Directory.systemTemp.createTempSync('bao-link-browse-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final hostRoot = Directory('${root.path}/host')..createSync();
+    Directory('${hostRoot.path}/lib').createSync();
+    File('${hostRoot.path}/lib/main.dart').writeAsStringSync('void main() {}');
+    File('${hostRoot.path}/notes.txt').writeAsStringSync('Hosted notes');
+    const apk = [0x50, 0x4b, 0x03, 0x04, 0, 1, 2, 3];
+    File('${hostRoot.path}/app.apk').writeAsBytesSync(apk);
+
+    await setUpLinks(projects: [Project('Fixture', hostRoot.path)]);
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    await tester.pumpAndSettle();
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await tester.pumpAndSettle();
+
+    final link = client.desktops;
+    expect(link.supportsProjectFiles, isTrue);
+    final project = link.state!.projects.single;
+    expect(link.projectOf(link.session!)?.id, project.id);
+    final files = link.projectFilesOf(project)!;
+    expect(link.projectFilesOf(project), same(files));
+    final rootPath = project.path;
+    String at(String relative) => p.join(rootPath, relative);
+
+    /// [future]'s outcome, the host answering meanwhile.
+    Future<T> settled<T>(Future<T> future) async {
+      var done = false;
+      late T value;
+      Object? error;
+      unawaited(
+        future.then(
+          (result) {
+            value = result;
+            done = true;
+          },
+          onError: (Object failure) {
+            error = failure;
+            done = true;
+          },
+        ),
+      );
+      await waitForAsync(tester, () => done);
+      if (error case final error?) throw error;
+      return value;
+    }
+
+    final listed = await settled(files.list(rootPath));
+    expect(
+      {for (final file in listed) file.name: file.isDirectory},
+      {'lib': true, 'notes.txt': false, 'app.apk': false},
+    );
+    expect(
+      [for (final file in await settled(files.list(at('lib')))) file.path],
+      [at('lib/main.dart')],
+    );
+    expect(await settled(files.read(at('lib/main.dart'))), 'void main() {}');
+    await expectLater(
+      settled(files.read(at('app.apk'))),
+      throwsA(isA<IdeBinaryFileException>()),
+    );
+    expect(await settled(files.readBytes(at('app.apk'))), apk);
+    expect((await settled(files.listProject(rootPath))).paths.toSet(), {
+      at('lib/main.dart'),
+      at('notes.txt'),
+      at('app.apk'),
+    });
+    await expectLater(
+      settled(files.read(at('missing.txt'))),
+      throwsA(isA<IdeFileNotFoundException>()),
+    );
+    await expectLater(
+      settled(files.write(at('notes.txt'), 'changed')),
+      throwsA(isA<IdeFileAccessDeniedException>()),
+    );
+    expect(
+      File('${hostRoot.path}/notes.txt').readAsStringSync(),
+      'Hosted notes',
+    );
+
+    final panel = AgentSidePanel();
+    addTearDown(panel.dispose);
+    final conversation = Object();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Material(
+          child: AgentSidePanelArea(
+            panel: panel,
+            builder: (context) => LinkedSidePanelView(
+              panel: panel,
+              conversation: conversation,
+              files: files,
+              root: rootPath,
+              paths: files.paths,
+              title: project.name,
+              explorerKey: 'link:test',
+            ),
+            child: const SizedBox.expand(),
+          ),
+        ),
+      ),
+    );
+    panel.show();
+    Finder row(String name) => find.descendant(
+      of: find.byType(IdeExplorer),
+      matching: find.text(name),
+    );
+    await waitForAsync(tester, () => row('notes.txt').evaluate().isNotEmpty);
+    expect(row('lib'), findsOneWidget);
+    expect(row('app.apk'), findsOneWidget);
+
+    await tester.tap(row('notes.txt'));
+    final text = find.textContaining('Hosted notes', findRichText: true);
+    await waitForAsync(tester, () => text.evaluate().isNotEmpty);
+
+    // Only looked at: nothing made, renamed or deleted there.
+    await tester.tapAt(
+      tester.getCenter(row('notes.txt')),
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Copy Path'), findsOneWidget);
+    expect(find.text('New File...'), findsNothing);
+    expect(find.text('Rename...'), findsNothing);
+    expect(find.text('Delete'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // A file the conversation names opens there too, read-only.
+    panel.open(
+      conversation,
+      FileOpenRequest(at('lib/main.dart'), readOnly: true),
+      listAway: true,
+    );
+    final code = find.textContaining('void main()', findRichText: true);
+    await waitForAsync(tester, () => code.evaluate().isNotEmpty);
 
     await tester.pumpWidget(const SizedBox.shrink());
     client.desktops.selectHost(null);
@@ -2137,9 +2304,29 @@ void main() {
         unsupported,
       );
       expect(kernel.effort.selected, 'low');
+      // A project's files are browsed as the phone does (the side panel),
+      // but nothing is put on the host, nor a bot's folder read.
+      expect(
+        await desktop.call(LinkMethods.files, {'project': '/project'}),
+        isA<Map<String, Object?>>(),
+      );
       await expectLater(
-        desktop.call(LinkMethods.files, {'project': '/project'}),
+        desktop.call(LinkMethods.upload, {
+          'project': '/project',
+          'name': 'a.txt',
+          'data': 'YQ==',
+        }),
         blocked,
+      );
+      await expectLater(
+        desktop.call(LinkMethods.files, {'bot': 'assistant'}),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (error) => error.code,
+            'code',
+            LinkErrors.notFound,
+          ),
+        ),
       );
       await expectLater(
         desktop.call(LinkMethods.answer, {

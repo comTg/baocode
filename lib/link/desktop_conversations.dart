@@ -15,6 +15,7 @@ import '../chat/composer/composer_picker.dart';
 import '../chat/composer/composer_surface.dart';
 import '../chat/composer/kernel_option_text.dart';
 import '../chat/composer/qoder_factor_label.dart';
+import '../chat/side_panel/file_open.dart' show FileOpenRequest;
 import '../chat/floating/floating_registry.dart';
 import '../chat/panels/context_usage_panel.dart';
 import '../chat/panels/interaction_panel.dart';
@@ -52,6 +53,8 @@ class DesktopConversationView extends StatelessWidget {
     this.sidebarAtRight = false,
     this.titleBarInset = Islands.inset,
     this.titleBarEnd = 8,
+    this.sidePanelToggle,
+    this.onOpenInPanel,
   });
 
   final DesktopLink link;
@@ -60,6 +63,14 @@ class DesktopConversationView extends StatelessWidget {
   final bool sidebarAtRight;
   final double titleBarInset;
   final double titleBarEnd;
+
+  /// At the end of the conversation's card's top row: the side panel's
+  /// button, where its project's files can be browsed.
+  final Widget? sidePanelToggle;
+
+  /// Shows a file the conversation names in the side panel, in place of a
+  /// dialog (see [DesktopFileLinks.onOpenInPanel]).
+  final ValueChanged<FileOpenRequest>? onOpenInPanel;
 
   @override
   Widget build(BuildContext context) {
@@ -114,23 +125,34 @@ class DesktopConversationView extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(
                         horizontal: Islands.inset,
                       ),
-                      child: Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: TitleBarDragHandle(
-                          child: HoverScrollText(
-                            title ??
-                                (draftProject == null
-                                    ? host.name
-                                    : l10n.sidebarNewAgentIn(
-                                        draftProject.name,
-                                      )),
-                            style: TextStyle(
-                              color: AppColors.textMuted,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: TitleBarDragHandle(
+                                child: HoverScrollText(
+                                  title ??
+                                      (draftProject == null
+                                          ? host.name
+                                          : l10n.sidebarNewAgentIn(
+                                              draftProject.name,
+                                            )),
+                                  style: TextStyle(
+                                    color: AppColors.textMuted,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                          if (sidePanelToggle case final toggle?)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 8),
+                              child: toggle,
+                            ),
+                        ],
                       ),
                     ),
                   ),
@@ -166,6 +188,7 @@ class DesktopConversationView extends StatelessWidget {
                           link: link,
                           session: session,
                           host: host,
+                          onOpenInPanel: onOpenInPanel,
                         ),
                 ),
               ],
@@ -261,11 +284,13 @@ class _DesktopSessionView extends StatefulWidget {
     required this.link,
     required this.session,
     required this.host,
+    this.onOpenInPanel,
   });
 
   final DesktopLink link;
   final DesktopSession session;
   final LinkedDesktop host;
+  final ValueChanged<FileOpenRequest>? onOpenInPanel;
 
   @override
   State<_DesktopSessionView> createState() => _DesktopSessionViewState();
@@ -751,16 +776,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final permission = choice('permission');
     final model = choice('model');
     final effort = choice('effort');
-    final state = link.state;
-    final projectId =
-        current.draftProject ??
-        state?.sessions
-            .where((session) => session.id == current.id)
-            .firstOrNull
-            ?.project;
-    final project = state?.projects
-        .where((project) => project.id == projectId)
-        .firstOrNull;
+    final project = link.projectOf(current);
     final history = ChatHistoryView(
       feed: current,
       underTitle: true,
@@ -810,6 +826,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                   link: link,
                   session: current,
                   project: project,
+                  onOpenInPanel: widget.onOpenInPanel,
                   child: history,
                 )
               : history,

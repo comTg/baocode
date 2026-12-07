@@ -84,9 +84,15 @@ class FilePreview extends StatefulWidget {
     this.onPreviewLeft,
     this.watchDirectory,
     this.tailPollInterval,
+    this.onOpenInDefaultApp,
   });
 
   final FileOpenRequest request;
+
+  /// Open in Default App, for a file it does not show (a binary, one too
+  /// large) of a host whose files are not this machine's (a linked
+  /// desktop's: downloaded first); this machine's own open as they are.
+  final ValueChanged<String>? onOpenInDefaultApp;
 
   /// The agent's change pending in the file, shown in its text where it is
   /// edited here.
@@ -787,12 +793,17 @@ class _FilePreviewState extends State<FilePreview> {
           onRetry: () => setState(_start),
           // This machine's files only, not a remote project's host's, and
           // the file itself, not another version of it.
-          onOpenInDefaultApp:
-              widget.files is! IdeHostFiles &&
-                  WindowControls.canOpenInDefaultApp &&
-                  _request.modified == null
-              ? () => unawaited(openExternal(_request.path))
-              : null,
+          onOpenInDefaultApp: switch (widget.onOpenInDefaultApp) {
+            final open? when _request.modified == null => () => open(
+              _request.path,
+            ),
+            _
+                when widget.files is! IdeHostFiles &&
+                    WindowControls.canOpenInDefaultApp &&
+                    _request.modified == null =>
+              () => unawaited(openExternal(_request.path)),
+            _ => null,
+          },
         );
       case _Text() || _Diff() when _markdown != null && !_source:
         return _markdownPreview(_markdown!);

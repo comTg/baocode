@@ -1639,7 +1639,7 @@ class LinkHost extends ChangeNotifier {
     'queueActions': true,
     'questionAnswers': true,
     'filePreview': true,
-    'fileDownload': true,
+    'projectFiles': true,
     if (quota != null) 'qoderUsage': true,
     'device': _deviceInfo().toJson(),
   };
@@ -1675,8 +1675,19 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.markSeen:
       case LinkMethods.quota:
       case LinkMethods.filePreview:
-      case LinkMethods.fileDownload:
         return bridge.handle(method, params);
+      // A project's files, as the phone browses them (the side panel's):
+      // a project's only, not a bot's folder.
+      case LinkMethods.files:
+      case LinkMethods.folder:
+      case LinkMethods.read:
+      case LinkMethods.image:
+      case LinkMethods.download:
+        return bridge.handle(method, {
+          'project': params['project'],
+          'path': ?params['path'],
+          if (params['pieces'] == true) 'pieces': true,
+        });
       case LinkMethods.send:
         return bridge.handle(method, {
           'session': params['session'] is String ? params['session'] : '',

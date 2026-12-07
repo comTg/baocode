@@ -75,41 +75,6 @@ Future<Map<String, Object?>> desktopFilePreview({
   }
 }
 
-/// The file [desktopFilePreview] finds for [path], all of it however large
-/// (an APK, a PDF, a video), [LinkLimits.piece] at a time as it is sent.
-Future<LinkPieces> desktopFileDownload({
-  required IdeFileService files,
-  required p.Context paths,
-  required List<(String name, String root)> roots,
-  required String path,
-}) async {
-  final file = await _find(files, paths, roots, path);
-  final ({Uint8List bytes, int size}) first;
-  try {
-    first = await file.access.read(file.resolved, 0, LinkLimits.piece);
-  } on Exception {
-    throw _missing;
-  }
-  final size = first.size;
-  Stream<Uint8List> pieces() async* {
-    var offset = first.bytes.length;
-    if (offset > 0) yield first.bytes;
-    while (offset < size) {
-      final part = await file.access.read(
-        file.resolved,
-        offset,
-        math.min(LinkLimits.piece, size - offset),
-      );
-      // Cut short while sent: the other end is told fewer came.
-      if (part.bytes.isEmpty) throw _missing;
-      offset += part.bytes.length;
-      yield part.bytes;
-    }
-  }
-
-  return LinkPieces(size, pieces());
-}
-
 /// How [desktopFilePreview] gets at the files of a project's machine.
 class _Access {
   _Access(this.paths, this._realPath, this._hasType, this.read);

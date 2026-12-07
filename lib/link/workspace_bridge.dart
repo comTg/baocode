@@ -971,27 +971,7 @@ class WorkspaceBridge {
           params['path'] as String? ?? '',
         );
       case LinkMethods.filePreview when desktop:
-        return _desktopFile(
-          params,
-          (files, paths, roots, path) => desktopFilePreview(
-            files: files,
-            paths: paths,
-            roots: roots,
-            path: path,
-            stat: params['stat'] == true,
-            encodeImage: _encodeBytesAsync,
-          ),
-        );
-      case LinkMethods.fileDownload when desktop:
-        return _desktopFile(
-          params,
-          (files, paths, roots, path) => desktopFileDownload(
-            files: files,
-            paths: paths,
-            roots: roots,
-            path: path,
-          ),
-        );
+        return _filePreview(params);
       case LinkMethods.read:
         return _readFile(
           _filesProject(params),
@@ -1658,19 +1638,7 @@ class WorkspaceBridge {
     };
   }
 
-  /// What [read] gives of the file a paired desktop names in [params], in
-  /// the session it follows ([LinkMethods.filePreview],
-  /// [LinkMethods.fileDownload]).
-  Future<T> _desktopFile<T>(
-    Map<String, Object?> params,
-    Future<T> Function(
-      IdeFileService files,
-      p.Context paths,
-      List<(String, String)> roots,
-      String path,
-    )
-    read,
-  ) async {
+  Future<Map<String, Object?>> _filePreview(Map<String, Object?> params) async {
     final thread = _thread(params['session']);
     final id = idOf(thread);
     final project = thread.project;
@@ -1702,7 +1670,14 @@ class WorkspaceBridge {
         ? const <(String, String)>[]
         : _rootsOf(project);
     final roots = rootsOf();
-    final result = await read(files, paths, roots, path);
+    final result = await desktopFilePreview(
+      files: files,
+      paths: paths,
+      roots: roots,
+      path: path,
+      stat: params['stat'] == true,
+      encodeImage: _encodeBytesAsync,
+    );
     checkFollow();
     final currentRoots = rootsOf().toSet();
     if (currentRoots.length != roots.length ||

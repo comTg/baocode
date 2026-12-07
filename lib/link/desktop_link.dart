@@ -11,6 +11,7 @@ import '../chat/composer/composer_draft.dart';
 import '../kernel/kernel_types.dart';
 import 'chat_codec.dart';
 import 'interaction_codec.dart';
+import 'linked_project_files.dart';
 
 /// A host authorized to be opened from this device.
 class LinkedDesktop {
@@ -93,7 +94,41 @@ class DesktopLink extends ChangeNotifier {
 
   bool get supportsFilePreview => connected && _active!.filePreview;
 
-  bool get supportsFileDownload => connected && _active!.fileDownload;
+  /// Whether the host lets this desktop browse its projects' files, as the
+  /// phone does ([projectFilesOf]).
+  bool get supportsProjectFiles => connected && _active!.projectFiles;
+
+  /// The project [current] (a conversation of the host, or one being
+  /// started) is in, as the host lists it; null while it is not known.
+  ProjectInfo? projectOf(DesktopSession current) {
+    final state = this.state;
+    final id =
+        current.draftProject ??
+        state?.sessions
+            .where((session) => session.id == current.id)
+            .firstOrNull
+            ?.project;
+    return state?.projects.where((project) => project.id == id).firstOrNull;
+  }
+
+  /// [project]'s files on the host connected now, read through it: the
+  /// same for as long as the connection is; null where it lets none.
+  LinkedProjectFiles? projectFilesOf(ProjectInfo project) {
+    final link = _active;
+    final peer = link?.peer;
+    if (link == null || peer == null || !supportsProjectFiles) return null;
+    final kept = link.projectFileServices[project.id];
+    if (kept != null &&
+        identical(kept.peer, peer) &&
+        kept.root == project.path) {
+      return kept;
+    }
+    return link.projectFileServices[project.id] = LinkedProjectFiles(
+      peer,
+      project: project.id,
+      root: project.path,
+    );
+  }
 
   bool get supportsQueueActions => connected && _active!.queueActions;
 
@@ -469,7 +504,7 @@ class DesktopLink extends ChangeNotifier {
       ..queueActions = hello['queueActions'] == true
       ..questionAnswers = hello['questionAnswers'] == true
       ..filePreview = hello['filePreview'] == true
-      ..fileDownload = hello['fileDownload'] == true
+      ..projectFiles = hello['projectFiles'] == true
       ..qoderUsage = hello['qoderUsage'] == true
       ..attempt = 0
       ..error = null
@@ -840,19 +875,6 @@ class DesktopLink extends ChangeNotifier {
     }
   }
 
-  /// The file [path] of [current]'s host, however large, its bytes as they
-  /// come ([LinkMethods.fileDownload]); they go on coming should the user
-  /// go to another conversation meanwhile.
-  Future<LinkPieces> fileDownload(DesktopSession current, String path) async {
-    if (!supportsFileDownload) {
-      throw const LinkRemoteException(LinkErrors.unsupported, 'Downloads');
-    }
-    final reply = await _sessionPeer(current)
-        .fetch(LinkMethods.fileDownload, {'session': current.id, 'path': path});
-    if (reply is LinkPieces) return reply;
-    throw const FormatException('Invalid file download');
-  }
-
   Future<void> refreshQuota(DesktopSession current) async {
     await _sessionPeer(current)
         .call(LinkMethods.quota, {'session': current.id});
@@ -938,7 +960,11 @@ class _DesktopConnection {
   bool queueActions = false;
   bool questionAnswers = false;
   bool filePreview = false;
-  bool fileDownload = false;
+  bool projectFiles = false;
+
+  /// [DesktopLink.projectFilesOf], by project: each over the [peer] it was
+  /// made with.
+  final Map<String, LinkedProjectFiles> projectFileServices = {};
   bool qoderUsage = false;
   StreamSubscription<LinkEvent>? events;
   StreamSubscription<LinkPath>? paths;

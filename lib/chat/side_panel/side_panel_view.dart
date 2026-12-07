@@ -693,6 +693,7 @@ class AgentSidePanelView extends StatelessWidget {
         card: tabs.shown != SidePanelSection.changes || _git == null,
         tabs: _SectionBar(
           panel: panel,
+          conversation: session,
           session: session,
           tabs: tabs,
           changes: _gits.fold(0, (sum, git) => sum + (git.state?.count ?? 0)),
@@ -1448,6 +1449,291 @@ class AgentSidePanelView extends StatelessWidget {
   );
 }
 
+/// The side panel of a linked desktop's conversation ([conversation]): its
+/// project's files on that desktop ([files]), as a local conversation's
+/// files page has them (the tree; the files opened from it, or from the
+/// conversation, in tabs over their preview), only looked at: nothing made,
+/// changed or deleted there.
+class LinkedSidePanelView extends StatelessWidget {
+  const LinkedSidePanelView({
+    super.key,
+    required this.panel,
+    required this.conversation,
+    required this.files,
+    required this.root,
+    required this.paths,
+    required this.title,
+    required this.explorerKey,
+    this.colorize,
+    this.onOpenInDefaultApp,
+    this.titleBarInset = 0,
+    this.leading,
+    this.windowTitleBar = true,
+  });
+
+  final AgentSidePanel panel;
+
+  /// Whose tabs these are (see [AgentSidePanel.tabsOf]).
+  final Object conversation;
+
+  /// The project's files, read on the desktop.
+  final IdeHostFiles files;
+
+  /// The project's folder there, the tree's root.
+  final String root;
+
+  /// How the desktop spells paths.
+  final p.Context paths;
+
+  /// Over the tree: the project's name.
+  final String title;
+
+  /// What the tree is kept by (see [AgentSidePanel.explorerOf]): the
+  /// desktop's, apart from a project here of the same path.
+  final String explorerKey;
+  final CodeColorizer? colorize;
+
+  /// Open in Default App of one of its files (downloaded first).
+  final ValueChanged<String>? onOpenInDefaultApp;
+
+  /// See [AgentSidePanelView.titleBarInset].
+  final double titleBarInset;
+
+  /// See [AgentSidePanelView.leading].
+  final Widget? leading;
+
+  /// See [AgentSidePanelView.windowTitleBar].
+  final bool windowTitleBar;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: panel,
+    builder: (context, _) {
+      // Its only page.
+      final tabs = panel.tabsOf(conversation)..section = SidePanelSection.files;
+      return IslandTabbedCard(
+        tabsHeight: AppMetrics.titleBarHeight,
+        color: AppColors.code,
+        tabs: _SectionBar(
+          panel: panel,
+          conversation: conversation,
+          sections: const [SidePanelSection.files],
+          tabs: tabs,
+          changes: 0,
+          inset: titleBarInset,
+          leading: leading,
+          windowTitleBar: windowTitleBar,
+        ),
+        body: _filesPage(context, tabs),
+      );
+    },
+  );
+
+  FileOpenRequest _request(String path, [FileLineRange? range]) =>
+      FileOpenRequest(path, range: range, readOnly: true);
+
+  Widget _filesPage(BuildContext context, SidePanelTabs tabs) {
+    final l10n = context.l10n;
+    final explorer = panel.explorerOf(
+      root,
+      files,
+      paths: paths,
+      key: explorerKey,
+    );
+    final active = tabs.active;
+    return _Page(
+      key: ValueKey(('page', SidePanelSection.files, explorerKey)),
+      panel: panel,
+      list: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          IdeViewTitle(
+            title,
+            border: AgentSidePanelView._titleBorder,
+            actions: [
+              IdePaneAction(
+                icon: Codicons.refresh,
+                tooltip: l10n.cmdRefreshExplorer,
+                onPressed: () => unawaited(explorer.refresh()),
+              ),
+              IdePaneAction(
+                icon: Codicons.collapseAll,
+                tooltip: l10n.cmdCollapseExplorerFolders,
+                onPressed: explorer.collapseAll,
+              ),
+            ],
+          ),
+          Expanded(
+            child: IdeExplorer(
+              key: ObjectKey(explorer),
+              background: AppColors.code,
+              controller: explorer,
+              local: false,
+              readOnly: true,
+              onOpen: (path, _) => panel.open(conversation, _request(path)),
+              onOpenInDefaultApp: onOpenInDefaultApp,
+              onError: (error) => _showError(context, error),
+            ),
+          ),
+        ],
+      ),
+      tabs: _fileTabs(context, tabs, active),
+      body: active == null
+          ? _EmptySection(l10n.sidePanelSelectFile)
+          : ShownWhenReady(child: _preview(active)),
+    );
+  }
+
+  void _showError(BuildContext context, Object error) {
+    final l10n = context.l10n;
+    unawaited(
+      showIdeDialog(
+        context,
+        type: IdeDialogType.error,
+        message: localizedFileError(l10n, error),
+        buttons: const [],
+        cancel: l10n.commonOk,
+      ),
+    );
+  }
+
+  Widget _fileTabs(
+    BuildContext context,
+    SidePanelTabs tabs,
+    SidePanelTab? active,
+  ) {
+    final l10n = context.l10n;
+    final list = tabs.files;
+    final descriptions = ideTabDescriptions([
+      for (final tab in list) tab.path,
+    ], root);
+    return _TabStrip(
+      key: ValueKey((SidePanelSection.files, conversation)),
+      selected: active,
+      leading: IdeActionButton(
+        key: const ValueKey('side-panel-list-toggle'),
+        icon: panel.listShown
+            ? Codicons.layoutSidebarLeft
+            : Codicons.layoutSidebarLeftOff,
+        tooltip: panel.listShown
+            ? l10n.sidePanelHideList
+            : l10n.sidePanelShowList,
+        onPressed: panel.toggleList,
+      ),
+      onMove: (tab, index) =>
+          panel.moveTab(conversation, tab as SidePanelTab, index),
+      entries: [
+        for (final (i, tab) in list.indexed)
+          (
+            id: tab,
+            child: _Tab(
+              active: identical(active, tab),
+              icon: FileIcon(tab.path, size: _Tab.iconSize),
+              label: paths.basename(tab.path),
+              description: descriptions[i],
+              tooltip: tab.path,
+              preview: tab.preview,
+              onTap: () => panel.activate(conversation, tab),
+              onDoubleTap: tab.preview ? () => panel.pin(tab) : null,
+              onClose: () => panel.close(conversation, tab),
+              menu: () => _tabMenu(context, list, tab),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// A file's tab's menu: closing it and the others, its path copied,
+  /// where it is in the tree, and where else it opens (on this computer).
+  List<IdeMenuEntry> _tabMenu(
+    BuildContext context,
+    List<SidePanelTab> list,
+    SidePanelTab tab,
+  ) {
+    final l10n = context.l10n;
+    final path = tab.path;
+    final inside = paths.isWithin(root, path);
+    return ideMenuGroups([
+      AgentSidePanelView._closeItems(
+        context,
+        id: tab,
+        index: list.indexOf(tab),
+        count: list.length,
+        close: (which) {
+          for (final tab in which([...list])) {
+            panel.close(conversation, tab);
+          }
+        },
+      ),
+      [
+        IdeMenuAction(
+          l10n.tabCopyPath,
+          onSelected: () =>
+              unawaited(Clipboard.setData(ClipboardData(text: path))),
+        ),
+        if (inside)
+          IdeMenuAction(
+            l10n.tabCopyRelativePath,
+            onSelected: () => unawaited(
+              Clipboard.setData(
+                ClipboardData(text: paths.relative(path, from: root)),
+              ),
+            ),
+          ),
+      ],
+      [
+        if (inside)
+          IdeMenuAction(
+            l10n.sidePanelRevealInFiles,
+            onSelected: () => unawaited(
+              panel
+                  .explorerOf(root, files, paths: paths, key: explorerKey)
+                  .reveal(path),
+            ),
+          ),
+        if (canSaveFileCopy)
+          IdeMenuAction(
+            l10n.cmdSaveAs,
+            onSelected: () => unawaited(
+              saveFileCopyAs(files, path, context: context).then<void>(
+                (_) {},
+                onError: (Object error) {
+                  if (context.mounted) _showError(context, error);
+                },
+              ),
+            ),
+          ),
+        if (onOpenInDefaultApp case final open?)
+          IdeMenuAction(l10n.openInDefaultApp, onSelected: () => open(path)),
+      ],
+    ]);
+  }
+
+  Widget _preview(SidePanelTab tab) => FilePreview(
+    key: ValueKey((conversation, tab.path)),
+    request: tab.request,
+    reveal: tab.reveal,
+    viewState: panel.viewStateOf(tab.path),
+    onPreviewLeft: (line) => panel.keepViewState(
+      tab.path,
+      (kept) => kept.copyWith(previewLine: line),
+    ),
+    highlights: panel.highlights,
+    files: files,
+    root: root,
+    readBytes: files.readBytes,
+    paths: paths,
+    colorize: colorize,
+    onOpenFile: (request) {
+      final path = FileLink.resolvePath(request.path, root, paths: paths);
+      if (path != null) {
+        panel.open(conversation, _request(path, request.range));
+      }
+    },
+    onOpenInDefaultApp: onOpenInDefaultApp,
+  );
+}
+
 /// Closes [tabs] of [conversation] in [panel], asking first, as the IDE's
 /// editor does, whether to save the changes of each not saved: none from
 /// one canceled on.
@@ -1629,7 +1915,9 @@ class SidePanelRail extends StatelessWidget {
 class _SectionBar extends StatelessWidget {
   const _SectionBar({
     required this.panel,
-    required this.session,
+    required this.conversation,
+    this.session,
+    this.sections,
     required this.tabs,
     required this.changes,
     this.inset = 0,
@@ -1637,7 +1925,15 @@ class _SectionBar extends StatelessWidget {
     this.windowTitleBar = true,
   });
   final AgentSidePanel panel;
-  final ChatSession session;
+
+  /// Whose pages they are: [session], or a linked desktop's conversation.
+  final Object conversation;
+
+  /// The conversation's here; none for a linked desktop's.
+  final ChatSession? session;
+
+  /// The pages there, where they are not the conversation's here.
+  final List<SidePanelSection>? sections;
   final SidePanelTabs tabs;
 
   /// See [AgentSidePanelView.windowTitleBar].
@@ -1661,14 +1957,16 @@ class _SectionBar extends StatelessWidget {
 
   /// The pages there: the usage's once a call of the conversation is kept,
   /// the plan's once there is one.
-  List<SidePanelSection> get _sections => [
-    for (final section in alwaysShownSections)
-      if (section != SidePanelSection.usage ||
-          _usageOffered(session, picked: tabs.section))
-        section,
-    if (tabs.plan != null) SidePanelSection.plan,
-    if (_portsHost(session) != null) SidePanelSection.ports,
-  ];
+  List<SidePanelSection> get _sections =>
+      sections ??
+      [
+        for (final section in alwaysShownSections)
+          if (section != SidePanelSection.usage ||
+              _usageOffered(session, picked: tabs.section))
+            section,
+        if (tabs.plan != null) SidePanelSection.plan,
+        if (_portsHost(session) != null) SidePanelSection.ports,
+      ];
 
   /// What the tabs of [sections] take with their names (see
   /// [_SectionTab]), with [counts] by page: more than that, they show only
@@ -1718,9 +2016,11 @@ class _SectionBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final running = session.terminalTasks
-        .where((task) => task.status == CommandStatus.running)
-        .length;
+    final running =
+        session?.terminalTasks
+            .where((task) => task.status == CommandStatus.running)
+            .length ??
+        0;
     // On macOS it is part of the window's top, as the conversation's title
     // bar beside it: its empty part drags the window, and a double click
     // there does what one on the system's title bar does.
@@ -1769,7 +2069,7 @@ class _SectionBar extends StatelessWidget {
                     SidePanelSection.changes => changes,
                     SidePanelSection.terminal => running,
                   },
-                  onTap: () => panel.showSection(session, section),
+                  onTap: () => panel.showSection(conversation, section),
                 ),
               ],
               const SizedBox(width: _SectionTab.spacing),
@@ -1802,7 +2102,7 @@ class _SectionBar extends StatelessWidget {
                     l10n.sidePanelHide,
                     ChatCommandIds.toggleSidePanel,
                   ),
-                  onPressed: () => panel.hideFor(session),
+                  onPressed: () => panel.hideFor(conversation),
                 ),
               ),
               const SizedBox(width: 2),

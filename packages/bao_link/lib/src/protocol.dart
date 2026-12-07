@@ -18,9 +18,10 @@ abstract final class LinkMethods {
   /// explicit approval on the host. `"modelChoices": true` in the desktop
   /// reply means it supports [choose] for models and reasoning effort,
   /// `"sessionChoices": true` for modes and approval permissions, and
-  /// `"filePreview": true` for [filePreview], `"fileDownload": true` for
-  /// [fileDownload]. `"qoderUsage": true` opts into
-  /// the model catalog refresh variant of [quota].
+  /// `"filePreview": true` for [filePreview], `"projectFiles": true` for the
+  /// phone's [files], [folder], [read], [image] and [download] (a project's
+  /// files browsed in a side panel). `"qoderUsage": true` opts into the
+  /// model catalog refresh variant of [quota].
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
@@ -205,12 +206,6 @@ abstract final class LinkMethods {
   /// `notFound`.
   static const filePreview = 'filePreview';
 
-  /// Paired desktops only. `{"session", "path"}`: the file [filePreview]
-  /// finds, however large, to save on the desktop (one with no preview: an
-  /// APK, a PDF): `{"size", "pieces": true}`, then its bytes ([LinkPieces]).
-  /// Hosts that support it send `"fileDownload": true` in [hello].
-  static const fileDownload = 'fileDownload';
-
   /// `{}`: Claude Code's customizations on the desktop, the user's and
   /// its projects': `{"items": [LinkExtension]}`.
   static const extensions = 'extensions';
@@ -236,8 +231,9 @@ abstract final class LinkMethods {
 
   /// `{"project", "path", "pieces"?}`: any file of the machine, its bytes,
   /// for the phone to open in an app of its own (a video, a PDF, an
-  /// archive). With `pieces`, however large: `{"size", "pieces": true}`,
-  /// then the bytes on the stream, [LinkPieces]. Without (a phone before
+  /// archive), or a paired desktop to save (an APK). With `pieces`,
+  /// however large: `{"size", "pieces": true}`, then the bytes on the
+  /// stream, [LinkPieces]. Without (a phone before
   /// those), `{"data"}` (base64), or `{"tooLarge": true, "size"}` past
   /// [LinkLimits.download]; as a desktop before pieces answers either.
   static const download = 'download';
@@ -381,7 +377,6 @@ abstract final class LinkMethods {
   static const bulk = {
     read,
     filePreview,
-    fileDownload,
     image,
     download,
     upload,

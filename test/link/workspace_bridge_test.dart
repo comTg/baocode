@@ -270,27 +270,11 @@ void main() {
       });
     }
 
-    Future<List<int>> download(String path) async {
-      final pieces = await viewer.fetch(LinkMethods.fileDownload, {
-        'session': draft,
-        'path': path,
-      }) as LinkPieces;
-      final bytes = [for (final piece in await pieces.bytes.toList()) ...piece];
-      expect(bytes, hasLength(pieces.size));
-      return bytes;
-    }
-
-    expect(await download('binary'), [0, 1]);
-    expect(await download(secret.path), utf8.encode('private'));
-    expect(await download('big.txt'), hasLength(LinkLimits.file + 1));
-    await expectLater(download('missing.txt'), notFound);
-
     shared.removeFolder(project.path, extra.path);
     await expectLater(preview('other.txt'), notFound);
     expect(await preview(other.path), {'path': other.path, 'text': 'ok'});
     await viewer.call(LinkMethods.close, {'session': draft});
     await expectLater(preview(text.path), notFound);
-    await expectLater(download(text.path), notFound);
   });
 
   test(

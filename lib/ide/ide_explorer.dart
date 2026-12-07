@@ -788,6 +788,7 @@ class IdeExplorer extends StatefulWidget {
     this.onOpenInTerminal,
     this.isBound,
     this.local = true,
+    this.readOnly = false,
     this.repositories = const [],
     this.onAddFolder,
     this.onRemoveFolder,
@@ -795,6 +796,11 @@ class IdeExplorer extends StatefulWidget {
   });
 
   final IdeExplorerController controller;
+
+  /// Whether its files are only looked at (a linked desktop's): nothing
+  /// made, renamed, moved, deleted or pasted, nor dropped in; copied and
+  /// downloaded still.
+  final bool readOnly;
 
   /// What it is on; the side bar's by default.
   final Color? background;
@@ -1448,6 +1454,7 @@ class IdeExplorerState extends State<IdeExplorer>
   /// Whether what is dragged moves into [folder]: none of it is [folder]
   /// or above it, and some of it is elsewhere.
   bool _takes(String folder) {
+    if (widget.readOnly) return false;
     final dragging = _dragging;
     if (dragging == null || dragging.isEmpty) return false;
     final paths = _controller.paths;
@@ -1712,6 +1719,7 @@ class IdeExplorerState extends State<IdeExplorer>
   /// A remote project's are downloaded first, to be on it as this
   /// machine's, unless they are big (see [clipboardDownloadLimit]).
   void _copy(List<IdeExplorerRow> rows, {required bool cut}) {
+    if (cut && widget.readOnly) return;
     final paths = _paths(rows);
     final written = cut
         ? Future<void>.value()
@@ -1777,6 +1785,7 @@ class IdeExplorerState extends State<IdeExplorer>
   /// New File... / New Folder...: an input for the name in [parent] (the
   /// selection's folder when null).
   Future<void> startCreate({String? parent, required bool directory}) async {
+    if (widget.readOnly) return;
     final folder = parent ?? _folderOf(_selectedTarget);
     // Creating under an intermediate segment of a compacted folder splits the
     // chain right after [folder] so the input appears directly beneath it.
@@ -1792,7 +1801,7 @@ class IdeExplorerState extends State<IdeExplorer>
   }
 
   void startRename(IdeExplorerRow row) {
-    if (_controller.isRoot(row.path)) return;
+    if (widget.readOnly || _controller.isRoot(row.path)) return;
     setState(
       () => _edit = _ExplorerEdit.rename(
         row.path,
@@ -1908,6 +1917,7 @@ class IdeExplorerState extends State<IdeExplorer>
     List<IdeExplorerRow> targets, {
     bool permanently = false,
   }) async {
+    if (widget.readOnly) return;
     final rows = [
       for (final row in targets)
         if (!_controller.isRoot(row.path)) row,
@@ -2017,6 +2027,7 @@ class IdeExplorerState extends State<IdeExplorer>
     String folder, [
     ({List<ComposerFile> files, bool cut, bool external})? what,
   ]) async {
+    if (widget.readOnly) return;
     final toPaste = what ?? await _toPaste();
     if (toPaste == null || !mounted) return;
     final files = _controller.files;
@@ -2132,7 +2143,8 @@ class IdeExplorerState extends State<IdeExplorer>
     final targets = target == null
         ? const <IdeExplorerRow>[]
         : _targets(target);
-    final canPaste = isFolder && await _toPaste() != null;
+    final readOnly = widget.readOnly;
+    final canPaste = !readOnly && isFolder && await _toPaste() != null;
     if (!mounted) return;
     final multiple = targets.length > 1;
     final mac = ideUsesMacKeys;
@@ -2146,7 +2158,7 @@ class IdeExplorerState extends State<IdeExplorer>
       position: position,
       entries: ideMenuGroups([
         [
-          if (isFolder) ...[
+          if (isFolder && !readOnly) ...[
             IdeMenuAction(
               l10n.explorerNewFile,
               keybinding: _keybinding('explorer.newFile'),
@@ -2268,18 +2280,19 @@ class IdeExplorerState extends State<IdeExplorer>
           ],
         [
           if (!isRoot) ...[
-            IdeMenuAction(
-              l10n.commonCut,
-              keybinding: _keybinding('filesExplorer.cut'),
-              onSelected: () => _copy(targets, cut: true),
-            ),
+            if (!readOnly)
+              IdeMenuAction(
+                l10n.commonCut,
+                keybinding: _keybinding('filesExplorer.cut'),
+                onSelected: () => _copy(targets, cut: true),
+              ),
             IdeMenuAction(
               l10n.commonCopy,
               keybinding: _keybinding('filesExplorer.copy'),
               onSelected: () => _copy(targets, cut: false),
             ),
           ],
-          if (isFolder)
+          if (isFolder && !readOnly)
             IdeMenuAction(
               l10n.commonPaste,
               keybinding: _keybinding('filesExplorer.paste'),
@@ -2344,7 +2357,7 @@ class IdeExplorerState extends State<IdeExplorer>
             ),
         ],
         [
-          if (!isRoot) ...[
+          if (!isRoot && !readOnly) ...[
             if (!multiple)
               IdeMenuAction(
                 l10n.explorerRename,
@@ -2551,6 +2564,7 @@ class IdeExplorerState extends State<IdeExplorer>
       ),
     );
     // Files dragged in from other apps.
+    if (widget.readOnly) return tree;
     return FileDropRegion(delegate: _ExplorerFileDrop(this), child: tree);
   }
 
