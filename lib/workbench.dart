@@ -1102,6 +1102,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       return {
         if (link.canCreateSession) ChatCommandIds.newChat: _newLinkedChat,
         'workbench.action.toggleSidebarVisibility': _toggle,
+        if (_linkedFiles(link) != null)
+          ChatCommandIds.toggleSidePanel: _toggleSidePanel,
         openSettingsCommandId: () => unawaited(openSettings()),
         openKeybindingsCommandId: () =>
             unawaited(openSettings(SettingsSection.keyboard)),
@@ -3791,7 +3793,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
               : ide || (agent ?? _workspace.current) == null)
           ? null
           : _toggleSidePanel,
-      chatTools: !linked && (ide || (!_toolsInPanes && _titleInHeader)),
+      chatTools: linked || ide || (!_toolsInPanes && _titleInHeader),
       onOpenFolder: _openFolder,
       onOpenSettings: () => unawaited(openSettings()),
       onToggleContextPanel: () {

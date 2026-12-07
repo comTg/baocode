@@ -179,11 +179,11 @@ class WindowHeader extends StatefulWidget {
   /// terminal's.
   final Widget? reloadChat;
 
-  /// Whether the strip has the chat's terminal and side panel buttons: only
-  /// where it has the conversation's title, the card having no row of its
-  /// own for them; else the card's row has them, as on macOS (the menus
-  /// still toggle the focused one's). Open in Editor stays, the focused
-  /// one's project's: the window's, at its top right.
+  /// Whether the strip has the chat's terminal and side panel buttons.
+  /// Linked conversations put their side panel button here. Local chats do
+  /// so where the strip has the conversation's title; otherwise the card's
+  /// row has the buttons, as on macOS (the menus still toggle the focused
+  /// one's). Open in Editor stays in the window's top right.
   final bool chatTools;
 
   /// The File menu's Settings…: opens the settings dialog.

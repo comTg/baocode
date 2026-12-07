@@ -53,6 +53,7 @@ import 'package:baocode/settings/app_settings.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/workspace/window_header/window_header.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart'
@@ -1393,6 +1394,63 @@ void main() {
     unawaited(host.setDesktopEnabled(false));
     await tester.pumpAndSettle();
   });
+
+  testWidgets('the Windows header toggles the linked conversation side panel', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final root = Directory.systemTemp.createTempSync('bao-link-panel-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    await setUpLinks(
+      disposeClientWorkspace: false,
+      projects: [Project('Fixture', root.path)],
+    );
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final toggle = find.descendant(
+      of: find.byType(WindowHeader),
+      matching: find.byType(SidePanelToggle),
+    );
+    final panel = find.byType(LinkedSidePanelView);
+    expect(toggle, findsNothing);
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await tester.pumpAndSettle();
+    expect(toggle, findsOneWidget);
+    expect(tester.widget<SidePanelToggle>(toggle).shown, isFalse);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(panel, findsOneWidget);
+    expect(tester.widget<SidePanelToggle>(toggle).shown, isTrue);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(tester.widget<SidePanelToggle>(toggle).shown, isFalse);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('browses the host project read-only in the side panel', (
     tester,
