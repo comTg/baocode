@@ -29,6 +29,7 @@ import '../icons/project_icon_picker.dart';
 import '../icons/project_icon_view.dart';
 import '../ide/ide_button.dart' show IdeButtonColors;
 import '../ide/ide_commands.dart' show ideUsesMacKeys;
+import '../ide/ide_dialog.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_list.dart';
 import '../ide/ide_speed_search.dart';

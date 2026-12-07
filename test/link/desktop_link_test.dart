@@ -9,6 +9,7 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart'
     show ChatSession, ComposerMessage;
 import 'package:baocode/chat/chat_width.dart';
+import 'package:baocode/chat/composer/composer.dart' show ComposerSendButton;
 import 'package:baocode/chat/composer/composer_surface.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/chat/panels/interaction_panel.dart';
@@ -2361,6 +2362,182 @@ void main() {
     expect(host.desktopClients, isEmpty);
   });
 
+  test('a linked desktop stops, edits and manages the hosted conversation', () async {
+    await setUpLinks();
+    final first = kernel;
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    await pumpEventQueue();
+    final links = client.desktops;
+    expect(links.supportsSessionActionsOn(host.id), isTrue);
+    links.openSession(WorkspaceBridge.idOf(thread));
+    await pumpEventQueue();
+    final session = links.session!;
+    expect(links.supportsControls, isTrue);
+    expect(links.supportsChoice('context'), isTrue);
+    expect(session.canEditMessages, isTrue);
+    final unsupported = throwsA(
+      isA<LinkRemoteException>().having(
+        (error) => error.code,
+        'code',
+        LinkErrors.unsupported,
+      ),
+    );
+    final notFound = throwsA(
+      isA<LinkRemoteException>().having(
+        (error) => error.code,
+        'code',
+        LinkErrors.notFound,
+      ),
+    );
+
+    // Files named in the message go with it.
+    await links.send(
+      session,
+      'Look at @lib/main.dart',
+      'mention',
+      suggestReplies: false,
+      mentions: const ['lib/main.dart'],
+    );
+    await _until(
+      () => session.interaction?['id'] == 'approval',
+      'approval ${session.interaction} ${session.isStreaming} ${first.sent.length}',
+    );
+    expect(
+      first.sent.last.mentions.any((path) => path.endsWith('lib/main.dart')),
+      isTrue,
+    );
+    expect(session.isStreaming, isTrue);
+
+    // The approval offers no Always: none taken.
+    await expectLater(
+      links.answer(
+        session,
+        'approval',
+        const ApprovalAnswer(ApprovalDecision.allowAlways),
+      ),
+      throwsA(isA<LinkRemoteException>()),
+    );
+    expect(first.decisions, isEmpty);
+
+    // Stopped from here, as on the host.
+    await links.stop(session);
+    expect(first.cancels, 1);
+    await links.answer(
+      session,
+      'approval',
+      const ApprovalAnswer(ApprovalDecision.allowOnce),
+    );
+    await _until(() => session.interaction == null, 'answered');
+
+    // One that offers it is always allowed.
+    first.ask(
+      const ApprovalRequest(
+        id: 'always',
+        title: 'Run the checks?',
+        toolName: 'Shell',
+        alwaysAllowLabel: 'Yes, and don’t ask again for flutter test',
+      ),
+    );
+    await _until(() => session.interaction?['always'] != null, 'always');
+    await links.answer(
+      session,
+      'always',
+      const ApprovalAnswer(ApprovalDecision.allowAlways),
+    );
+    expect(first.decisions, [
+      ApprovalDecision.allowOnce,
+      ApprovalDecision.allowAlways,
+    ]);
+    await _until(() => !session.isStreaming, 'ended');
+
+    // A task not running, no plan put, an agent that cannot go back: told.
+    await links.stopTask(session, 'gone');
+    await expectLater(links.startPlan(session), notFound);
+    expect(session.awaitingPlan, isNull);
+    await expectLater(
+      links.edit(session, 0, const ComposerMessage(text: 'Edited')),
+      unsupported,
+    );
+    await expectLater(links.rewindPlan(session, 0), unsupported);
+    // Asked from the history: nothing to ask, as from a host before it.
+    expect(await session.rewindPlanAt(0), isEmpty);
+    await links.keepChanges(session);
+    await links.undoChanges(session, const ['lib/main.dart']);
+
+    // Renamed, pinned, archived and deleted there.
+    final id = WorkspaceBridge.idOf(thread);
+    await links.renameSession(host.id, id, 'Renamed from the laptop');
+    expect(thread.title, 'Renamed from the laptop');
+    await links.pinSession(host.id, id, true);
+    expect(thread.pinned, isTrue);
+    await links.pinSession(host.id, id, false);
+    expect(thread.pinned, isFalse);
+    final other = workspace.startAgent(workspace.projects.first);
+    other.session.attach();
+    other.session.send(const ComposerMessage(text: 'Another conversation'));
+    await pumpEventQueue();
+    await links.archiveSession(host.id, WorkspaceBridge.idOf(other));
+    expect(other.archived, isTrue);
+    // Archived, it is no longer the desktop's to reach.
+    await expectLater(
+      links.deleteSession(host.id, WorkspaceBridge.idOf(other)),
+      notFound,
+    );
+    await links.deleteSession(host.id, id);
+    await pumpEventQueue();
+    expect(workspace.threads, isNot(contains(thread)));
+  });
+
+  testWidgets('stops the hosted turn from the linked composer', (tester) async {
+    await setUpLinks(disposeClientWorkspace: false);
+    final first = kernel;
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await tester.pumpAndSettle();
+    final remote = client.desktops.session!;
+    expect(remote.ready, isTrue);
+    ComposerSendButton button() =>
+        tester.widget<ComposerSendButton>(find.byType(ComposerSendButton));
+    expect(button().streaming, isFalse);
+
+    final composer = find.widgetWithText(
+      TextField,
+      'Continue this conversation…',
+    );
+    await tester.enterText(composer, 'Run the checks');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(remote.isStreaming, isTrue);
+    expect(button().streaming, isTrue);
+    await tester.tap(find.byType(ComposerSendButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(first.cancels, 1);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
+  });
+
   test(
     'rejects phone invitations for desktop pairing and limits desktop requests',
     () async {
@@ -2435,20 +2612,29 @@ void main() {
         needsFollow,
       );
       await expectLater(desktop.call(LinkMethods.screenStatus), blocked);
-      await expectLater(
-        desktop.call(LinkMethods.choose, {
-          'session': session,
-          'kind': 'context',
-          'option': 'anything',
-        }),
-        blocked,
-      );
       final unsupported = throwsA(
         isA<LinkRemoteException>().having(
           (error) => error.code,
           'code',
           LinkErrors.unsupported,
         ),
+      );
+      // A context size goes with the model it is for, as an effort does.
+      await expectLater(
+        desktop.call(LinkMethods.choose, {
+          'session': session,
+          'kind': 'context',
+          'option': 'anything',
+        }),
+        unsupported,
+      );
+      await expectLater(
+        desktop.call(LinkMethods.choose, {
+          'session': session,
+          'kind': 'fast',
+          'option': 'on',
+        }),
+        blocked,
       );
       await expectLater(
         desktop.call(LinkMethods.choose, {
@@ -2501,14 +2687,24 @@ void main() {
           ),
         ),
       );
+      // Nothing asked: nothing always allowed.
       await expectLater(
         desktop.call(LinkMethods.answer, {
           'session': WorkspaceBridge.idOf(thread),
           'request': 'approval',
           'answer': {'t': 'approval', 'decision': 'allowAlways'},
         }),
-        blocked,
+        needsFollow,
       );
+      // Nor a bot's files, nor one of the phone's own requests.
+      await expectLater(
+        desktop.call(LinkMethods.uploadPieces, {
+          'bot': 'assistant',
+          'name': 'a.txt',
+        }),
+        throwsA(isA<LinkRemoteException>()),
+      );
+      await expectLater(desktop.call(LinkMethods.extensions), blocked);
       await expectLater(
         desktop.call(LinkMethods.send, {
           'project': '/project',
@@ -2586,6 +2782,13 @@ void main() {
       );
     },
   );
+}
+
+Future<void> _until(bool Function() done, [String? reason]) async {
+  for (var i = 0; i < 200 && !done(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  expect(done(), isTrue, reason: reason);
 }
 
 class _SharedPlatform extends FakeLinkPlatform {
@@ -2826,8 +3029,10 @@ class _ApprovalKernel
     _events.add(TurnEnded(++_seq, sent.last.id));
   }
 
+  int cancels = 0;
+
   @override
-  void cancel() {}
+  void cancel() => cancels++;
 
   @override
   void restart() {}

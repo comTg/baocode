@@ -126,8 +126,9 @@ abstract final class LinkMethods {
   /// `{"session", "kind", "option"}`: picks a model, a mode, a permission
   /// mode, an effort or a context size (see [LinkChoice]). Desktop clients
   /// can pick `model`, `effort`, `mode` or `permission` as advertised by
-  /// [hello]; for `effort` they also pass `"model"` with the expected
-  /// selected model id.
+  /// [hello], and `context` where it says `sessionControls`; for `effort`
+  /// and `context` they also pass `"model"` with the expected selected
+  /// model id.
   static const choose = 'choose';
 
   /// `{"session"}`: the quota of the session's model's accounts asked

@@ -4189,5 +4189,15 @@
   "desktopLinkQueueError": "无法更新所连接电脑上的消息队列。",
   "desktopLinkAnswerError": "无法提交回应，请求可能已在主机上处理。",
   "desktopLinkImagesTooLarge": "发送到所连接电脑的图片，每条消息合计不能超过 {size}，部分图片未添加。",
-  "desktopLinkImagesUnsupported": "所连接电脑上的 agent 不接收图片，移除图片后才能发送。"
+  "desktopLinkImagesUnsupported": "所连接电脑上的 agent 不接收图片，移除图片后才能发送。",
+  "desktopLinkStopError": "无法在所连接电脑上停止，可以重试。",
+  "desktopLinkActionError": "无法在所连接电脑上完成这个操作，可以重试。",
+  "desktopLinkActionUnsupported": "所连接电脑无法对这个会话执行这个操作。",
+  "desktopLinkChangesError": "无法在所连接电脑上保留或撤销这些改动。",
+  "desktopLinkAttach": "发送文件给所连接电脑上的 agent",
+  "desktopLinkUploadError": "无法把这个文件发送到所连接电脑。",
+  "desktopLinkAllowAlways": "始终允许",
+  "desktopLinkSessionActionError": "无法在 {name} 上修改这个会话。",
+  "desktopLinkDeletePrompt": "删除 {name} 上的「{title}」？",
+  "desktopLinkDeleteDetail": "会话会在那台电脑上删除，无法从这里恢复。"
 }

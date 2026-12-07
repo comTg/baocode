@@ -824,7 +824,14 @@ class WorkspaceBridge {
                   answer.skipped ||
                   answer.picks.length == questions.length:
             session.answer(answer);
-          case (ApprovalRequest(), final ApprovalAnswer answer):
+          // Always allowed only where the agent offers it, as its card does.
+          case (
+                ApprovalRequest(:final alwaysAllowLabel),
+                final ApprovalAnswer answer,
+              )
+              when !desktop ||
+                  answer.decision != ApprovalDecision.allowAlways ||
+                  alwaysAllowLabel != null:
             session.answer(answer);
           default:
             throw const LinkRemoteException(
@@ -861,7 +868,7 @@ class WorkspaceBridge {
         }
         final session = thread.session;
         if (desktop &&
-            kind == 'effort' &&
+            (kind == 'effort' || kind == 'context') &&
             (params['model'] is! String ||
                 params['model'] != session.models?.selected.id)) {
           throw const LinkRemoteException(

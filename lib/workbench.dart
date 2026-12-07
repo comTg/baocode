@@ -3140,6 +3140,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                         listAway: true,
                       );
                     },
+              // A background command's output, as its tasks page shows it.
+              onOpenTask: linked == null
+                  ? null
+                  : (task) {
+                      _closeCustomize();
+                      _sidePanel.openTerminal(linked.conversation, task);
+                    },
             ),
           );
     final ide = remote == null && _showsIde;

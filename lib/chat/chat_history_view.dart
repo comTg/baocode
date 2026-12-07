@@ -57,6 +57,18 @@ import 'widgets/message_time.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
+/// What edits a sent message ([text], [images]) of a feed that is no
+/// [ChatSession]: [onSubmit] sends it again as edited, [onCancel] leaves it
+/// as it was. A press in [tapRegionGroupId] is within it.
+typedef ChatMessageEditorBuilder = Widget Function(
+  BuildContext context, {
+  required String text,
+  required List<ImageAttachment> images,
+  required Object tapRegionGroupId,
+  required ValueChanged<ComposerMessage> onSubmit,
+  required VoidCallback onCancel,
+});
+
 /// Virtualized, selectable conversation history followed by the live turn.
 /// Sticks to the bottom while the user is there.
 class ChatHistoryView extends StatefulWidget {
@@ -74,6 +86,7 @@ class ChatHistoryView extends StatefulWidget {
     this.onQuote,
     this.onQuoteAside,
     this.underTitle = false,
+    this.messageEditor,
   });
 
   /// The conversation shown: a session's, or a subagent's.
@@ -122,6 +135,10 @@ class ChatHistoryView extends StatefulWidget {
   /// above the history, which then keeps less above its first item and a
   /// stuck message, and fades less deep at its top.
   final bool underTitle;
+
+  /// What a sent message is edited in, for a [feed] that is no
+  /// [ChatSession] (a linked desktop's): without it, it is only shown.
+  final ChatMessageEditorBuilder? messageEditor;
 
   @override
   State<ChatHistoryView> createState() => _ChatHistoryViewState();
@@ -3567,26 +3584,43 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                               child: TapRegion(
                                 groupId: _editorTapRegion,
                                 onTapOutside: _handleTapOutsideEditor,
-                                child: !_feed.canEditMessages
-                                    ? UserMessageViewer(
-                                        text: _editingText,
-                                        images: _editingImages,
-                                        controller: _viewerScroll,
-                                        onClose: _cancelEditing,
-                                      )
-                                    : ChatComposer(
-                                        key: _editComposerKey,
-                                        // Only a session's own messages are edited.
-                                        session: _feed as ChatSession,
-                                        initialText: _editingText,
-                                        initialImages: _editingImages,
-                                        draft: _feed.editing?.draft,
-                                        tapRegionGroupId: _editorTapRegion,
-                                        onSubmit: (message) => unawaited(
-                                          _submitEdit(index, message),
-                                        ),
-                                        onCancel: _cancelEditing,
+                                child: switch (_feed) {
+                                  final ChatSession session
+                                      when session.canEditMessages =>
+                                    ChatComposer(
+                                      key: _editComposerKey,
+                                      // Only a session's own messages are edited.
+                                      session: session,
+                                      initialText: _editingText,
+                                      initialImages: _editingImages,
+                                      draft: _feed.editing?.draft,
+                                      tapRegionGroupId: _editorTapRegion,
+                                      onSubmit: (message) => unawaited(
+                                        _submitEdit(index, message),
                                       ),
+                                      onCancel: _cancelEditing,
+                                    ),
+                                  final feed
+                                      when feed is! ChatSession &&
+                                          feed.canEditMessages &&
+                                          widget.messageEditor != null =>
+                                    widget.messageEditor!(
+                                      context,
+                                      text: _editingText,
+                                      images: _editingImages,
+                                      tapRegionGroupId: _editorTapRegion,
+                                      onSubmit: (message) => unawaited(
+                                        _submitEdit(index, message),
+                                      ),
+                                      onCancel: _cancelEditing,
+                                    ),
+                                  _ => UserMessageViewer(
+                                    text: _editingText,
+                                    images: _editingImages,
+                                    controller: _viewerScroll,
+                                    onClose: _cancelEditing,
+                                  ),
+                                },
                               ),
                             ),
                           ),
@@ -3692,7 +3726,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final feed = _feed;
     final bool? revertFiles;
     try {
-      revertFiles = feed is ChatSession
+      revertFiles = feed is RewindsFiles
           ? await askRewindFiles(context, () => feed.rewindPlanAt(index))
           : false;
     } finally {
@@ -3711,7 +3745,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _foldOpen.removeWhere((key, _) => key.$2 > index);
       _unfoldedTurns.clear();
     });
-    if (feed is ChatSession) {
+    if (feed is RewindsFiles) {
       feed.editMessage(
         index,
         message,

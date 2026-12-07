@@ -8,6 +8,7 @@ import '../chat/chat_feed.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
+import '../chat/review/change_review.dart' show RewindFile, RewindOutcome;
 import '../kernel/kernel_types.dart';
 import 'chat_codec.dart';
 import 'interaction_codec.dart';
@@ -165,8 +166,21 @@ class DesktopLink extends ChangeNotifier {
       switch (kind) {
         'model' || 'effort' => _active!.modelChoices,
         'mode' || 'permission' => _active!.sessionChoices,
+        'context' => _active!.sessionControls,
         _ => false,
       };
+
+  /// Whether the host takes the open conversation's own controls, as its
+  /// card has them there: its turn and tasks stopped, its plan started, a
+  /// message edited, its changes kept or undone, files sent and named.
+  bool get supportsControls => connected && _active!.sessionControls;
+
+  /// Whether the host [id] lets its conversations be renamed, pinned,
+  /// archived or deleted from here.
+  bool supportsSessionActionsOn(String id) => switch (_connections[id]) {
+    final link? => link.connected && link.sessionControls,
+    null => false,
+  };
 
   void restore(Object? json) {
     if (_disposed) return;
@@ -532,6 +546,7 @@ class DesktopLink extends ChangeNotifier {
       ..projectFiles = hello['projectFiles'] == true
       ..gitChanges = hello['gitChanges'] == true
       ..taskOutput = hello['taskOutput'] == true
+      ..sessionControls = hello['sessionControls'] == true
       ..qoderUsage = hello['qoderUsage'] == true
       ..attempt = 0
       ..error = null
@@ -683,7 +698,11 @@ class DesktopLink extends ChangeNotifier {
     if (session?.id == id) return;
     if (session case final old?) _unfollow(old);
     _clearSession();
-    final current = session = DesktopSession(id, draftProject: draftProject);
+    final current = session = DesktopSession(
+      id,
+      draftProject: draftProject,
+      link: this,
+    );
     if (_peer case final peer? when !peer.isClosed) {
       unawaited(_open(peer, current));
     } else {
@@ -815,6 +834,7 @@ class DesktopLink extends ChangeNotifier {
     String id, {
     required bool suggestReplies,
     List<ImageAttachment> images = const [],
+    List<String> mentions = const [],
   }) async {
     final peer = _sessionPeer(current);
     if (images.isNotEmpty && !current.acceptsImages) {
@@ -832,15 +852,8 @@ class DesktopLink extends ChangeNotifier {
       'text': message,
       'id': id,
       'suggest': suggestReplies,
-      if (images.isNotEmpty)
-        'images': [
-          for (final image in images)
-            {
-              'data': base64Encode(image.bytes),
-              'type': image.mediaType,
-              'name': ?image.name,
-            },
-        ],
+      if (images.isNotEmpty) 'images': _encodeImages(images),
+      if (mentions.isNotEmpty && _active!.sessionControls) 'mentions': mentions,
     });
   }
 
@@ -946,6 +959,211 @@ class DesktopLink extends ChangeNotifier {
     });
   }
 
+  /// One of [current]'s own controls ([supportsControls]), asked of its
+  /// host with [params].
+  Future<Object?> _control(
+    DesktopSession current,
+    String method, [
+    Map<String, Object?> params = const {},
+  ]) {
+    final peer = _sessionPeer(current);
+    if (!_active!.sessionControls) {
+      throw const LinkRemoteException(LinkErrors.unsupported, 'Controls');
+    }
+    return peer.call(method, {...params, 'session': current.id});
+  }
+
+  /// Stops [current]'s turn under way, its background tasks with it.
+  Future<void> stop(DesktopSession current) =>
+      _control(current, LinkMethods.stop);
+
+  /// Stops [current]'s background task [task] (a command, a subagent).
+  Future<void> stopTask(DesktopSession current, String task) =>
+      _control(current, LinkMethods.stopTask, {'task': task});
+
+  /// Starts the plan [current]'s agent put to the user.
+  Future<void> startPlan(DesktopSession current) =>
+      _control(current, LinkMethods.startPlan);
+
+  /// Keeps what [current]'s agent changed in the files at [paths] (as the
+  /// host names them), all of them when null.
+  Future<void> keepChanges(DesktopSession current, [List<String>? paths]) =>
+      _control(current, LinkMethods.keep, {'paths': ?paths});
+
+  /// Undoes it.
+  Future<void> undoChanges(DesktopSession current, [List<String>? paths]) =>
+      _control(current, LinkMethods.undo, {'paths': ?paths});
+
+  /// What going back to [current]'s item [index] (the host's, from the
+  /// first it sent) would put back of the files.
+  Future<List<RewindFile>> rewindPlan(DesktopSession current, int index) async {
+    final reply = await _control(current, LinkMethods.rewindPlan, {
+      'index': index,
+    });
+    final outcomes = RewindOutcome.values.asNameMap();
+    return [
+      if (reply case {'files': final List<Object?> files})
+        for (final file in files)
+          if (file case {'name': final String name, 'outcome': final String o}
+              when outcomes.containsKey(o))
+            RewindFile(name, outcomes[o]!, name: name, created: false),
+    ];
+  }
+
+  /// Sends [current]'s message at [index] (the host's, from the first it
+  /// sent) again as [message], everything after it dropped; with
+  /// [revertFiles], what the agent did to the files from it on undone.
+  Future<void> edit(
+    DesktopSession current,
+    int index,
+    ComposerMessage message, {
+    bool revertFiles = false,
+  }) async {
+    final images = message.images;
+    if (images.isNotEmpty && !current.acceptsImages) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'The linked session does not accept images',
+      );
+    }
+    if (images.fold(0, (sum, image) => sum + image.bytes.length) >
+        LinkLimits.sendImages) {
+      throw const LinkRemoteException('bad', 'The images are too large');
+    }
+    await _control(current, LinkMethods.edit, {
+      'index': index,
+      'text': message.text,
+      if (images.isNotEmpty) 'images': _encodeImages(images),
+      if (message.mentions.isNotEmpty) 'mentions': message.mentions,
+      if (revertFiles) 'revertFiles': true,
+    });
+  }
+
+  /// [name] ([size] bytes, as they come in [bytes]) put on the host for
+  /// [current]'s agent to read, apart from its project: where it went
+  /// there, for a message to name.
+  Future<String> upload(
+    DesktopSession current,
+    String name,
+    int size,
+    Stream<Uint8List> bytes,
+  ) async {
+    final project = projectOf(current);
+    final peer = _sessionPeer(current);
+    if (project == null || !_active!.sessionControls) {
+      throw const LinkRemoteException(LinkErrors.unsupported, 'Uploads');
+    }
+    final reply = await peer.callWithPieces(
+      LinkMethods.uploadPieces,
+      {'project': project.id, 'name': name},
+      size,
+      bytes,
+      // As long as a large file takes to write there.
+      timeout: const Duration(minutes: 2),
+    );
+    if (reply case {'path': final String path} when path.isNotEmpty) {
+      return path;
+    }
+    throw const FormatException('Invalid upload');
+  }
+
+  /// [project]'s files, by their paths from its folder as the host names
+  /// them (a workspace's by its folders' names first): listed once a
+  /// connection and project, again past a minute, for `@` mentions.
+  Future<List<String>> projectPaths(ProjectInfo project) {
+    final link = _active;
+    final peer = link?.peer;
+    if (link == null || peer == null || !supportsControls) {
+      return Future.value(const []);
+    }
+    final kept = link.projectPaths[project.id];
+    final now = DateTime.now();
+    if (kept != null &&
+        identical(kept.peer, peer) &&
+        now.difference(kept.at) < const Duration(minutes: 1)) {
+      return kept.paths;
+    }
+    final paths = () async {
+      final reply = await peer.call(LinkMethods.files, {'project': project.id});
+      return <String>[
+        if (reply case {'paths': final List<Object?> paths})
+          for (final path in paths)
+            if (path is String && path.isNotEmpty) path,
+      ];
+    }();
+    final entry = link.projectPaths[project.id] = (
+      peer: peer,
+      at: now,
+      paths: paths,
+    );
+    // Not kept when it failed: asked again as the next `@` is typed.
+    paths.ignore();
+    unawaited(
+      paths.then<void>(
+        (_) {},
+        onError: (Object _) {
+          if (identical(link.projectPaths[project.id], entry)) {
+            link.projectPaths.remove(project.id);
+          }
+        },
+      ),
+    );
+    return paths;
+  }
+
+  /// Renames the host [hostId]'s conversation [session].
+  Future<void> renameSession(String hostId, String session, String title) =>
+      _sessionAction(hostId, LinkMethods.rename, {
+        'session': session,
+        'title': title,
+      });
+
+  /// Pins it on the host, or unpins it.
+  Future<void> pinSession(String hostId, String session, bool pinned) =>
+      _sessionAction(hostId, LinkMethods.pin, {
+        'session': session,
+        'pinned': pinned,
+      });
+
+  /// Archives it on the host: it is no longer listed.
+  Future<void> archiveSession(String hostId, String session) =>
+      _sessionAction(hostId, LinkMethods.archive, {'session': session});
+
+  /// Deletes it on the host, with its conversation.
+  Future<void> deleteSession(String hostId, String session) =>
+      _sessionAction(hostId, LinkMethods.delete, {'session': session});
+
+  Future<void> _sessionAction(
+    String hostId,
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    final link = _connections[hostId];
+    final peer = link?.peer;
+    if (link == null || peer == null || peer.isClosed) {
+      throw const LinkClosedException('Host is disconnected');
+    }
+    if (!link.sessionControls) {
+      throw const LinkRemoteException(LinkErrors.unsupported, 'Controls');
+    }
+    await peer.call(method, params);
+  }
+
+  void _changed() {
+    if (!_disposed) notifyListeners();
+  }
+
+  static List<Map<String, Object?>> _encodeImages(
+    List<ImageAttachment> images,
+  ) => [
+    for (final image in images)
+      {
+        'data': base64Encode(image.bytes),
+        'type': image.mediaType,
+        'name': ?image.name,
+      },
+  ];
+
   @override
   void dispose() {
     _disposed = true;
@@ -990,11 +1208,17 @@ class _DesktopConnection {
   bool projectFiles = false;
   bool gitChanges = false;
   bool taskOutput = false;
+  bool sessionControls = false;
   LinkedSessionTools? sessionTools;
 
   /// [DesktopLink.projectFilesOf], by project: each over the [peer] it was
   /// made with.
   final Map<String, LinkedProjectFiles> projectFileServices = {};
+
+  /// [DesktopLink.projectPaths], by project: when listed, and over which
+  /// [peer].
+  final Map<String, ({LinkPeer peer, DateTime at, Future<List<String>> paths})>
+  projectPaths = {};
   bool qoderUsage = false;
   StreamSubscription<LinkEvent>? events;
   StreamSubscription<LinkPath>? paths;
@@ -1023,15 +1247,59 @@ class _DesktopConnection {
   }
 }
 
-class DesktopSession extends ChangeNotifier implements ChatFeed {
-  DesktopSession(this.id, {this.draftProject});
+/// A file a linked conversation's agent changed, as the host names it
+/// ([wire]: from the project's folder, `/`-separated; a file elsewhere by
+/// its full path), at [path] under `/` for the tree that shows it.
+class LinkedFileChange extends FileChange {
+  const LinkedFileChange({
+    required this.wire,
+    required super.path,
+    required super.added,
+    required super.removed,
+    super.kind,
+    super.binary,
+    super.tracked,
+    super.conflict,
+  });
+
+  final String wire;
+
+  static LinkedFileChange? fromJson(Map<String, Object?> json) {
+    if (json case {'path': final String wire} when wire.isNotEmpty) {
+      final shown = wire.replaceAll(r'\', '/');
+      return LinkedFileChange(
+        wire: wire,
+        path: shown.startsWith('/') ? shown : '/$shown',
+        added: (json['added'] as num?)?.toInt() ?? 0,
+        removed: (json['removed'] as num?)?.toInt() ?? 0,
+        kind:
+            FileChangeKind.values.asNameMap()[json['kind']] ??
+            FileChangeKind.modified,
+        binary: json['binary'] == true,
+        tracked: json['tracked'] != false,
+        conflict: json['conflict'] == true,
+      );
+    }
+    return null;
+  }
+}
+
+class DesktopSession extends ChangeNotifier
+    implements ChatFeed, RewindsFiles, StartsPlan {
+  DesktopSession(this.id, {this.draftProject, this._link});
 
   final String id;
+
+  /// What it is asked of through: its host's link.
+  final DesktopLink? _link;
 
   /// The project of a new conversation until the host lists it.
   String? draftProject;
   final List<ChatItem?> _items = [];
   List<ChatItem> _visible = const [];
+
+  /// Where each of [_visible] is among [_items]: as the host counts them.
+  List<int> _wireIndexes = const [];
   bool ready = false;
   bool opening = false;
   bool resyncing = false;
@@ -1051,11 +1319,29 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
   Map<String, Object?>? get quota => _quota;
   List<LinkChoice> _choices = const [];
   List<LinkTask> commandTasks = const [];
+  List<LinkTask> _tasks = const [];
+
+  /// Its background tasks still running (commands, subagents), as its
+  /// activity strip shows them.
+  List<KernelTask> runningTasks = const [];
+
+  /// The files its agent changed and the user has not kept or undone yet.
+  List<LinkedFileChange> changes = const [];
+  List<Map<String, Object?>> _wireChanges = const [];
   List<Map<String, Object?>>? _wireQueue;
   List<(String, UserMessageItem)> _queued = const [];
+  PlanItem? _awaitingPlan;
+
+  /// What went wrong with what was last asked of the host from its history
+  /// (a message edited, a plan started, a subagent stopped), for the view
+  /// to tell; cleared as the next is asked.
+  Object? failure;
 
   /// The host's waiting messages, in execution order, separate from history.
   List<(String, UserMessageItem)> get queued => _queued;
+
+  /// Whether the host queues messages sent while its agent works.
+  bool get canQueue => _wireQueue != null;
 
   LinkChoice? choice(String kind) =>
       _choices.where((choice) => choice.kind == kind).firstOrNull;
@@ -1067,6 +1353,9 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
 
   int get wireCount => _items.length;
 
+  bool get _controls =>
+      ready && _link?.session == this && _link?.supportsControls == true;
+
   void apply(LinkSessionUpdate update) {
     if (update.start < 0 || update.start > _items.length) return;
     _items.replaceRange(
@@ -1074,14 +1363,11 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
       _items.length,
       update.items.map(ChatCodec.decode),
     );
-    _visible = _items.whereType<ChatItem>().toList();
+    _index();
     interaction = update.interaction;
     _choices = update.choices;
-    commandTasks = List.unmodifiable(
-      update.tasks.where(
-        (task) => task.kind == 'command' && task.id.isNotEmpty,
-      ),
-    );
+    _applyTasks(update.tasks);
+    _applyChanges(update.changes);
     _context = _decodeContext(update.context);
     _quota = update.quota;
     _applyQueue(update.queued);
@@ -1092,6 +1378,84 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
     ready = true;
     isStreaming = update.live;
     notifyListeners();
+  }
+
+  /// [_visible] and where each is among [_items]; the plan awaiting.
+  void _index() {
+    final visible = <ChatItem>[];
+    final indexes = <int>[];
+    for (var i = 0; i < _items.length; i++) {
+      if (_items[i] case final item?) {
+        visible.add(item);
+        indexes.add(i);
+      }
+    }
+    _visible = visible;
+    _wireIndexes = indexes;
+    PlanItem? plan;
+    for (var i = visible.length - 1; i >= 0; i--) {
+      final item = visible[i];
+      if (item is UserMessageItem) break;
+      if (item is PlanItem) {
+        if (item.status == PlanStatus.awaiting) plan = item;
+        break;
+      }
+    }
+    _awaitingPlan = plan;
+  }
+
+  void _applyTasks(List<LinkTask> tasks) {
+    _tasks = tasks;
+    commandTasks = List.unmodifiable(
+      tasks.where((task) => task.kind == 'command' && task.id.isNotEmpty),
+    );
+    final running = [
+      for (final task in tasks)
+        if (task.status == CommandStatus.running.name && task.id.isNotEmpty)
+          task,
+    ];
+    final kept = runningTasks;
+    if (kept.length == running.length &&
+        Iterable<int>.generate(running.length).every(
+          (i) =>
+              kept[i].id == running[i].id &&
+              kept[i].description == running[i].description &&
+              kept[i].summary == running[i].summary &&
+              kept[i].stoppable == running[i].stoppable,
+        )) {
+      return;
+    }
+    final kinds = KernelTaskKind.values.asNameMap();
+    runningTasks = List.unmodifiable([
+      for (final task in running)
+        KernelTask(
+          id: task.id,
+          description: task.description,
+          kind: kinds[task.kind] ?? KernelTaskKind.other,
+          status: CommandStatus.running,
+          startedAt: task.startedAt,
+          toolUseId: task.toolUseId,
+          stoppable: task.stoppable,
+          summary: task.summary,
+        ),
+    ]);
+  }
+
+  void _applyChanges(List<Map<String, Object?>> wire) {
+    // The same as before on most updates (a reply streaming): kept, for
+    // what shows them to see nothing changed.
+    bool same(Map<String, Object?> a, Map<String, Object?> b) =>
+        a.length == b.length &&
+        a.entries.every((entry) => b[entry.key] == entry.value);
+    if (wire.length == _wireChanges.length &&
+        Iterable<int>.generate(wire.length)
+            .every((i) => same(wire[i], _wireChanges[i]))) {
+      return;
+    }
+    _wireChanges = wire;
+    changes = List.unmodifiable([
+      for (final json in wire) ?LinkedFileChange.fromJson(json),
+    ]);
   }
 
   void _applyQueue(List<Map<String, Object?>>? queue) {
@@ -1133,9 +1497,26 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
 
   void prepend(List<Object?> items, bool earlier) {
     _items.insertAll(0, items.map(ChatCodec.decode));
-    _visible = _items.whereType<ChatItem>().toList();
+    _index();
     hasEarlier = earlier;
     notifyListeners();
+  }
+
+  /// Asks [action] of the host from the history, what went wrong kept in
+  /// [failure].
+  void _ask(Future<void> Function(DesktopLink link) action) {
+    final link = _link;
+    if (link == null) return;
+    failure = null;
+    unawaited(
+      Future(() => action(link)).catchError((Object error) {
+        if (link.session != this) return;
+        failure = error;
+        notifyListeners();
+        // The view tells it: it listens to the link.
+        link._changed();
+      }),
+    );
   }
 
   @override
@@ -1151,20 +1532,71 @@ class DesktopSession extends ChangeNotifier implements ChatFeed {
   bool get isUnprompted => false;
 
   @override
-  bool get canEditMessages => false;
+  bool get canEditMessages => _controls;
 
   @override
-  ({int index, ComposerDraft draft})? get editing => null;
+  ({int index, ComposerDraft draft})? editing;
 
   @override
-  set editing(({int index, ComposerDraft draft})? value) {}
+  Future<List<RewindFile>> rewindPlanAt(int index) async {
+    final link = _link;
+    if (link == null || index >= _wireIndexes.length || !_controls) {
+      return const [];
+    }
+    try {
+      return await link.rewindPlan(this, _wireIndexes[index]);
+    } on Object {
+      // Nothing to ask (a host before it): the files are left.
+      return const [];
+    }
+  }
 
   @override
-  void editMessage(int index, ComposerMessage message, {UserPlace? from}) {}
+  void editMessage(
+    int index,
+    ComposerMessage message, {
+    UserPlace? from,
+    bool revertFiles = false,
+  }) {
+    if (index >= _wireIndexes.length || message.isEmpty) return;
+    final wire = _wireIndexes[index];
+    _ask((link) => link.edit(this, wire, message, revertFiles: revertFiles));
+  }
+
+  /// None where the host cannot start it from here.
+  @override
+  PlanItem? get awaitingPlan =>
+      _link?.supportsControls == true ? _awaitingPlan : null;
+
+  @override
+  bool get canStartPlan => _awaitingPlan != null && !isStreaming && _controls;
+
+  /// Started on the host, in its own words.
+  @override
+  void startPlan(String text) {
+    if (canStartPlan) _ask((link) => link.startPlan(this));
+  }
 
   @override
   VoidCallback? moveToBackgroundAt(int index) => null;
 
   @override
-  VoidCallback? stopAt(int index) => null;
+  VoidCallback? stopAt(int index) {
+    if (!_controls || index >= _visible.length) return null;
+    final agent = switch (_visible[index]) {
+      AgentItem(:final id?, status: CommandStatus.running) => id,
+      _ => null,
+    };
+    if (agent == null) return null;
+    final task = _tasks
+        .where(
+          (task) =>
+              task.toolUseId == agent &&
+              task.status == CommandStatus.running.name &&
+              task.stoppable,
+        )
+        .firstOrNull;
+    if (task == null) return null;
+    return () => _ask((link) => link.stopTask(this, task.id));
+  }
 }

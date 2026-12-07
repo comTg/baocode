@@ -15576,4 +15576,45 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get desktopLinkImagesUnsupported =>
       'The agent on the connected computer doesn\'t accept images. Remove them to send.';
+
+  @override
+  String get desktopLinkStopError =>
+      'Unable to stop it on the connected computer. Try again.';
+
+  @override
+  String get desktopLinkActionError =>
+      'Unable to do this on the connected computer. Try again.';
+
+  @override
+  String get desktopLinkActionUnsupported =>
+      'The connected computer can\'t do this for this conversation.';
+
+  @override
+  String get desktopLinkChangesError =>
+      'Unable to keep or undo these changes on the connected computer.';
+
+  @override
+  String get desktopLinkAttach =>
+      'Send files to the agent on the connected computer';
+
+  @override
+  String get desktopLinkUploadError =>
+      'Unable to send this file to the connected computer.';
+
+  @override
+  String get desktopLinkAllowAlways => 'Always allow';
+
+  @override
+  String desktopLinkSessionActionError(String name) {
+    return 'Unable to change this conversation on $name.';
+  }
+
+  @override
+  String desktopLinkDeletePrompt(String title, String name) {
+    return 'Delete “$title” on $name?';
+  }
+
+  @override
+  String get desktopLinkDeleteDetail =>
+      'It is deleted on that computer and can\'t be restored from here.';
 }

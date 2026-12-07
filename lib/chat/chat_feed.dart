@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
 import 'composer/composer_draft.dart';
+import 'review/change_review.dart' show RewindFile;
 
 /// A conversation as a history view shows it: its items, and what can be
 /// done to them. A session's own, or a subagent's within it.
@@ -32,6 +33,35 @@ abstract interface class ChatFeed implements Listenable {
 
   /// Stops the subagent at [index]; null when it cannot be.
   VoidCallback? stopAt(int index);
+}
+
+/// A feed whose sent messages are edited, its files going back as a
+/// session's do, though it is not one: a linked desktop's conversation.
+abstract interface class RewindsFiles implements ChatFeed {
+  /// What going back to the message at [index] would put back of the files
+  /// (see [ChatSession.rewindPlanAt]).
+  Future<List<RewindFile>> rewindPlanAt(int index);
+
+  @override
+  void editMessage(
+    int index,
+    ComposerMessage message, {
+    UserPlace? from,
+    bool revertFiles = false,
+  });
+}
+
+/// A conversation whose plan, put to the user, is started from its card
+/// (see [ChatSession.startPlan]).
+abstract interface class StartsPlan implements Listenable {
+  /// The plan waiting to be started, if any.
+  PlanItem? get awaitingPlan;
+
+  /// Whether [awaitingPlan] can be started now.
+  bool get canStartPlan;
+
+  /// Starts it, [text] said to the agent to say so.
+  void startPlan(String text);
 }
 
 /// The last reply with suggestions since the user wrote, including when the

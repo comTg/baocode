@@ -25194,6 +25194,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The agent on the connected computer doesn\'t accept images. Remove them to send.'**
   String get desktopLinkImagesUnsupported;
+
+  /// No description provided for @desktopLinkStopError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to stop it on the connected computer. Try again.'**
+  String get desktopLinkStopError;
+
+  /// No description provided for @desktopLinkActionError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to do this on the connected computer. Try again.'**
+  String get desktopLinkActionError;
+
+  /// No description provided for @desktopLinkActionUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'The connected computer can\'t do this for this conversation.'**
+  String get desktopLinkActionUnsupported;
+
+  /// No description provided for @desktopLinkChangesError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to keep or undo these changes on the connected computer.'**
+  String get desktopLinkChangesError;
+
+  /// No description provided for @desktopLinkAttach.
+  ///
+  /// In en, this message translates to:
+  /// **'Send files to the agent on the connected computer'**
+  String get desktopLinkAttach;
+
+  /// No description provided for @desktopLinkUploadError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to send this file to the connected computer.'**
+  String get desktopLinkUploadError;
+
+  /// No description provided for @desktopLinkAllowAlways.
+  ///
+  /// In en, this message translates to:
+  /// **'Always allow'**
+  String get desktopLinkAllowAlways;
+
+  /// No description provided for @desktopLinkSessionActionError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to change this conversation on {name}.'**
+  String desktopLinkSessionActionError(String name);
+
+  /// No description provided for @desktopLinkDeletePrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete “{title}” on {name}?'**
+  String desktopLinkDeletePrompt(String title, String name);
+
+  /// No description provided for @desktopLinkDeleteDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'It is deleted on that computer and can\'t be restored from here.'**
+  String get desktopLinkDeleteDetail;
 }
 
 class _AppLocalizationsDelegate

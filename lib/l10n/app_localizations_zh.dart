@@ -14691,4 +14691,38 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkImagesUnsupported => '所连接电脑上的 agent 不接收图片，移除图片后才能发送。';
+
+  @override
+  String get desktopLinkStopError => '无法在所连接电脑上停止，可以重试。';
+
+  @override
+  String get desktopLinkActionError => '无法在所连接电脑上完成这个操作，可以重试。';
+
+  @override
+  String get desktopLinkActionUnsupported => '所连接电脑无法对这个会话执行这个操作。';
+
+  @override
+  String get desktopLinkChangesError => '无法在所连接电脑上保留或撤销这些改动。';
+
+  @override
+  String get desktopLinkAttach => '发送文件给所连接电脑上的 agent';
+
+  @override
+  String get desktopLinkUploadError => '无法把这个文件发送到所连接电脑。';
+
+  @override
+  String get desktopLinkAllowAlways => '始终允许';
+
+  @override
+  String desktopLinkSessionActionError(String name) {
+    return '无法在 $name 上修改这个会话。';
+  }
+
+  @override
+  String desktopLinkDeletePrompt(String title, String name) {
+    return '删除 $name 上的「$title」？';
+  }
+
+  @override
+  String get desktopLinkDeleteDetail => '会话会在那台电脑上删除，无法从这里恢复。';
 }

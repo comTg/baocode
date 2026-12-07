@@ -140,6 +140,12 @@ extension _MergedLinkedConversations on _SidebarState {
         selected: _isLinkedSelected(row),
         status: row.status,
         projectLabel: showProject ? row.project.label : null,
+        menu: () => _linkedSessionMenu(
+          context,
+          widget.linkedDesktop!,
+          row.project.host,
+          row.session,
+        ),
         onTap: () {
           widget.linkedDesktop!.openSessionOn(
             row.project.host.id,
@@ -179,6 +185,83 @@ Widget _linkedProjectIcon(ProjectInfo project, Workspace workspace) {
       ),
     ),
   );
+}
+
+/// What can be done to [host]'s conversation [session] from here, as its
+/// row's menu has it there: none where the host takes none of it.
+List<SidebarMenuItem> _linkedSessionMenu(
+  BuildContext context,
+  DesktopLink link,
+  LinkedDesktop host,
+  SessionSummary session,
+) {
+  if (!link.supportsSessionActionsOn(host.id)) return const [];
+  final l10n = context.l10n;
+  Future<void> run(Future<void> Function() action) async {
+    try {
+      await action();
+    } on Object {
+      if (!context.mounted) return;
+      await showIdeDialog(
+        context,
+        message: l10n.desktopLinkSessionActionError(host.name),
+        buttons: const [],
+        cancel: l10n.commonOk,
+        type: IdeDialogType.error,
+      );
+    }
+  }
+
+  Future<void> rename() async {
+    final result = await showIdeInputDialog(
+      context,
+      message: l10n.commonRename,
+      buttons: [l10n.commonRename],
+      inputs: [IdeDialogInput(value: session.title)],
+      type: IdeDialogType.question,
+    );
+    final title = result?.button == 0 ? result!.values.first.trim() : '';
+    if (title.isEmpty || title == session.title) return;
+    await run(() => link.renameSession(host.id, session.id, title));
+  }
+
+  Future<void> delete() async {
+    final choice = await showIdeDialog(
+      context,
+      message: l10n.desktopLinkDeletePrompt(session.title, host.name),
+      detail: l10n.desktopLinkDeleteDetail,
+      buttons: [l10n.commonDelete],
+    );
+    if (choice != 0) return;
+    await run(() => link.deleteSession(host.id, session.id));
+  }
+
+  return [
+    SidebarMenuItem(
+      l10n.commonRename,
+      icon: Icons.edit_outlined,
+      onSelected: () => unawaited(rename()),
+    ),
+    SidebarMenuItem(
+      session.pinned ? l10n.sidebarUnpin : l10n.sidebarPin,
+      icon: session.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+      onSelected: () => unawaited(
+        run(() => link.pinSession(host.id, session.id, !session.pinned)),
+      ),
+    ),
+    SidebarMenuItem(
+      l10n.sidebarArchive,
+      icon: Icons.inventory_2_outlined,
+      onSelected: () =>
+          unawaited(run(() => link.archiveSession(host.id, session.id))),
+    ),
+    SidebarMenuItem(
+      l10n.commonDelete,
+      icon: Icons.delete_outline_rounded,
+      destructive: true,
+      onSelected: () => unawaited(delete()),
+    ),
+  ];
 }
 
 ThreadStatus _linkedStatus(SessionSummary session) => switch (session.status) {
@@ -412,6 +495,12 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
           session: session,
           selected: session.id == selected,
           status: _linkedStatus(session),
+          menu: () => _linkedSessionMenu(
+            context,
+            widget.link,
+            widget.link.host!,
+            session,
+          ),
           onTap: () {
             widget.link.openSession(session.id);
             widget.onOpened?.call();
@@ -443,6 +532,7 @@ class _LinkedSessionRow extends StatelessWidget {
     required this.status,
     required this.onTap,
     this.projectLabel,
+    this.menu,
   });
 
   final SessionSummary session;
@@ -450,6 +540,9 @@ class _LinkedSessionRow extends StatelessWidget {
   final ThreadStatus status;
   final VoidCallback onTap;
   final String? projectLabel;
+
+  /// Its right click's menu (see [_linkedSessionMenu]); none when empty.
+  final List<SidebarMenuItem> Function()? menu;
 
   @override
   Widget build(BuildContext context) {
@@ -464,97 +557,103 @@ class _LinkedSessionRow extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      child: IdeListRow(
-        selected: selected,
-        keepSelectionActive: true,
-        onTap: onTap,
-        builder: (context, hovered) {
-          final foreground = selected
-              ? IdeListColors.activeSelectionForeground
-              : hovered
-              ? IdeListColors.hoverForeground
-              : IdeListColors.foreground;
-          return Padding(
-            padding: const EdgeInsets.only(left: 8, right: 6),
-            child: GiveWayRow(
-              children: [
-                GiveWay(
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: SizedBox(
-                      width: 14,
-                      child: Center(
-                        child: Semantics(
-                          label: statusLabel,
-                          child: StatusIndicator(status),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                GiveWay.fill(
-                  minWidth: _ThreadRow._titleMinWidth,
-                  _RowHover(
-                    content: (context) => Text(
-                      [
-                        session.title,
-                        ?projectLabel,
-                        ?statusLabel,
-                        time,
-                      ].join('\n'),
-                    ),
-                    child: Text(
-                      session.title,
-                      maxLines: 1,
-                      softWrap: false,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: foreground,
-                        fontSize: 12.5,
-                        fontWeight: session.unread
-                            ? FontWeight.w600
-                            : FontWeight.normal,
-                      ),
-                    ),
-                  ),
-                ),
-                if (projectLabel case final label?)
-                  GiveWay(
-                    priority: 2,
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: AppColors.textFaint,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  ),
-                if (SidebarTimes.shown.value &&
-                    status != ThreadStatus.needsInput)
-                  GiveWay(
-                    priority: 1,
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: Text(
-                        time,
-                        maxLines: 1,
-                        style: TextStyle(
-                          color: AppColors.textFaint,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          );
-        },
+      child: SidebarMenu(
+        items: menu ?? () => const [],
+        placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
+        builder: (context, sidebarMenu) =>
+            _row(context, l10n, time, statusLabel, sidebarMenu),
       ),
     );
   }
+
+  Widget _row(
+    BuildContext context,
+    AppLocalizations l10n,
+    String time,
+    String? statusLabel,
+    SidebarMenuState sidebarMenu,
+  ) => IdeListRow(
+    selected: selected,
+    keepSelectionActive: true,
+    onTap: onTap,
+    onContextMenu: menu == null
+        ? null
+        : (position) {
+            if (menu!().isNotEmpty) sidebarMenu.open(position);
+          },
+    builder: (context, hovered) {
+      final foreground = selected
+          ? IdeListColors.activeSelectionForeground
+          : hovered
+          ? IdeListColors.hoverForeground
+          : IdeListColors.foreground;
+      return Padding(
+        padding: const EdgeInsets.only(left: 8, right: 6),
+        child: GiveWayRow(
+          children: [
+            GiveWay(
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: SizedBox(
+                  width: 14,
+                  child: Center(
+                    child: Semantics(
+                      label: statusLabel,
+                      child: StatusIndicator(status),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            GiveWay.fill(
+              minWidth: _ThreadRow._titleMinWidth,
+              _RowHover(
+                content: (context) => Text(
+                  [session.title, ?projectLabel, ?statusLabel, time].join('\n'),
+                ),
+                child: Text(
+                  session.title,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: foreground,
+                    fontSize: 12.5,
+                    fontWeight: session.unread
+                        ? FontWeight.w600
+                        : FontWeight.normal,
+                  ),
+                ),
+              ),
+            ),
+            if (projectLabel case final label?)
+              GiveWay(
+                priority: 2,
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: AppColors.textFaint, fontSize: 11),
+                  ),
+                ),
+              ),
+            if (SidebarTimes.shown.value && status != ThreadStatus.needsInput)
+              GiveWay(
+                priority: 1,
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text(
+                    time,
+                    maxLines: 1,
+                    style: TextStyle(color: AppColors.textFaint, fontSize: 11),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    },
+  );
 }

@@ -9736,5 +9736,17 @@
   "desktopLinkAnswerError": "Unable to submit this response. The request may already have been handled.",
   "desktopLinkImagesTooLarge": "Images sent to the connected computer can total at most {size} per message. Some weren't attached.",
   "@desktopLinkImagesTooLarge": {"placeholders": {"size": {"type": "String"}}},
-  "desktopLinkImagesUnsupported": "The agent on the connected computer doesn't accept images. Remove them to send."
+  "desktopLinkImagesUnsupported": "The agent on the connected computer doesn't accept images. Remove them to send.",
+  "desktopLinkStopError": "Unable to stop it on the connected computer. Try again.",
+  "desktopLinkActionError": "Unable to do this on the connected computer. Try again.",
+  "desktopLinkActionUnsupported": "The connected computer can't do this for this conversation.",
+  "desktopLinkChangesError": "Unable to keep or undo these changes on the connected computer.",
+  "desktopLinkAttach": "Send files to the agent on the connected computer",
+  "desktopLinkUploadError": "Unable to send this file to the connected computer.",
+  "desktopLinkAllowAlways": "Always allow",
+  "desktopLinkSessionActionError": "Unable to change this conversation on {name}.",
+  "@desktopLinkSessionActionError": {"placeholders": {"name": {"type": "String"}}},
+  "desktopLinkDeletePrompt": "Delete “{title}” on {name}?",
+  "@desktopLinkDeletePrompt": {"placeholders": {"title": {"type": "String"}, "name": {"type": "String"}}},
+  "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here."
 }

@@ -1642,6 +1642,7 @@ class LinkHost extends ChangeNotifier {
     'projectFiles': true,
     'gitChanges': true,
     'taskOutput': true,
+    'sessionControls': true,
     if (quota != null) 'qoderUsage': true,
     'device': _deviceInfo().toJson(),
   };
@@ -1700,15 +1701,48 @@ class LinkHost extends ChangeNotifier {
           'id': params['id'],
           if (params['images'] case final List<Object?> images)
             'images': images,
+          if (params['mentions'] case final List<Object?> mentions)
+            'mentions': mentions,
           if (params['suggest'] case final bool suggest) 'suggest': suggest,
         });
+      // A listed conversation's own controls, as its card has them here:
+      // stopped, its plan started, a message edited, its changes kept or
+      // undone, renamed, pinned, archived or deleted.
       case LinkMethods.cancelQueued:
       case LinkMethods.sendQueuedNow:
       case LinkMethods.moveQueued:
+      case LinkMethods.stop:
+      case LinkMethods.stopTask:
+      case LinkMethods.startPlan:
+      case LinkMethods.rewindPlan:
+      case LinkMethods.keep:
+      case LinkMethods.undo:
+      case LinkMethods.rename:
+      case LinkMethods.pin:
+      case LinkMethods.archive:
+      case LinkMethods.delete:
         return bridge.handle(method, params);
+      case LinkMethods.edit:
+        return bridge.handle(method, {
+          'session': params['session'],
+          'index': params['index'],
+          'text': params['text'],
+          if (params['images'] case final List<Object?> images)
+            'images': images,
+          if (params['mentions'] case final List<Object?> mentions)
+            'mentions': mentions,
+          if (params['revertFiles'] == true) 'revertFiles': true,
+        });
+      // A file of this desktop's, for a project's agent to read: put where
+      // the phone's go, apart from the project, never a bot's.
+      case LinkMethods.uploadPieces:
+        return bridge.handle(method, {
+          for (final MapEntry(:key, :value) in params.entries)
+            if (key != 'bot') key: value,
+        });
       case LinkMethods.choose:
         if (params case {
-          'kind': 'model' || 'effort' || 'mode' || 'permission',
+          'kind': 'model' || 'effort' || 'context' || 'mode' || 'permission',
           'option': String(),
         }) {
           return bridge.handle(method, params);
@@ -1716,7 +1750,10 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.answer:
         if (params['answer']
             case {'t': 'question'} ||
-                {'t': 'approval', 'decision': 'allowOnce' || 'deny'}) {
+                {
+                  't': 'approval',
+                  'decision': 'allowOnce' || 'allowAlways' || 'deny',
+                }) {
           return bridge.handle(method, params);
         }
     }

@@ -1,12 +1,13 @@
 import 'package:flutter/widgets.dart';
 
 import '../../l10n/l10n.dart';
+import '../chat_feed.dart';
 import '../chat_session.dart';
 import '../composer/session_model_picker.dart';
 import '../panels/interaction_panel.dart' show PanelButton;
 
 /// The conversation whose plan its cards start (see [PlanStartBar]): the
-/// chat's, over its history.
+/// chat's, over its history; a linked desktop's, started there.
 class PlanStartScope extends InheritedWidget {
   const PlanStartScope({
     super.key,
@@ -14,9 +15,9 @@ class PlanStartScope extends InheritedWidget {
     required super.child,
   });
 
-  final ChatSession session;
+  final StartsPlan session;
 
-  static ChatSession? maybeOf(BuildContext context) =>
+  static StartsPlan? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<PlanStartScope>()?.session;
 
   @override
@@ -24,9 +25,10 @@ class PlanStartScope extends InheritedWidget {
       session != oldWidget.session;
 }
 
-/// Starts [session]'s plan awaiting (see [ChatSession.startPlan]), with
-/// the model picked beside the button. Nothing while none awaits, nor,
-/// [path] given, while the one awaiting is in another file.
+/// Starts [session]'s plan awaiting (see [StartsPlan.startPlan]), with
+/// the model picked beside the button where it is this machine's. Nothing
+/// while none awaits, nor, [path] given, while the one awaiting is in
+/// another file.
 class PlanStartBar extends StatelessWidget {
   const PlanStartBar({
     super.key,
@@ -36,7 +38,7 @@ class PlanStartBar extends StatelessWidget {
     this.maxPickerWidth,
   });
 
-  final ChatSession session;
+  final StartsPlan session;
   final String? path;
 
   /// Around it, where it shows.
@@ -56,21 +58,27 @@ class PlanStartBar extends StatelessWidget {
         return const SizedBox.shrink();
       }
       final l10n = context.l10n;
-      final picker = SessionModelPicker(session: session);
+      // A linked desktop's conversation picks its model in its composer.
+      final picker = switch (session) {
+        final ChatSession session => SessionModelPicker(session: session),
+        _ => null,
+      };
       final bar = Row(
         mainAxisAlignment: MainAxisAlignment.end,
         mainAxisSize: maxPickerWidth == null
             ? MainAxisSize.max
             : MainAxisSize.min,
         children: [
-          if (maxPickerWidth case final width?)
-            ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: width),
-              child: picker,
-            )
-          else
-            Flexible(child: picker),
-          const SizedBox(width: 6),
+          if (picker != null) ...[
+            if (maxPickerWidth case final width?)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: width),
+                child: picker,
+              )
+            else
+              Flexible(child: picker),
+            const SizedBox(width: 6),
+          ],
           PanelButton(
             label: l10n.planStart,
             tooltip: l10n.planStartHint,

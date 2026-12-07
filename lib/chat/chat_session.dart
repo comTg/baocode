@@ -139,7 +139,8 @@ class ModelSettingChoice {
 /// waiting, the model in effect) is projected from those or read from the
 /// kernel. The UI reaches what the kernel can do through the facets here,
 /// null when the kernel does not declare it.
-class ChatSession extends ChangeNotifier implements ChatFeed {
+class ChatSession extends ChangeNotifier
+    implements ChatFeed, RewindsFiles, StartsPlan {
   ChatSession({
     KernelDescriptor? kernel,
     List<KernelDescriptor>? kernels,
@@ -1097,6 +1098,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// The plan put to the user for them to start (see [startPlan]): the
   /// last round's, until a message is sent after it.
+  @override
   PlanItem? get awaitingPlan {
     if (_kernel is! StartsPlans) return null;
     // Looked up once a change: asked on each, as the turn streams.
@@ -1119,10 +1121,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Whether the plan awaiting can be started now: not while the turn
   /// that put it is still under way.
+  @override
   bool get canStartPlan => awaitingPlan != null && !isStreaming;
 
   /// Starts the plan awaiting: out of planning, into building with the
   /// approvals and the model picked, [text] sent to say so.
+  @override
   void startPlan(String text) {
     if (!canStartPlan) return;
     (_kernel as StartsPlans).startBuilding();
@@ -1843,6 +1847,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// What sending the message at [index] again could put back of the
   /// files the turns from it on changed: empty when nothing.
+  @override
   Future<List<RewindFile>> rewindPlanAt(int index) async {
     final review = _activeReview;
     if (review == null ||
