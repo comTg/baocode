@@ -1701,6 +1701,8 @@ class LinkHost extends ChangeNotifier {
           'id': params['id'],
           if (params['images'] case final List<Object?> images)
             'images': images,
+          if (params['imageRefs'] case final List<Object?> refs)
+            'imageRefs': refs,
           if (params['mentions'] case final List<Object?> mentions)
             'mentions': mentions,
           if (params['suggest'] case final bool suggest) 'suggest': suggest,
@@ -1729,6 +1731,8 @@ class LinkHost extends ChangeNotifier {
           'text': params['text'],
           if (params['images'] case final List<Object?> images)
             'images': images,
+          if (params['imageRefs'] case final List<Object?> refs)
+            'imageRefs': refs,
           if (params['mentions'] case final List<Object?> mentions)
             'mentions': mentions,
           if (params['revertFiles'] == true) 'revertFiles': true,

@@ -4,12 +4,16 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_markdown/bao_markdown.dart';
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart'
     show ChatSession, ComposerMessage;
 import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/composer/composer.dart' show ComposerSendButton;
+import 'package:baocode/chat/composer/composer_controller.dart';
+import 'package:baocode/chat/composer/composer_embeds.dart'
+    show ComposerImageChip;
 import 'package:baocode/chat/composer/composer_surface.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/chat/panels/interaction_panel.dart';
@@ -65,6 +69,22 @@ import 'package:path/path.dart' as p;
 
 import '../kernel_test.dart' show FakeCli;
 import 'fake_link_platform.dart';
+
+Finder _linkedComposer([String placeholder = 'Continue this conversation…']) =>
+    find.byWidgetPredicate(
+      (widget) => widget is MarkdownEditor && widget.placeholder == placeholder,
+    );
+
+Future<void> _enterDraft(
+  WidgetTester tester,
+  Finder composer,
+  String text,
+) async {
+  tester.widget<MarkdownEditor>(composer).focusNode!.requestFocus();
+  await tester.pump();
+  tester.testTextInput.enterText(text);
+  await tester.pump();
+}
 
 void main() {
   late MemoryLinkNetwork network;
@@ -190,10 +210,7 @@ void main() {
       );
       expect(historyView.maxContentWidth, ChatWidth.current.value);
       expect(historyView.minimap, ChatMinimap.enabled.value);
-      final composer = find.widgetWithText(
-        TextField,
-        'Continue this conversation…',
-      );
+      final composer = _linkedComposer();
       expect(
         find.ancestor(of: composer, matching: find.byType(ComposerSurface)),
         findsOneWidget,
@@ -216,7 +233,9 @@ void main() {
       expect(find.byType(ReplySuggestionBar), findsOneWidget);
       await tester.tap(find.text('Review the changes'));
       await tester.pumpAndSettle();
-      final controller = tester.widget<TextField>(composer).controller!;
+      final controller =
+          (tester.widget<MarkdownEditor>(composer).controller
+              as ComposerController);
       expect(controller.text, 'Review the changes');
       const window = MethodChannel('baocode/window');
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -261,7 +280,8 @@ void main() {
       expect(kernel.permission.selected, 'acceptEdits');
       expect(find.text('Accept edits'), findsOneWidget);
 
-      await tester.showKeyboard(composer);
+      tester.widget<MarkdownEditor>(composer).focusNode!.requestFocus();
+      await tester.pump();
       tester.testTextInput.updateEditingValue(
         const TextEditingValue(
           text: 'nihao',
@@ -274,7 +294,7 @@ void main() {
       await tester.pump();
       expect(kernel.sent, hasLength(1));
 
-      await tester.enterText(composer, 'Continue on Studio');
+      await _enterDraft(tester, composer, 'Continue on Studio');
       await tester.pumpAndSettle();
       expect(find.byType(ReplySuggestionBar), findsNothing);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
@@ -348,11 +368,8 @@ void main() {
     await tester.pumpAndSettle();
     client.desktops.openSession(WorkspaceBridge.idOf(thread));
     await tester.pumpAndSettle();
-    final composer = find.widgetWithText(
-      TextField,
-      'Continue this conversation…',
-    );
-    await tester.enterText(composer, 'Keep this chat draft');
+    final composer = _linkedComposer();
+    await _enterDraft(tester, composer, 'Keep this chat draft');
 
     Future<void> sync() async {
       await tester.pump();
@@ -428,7 +445,8 @@ void main() {
     expect(thread.session.pendingInteraction, isNull);
     expect(panel, findsNothing);
     expect(
-      tester.widget<TextField>(composer).controller!.text,
+      (tester.widget<MarkdownEditor>(composer).controller as ComposerController)
+          .text,
       'Keep this chat draft',
     );
 
@@ -492,10 +510,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(thread.title));
     await tester.pumpAndSettle();
-    final composer = find.widgetWithText(
-      TextField,
-      'Continue this conversation…',
-    );
+    final composer = _linkedComposer();
     expect(find.text('host-main'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('host-main')).dy,
@@ -565,11 +580,10 @@ void main() {
     await tester.tap(find.text(thread.title));
     await tester.pumpAndSettle();
     expect(client.desktops.session?.acceptsImages, isTrue);
-    final composer = find.widgetWithText(
-      TextField,
-      'Continue this conversation…',
-    );
-    final controller = tester.widget<TextField>(composer).controller!;
+    final composer = _linkedComposer();
+    final controller =
+        (tester.widget<MarkdownEditor>(composer).controller
+            as ComposerController);
     final png = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=',
     );
@@ -581,6 +595,8 @@ void main() {
     messenger.setMockMethodCallHandler(
       window,
       (call) async => switch (call.method) {
+        'canPaste' => picture || pictures != null || clipboardText != null,
+        'showContextMenu' => 'paste',
         'readPasteboardImages' =>
           pictures ??
               [
@@ -611,25 +627,39 @@ void main() {
       await tester.pump();
     }
 
+    Finder draftImage(String name) => find.descendant(
+      of: composer,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is ComposerImageChip && widget.image?.name == name,
+      ),
+    );
+    Future<void> backspaceImage() async {
+      controller.selection = TextSelection.collapsed(
+        offset: controller.embeds.single.end,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pumpAndSettle();
+    }
+
     await tester.tap(composer);
     await ctrlV();
     expect(controller.text, 'pasted text');
-    expect(find.byType(InputChip), findsNothing);
+    final attachment = draftImage('screenshot.png');
+    expect(attachment, findsNothing);
 
     picture = true;
     clipboardText = null;
     await ctrlV();
-    final attachment = find.widgetWithText(InputChip, 'screenshot.png');
     await waitForAsync(tester, () => attachment.evaluate().isNotEmpty);
-    expect(controller.text, 'pasted text');
+    expect(controller.plainText.trim(), 'pasted text [Image #1]');
     expect(kernel.sent, hasLength(1)); // Pasting drafts, not sends.
-    await tester.tap(
-      find.descendant(of: attachment, matching: find.byTooltip('Delete')),
-    );
-    await tester.pumpAndSettle();
+    await backspaceImage();
     expect(attachment, findsNothing);
+    expect(controller.undo(), isTrue);
+    await tester.pump();
+    expect(attachment, findsOneWidget);
 
-    await tester.enterText(composer, '');
+    await _enterDraft(tester, composer, '');
     final mouse = await tester.createGesture(
       kind: PointerDeviceKind.mouse,
       buttons: kSecondaryMouseButton,
@@ -637,10 +667,9 @@ void main() {
     await mouse.down(tester.getCenter(composer));
     await mouse.up();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Paste'));
     await waitForAsync(tester, () => attachment.evaluate().isNotEmpty);
-    expect(controller.text, isEmpty);
-    expect(tester.widget<TextField>(composer).focusNode?.hasFocus, isTrue);
+    expect(controller.embeds, hasLength(1));
+    expect(tester.widget<MarkdownEditor>(composer).focusNode?.hasFocus, isTrue);
     expect(thread.session.canSend, isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await waitForAsync(tester, () => kernel.sent.length == 2);
@@ -656,15 +685,19 @@ void main() {
     expect(attachment, findsNothing);
     expect(client.desktops.session?.acceptsImages, isTrue);
 
-    // A rejected send must leave both the note and its attachment in place.
-    await tester.enterText(composer, 'Another screenshot');
+    // A rejected send must leave the image at its place in the draft.
+    const prefix = '看这里 🖼';
+    await _enterDraft(tester, composer, '$prefix继续说');
+    controller.selection = TextSelection.collapsed(offset: prefix.length);
     await ctrlV();
     await waitForAsync(tester, () => attachment.evaluate().isNotEmpty);
+    final draftText = controller.plainText;
+    expect(draftText, matches(RegExp(r'^看这里 🖼 \[Image #\d+\] 继续说$')));
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     final sendError = find.text('Message not confirmed. Try sending it again.');
     await waitForAsync(tester, () => sendError.evaluate().isNotEmpty);
     expect(kernel.sent, hasLength(2));
-    expect(controller.text, 'Another screenshot');
+    expect(controller.plainText, draftText);
     expect(attachment, findsOneWidget);
 
     await tester.tap(find.text('Allow once'));
@@ -674,7 +707,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await waitForAsync(tester, () => kernel.sent.length == 3);
     await tester.pumpAndSettle();
-    expect(kernel.sent.last.text, 'Another screenshot\n[Image #2]');
+    expect(kernel.sent.last.text, '$prefix [Image #2] 继续说');
     expect(kernel.sent.last.images.single.bytes, png);
     expect(controller.text, isEmpty);
     expect(attachment, findsNothing);
@@ -703,10 +736,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(kernel.sent, hasLength(3));
     expect(attachment, findsOneWidget);
-    await tester.tap(
-      find.descendant(of: attachment, matching: find.byTooltip('Delete')),
-    );
-    await tester.pumpAndSettle();
+    await backspaceImage();
     expect(refused, findsNothing);
     remote.acceptsImages = true;
     tester.element(view).markNeedsBuild();
@@ -726,9 +756,9 @@ void main() {
       "message. Some weren't attached.",
     );
     await waitForAsync(tester, () => tooLarge.evaluate().isNotEmpty);
-    expect(find.widgetWithText(InputChip, 'big-1.png'), findsOneWidget);
-    expect(find.widgetWithText(InputChip, 'big-2.png'), findsOneWidget);
-    expect(find.widgetWithText(InputChip, 'big-3.png'), findsNothing);
+    expect(draftImage('big-1.png'), findsOneWidget);
+    expect(draftImage('big-2.png'), findsOneWidget);
+    expect(draftImage('big-3.png'), findsNothing);
     await expectLater(
       client.desktops.send(
         remote,
@@ -752,6 +782,48 @@ void main() {
     unawaited(host.setDesktopEnabled(false));
     await tester.pumpAndSettle();
   }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  test('linked host renumbers in-place image references and appends unplaced images', () async {
+    await setUpLinks(acceptsImages: true);
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await _until(
+      () => client.desktops.session?.ready == true,
+      'linked chat ready',
+    );
+
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=',
+    );
+    await client.desktops.send(
+      client.desktops.session!,
+      '[Image #8] 看这里 🖼 [Image #4]，再看 [Image #8]。',
+      'with-image-positions',
+      suggestReplies: false,
+      images: [
+        for (final (name, number) in [('one', 8), ('two', 4), ('legacy', null)])
+          ImageAttachment(
+            bytes: png,
+            mediaType: 'image/png',
+            name: name,
+            number: number,
+          ),
+      ],
+    );
+    final sent = kernel.sent.last;
+    expect(
+      sent.text,
+      '[Image #1] 看这里 🖼 [Image #2]，再看 [Image #1]。\n[Image #3]',
+    );
+    expect(sent.images.map((image) => (image.name, image.number)), [
+      ('one', 1),
+      ('two', 2),
+      ('legacy', 3),
+    ]);
+  });
 
   testWidgets('linked desktops show and manage messages queued while working', (
     tester,
@@ -794,10 +866,7 @@ void main() {
     expect(remote.isStreaming, isTrue);
     expect(client.desktops.supportsQueueActions, isTrue);
 
-    final composer = find.widgetWithText(
-      TextField,
-      'Continue this conversation…',
-    );
+    final composer = _linkedComposer();
     final panel = find.byType(QueuePanel);
     Finder button(IconData icon) =>
         find.descendant(of: panel, matching: find.byIcon(icon));
@@ -813,7 +882,7 @@ void main() {
     }
 
     Future<void> send(String text) async {
-      await tester.enterText(composer, text);
+      await _enterDraft(tester, composer, text);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await sync();
     }
@@ -2051,10 +2120,7 @@ void main() {
       );
       expect(workspace.current, isNull);
       expect(find.text('New chat in Empty project'), findsOneWidget);
-      final composer = find.widgetWithText(
-        TextField,
-        'Write the first message…',
-      );
+      final composer = _linkedComposer('Write the first message…');
       await tester.tap(find.text('Effort · Low'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('High'));
@@ -2064,7 +2130,7 @@ void main() {
       await pick(tester, 'Agent', 'Plan');
       expect(kernel.mode.selected, 'plan');
       expect(find.text('Plan'), findsOneWidget);
-      await tester.enterText(composer, 'First chat on Studio');
+      await _enterDraft(tester, composer, 'First chat on Studio');
       await tester.pump();
       await tester.tap(find.byTooltip('Send message (Enter)'));
       await tester.pump();
@@ -2573,11 +2639,8 @@ void main() {
         tester.widget<ComposerSendButton>(find.byType(ComposerSendButton));
     expect(button().streaming, isFalse);
 
-    final composer = find.widgetWithText(
-      TextField,
-      'Continue this conversation…',
-    );
-    await tester.enterText(composer, 'Run the checks');
+    final composer = _linkedComposer();
+    await _enterDraft(tester, composer, 'Run the checks');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));

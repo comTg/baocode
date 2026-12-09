@@ -30,9 +30,7 @@ class ComposerController extends MarkdownController {
     var shown = offset;
     for (final run in MdAtoms.parse(text)) {
       if (run.start >= offset) break;
-      shown -= offset >= run.end
-          ? run.end - run.start - 1
-          : offset - run.start;
+      shown -= offset >= run.end ? run.end - run.start - 1 : offset - run.start;
     }
     return shown;
   }
@@ -45,6 +43,30 @@ class ComposerController extends MarkdownController {
       offset += run.end - run.start - 1;
     }
     return offset;
+  }
+
+  /// Inserts tags as one undoable edit, at [at] or in place of the selection.
+  /// The trailing space keeps an inline widget from ending the line.
+  void insertTags(Iterable<ComposerEmbed> tags, {int? at}) {
+    if (tags.isEmpty) return;
+    final selection = this.selection;
+    final start = (at ?? (selection.isValid ? selection.start : length)).clamp(
+      0,
+      length,
+    );
+    final end = at == null && selection.isValid ? selection.end : start;
+    final content = StringBuffer();
+    if (start > 0 && substring(start - 1, start).trim().isNotEmpty) {
+      content.write(' ');
+    }
+    for (final tag in tags) {
+      content
+        ..write(tag.atom)
+        ..write(' ');
+    }
+    breakUndo();
+    replace(start, end, content.toString());
+    breakUndo();
   }
 
   /// Everything taken out, as one step of Undo's.

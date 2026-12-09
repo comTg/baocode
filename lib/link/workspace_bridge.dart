@@ -625,7 +625,10 @@ class WorkspaceBridge {
   /// Sends [params]' message ([LinkMethods.send]).
   Future<Object?> _send(Map<String, Object?> params) async {
     final text = (params['text'] as String? ?? '').trim();
-    final pictures = _images(params['images']);
+    final pictures = _images(
+      params['images'],
+      numbered: desktop && params['imageRefs'] is List,
+    );
     if (text.isEmpty && pictures.isEmpty) return null;
     final images = await Future.wait(pictures.map(compactImage));
     final AgentThread thread;
@@ -760,7 +763,12 @@ class WorkspaceBridge {
       case LinkMethods.edit:
         final thread = _thread(params['session']);
         final index = _messageAt(thread, params);
-        final images = await _compacted(params['images']);
+        final images = await Future.wait(
+          _images(
+            params['images'],
+            numbered: desktop && params['imageRefs'] is List,
+          ).map(compactImage),
+        );
         final message = _message(thread, params, images);
         if (message.isEmpty) return null;
         thread.session.editMessage(
@@ -1263,7 +1271,17 @@ class WorkspaceBridge {
     Map<String, Object?> params,
     List<ImageAttachment> images,
   ) {
-    var text = (params['text'] as String? ?? '').trim();
+    // The host owns the final numbers: another client may have sent a
+    // picture while this draft was open. Resolve offsets before rewriting
+    // file mentions, since that can change the text's length.
+    var next = thread.session.lastImageNumber + 1;
+    final numbered = [for (final image in images) image.withNumber(next++)];
+    var text = _placeImages(
+      params['text'] as String? ?? '',
+      desktop ? params['imageRefs'] : null,
+      images,
+      numbered,
+    );
     final named = [
       for (final mention in (params['mentions'] as List?) ?? const [])
         if (mention is String && mention.isNotEmpty) mention,
@@ -1284,17 +1302,47 @@ class WorkspaceBridge {
       );
       mentions.add(full);
     }
-    // Numbered on from the conversation's, as the composer numbers what
-    // is pasted, and named in the text as it names them.
-    var next = thread.session.lastImageNumber + 1;
-    final numbered = [for (final image in images) image.withNumber(next++)];
-    if (numbered.isNotEmpty) {
-      final references = [
-        for (final image in numbered) '[Image #${image.number}]',
-      ].join(' ');
-      text = text.isEmpty ? references : '$text\n$references';
-    }
     return ComposerMessage(text: text, mentions: mentions, images: numbered);
+  }
+
+  static String _placeImages(
+    String text,
+    Object? refs,
+    List<ImageAttachment> draft,
+    List<ImageAttachment> numbered,
+  ) {
+    final numberOf = {
+      for (var i = 0; i < draft.length; i++)
+        ?draft[i].number: numbered[i].number!,
+    };
+    final used = <int>{};
+    final out = StringBuffer();
+    var start = 0;
+    if (refs is List) {
+      for (final ref in refs) {
+        if (ref case [final int offset, final int number]
+            when offset >= start && offset <= text.length) {
+          if (numberOf[number] case final numbered?) {
+            out
+              ..write(text.substring(start, offset))
+              ..write(imageReference(numbered));
+            used.add(numbered);
+            start = offset;
+          }
+        }
+      }
+    }
+    out.write(text.substring(start));
+    // Older clients only send attachments. Keep their references at the end.
+    final trailing = [
+      for (final image in numbered)
+        if (!used.contains(image.number)) imageReference(image.number!),
+    ];
+    final placed = out.toString().trim();
+    return [
+      if (placed.isNotEmpty) placed,
+      if (trailing.isNotEmpty) trailing.join(' '),
+    ].join('\n');
   }
 
   /// A picture of [project] the phone shows, as a reply names it.
@@ -1451,11 +1499,18 @@ class WorkspaceBridge {
     'image/webp',
   };
 
-  static List<ImageAttachment> _images(Object? json) => [
+  static List<ImageAttachment> _images(
+    Object? json, {
+    bool numbered = false,
+  }) => [
     for (final image in (json as List?) ?? const [])
       if (image case {'data': final String data, 'type': final String type}
           when _imageTypes.contains(type))
-        ?_image(data, type, image['name'] as String?),
+        if (_image(data, type, image['name'] as String?) case final decoded?)
+          switch (image['n']) {
+            final int n when numbered && n > 0 => decoded.withNumber(n),
+            _ => decoded,
+          },
   ];
 
   /// A bot's new picture, as [LinkMethods.saveBot] sends it; none for
@@ -1472,11 +1527,6 @@ class WorkspaceBridge {
     }
     throw const LinkRemoteException('bad', 'Not a picture, or too large');
   }
-
-  /// [json]'s pictures ([_images]), an opaque PNG (a phone's screenshot,
-  /// which its picker keeps PNG) as JPEG ([compactImage]).
-  static Future<List<ImageAttachment>> _compacted(Object? json) =>
-      Future.wait(_images(json).map(compactImage));
 
   static ImageAttachment? _image(String data, String type, String? name) {
     try {

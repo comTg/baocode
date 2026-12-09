@@ -1,19 +1,30 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:bao_link/bao_link.dart';
-import 'package:flutter/foundation.dart' show compute;
+import 'package:bao_markdown/bao_markdown.dart';
+import 'package:flutter/foundation.dart' show compute, listEquals;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart' show KeyUpEvent, PlatformException;
 import 'package:path/path.dart' as p;
 
 import '../chat/chat_history_view.dart';
 import '../chat/chat_keys.dart';
 import '../chat/chat_models.dart'
-    show AssistantTextItem, FileChange, ImageAttachment;
+    show
+        AssistantTextItem,
+        FileChange,
+        ImageAttachment,
+        UserMessageItem,
+        imageReference,
+        imageReferencePattern;
 import '../chat/chat_screen.dart' show ChatScreen, ConversationColumn;
 import '../chat/chat_session.dart' show ComposerMessage;
 import '../chat/chat_width.dart';
 import '../chat/composer/composer.dart' show ComposerSendButton;
+import '../chat/composer/composer_context_menu.dart';
+import '../chat/composer/composer_controller.dart';
+import '../chat/composer/composer_embeds.dart';
 import '../chat/composer/composer_files.dart'
     show ComposerFile, fileReferenceText;
 import '../chat/composer/composer_images.dart';
@@ -321,11 +332,11 @@ class _DesktopSessionView extends StatefulWidget {
 
 class _DesktopSessionViewState extends State<_DesktopSessionView>
     with ChatKeyTarget<_DesktopSessionView> {
-  final _draft = TextEditingController();
+  final _draft = _LinkedDraft();
   final _inputFocus = FocusNode();
   late final AppLifecycleListener _lifecycle;
-  late final _pasteAction = _DesktopPasteAction(_paste);
-  List<ImageAttachment> _images = const [];
+  List<ImageAttachment> get _images => _draft.images;
+  int _imageCount = 0;
   bool _pasting = false;
   bool _sending = false;
   bool _choosing = false;
@@ -374,11 +385,27 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   bool get _imagesRefused =>
       _images.isNotEmpty && _ready && !widget.session.acceptsImages;
 
-  int get _imageBytes =>
-      _images.fold(0, (sum, image) => sum + image.bytes.length);
+  int get _lastImageNumber {
+    final session = widget.session;
+    final messages = [
+      for (var i = 0; i < session.itemCount; i++)
+        if (session.itemAt(i) case final UserMessageItem message) message,
+      for (final (_, message) in session.queued) message,
+    ];
+    var last = 0;
+    for (final message in messages) {
+      for (final image in message.images) {
+        last = math.max(last, image.number ?? 0);
+      }
+      for (final match in imageReferencePattern.allMatches(message.text)) {
+        last = math.max(last, int.tryParse(match[1]!) ?? 0);
+      }
+    }
+    return last;
+  }
 
-  static const _sendImagesLimit =
-      '${LinkLimits.sendImages ~/ (1024 * 1024)} MB';
+  @override
+  bool get chatComposing => _draft.isComposing;
 
   @override
   Object? chatContextKey(String key) => switch (key) {
@@ -410,122 +437,41 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     setState(() => _contextPanelOpen = !_contextPanelOpen);
   }
 
-  Future<void> _paste(VoidCallback pasteText) async {
-    if (_pasting) return;
-    if (!_canPasteImages || _sending || _images.length >= maxComposerImages) {
-      pasteText();
-      return;
-    }
+  Future<bool> _paste() async {
+    if (_pasting) return true;
+    if (!_canPasteImages || _sending) return false;
     setState(() => _pasting = true);
     try {
-      final clipboard = await WindowControls.readPasteboardImages();
-      if (!mounted || !_ready) return;
-      final images = await Future.wait(
-        clipboard.take(maxComposerImages - _images.length).map(prepareImage),
+      final images = await _draft.clipboardImages();
+      if (!mounted || !_ready) return true;
+      if (images.isEmpty || !_canPasteImages) return false;
+      final omitted = _draft.insertImages(
+        images,
+        afterNumber: _lastImageNumber,
       );
-      if (!mounted || !_ready) return;
-      final prepared = images.nonNulls.toList();
-      if (prepared.isEmpty || !_canPasteImages) {
-        pasteText();
-      } else {
-        // A message's pictures all go base64 in its one request.
-        var room = LinkLimits.sendImages - _imageBytes;
-        final fitting = <ImageAttachment>[];
-        for (final image in prepared) {
-          if (image.bytes.length > room) continue;
-          room -= image.bytes.length;
-          fitting.add(image);
-        }
-        _images = [..._images, ...fitting];
-        _error = fitting.length < prepared.length
-            ? context.l10n.desktopLinkImagesTooLarge(_sendImagesLimit)
-            : null;
-        _inputFocus.requestFocus();
-      }
+      _error = omitted ? _imageLimitMessage(context) : null;
+      _inputFocus.requestFocus();
+      return true;
     } on PlatformException {
-      if (mounted && _ready) pasteText();
+      return !mounted || !_ready;
     } finally {
       if (mounted) setState(() => _pasting = false);
     }
   }
 
-  Widget _pasteMenu(BuildContext context, EditableTextState editor) {
-    if (!_canPasteImages) {
-      return AdaptiveTextSelectionToolbar.editableText(
-        editableTextState: editor,
-      );
-    }
-    final items = editor.contextMenuButtonItems;
-    final index = items.indexWhere(
-      (item) => item.type == ContextMenuButtonType.paste,
-    );
-    final paste = ContextMenuButtonItem(
-      type: ContextMenuButtonType.paste,
-      onPressed: () {
-        editor.hideToolbar();
-        unawaited(
-          _paste(
-            () => unawaited(editor.pasteText(SelectionChangedCause.toolbar)),
-          ),
-        );
-      },
-    );
-    if (index < 0) {
-      items.add(paste);
-    } else {
-      items[index] = paste;
-    }
-    return AdaptiveTextSelectionToolbar.buttonItems(
-      anchors: editor.contextMenuAnchors,
-      buttonItems: items,
-    );
-  }
-
-  Widget _imageAttachments() => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    padding: const EdgeInsets.symmetric(horizontal: 10),
-    child: Row(
-      spacing: 6,
-      children: [
-        for (final image in _images)
-          InputChip(
-            key: ObjectKey(image),
-            avatar: Image.memory(
-              image.bytes,
-              width: 20,
-              height: 20,
-              fit: BoxFit.cover,
-            ),
-            label: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 140),
-              child: Text(
-                image.name ?? context.l10n.agentImageUntitled,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            onDeleted: _sending
-                ? null
-                : () => setState(() {
-                    _images = [
-                      for (final other in _images)
-                        if (!identical(other, image)) other,
-                    ];
-                    _error = null;
-                  }),
-          ),
-      ],
-    ),
-  );
-
   Future<void> _send() async {
     if (!_hasDraft || !_canSend || _imagesRefused) return;
-    final draft = (_draft.text.trim(), _images);
-    final (text, images) = draft;
+    final content = _draft.text;
+    final text = _draft.plainText.trim();
+    final images = _images;
     final reply = widget.session.suggestedReply?.item;
-    if (_pendingDraft != draft) {
+    final pending = _pendingDraft;
+    // A retry of the same draft keeps its id, even after a caret move.
+    if (pending == null ||
+        pending.$1 != text ||
+        !listEquals(pending.$2, images)) {
       _sendId = encodeKey(randomBytes(16));
-      _pendingDraft = draft;
+      _pendingDraft = (text, images);
     }
     setState(() {
       _sending = true;
@@ -548,12 +494,11 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       if (!mounted) return;
       // The send can be confirmed before the next history update arrives.
       if (reply != null) _sentSuggestionReply = reply;
-      if (_draft.text.trim() == text) {
+      if (_draft.text == content) {
         _pickedReplies = const [];
         _mentions.clear();
         _draft.clear();
       }
-      _images = const [];
       _pendingDraft = null;
       _sendId = null;
     } on Object catch (error) {
@@ -681,13 +626,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   /// Names [path] in the draft (`@path`), in place of [replace] or of what
   /// is selected.
   void _insertMention(String path, {TextRange? replace}) {
-    final value = _draft.value;
-    final text = value.text;
+    final text = _draft.text;
+    final selection = _draft.selection;
     final range =
-        replace ??
-        (value.selection.isValid
-            ? TextRange(start: value.selection.start, end: value.selection.end)
-            : TextRange.collapsed(text.length));
+        replace ?? TextRange(start: selection.start, end: selection.end);
     final before = text.substring(0, range.start);
     final gap = before.isEmpty || before.endsWith(' ') || before.endsWith('\n')
         ? ''
@@ -698,10 +640,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     _ranking++;
     _trigger = null;
     _matches = const [];
-    _draft.value = TextEditingValue(
-      text: text.replaceRange(range.start, range.end, inserted),
-      selection: TextSelection.collapsed(offset: range.start + inserted.length),
-    );
+    _draft
+      ..breakUndo()
+      ..replace(range.start, range.end, inserted)
+      ..breakUndo();
     _inputFocus.requestFocus();
     setState(() {});
   }
@@ -711,14 +653,17 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   /// An `@` typed just before the caret opens the files to name; what
   /// follows it picks among them.
   void _draftChanged() {
-    final value = _draft.value;
-    final selection = value.selection;
+    final count = _images.length;
+    if (count < _imageCount) _error = null;
+    _imageCount = count;
+    final selection = _draft.selection;
     ({int start, String query})? trigger;
     if (_controls &&
+        !_draft.isComposing &&
         selection.isValid &&
         selection.isCollapsed &&
         widget.link.projectOf(widget.session) != null) {
-      final before = value.text.substring(0, selection.baseOffset);
+      final before = _draft.substring(0, selection.baseOffset);
       if (_mentionTrigger.firstMatch(before) case final match?) {
         final query = match.group(1)!;
         trigger = (start: before.length - query.length - 1, query: query);
@@ -859,17 +804,17 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     }
   }
 
-  Widget _replySuggestions(TextEditingValue draft) {
+  Widget _replySuggestions() {
     if (!_ready ||
         _sending ||
         _images.isNotEmpty ||
         !PromptSuggestions.current()) {
       return const SizedBox.shrink();
     }
-    final picked = draft.text == _pickedReplies.join('\n')
+    final picked = _draft.text == _pickedReplies.join('\n')
         ? _pickedReplies
         : const <String>[];
-    if (picked.isEmpty && draft.text.trim().isNotEmpty) {
+    if (picked.isEmpty && _draft.text.trim().isNotEmpty) {
       return const SizedBox.shrink();
     }
     final reply = widget.session.suggestedReply;
@@ -887,10 +832,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       }
       final text = replies.join('\n');
       _pickedReplies = replies;
-      _draft.value = TextEditingValue(
-        text: text,
-        selection: TextSelection.collapsed(offset: text.length),
-      );
+      _draft.replace(0, _draft.length, text);
       _inputFocus.requestFocus();
       return true;
     }
@@ -1194,9 +1136,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              ValueListenableBuilder(
-                valueListenable: _draft,
-                builder: (context, draft, _) => _replySuggestions(draft),
+              ListenableBuilder(
+                listenable: _draft,
+                builder: (context, _) => _replySuggestions(),
               ),
               if (interaction case {'t': 'approval', 'id': final String request}
                   when _answered != request)
@@ -1233,19 +1175,25 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                     l10n.desktopLinkOtherInteraction(widget.host.name),
                   ),
                 ),
-              if ((_imagesRefused
+              ListenableBuilder(
+                listenable: _draft,
+                builder: (context, _) {
+                  final error = _imagesRefused
                       ? l10n.desktopLinkImagesUnsupported
-                      : _error ?? failure)
-                  case final error?)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
-                  child: Text(
-                    error,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
+                      : _error ?? failure;
+                  return error == null
+                      ? const SizedBox.shrink()
+                      : Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+                          child: Text(
+                            error,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        );
+                },
+              ),
               if (_contextPanelOpen && usage != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -1357,64 +1305,32 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                 ),
               ListenableBuilder(
                 listenable: _inputFocus,
-                builder: (context, child) => Focus(
-                  canRequestFocus: false,
-                  skipTraversal: true,
-                  onKeyEvent: (_, event) {
-                    if (ChatKeys.isComposing) return KeyEventResult.ignored;
-                    if (ChatKeys.isHandled(event)) {
-                      return KeyEventResult.handled;
-                    }
-                    return FloatingRegistry.handleKey(event) ??
-                        ChatKeys.dispatch(event) ??
-                        KeyEventResult.ignored;
-                  },
-                  child: FileDropRegion(
-                    delegate: _drop,
-                    child: ComposerSurface(
-                      focused: _inputFocus.hasFocus || _dropOver,
-                      child: child!,
-                    ),
+                builder: (context, child) => FileDropRegion(
+                  delegate: _drop,
+                  child: ComposerSurface(
+                    focused: _inputFocus.hasFocus || _dropOver,
+                    child: child!,
                   ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Actions(
-                      actions: {
-                        if (_canPasteImages) PasteTextIntent: _pasteAction,
-                      },
-                      child: TextField(
-                        controller: _draft,
-                        focusNode: _inputFocus,
-                        enabled: enabled,
-                        contextMenuBuilder: _pasteMenu,
-                        minLines: 2,
-                        maxLines: 4,
-                        style: TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 13.5,
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          contentPadding: const EdgeInsets.fromLTRB(
-                            12,
-                            10,
-                            12,
-                            6,
-                          ),
-                          border: InputBorder.none,
-                          hintText: current.draftProject == null
-                              ? l10n.desktopLinkContinue
-                              : l10n.desktopLinkFirstMessage,
-                          hintStyle: TextStyle(
-                            color:
-                                themeColors['agentsChatInput.placeholderForeground'],
-                          ),
-                        ),
+                    _LinkedComposerEditor(
+                      draft: _draft,
+                      focusNode: _inputFocus,
+                      enabled: enabled,
+                      minHeight: 50,
+                      maxHeight: 86,
+                      placeholder: current.draftProject == null
+                          ? l10n.desktopLinkContinue
+                          : l10n.desktopLinkFirstMessage,
+                      onPaste: _paste,
+                      onPasteCopy: (content) => _draft.pasteCopy(
+                        content,
+                        acceptsImages: _canPasteImages && !_sending,
+                        afterNumber: _lastImageNumber,
                       ),
                     ),
-                    if (_images.isNotEmpty) _imageAttachments(),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
                       child: Row(
@@ -1477,9 +1393,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                             ),
                             const SizedBox(width: 2),
                           ],
-                          ValueListenableBuilder(
-                            valueListenable: _draft,
-                            builder: (context, _, _) {
+                          ListenableBuilder(
+                            listenable: _draft,
+                            builder: (context, _) {
                               // Stopped while there is nothing to send, or
                               // what there is cannot wait its turn there.
                               final stops =
@@ -1531,23 +1447,244 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   }
 }
 
-/// Lets the text field handle normal text pastes (selection, undo, IME),
-/// including when the clipboard has no image we can attach.
-class _DesktopPasteAction extends ContextAction<PasteTextIntent> {
-  _DesktopPasteAction(this.paste);
+String _imageLimitMessage(BuildContext context) => context.l10n
+    .desktopLinkImagesTooLarge('${LinkLimits.sendImages ~/ (1024 * 1024)} MB');
 
-  final Future<void> Function(VoidCallback pasteText) paste;
+/// The linked draft uses the same image atoms as a local draft. Only the
+/// pictures still referenced in the text go to the host.
+class _LinkedDraft extends ComposerController {
+  _LinkedDraft();
+
+  _LinkedDraft.fromMessage(String message, List<ImageAttachment> images) {
+    for (final image in images) {
+      _lastNumber = math.max(_lastNumber, image.number ?? 0);
+    }
+    _pool = {
+      for (final image in images)
+        if (image.number case final number?)
+          number: image
+        else
+          ++_lastNumber: image.withNumber(_lastNumber),
+    };
+    final used = <int>{};
+    final plain = MdAtoms.strip(message);
+    final content = plain.replaceAllMapped(imageReferencePattern, (match) {
+      final number = int.tryParse(match[1]!);
+      if (number == null || !_pool.containsKey(number)) return match[0]!;
+      used.add(number);
+      return '${ComposerImageEmbed.of(number).atom}'
+          '${match.end == plain.length || plain[match.end] == '\n' ? ' ' : ''}';
+    });
+    final missing = _pool.keys.where((number) => !used.contains(number));
+    text = [
+      if (content.isNotEmpty) content,
+      if (missing.isNotEmpty)
+        missing
+            .map((number) => '${ComposerImageEmbed.of(number).atom} ')
+            .join(),
+    ].join('\n');
+    selection = TextSelection.collapsed(offset: length);
+  }
+
+  Map<int, ImageAttachment> _pool = const {};
+  int _lastNumber = 0;
+  int _imagesVersion = -1;
+  List<ImageAttachment> _images = const [];
+
+  List<ImageAttachment> get images {
+    if (_imagesVersion == textVersion) return _images;
+    _imagesVersion = textVersion;
+    final numbers = {
+      for (final (:embed, start: _, end: _) in embeds)
+        if (embed.type == ComposerImageEmbed.type)
+          ComposerImageEmbed.decode(embed.data),
+    };
+    return _images = [for (final number in numbers) ?_pool[number]];
+  }
+
+  int get _imageRoom =>
+      LinkLimits.sendImages -
+      images.fold(0, (sum, image) => sum + image.bytes.length);
+
+  Future<List<ImageAttachment>> clipboardImages() async {
+    final clipboard = await WindowControls.readPasteboardImages();
+    final count = maxComposerImages - images.length;
+    final prepared = await Future.wait(clipboard.take(count).map(prepareImage));
+    return prepared.nonNulls.toList();
+  }
+
+  /// Returns whether something was left out by the link's size limit.
+  bool insertImages(List<ImageAttachment> images, {int afterNumber = 0}) {
+    var bytes = _imageRoom;
+    var count = maxComposerImages - this.images.length;
+    var next = math.max(afterNumber, _lastNumber) + 1;
+    final added = <int, ImageAttachment>{};
+    var omitted = false;
+    for (final image in images) {
+      if (count <= 0) break;
+      if (image.bytes.length > bytes) {
+        omitted = true;
+        continue;
+      }
+      bytes -= image.bytes.length;
+      count--;
+      added[next] = image.withNumber(next);
+      next++;
+    }
+    _addToPool(added);
+    insertTags(added.keys.map(ComposerImageEmbed.of));
+    return omitted;
+  }
+
+  void _addToPool(Map<int, ImageAttachment> added) {
+    if (added.isEmpty) return;
+    _lastNumber = math.max(_lastNumber, added.keys.reduce(math.max));
+    _pool = {..._pool, ...added};
+  }
+
+  String encodeCopy(String content) =>
+      encodeComposerCopy(content, images: _pool);
+
+  String pasteCopy(
+    String content, {
+    required bool acceptsImages,
+    int afterNumber = 0,
+  }) {
+    final prepared = prepareComposerPaste(
+      content,
+      acceptsImages: acceptsImages,
+      pool: _pool,
+      nextImageNumber: math.max(afterNumber, _lastNumber) + 1,
+      currentImageCount: images.length,
+      maxImages: maxComposerImages,
+      nextPastedNumber: 1,
+      nextQuoteNumber: 1,
+    );
+    final used = {for (final image in images) image.number!};
+    final added = <int, ImageAttachment>{};
+    var room = _imageRoom;
+    final out = StringBuffer();
+    for (final piece in composerPieces(prepared.content)) {
+      switch (piece) {
+        case final String text:
+          out.write(text);
+        case ComposerEmbed(type: ComposerImageEmbed.type, :final data):
+          final number = ComposerImageEmbed.decode(data);
+          if (!used.contains(number)) {
+            final image = prepared.addedImages[number] ?? _pool[number];
+            if (image == null ||
+                image.bytes.length > room ||
+                used.length >= maxComposerImages) {
+              out.write(imageReference(number));
+              continue;
+            }
+            room -= image.bytes.length;
+            used.add(number);
+            if (!_pool.containsKey(number)) added[number] = image;
+          }
+          out.write(ComposerImageEmbed.of(number).atom);
+        case final ComposerEmbed embed:
+          out.write(embed.copiedText);
+      }
+    }
+    _addToPool(added);
+    return out.toString();
+  }
 
   @override
-  void invoke(PasteTextIntent intent, [BuildContext? context]) {
-    // EditableText's fallback is only exposed while this action is invoked.
-    final fallback = callingAction;
-    unawaited(
-      paste(() {
-        if (fallback != null) {
-          const ActionDispatcher().invokeAction(fallback, intent, context);
-        }
-      }),
+  void clear() {
+    _pool = const {};
+    super.clear();
+  }
+}
+
+class _LinkedComposerEditor extends StatefulWidget {
+  const _LinkedComposerEditor({
+    required this.draft,
+    required this.focusNode,
+    required this.minHeight,
+    required this.maxHeight,
+    this.enabled = true,
+    this.placeholder,
+    this.onPaste,
+    this.onPasteCopy,
+  });
+
+  final _LinkedDraft draft;
+  final FocusNode focusNode;
+  final double minHeight;
+  final double maxHeight;
+  final bool enabled;
+  final String? placeholder;
+  final Future<bool> Function()? onPaste;
+  final String Function(String)? onPasteCopy;
+
+  @override
+  State<_LinkedComposerEditor> createState() => _LinkedComposerEditorState();
+}
+
+class _LinkedComposerEditorState extends State<_LinkedComposerEditor> {
+  final _editorKey = GlobalKey<MarkdownEditorState>();
+
+  @override
+  Widget build(BuildContext context) {
+    final _LinkedComposerEditor(
+      :draft,
+      :focusNode,
+      :enabled,
+      :minHeight,
+      :maxHeight,
+    ) = widget;
+    return ListenableBuilder(
+      listenable: draft,
+      builder: (context, child) =>
+          ComposerImages(images: draft._pool, child: child!),
+      child: ComposerContextMenu(
+        editorKey: _editorKey,
+        controller: draft,
+        focusNode: focusNode,
+        enabled: enabled,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: minHeight,
+            maxHeight: maxHeight,
+          ),
+          child: MarkdownEditor(
+            key: _editorKey,
+            controller: draft,
+            focusNode: focusNode,
+            shrinkWrap: true,
+            readOnly: !enabled,
+            embeds: const ComposerChips(),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            placeholder: widget.placeholder,
+            onKey: (event) {
+              if (event is KeyUpEvent ||
+                  draft.isComposing ||
+                  ChatKeys.isComposing) {
+                return KeyEventResult.ignored;
+              }
+              if (ChatKeys.isHandled(event)) return KeyEventResult.handled;
+              return FloatingRegistry.handleKey(event) ??
+                  ChatKeys.dispatch(event) ??
+                  KeyEventResult.ignored;
+            },
+            onPaste: widget.onPaste,
+            onCopy: draft.encodeCopy,
+            onPasteCopy: widget.onPasteCopy,
+            style: MarkdownEditorStyle(
+              text: DefaultTextStyle.of(context).style.merge(
+                TextStyle(color: AppColors.textPrimary, fontSize: 13.5),
+              ),
+              selection: AppColors.textSelection,
+              caret: themeColors['editorCursor.foreground'],
+              placeholder: TextStyle(
+                color: themeColors['agentsChatInput.placeholderForeground'],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1758,24 +1895,35 @@ class _DesktopMessageEditor extends StatefulWidget {
 
 class _DesktopMessageEditorState extends State<_DesktopMessageEditor>
     with ChatKeyTarget<_DesktopMessageEditor> {
-  late final _text = TextEditingController(text: _withoutImages());
+  late final _text = _LinkedDraft.fromMessage(widget.text, widget.images);
   final _focus = FocusNode();
-  late List<ImageAttachment> _images = widget.images;
+  bool _pasting = false;
+  bool _omitted = false;
 
-  /// The text without its pictures' names (`[Image #3]`): the host names
-  /// them again, as it numbers them on.
-  String _withoutImages() {
-    var text = widget.text;
-    for (final image in widget.images) {
-      if (image.number case final number?) {
-        text = text.replaceAll(RegExp('\\s*\\[Image #$number\\]'), '');
-      }
+  bool get _hasContent => _text.text.trim().isNotEmpty;
+  bool get _imagesRefused => _text.images.isNotEmpty && !widget.acceptsImages;
+  bool get _canSubmit => _hasContent && !_pasting && !_imagesRefused;
+
+  @override
+  bool get chatComposing => _text.isComposing;
+
+  Future<bool> _paste() async {
+    if (_pasting) return true;
+    if (!widget.acceptsImages || !WindowControls.isDesktop) return false;
+    setState(() => _pasting = true);
+    try {
+      final images = await _text.clipboardImages();
+      if (!mounted) return true;
+      if (images.isEmpty || !widget.acceptsImages) return false;
+      _omitted = _text.insertImages(images);
+      _focus.requestFocus();
+      return true;
+    } on PlatformException {
+      return !mounted;
+    } finally {
+      if (mounted) setState(() => _pasting = false);
     }
-    return text.trim();
   }
-
-  bool get _hasContent => _text.text.trim().isNotEmpty || _images.isNotEmpty;
-  bool get _imagesRefused => _images.isNotEmpty && !widget.acceptsImages;
 
   @override
   Object? chatContextKey(String key) => switch (key) {
@@ -1794,8 +1942,10 @@ class _DesktopMessageEditorState extends State<_DesktopMessageEditor>
   };
 
   void _submit() {
-    if (!_hasContent || _imagesRefused) return;
-    widget.onSubmit(ComposerMessage(text: _text.text.trim(), images: _images));
+    if (!_canSubmit) return;
+    widget.onSubmit(
+      ComposerMessage(text: _text.plainText.trim(), images: _text.images),
+    );
   }
 
   @override
@@ -1820,96 +1970,55 @@ class _DesktopMessageEditorState extends State<_DesktopMessageEditor>
     final l10n = context.l10n;
     return ListenableBuilder(
       listenable: Listenable.merge([_focus, _text]),
-      builder: (context, _) => Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onKeyEvent: (_, event) {
-          if (ChatKeys.isComposing) return KeyEventResult.ignored;
-          if (ChatKeys.isHandled(event)) return KeyEventResult.handled;
-          return ChatKeys.dispatch(event) ?? KeyEventResult.ignored;
-        },
-        child: ComposerSurface(
-          focused: _focus.hasFocus,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: _text,
-                focusNode: _focus,
-                minLines: 1,
-                maxLines: 10,
-                style: TextStyle(color: AppColors.textPrimary, fontSize: 13.5),
-                decoration: const InputDecoration(
-                  isDense: true,
-                  contentPadding: EdgeInsets.fromLTRB(12, 10, 12, 6),
-                  border: InputBorder.none,
-                ),
+      builder: (context, _) => ComposerSurface(
+        focused: _focus.hasFocus,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _LinkedComposerEditor(
+              draft: _text,
+              focusNode: _focus,
+              minHeight: 33,
+              maxHeight: 200,
+              onPaste: _paste,
+              onPasteCopy: (content) => _text.pasteCopy(
+                content,
+                acceptsImages: widget.acceptsImages && !_pasting,
               ),
-              if (_images.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      for (final image in _images)
-                        InputChip(
-                          key: ObjectKey(image),
-                          avatar: Image.memory(
-                            image.bytes,
-                            width: 20,
-                            height: 20,
-                            fit: BoxFit.cover,
-                          ),
-                          label: Text(
-                            image.name ?? l10n.agentImageUntitled,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onDeleted: () => setState(
-                            () => _images = [
-                              for (final other in _images)
-                                if (!identical(other, image)) other,
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              if (_imagesRefused)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                  child: Text(
-                    l10n.desktopLinkImagesUnsupported,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
+            ),
+            if (_imagesRefused || _omitted)
               Padding(
-                padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    IdeButton(
-                      label: l10n.commonCancel,
-                      secondary: true,
-                      onPressed: widget.onCancel,
-                    ),
-                    const SizedBox(width: 6),
-                    IdeButton(
-                      label: l10n.desktopLinkSend,
-                      onPressed: _hasContent && !_imagesRefused
-                          ? _submit
-                          : null,
-                    ),
-                  ],
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                child: Text(
+                  _imagesRefused
+                      ? l10n.desktopLinkImagesUnsupported
+                      : _imageLimitMessage(context),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.error,
+                    fontSize: 12,
+                  ),
                 ),
               ),
-            ],
-          ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  IdeButton(
+                    label: l10n.commonCancel,
+                    secondary: true,
+                    onPressed: widget.onCancel,
+                  ),
+                  const SizedBox(width: 6),
+                  IdeButton(
+                    label: l10n.desktopLinkSend,
+                    onPressed: _canSubmit ? _submit : null,
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

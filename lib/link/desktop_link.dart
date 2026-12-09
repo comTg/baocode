@@ -849,10 +849,9 @@ class DesktopLink extends ChangeNotifier {
     }
     await peer.call(LinkMethods.send, {
       'session': current.id,
-      'text': message,
+      ..._messageContent(message, images),
       'id': id,
       'suggest': suggestReplies,
-      if (images.isNotEmpty) 'images': _encodeImages(images),
       if (mentions.isNotEmpty && _active!.sessionControls) 'mentions': mentions,
     });
   }
@@ -1032,8 +1031,7 @@ class DesktopLink extends ChangeNotifier {
     }
     await _control(current, LinkMethods.edit, {
       'index': index,
-      'text': message.text,
-      if (images.isNotEmpty) 'images': _encodeImages(images),
+      ..._messageContent(message.text, images),
       if (message.mentions.isNotEmpty) 'mentions': message.mentions,
       if (revertFiles) 'revertFiles': true,
     });
@@ -1153,16 +1151,43 @@ class DesktopLink extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  static List<Map<String, Object?>> _encodeImages(
+  /// Keep the legacy text/attachments payload. New hosts also receive where
+  /// to put each reference (UTF-16 offset in the text and draft image number).
+  static Map<String, Object?> _messageContent(
+    String text,
     List<ImageAttachment> images,
-  ) => [
-    for (final image in images)
-      {
-        'data': base64Encode(image.bytes),
-        'type': image.mediaType,
-        'name': ?image.name,
-      },
-  ];
+  ) {
+    final numbers = {for (final image in images) ?image.number};
+    final refs = <List<int>>[];
+    if (numbers.isNotEmpty) {
+      final plain = StringBuffer();
+      var start = 0;
+      for (final match in imageReferencePattern.allMatches(text)) {
+        final number = int.tryParse(match[1]!);
+        if (number == null || !numbers.contains(number)) continue;
+        plain.write(text.substring(start, match.start));
+        refs.add([plain.length, number]);
+        start = match.end;
+      }
+      if (refs.isNotEmpty) {
+        text = (plain..write(text.substring(start))).toString();
+      }
+    }
+    return {
+      'text': text,
+      if (refs.isNotEmpty) 'imageRefs': refs,
+      if (images.isNotEmpty)
+        'images': [
+          for (final image in images)
+            {
+              'data': base64Encode(image.bytes),
+              'type': image.mediaType,
+              'name': ?image.name,
+              if (refs.isNotEmpty) 'n': ?image.number,
+            },
+        ],
+    };
+  }
 
   @override
   void dispose() {

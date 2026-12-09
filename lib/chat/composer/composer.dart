@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:bao_markdown/bao_markdown.dart';
 
@@ -32,6 +31,7 @@ import '../panels/plugin_slot_bar.dart';
 import '../widgets/context_meter.dart';
 import '../widgets/hover_builder.dart';
 import 'composer_caret.dart';
+import 'composer_context_menu.dart';
 import 'composer_controller.dart';
 import 'composer_draft.dart';
 import 'composer_embeds.dart';
@@ -636,27 +636,7 @@ class ChatComposerState extends State<ChatComposer>
   /// them. One edit, undone as one.
   void _insertTags(List<ComposerEmbed> tags, {int? at}) {
     if (tags.isEmpty) return;
-    final selection = _controller.selection;
-    final end = _controller.length;
-    final start = (at ?? (selection.isValid ? selection.start : end)).clamp(
-      0,
-      end,
-    );
-    final replaced = at == null && selection.isValid
-        ? math.max(0, selection.end - start)
-        : 0;
-    final text = _controller.text;
-    final content = StringBuffer();
-    if (start > 0 && text[start - 1].trim().isNotEmpty) content.write(' ');
-    for (final tag in tags) {
-      content
-        ..write(tag.atom)
-        ..write(' ');
-    }
-    _controller
-      ..breakUndo()
-      ..replace(start, start + replaced, content.toString())
-      ..breakUndo();
+    _controller.insertTags(tags, at: at);
     _focusNode.requestFocus();
   }
 
@@ -1951,83 +1931,16 @@ class ChatComposerState extends State<ChatComposer>
             onPointerDown: _handleClickDown,
             onPointerUp: _handleClickUp,
             onPointerCancel: (_) => _clickDownAt = null,
-            child: Listener(
-              onPointerDown: _handleMenuPointerDown,
-              onPointerUp: _handleMenuPointerUp,
-              onPointerCancel: (_) => _menuPressAt = null,
+            child: ComposerContextMenu(
+              editorKey: _editorKey,
+              controller: _controller,
+              focusNode: _focusNode,
               child: _buildMarkdownEditor(context),
             ),
           ),
         ),
       ),
     );
-  }
-
-  // --- Context menu -------------------------------------------------------
-  //
-  // A right click opens the system's menu, the caret first put at the
-  // click, unless the click is on a selection.
-
-  /// Where a right click went down; null for other presses.
-  Offset? _menuPressAt;
-
-  void _handleMenuPointerDown(PointerDownEvent event) {
-    _menuPressAt =
-        event.kind == PointerDeviceKind.mouse &&
-            event.buttons == kSecondaryMouseButton
-        ? event.position
-        : null;
-  }
-
-  void _handleMenuPointerUp(PointerUpEvent event) {
-    final down = _menuPressAt;
-    _menuPressAt = null;
-    if (down == null || (event.position - down).distance > kTouchSlop) return;
-    final selection = _controller.selection;
-    if (_editorKey.currentState?.offsetAt(event.position) case final at?
-        when selection.isCollapsed ||
-            at < selection.start ||
-            at > selection.end) {
-      _controller.selection = TextSelection.collapsed(offset: at);
-    }
-    _focusNode.requestFocus();
-    SchedulerBinding.instance
-      ..addPostFrameCallback((_) => _showContextMenu(event.position))
-      ..scheduleFrame();
-  }
-
-  Future<void> _showContextMenu(Offset position) async {
-    if (!mounted || !WindowControls.hasNativeMenus) return;
-    final selected = !_controller.selection.isCollapsed;
-    final canPaste = await WindowControls.canPaste();
-    if (!mounted) return;
-    final l10n = context.l10n;
-    final chosen = await WindowControls.showContextMenu(position, [
-      NativeMenuItem('cut', l10n.commonCut, key: 'x', enabled: selected),
-      NativeMenuItem('copy', l10n.commonCopy, key: 'c', enabled: selected),
-      NativeMenuItem('paste', l10n.commonPaste, key: 'v', enabled: canPaste),
-      const NativeMenuItem.separator(),
-      NativeMenuItem(
-        'selectAll',
-        l10n.commonSelectAll,
-        key: 'a',
-        enabled: _controller.length > 0,
-      ),
-    ]);
-    final editor = _editorKey.currentState;
-    if (!mounted || editor == null) return;
-    _focusNode.requestFocus();
-    // As their shortcuts do: the selection stays where it is.
-    switch (chosen) {
-      case 'cut':
-        await editor.copy(cut: true);
-      case 'copy':
-        await editor.copy();
-      case 'paste':
-        await editor.paste();
-      case 'selectAll':
-        _selectAll();
-    }
   }
 
   void _selectAll() => _controller.selection = TextSelection(
