@@ -3417,6 +3417,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _layout = WorkspaceLayout.ide;
     }
     _settings.addAll(strings(kept['settings']));
+    // Plan belongs to one session, never to the next new conversation.
+    if (_settings[KernelChoiceKind.mode.name] == 'plan') {
+      _settings.remove(KernelChoiceKind.mode.name);
+    }
     // A provider's model's context (by its number of tokens) was kept as
     // shown, picked or not, before #914: let go once, for each to follow
     // its upstream until one is picked.
@@ -3869,7 +3873,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         // Its choices changed with it, to the other kernel's own: not
         // picked, nor to undo what was picked on either.
       } else {
-        remember(KernelChoiceKind.mode.name, before.mode, snapshot.mode);
+        if (snapshot.mode != 'plan') {
+          remember(KernelChoiceKind.mode.name, before.mode, snapshot.mode);
+        }
         if (before.permissionScope == null &&
             snapshot.permissionScope == null) {
           remember(
