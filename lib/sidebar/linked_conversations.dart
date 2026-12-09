@@ -484,42 +484,51 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
                 session,
           ];
     final shown = expanded ? sessions : recent;
-    yield SliverFixedExtentList.builder(
-      key: ValueKey('$id.sessions'),
-      itemExtent: IdeListColors.rowHeight,
-      itemCount: shown.length,
-      itemBuilder: (context, index) {
-        final session = shown[index];
-        return _LinkedSessionRow(
-          key: ValueKey(session.id),
-          session: session,
-          selected: session.id == selected,
-          status: _linkedStatus(session),
-          menu: () => _linkedSessionMenu(
-            context,
-            widget.link,
-            widget.link.host!,
-            session,
-          ),
-          onTap: () {
-            widget.link.openSession(session.id);
-            widget.onOpened?.call();
+    Widget sessionRows(int start, int end, String key) =>
+        SliverFixedExtentList.builder(
+          key: ValueKey(key),
+          itemExtent: IdeListColors.rowHeight,
+          itemCount: end - start,
+          itemBuilder: (context, index) {
+            final session = shown[start + index];
+            return _LinkedSessionRow(
+              key: ValueKey(session.id),
+              session: session,
+              selected: session.id == selected,
+              status: _linkedStatus(session),
+              menu: () => _linkedSessionMenu(
+                context,
+                widget.link,
+                widget.link.host!,
+                session,
+              ),
+              onTap: () {
+                widget.link.openSession(session.id);
+                widget.onOpened?.call();
+              },
+            );
           },
         );
-      },
-    );
     final more = sessions.length - recent.length;
-    if (more > 0 ||
-        (!filtering && expanded && sessions.length > _recentSessions)) {
-      yield SliverToBoxAdapter(
-        key: ValueKey('$id.more'),
-        child: _MoreRow(
-          label: expanded
-              ? context.l10n.sidebarShowLess
-              : context.l10n.sidebarShowMore(more),
-          onTap: () => _workspace.toggleExpanded(id),
-        ),
-      );
+    final toggle =
+        more > 0 ||
+        (!filtering && expanded && sessions.length > _recentSessions);
+    if (!toggle) {
+      yield sessionRows(0, shown.length, '$id.sessions');
+      return;
+    }
+    yield sessionRows(0, _recentSessions, '$id.sessions');
+    yield SliverToBoxAdapter(
+      key: ValueKey('$id.more'),
+      child: _MoreRow(
+        label: expanded
+            ? context.l10n.sidebarShowLess
+            : context.l10n.sidebarShowMore(more),
+        onTap: () => _workspace.toggleExpanded(id),
+      ),
+    );
+    if (shown.length > _recentSessions) {
+      yield sessionRows(_recentSessions, shown.length, '$id.olderSessions');
     }
   }
 }

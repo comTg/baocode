@@ -1547,6 +1547,34 @@ void main() {
     );
   });
 
+  testWidgets('show less stays where show more was in a long project', (
+    tester,
+  ) async {
+    await pumpKept(
+      tester,
+      KeptCatalog([for (var i = 1; i <= 40; i++) kept('a$i', '/tmp/a', i)]),
+    );
+    final more = inSidebar(find.text('Show more (36)')).hitTestable();
+    final less = inSidebar(find.text('Show less')).hitTestable();
+    final last = inSidebar(find.text('Chat a40')).hitTestable();
+    final original = tester.getTopLeft(more);
+    final click = tester.getCenter(more);
+
+    await tester.tapAt(click);
+    await tester.pumpAndSettle();
+    expect(last, findsNothing); // The end is still well below the viewport.
+    expect(tester.getTopLeft(less), original);
+    expect(
+      tester.getTopLeft(inSidebar(find.text('Chat a5'))).dy,
+      greaterThan(original.dy),
+    );
+
+    await tester.tapAt(click);
+    await tester.pumpAndSettle();
+    expect(inSidebar(find.text('Chat a5')), findsNothing);
+    expect(tester.getTopLeft(more), original);
+  });
+
   testWidgets('an agent at work shows past the five most recent', (
     tester,
   ) async {

@@ -2187,7 +2187,7 @@ void main() {
     await tester.pump();
     final project = workspace.projects.single;
     final now = DateTime.now();
-    for (var i = 1; i <= 7; i++) {
+    for (var i = 1; i <= 40; i++) {
       final session = workspace.startAgent(project);
       workspace.rename(session, 'Hosted session $i');
       session.updatedAt = now.subtract(Duration(days: i));
@@ -2213,16 +2213,21 @@ void main() {
     expect(row('Hosted session 4'), findsOneWidget);
     expect(row('Hosted session 5'), findsNothing);
     expect(row('Hosted session 7'), findsNothing);
-    await tester.tap(row('Show more (3)'));
+    final more = row('Show more (36)').hitTestable();
+    final less = row('Show less').hitTestable();
+    final togglePosition = tester.getTopLeft(more);
+    await tester.tap(more);
     await tester.pumpAndSettle();
+    expect(row('Hosted session 40').hitTestable(), findsNothing);
+    expect(tester.getTopLeft(less), togglePosition);
     expect(row('Hosted session 7'), findsOneWidget);
     await tester.tap(row('Hosted session 7'));
     await tester.pumpAndSettle();
-    await tester.tap(row('Show less'));
+    await tester.tap(less);
     await tester.pumpAndSettle();
     expect(row('Hosted session 7'), findsOneWidget);
     expect(row('Hosted session 5'), findsNothing);
-    expect(row('Show more (2)'), findsOneWidget);
+    expect(row('Show more (35)'), findsOneWidget);
 
     await tester.tap(row(project.name));
     await tester.pumpAndSettle();
@@ -2239,7 +2244,7 @@ void main() {
     await tester.tap(row(project.name));
     await tester.pumpAndSettle();
     expect(row('Hosted session 7'), findsOneWidget);
-    expect(row('Show more (2)'), findsOneWidget);
+    expect(row('Show more (35)'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     client.desktops.selectHost(null);

@@ -2062,6 +2062,24 @@ class _SidebarState extends State<Sidebar>
         );
       }
       final shown = _rows(group);
+      // Leave the toggle after the same five sessions in both states, even
+      // when an older selected or running session stays visible below it.
+      final toggle = shown.more > 0 || shown.less
+          ? _ListRow(
+              _ListRowKind.more,
+              group,
+              ValueKey('${group.id}.more'),
+              24,
+              more: shown,
+            )
+          : null;
+      var sessionCount = 0;
+      void finishSession() {
+        if (++sessionCount == _recentSessions && toggle != null) {
+          rows.add(toggle);
+        }
+      }
+
       var linkedIndex = 0;
       void addLinked() {
         final row = shown.linked[linkedIndex++];
@@ -2074,6 +2092,7 @@ class _SidebarState extends State<Sidebar>
             linked: row,
           ),
         );
+        finishSession();
       }
 
       // Date and status groups use the same activity order across computers.
@@ -2109,20 +2128,10 @@ class _SidebarState extends State<Sidebar>
             ),
           );
         }
+        finishSession();
       }
       while (linkedIndex < shown.linked.length) {
         addLinked();
-      }
-      if (shown.more > 0 || shown.less) {
-        rows.add(
-          _ListRow(
-            _ListRowKind.more,
-            group,
-            ValueKey('${group.id}.more'),
-            24,
-            more: shown,
-          ),
-        );
       }
     }
     _listRows = rows;
