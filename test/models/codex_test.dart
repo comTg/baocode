@@ -828,6 +828,13 @@ void main() {
             jsonEncode({
               'models': [
                 {'slug': 'gpt-5', 'visibility': 'list'},
+                if (openai.to(path).last.query['client_version'] != '0.169.1')
+                  {
+                    'slug': 'gpt-6.3-astra',
+                    'display_name': 'GPT-6.3-Astra',
+                    'visibility': 'list',
+                    'supported_in_api': true,
+                  },
               ],
             }),
           ],
@@ -844,22 +851,31 @@ void main() {
       expect(usage['user-agent'], contains(codexClientVersion));
       expect(['ws-a', 'ws-b'], contains(usage['chatgpt-account-id']));
 
+      // A cached site feed must not drop the app below the model's version.
+      codexFeed = (_) async => '{"clientVersion": "0.169.1"}';
       final models = await accounts.listModels(provider());
-      // Its pictures' model beside them, as the Codex CLI makes them.
-      expect(models.map((m) => m.id), ['gpt-5', codexImageModel]);
+      expect(models.map((m) => m.id), [
+        'gpt-5',
+        'gpt-6.3-astra',
+        codexImageModel,
+      ]);
       final asked = openai.to('/backend-api/codex/models').single;
       expect(asked.headers['chatgpt-account-id'], 'ws-a');
       expect(asked.query['client_version'], codexClientVersion);
+      expect(
+        asked.headers['user-agent'],
+        contains('codex-tui/$codexClientVersion'),
+      );
 
-      // A version baocode.dev says now: asked as that Codex CLI.
+      // A newer version from baocode.dev still works without an app update.
       codexFeed = (url) async {
         expect(url, codexVersionFeed);
-        return '{"clientVersion": "0.170.0"}';
+        return '{"clientVersion": "0.178.0"}';
       };
       await accounts.listModels(provider());
       final newer = openai.to('/backend-api/codex/models').last;
-      expect(newer.query['client_version'], '0.170.0');
-      expect(newer.headers['user-agent'], contains('codex-tui/0.170.0'));
+      expect(newer.query['client_version'], '0.178.0');
+      expect(newer.headers['user-agent'], contains('codex-tui/0.178.0'));
     });
 
     group('reset credits', () {

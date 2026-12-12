@@ -5,12 +5,14 @@
 import 'dart:async';
 import 'dart:convert';
 
+import '../../update/version.dart';
 import '../upstream.dart';
 import 'codex_feed_stub.dart' if (dart.library.io) 'codex_feed_io.dart';
 
-/// The Codex CLI's version this speaks as until baocode.dev says another
-/// ([codexVersion]).
-const codexClientVersion = '0.169.1';
+/// The bundled Codex CLI version. The version feed may move it forward,
+/// but an older feed must not hide newer models from an updated app.
+const codexClientVersion = '0.177.3';
+final _bundledCodexVersion = AppVersion.parse(codexClientVersion);
 
 /// The Codex CLI's version this speaks as: the backend lists the models of
 /// it ([CodexEndpoints.models]), a model newer than it left out. As
@@ -38,18 +40,23 @@ String? parseCodexVersion(String text) {
 /// does not answer. Tests set their own.
 Future<String?> Function(Uri url) codexFeed = fetchCodexFeed;
 
-/// Sets [codexVersion] as [codexVersionFeed] says; left as it is where
-/// baocode.dev does not answer in [timeout].
+/// Uses [codexVersionFeed] if it names a version at least as new as the
+/// bundled one. An unavailable or stale feed leaves [codexVersion] as it is.
 Future<void> loadCodexVersion({
   Duration timeout = const Duration(seconds: 5),
 }) async {
-  final String? text;
   try {
-    text = await codexFeed(codexVersionFeed).timeout(timeout);
+    final text = await codexFeed(codexVersionFeed).timeout(timeout);
+    final version = text == null ? null : parseCodexVersion(text);
+    final candidate = version == null ? null : AppVersion.tryParse(version);
+    if (candidate != null && candidate >= _bundledCodexVersion) {
+      codexVersion = candidate.toString();
+    }
   } on TimeoutException {
-    return;
+    // Keep the version already in use.
+  } on FormatException {
+    // A version component may be too large to parse.
   }
-  if (text != null) codexVersion = parseCodexVersion(text) ?? codexVersion;
 }
 
 /// The image model the Codex CLI makes pictures with (its `image_gen`):
