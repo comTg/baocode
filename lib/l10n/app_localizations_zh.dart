@@ -14730,4 +14730,55 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkDeleteDetail => '会话会在那台电脑上删除，无法从这里恢复。';
+
+  @override
+  String get claudeSettingsGuardTitle => '检测到 Claude Code 配置被修改';
+
+  @override
+  String get claudeSettingsGuardLead =>
+      '你的 Claude Code 配置文件中存在外部接管或覆盖项。直接修改该文件（或让第三方工具接管）会导致上下文大小、模型、思考强度等选项失效或异常。';
+
+  @override
+  String claudeSettingsGuardSourceNote(String source) {
+    return '疑似由 $source 写入。请通过 BaoCode 的「设置 → 模型」统一管理上游，避免修改 Claude Code 原生配置文件。';
+  }
+
+  @override
+  String get claudeSettingsGuardGuidance =>
+      '建议不要直接修改 Claude Code 配置文件，改在 BaoCode 的「设置 → 模型」中添加和切换自定义上游。';
+
+  @override
+  String get claudeSettingsGuardBackupNote =>
+      '点击「恢复默认」会先将原文件备份为 settings.json.bak，并仅移除上述接管与覆盖项，保留插件、权限、钩子等其他设置。';
+
+  @override
+  String get claudeSettingsGuardKindGateway => '网关与鉴权接管';
+
+  @override
+  String get claudeSettingsGuardKindModel => '模型与选择器接管';
+
+  @override
+  String get claudeSettingsGuardKindBehavior => '上下文与思考覆盖';
+
+  @override
+  String get claudeSettingsGuardRestore => '恢复默认';
+
+  @override
+  String get claudeSettingsGuardOpenModels => '前往模型设置';
+
+  @override
+  String get claudeSettingsGuardIgnore => '暂不处理';
+
+  @override
+  String claudeSettingsGuardRestoreFailed(String error) {
+    return '无法恢复默认配置：$error';
+  }
+
+  @override
+  String claudeSettingsGuardBanner(int count) {
+    return '检测到 ~/.claude/settings.json 中存在 $count 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
+  }
+
+  @override
+  String get claudeSettingsGuardReview => '查看并恢复';
 }
