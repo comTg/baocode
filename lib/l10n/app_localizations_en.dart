@@ -14608,6 +14608,11 @@ class AppLocalizationsEn extends AppLocalizations {
       'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.';
 
   @override
+  String ustatNextResetAt(String value) {
+    return 'Next reset: $value';
+  }
+
+  @override
   String get ustatQuotaFiveHour => '5-hour limit';
 
   @override
