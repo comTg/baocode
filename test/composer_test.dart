@@ -483,14 +483,7 @@ void main() {
       find.descendant(of: ring, matching: find.byType(CustomPaint)).last,
     );
     expect(ringSize, const Size.square(13));
-    // Nothing to press but close: compacting is `/compact`.
-    expect(
-      find.descendant(
-        of: find.byType(ContextUsagePanel),
-        matching: find.text('Compact'),
-      ),
-      findsNothing,
-    );
+    expect(find.text('Compact context'), findsOneWidget);
     // The ring shows no number, even while its panel is open.
     expect(
       find.descendant(
@@ -503,6 +496,22 @@ void main() {
     await tester.tap(ring);
     await settleAnimations(tester);
     expect(find.byType(ContextUsagePanel), findsNothing);
+  });
+
+  testWidgets('context panel sends /compact without consuming the draft', (
+    tester,
+  ) async {
+    final session = await pumpScreen(tester);
+    await typeText(tester, 'keep this draft');
+    await tester.tap(find.byTooltip('Context usage'));
+    await settleAnimations(tester);
+    final before = session.itemCount;
+    await tester.tap(find.text('Compact context'));
+    await tester.pump();
+    expect((session.itemAt(before) as UserMessageItem).text, '/compact');
+    expect(composerController(tester).shownText, 'keep this draft');
+    session.stop();
+    await tester.pump(const Duration(seconds: 3));
   });
 
   testWidgets('history stays pinned to the bottom as panels open', (
