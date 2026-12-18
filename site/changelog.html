@@ -36,6 +36,19 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.13.1">
+    <h2 class="plain"><a href="#v2.13.1">2.13.1</a></h2>
+    <p>Fixed</p>
+    <ul>
+    <li>When you ask Claude or another assistant to start a new chat for a task, it can now find the Qoder models enabled for the target project. The new chat uses Qoder’s own permissions without switching the original chat’s model.</li>
+    <li>If the selected model becomes unavailable before the task is sent, BaoCode reports the problem instead of sending the task to another model.</li>
+    </ul>
+    <p>Also included for users upgrading from 2.12.3</p>
+    <ul>
+    <li>Copy formatted replies as images, add files to chat from the explorer, and compact a chat from the context panel. This update also includes fixes for Plan mode and window behavior on Windows.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.13.0">
     <h2 class="plain"><a href="#v2.13.0">2.13.0</a></h2>
     <p>New</p>

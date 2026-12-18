@@ -107,6 +107,6 @@ class AppVersion implements Comparable<AppVersion> {
 
 /// The version this app is: pubspec.yaml's `version`, which
 /// test/update/version_test.dart keeps this in step with.
-const appVersionString = '2.13.0+67';
+const appVersionString = '2.13.1+68';
 
 final AppVersion currentAppVersion = AppVersion.parse(appVersionString);
