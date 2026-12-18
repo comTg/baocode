@@ -217,6 +217,10 @@ abstract final class SessionTools {
       offeredIn: offeredIn,
     );
 
+    const projectName = {
+      'type': 'string',
+      'description': 'Project name or folder. Defaults to yours.',
+    };
     const sessionId = {
       'type': 'string',
       'description': "The conversation's id, as session_list gives it.",
@@ -344,17 +348,14 @@ abstract final class SessionTools {
         'session_new',
         'Starts a new conversation on a task, its first message [text] as '
             "from the user: in a project of theirs (this one's if none), "
-            'with their approvals as yours are, on the model given '
-            "(session_models lists them) or else the user's default for new "
+            'with your approvals unless the upstream keeps its own, on the '
+            "model given (session_models lists them) or the user's default for new "
             'conversations. It reports back to you by '
             'itself once it is done, fails or waits on the user. Only for '
             'work the user has you hand out.',
         {
           'text': {'type': 'string', 'description': 'The task, in full.'},
-          'project': {
-            'type': 'string',
-            'description': 'Its project: its name or folder.',
-          },
+          'project': projectName,
           'title': {
             'type': 'string',
             'description': 'Its title in the list; made from the task if none.',
@@ -382,7 +383,7 @@ abstract final class SessionTools {
           // Checked before anything is made.
           final model = switch (input['model']) {
             final String name when name.trim().isNotEmpty => _modelNamed(
-              caller?.session.models?.options ?? const [],
+              workspace.newAgentModels(project),
               name.trim(),
             ),
             _ => null,
@@ -396,6 +397,11 @@ abstract final class SessionTools {
           final session = thread.session;
           if (model != null) {
             _select(session.models, model.id);
+            // The project or its upstreams may have changed while creating
+            // the worktree. Never send the task to a different model.
+            if (session.selected(KernelChoiceKind.model) != model.id) {
+              throw StateError('Model "${model.id}" is no longer available.');
+            }
           }
           // A bot's leave (all, with no one at the computer) not passed on:
           // the user's default for new conversations.
@@ -504,15 +510,20 @@ abstract final class SessionTools {
       ),
       tool(
         'session_models',
-        'The models a conversation can be on, as the user picks them in '
-            'BaoCode (by upstream): id | name, and which new conversations '
-            'start on and which you are on. For session_new and '
-            "session_send's model.",
-        const {},
+        'Models for session_new by upstream: id | name, the default and '
+            'which you are on. Existing conversations (session_send) may '
+            'only switch among a subset of these.',
+        const {'project': projectName},
         (input, call) async {
           final caller = _callerOf(workspace, call);
-          final options =
-              caller?.session.models?.options ?? const <KernelOption>[];
+          final project = switch (input['project']) {
+            final String name when name.trim().isNotEmpty => projectNamed(
+              name,
+              call,
+            ),
+            _ => caller?.project ?? workspace.projectAt(call.cwd),
+          };
+          final options = workspace.newAgentModels(project);
           if (options.isEmpty) return 'No models known yet.';
           final mine = caller?.session.selected(KernelChoiceKind.model);
           final fresh = workspace.newAgentModel;

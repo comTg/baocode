@@ -4303,6 +4303,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// to (a paired phone): listed, not shown, the window left as it is. An
   /// untouched new agent there that does not show is reused.
   AgentThread startAgent(Project project) {
+    if (_reusableAgent(project) case final thread?) return thread;
+    final thread = _newThread(project);
+    notifyListeners();
+    return thread;
+  }
+
+  AgentThread? _reusableAgent(Project project) {
     for (final thread in _threads) {
       if (thread.project == project &&
           _isUntouched(thread) &&
@@ -4310,13 +4317,28 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         return thread;
       }
     }
-    final thread = _newThread(project);
-    notifyListeners();
-    return thread;
+    return null;
   }
 
-  /// A new, empty agent in [project], listed here but not shown.
-  AgentThread _newThread(Project project) {
+  /// The models [startAgent] would offer, without listing a new thread or
+  /// starting a CLI. An existing caller may be locked to another CLI.
+  List<KernelOption> newAgentModels(Project project) {
+    if (_reusableAgent(project) case final thread?) {
+      return thread.session.models?.options ?? const [];
+    }
+    final (descriptor, context) = _newAgentSetup(project);
+    final kernel = descriptor.create(context);
+    try {
+      return switch (kernel) {
+        final SelectsModel selectable => selectable.model.options,
+        _ => const [],
+      };
+    } finally {
+      kernel.dispose();
+    }
+  }
+
+  (KernelDescriptor, KernelContext) _newAgentSetup(Project project) {
     final kernel =
         switch (agentSetup?.call(project.path)?.kernel) {
           final id? =>
@@ -4330,6 +4352,21 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
     });
     final cwd = project.path;
+    return (
+      kernel,
+      KernelContext(
+        cwd: cwd,
+        settings: settings,
+        workspace: () => _kernelWorkspace(cwd),
+        permissionPreferences: _permissionPreferences(cwd),
+      ),
+    );
+  }
+
+  /// A new, empty agent in [project], listed here but not shown.
+  AgentThread _newThread(Project project) {
+    final (kernel, context) = _newAgentSetup(project);
+    final cwd = project.path;
     final thread = AgentThread._(
       project: project,
       kernel: kernel,
@@ -4340,12 +4377,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         codexAgentEnabled: _codexAgentEnabled,
         allowHandoff: !isAppFolder(cwd),
         settingsForKernel: (k, id) => _branchSettings(cwd, k, id),
-        kernelContext: KernelContext(
-          cwd: cwd,
-          settings: settings,
-          workspace: () => _kernelWorkspace(cwd),
-          permissionPreferences: _permissionPreferences(cwd),
-        ),
+        kernelContext: context,
         historyCount: 0,
       ),
     );

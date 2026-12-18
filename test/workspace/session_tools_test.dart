@@ -8,14 +8,19 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/kernel/qoder/qoder_edition.dart';
+import 'package:baocode/models/model_provider.dart';
+import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
   final launches = <ClaudeLaunch>[];
+  late ModelProviders providers;
   late KernelDescriptor kernel;
   kernel = KernelDescriptor(
     id: 'claude-code',
@@ -25,6 +30,7 @@ void main() {
     create: (context) => ClaudeCodeKernel(
       kernel,
       context,
+      providers: providers,
       start: (launch) async {
         launches.add(launch);
         return _OwnSession(
@@ -40,6 +46,8 @@ void main() {
 
   setUp(() {
     launches.clear();
+    providers = ModelProviders.memory();
+    addTearDown(providers.dispose);
     on = true;
     SessionToolsSetting.current = () => on;
     // As Git spells it (macOS's temp folder is a link).
@@ -341,6 +349,76 @@ void main() {
     await until(() => !tests.session.isStreaming);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(fromAgents(boss), hasLength(1));
+  });
+
+  test('a Claude lead can list and start Qoder, not switch a running '
+      'conversation across CLIs', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const flash = '@qoder/dfmodel';
+    await providers.save(
+      const ModelProvider(
+        id: 'qoder',
+        name: 'Qoder',
+        protocol: ProviderProtocol.qoder,
+        models: [
+          ProviderModel(id: 'dfmodel', label: 'DeepSeek-Flash'),
+          ProviderModel(id: 'auto', enabled: false),
+        ],
+      ),
+    );
+    final boss = await lead(permission: 'bypassPermissions');
+    expect(
+      boss.session.models!.options.map((o) => o.id),
+      isNot(contains(flash)),
+    );
+    final count = workspace.threads.length;
+    final listed = await call('session_models', {}, from: boss.id);
+    expect(listed, contains('$flash | DeepSeek-Flash'));
+    expect(listed, isNot(contains('@qoder/auto')));
+    expect(workspace.threads, hasLength(count));
+    expect(launches, hasLength(1));
+
+    // Qoder is local only, even when a local lead names a remote project.
+    const remote = 'ssh://host/project';
+    await workspace.openFolder(remote);
+    final before = workspace.threads.length;
+    expect(
+      await call('session_models', {'project': remote}, from: boss.id),
+      allOf(contains('sonnet'), isNot(contains(flash))),
+    );
+    expect(
+      await call('session_new', {
+        'project': remote,
+        'text': 'not delivered',
+        'model': flash,
+      }, from: boss.id),
+      contains('No model "$flash"'),
+    );
+    expect(workspace.threads, hasLength(before));
+
+    final answer = await call('session_new', {
+      'text': 'check the code (quick)',
+      'model': flash,
+    }, from: boss.id);
+    expect(answer, startsWith('Started: '));
+    final worker = started(answer);
+    expect(worker.session.selected(KernelChoiceKind.model), flash);
+    await until(() => fromAgents(boss).isNotEmpty);
+    expect(fromAgents(boss).single.$2, _quickReply);
+    final launch = launches.firstWhere((l) => l.qoder == QoderEdition.global);
+    expect(launch.model, 'dfmodel');
+    expect(launch.permissionMode, 'default');
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(worker),
+        'text': 'switch back',
+        'model': 'sonnet',
+      }, from: boss.id),
+      contains('No model "sonnet"'),
+    );
+    expect(worker.session.selected(KernelChoiceKind.model), flash);
+    await settle(boss);
   });
 
   test('a model picked by its id, another refused with those there are; '
