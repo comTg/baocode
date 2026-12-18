@@ -569,6 +569,7 @@ class QoderTransport implements ClaudeCodeTransport {
     _Json? turnUsage;
     double? turnCredits;
     String? turnModel;
+    DateTime? promptAt;
     try {
       final message = _map(user['message']);
       final blocks = _promptBlocks(message['content']);
@@ -589,6 +590,7 @@ class QoderTransport implements ClaudeCodeTransport {
         'kernelId': _edition.kernelId,
         'message': message,
       });
+      promptAt = DateTime.now();
       if (!_publishedId && launch.persist) {
         _publishedId = true;
         _emitInit();
@@ -665,6 +667,7 @@ class QoderTransport implements ClaudeCodeTransport {
             'usage': ?turnUsage,
             'qoderCredits': ?turnCredits,
             'model': ?turnModel,
+            'prompt_at': ?promptAt?.toUtc().toIso8601String(),
           });
           _emit({
             'type': 'system',

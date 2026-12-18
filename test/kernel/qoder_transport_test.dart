@@ -1300,7 +1300,7 @@ void main() {
         wire.catalog = _config('a');
         final transport = await _start(wire, _launch, store);
         final kept = <UsageCall>[];
-        var now = DateTime(2026, 11, 24, 10);
+        var now = DateTime.now();
         final meter = QoderUsageMeter(
           record: (call, {trace}) => kept.add(call),
           session: () => 'bao-id',
@@ -1312,12 +1312,19 @@ void main() {
         final seen = <_Json>[];
         transport.messages.listen((message) {
           seen.add(message);
+          if (message case {
+            'type': 'result',
+            'prompt_at': final String promptAt,
+          }) {
+            now = DateTime.parse(promptAt).add(const Duration(seconds: 3));
+          }
           meter.receive(message);
         });
 
         meter.requested();
         transport.write(user('chain-1'));
         now = now.add(const Duration(seconds: 1));
+        final firstDeltaClock = now;
         wire.chunk('agent_message_chunk', 'one');
         await pumpEventQueue();
         now = now.add(const Duration(seconds: 2));
@@ -1339,6 +1346,9 @@ void main() {
           },
         );
         await pumpEventQueue();
+        final firstPromptAt = DateTime.parse(
+          '${seen.lastWhere((m) => m['type'] == 'result')['prompt_at']}',
+        );
 
         meter.requested();
         transport.write(user('chain-2'));
@@ -1418,7 +1428,8 @@ void main() {
         expect(first.model, 'gemini-3.8-flash');
         expect(first.effort, 'high');
         expect(first.session, 'bao-id');
-        expect(first.firstToken, const Duration(seconds: 1));
+        expect(first.at.isAtSameMomentAs(firstPromptAt), isTrue);
+        expect(first.firstToken, firstDeltaClock.difference(firstPromptAt));
         expect(first.duration, const Duration(seconds: 3));
         expect(
           (first.input, first.output, first.cacheRead, first.cacheWrite),
@@ -1466,6 +1477,61 @@ void main() {
         await transport.exited;
       },
     );
+
+    test('records the stored prompt time on success, cancelled and failed '
+        'results', () async {
+      wire.catalog = _config('a');
+      final transport = await _start(wire, _launch, store);
+      final seen = <_Json>[];
+      transport.messages.listen(seen.add);
+      void checkPromptAt(_Json result, String uuid) {
+        final at = result['prompt_at'];
+        expect(at, isA<String>());
+        final time = DateTime.parse(at! as String);
+        final stored = store.chain.singleWhere(
+          (entry) => entry['uuid'] == uuid,
+        );
+        expect(
+          time.isBefore(DateTime.parse('${stored['timestamp']}')),
+          isFalse,
+        );
+      }
+
+      transport.write(user('ok-turn'));
+      wire.finish();
+      await pumpEventQueue();
+      final ok = seen.lastWhere((m) => m['type'] == 'result');
+      expect(ok['is_error'], false);
+      checkPromptAt(ok, 'ok-turn');
+
+      transport.write(user('cancelled-turn'));
+      wire.finish(stopReason: 'cancelled');
+      await pumpEventQueue();
+      final cancelled = seen.lastWhere((m) => m['type'] == 'result');
+      expect(cancelled['subtype'], 'cancelled');
+      checkPromptAt(cancelled, 'cancelled-turn');
+
+      wire.failure = 'session/prompt';
+      transport.write(user('failed-turn'));
+      await pumpEventQueue();
+      final failed = seen.lastWhere((m) => m['type'] == 'result');
+      expect(failed['is_error'], true);
+      checkPromptAt(failed, 'failed-turn');
+      wire.failure = null;
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'empty-turn',
+        'message': {'role': 'user', 'content': <Object?>[]},
+      });
+      await pumpEventQueue();
+      final empty = seen.lastWhere((m) => m['type'] == 'result');
+      expect(empty['is_error'], true);
+      expect(empty, isNot(contains('prompt_at')));
+      expect(store.contains('empty-turn'), isFalse);
+      transport.close();
+      await transport.exited;
+    });
   });
 }
 

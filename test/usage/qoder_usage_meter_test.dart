@@ -81,6 +81,67 @@ void main() {
     expect(meter.lastTurnSpeed, isNull);
   });
 
+  test('uses prompt_at as the call time and timing base', () {
+    final asked = now;
+    final promptAt = asked.add(const Duration(milliseconds: 500));
+    meter.requested();
+    now = promptAt.add(const Duration(seconds: 1));
+    meter.receive({
+      'type': 'stream_event',
+      'event': {'type': 'content_block_delta'},
+    });
+    now = promptAt.add(const Duration(seconds: 3));
+    meter.receive({
+      'type': 'result',
+      'subtype': 'success',
+      'is_error': false,
+      'prompt_at': promptAt.toUtc().toIso8601String(),
+      'usage': {'input_tokens': 10, 'output_tokens': 4},
+    });
+    final call = kept.single;
+    expect(call.at.isAtSameMomentAs(promptAt), isTrue);
+    expect(call.duration, const Duration(seconds: 3));
+    expect(call.firstToken, const Duration(seconds: 1));
+    expect(call.speed, closeTo(2, 1e-9));
+    expect(meter.lastTurnSpeed, closeTo(2, 1e-9));
+
+    kept.clear();
+    final promptAt2 = promptAt.add(const Duration(seconds: 5));
+    meter.requested();
+    now = promptAt2.subtract(const Duration(milliseconds: 100));
+    meter.receive({
+      'type': 'stream_event',
+      'event': {'type': 'content_block_delta'},
+    });
+    now = promptAt2.add(const Duration(seconds: 2));
+    meter.receive({
+      'type': 'result',
+      'subtype': 'success',
+      'is_error': false,
+      'prompt_at': promptAt2.toUtc().toIso8601String(),
+      'usage': {'input_tokens': 10, 'output_tokens': 4},
+    });
+    final early = kept.single;
+    expect(early.at.isAtSameMomentAs(promptAt2), isTrue);
+    expect(early.duration, const Duration(seconds: 2));
+    expect(early.firstToken, isNull);
+    expect(early.speed, isNull);
+
+    kept.clear();
+    meter.requested();
+    final fallback = now;
+    now = fallback.add(const Duration(seconds: 1));
+    meter.receive({
+      'type': 'result',
+      'subtype': 'success',
+      'is_error': false,
+      'prompt_at': 'not a time',
+      'usage': {'input_tokens': 10, 'output_tokens': 4},
+    });
+    expect(kept.single.at.isAtSameMomentAs(fallback), isTrue);
+    expect(kept.single.duration, const Duration(seconds: 1));
+  });
+
   test('lastTurnSpeed is null when the turn cannot measure it and clears on '
       'close', () {
     meter.requested();

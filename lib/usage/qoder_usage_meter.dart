@@ -64,8 +64,18 @@ class QoderUsageMeter extends ClaudeUsageMeter {
     final model = rawModel is String && rawModel.isNotEmpty
         ? rawModel
         : _model ?? 'auto';
+    final promptAt = switch (result['prompt_at']) {
+      final String value => DateTime.tryParse(value),
+      _ => null,
+    };
+    final at = promptAt ?? asked;
     final now = _now();
     final first = _first;
+    final firstToken = switch (first) {
+      final value? when promptAt != null && value.isBefore(at) => null,
+      final value? => value.difference(at),
+      null => null,
+    };
     final rawUsage = result['usage'];
     final usage = rawUsage is Map ? rawUsage : const {};
     int count(String key) {
@@ -87,9 +97,9 @@ class QoderUsageMeter extends ClaudeUsageMeter {
     final hasCredits = credits != null && credits > 0;
     if (!failed && !hasTokens && !hasCredits) return;
     final call = UsageCall(
-      at: asked,
-      duration: now.difference(asked),
-      firstToken: first?.difference(asked),
+      at: at,
+      duration: now.difference(at),
+      firstToken: firstToken,
       status: failed
           ? 0
           : cancelled

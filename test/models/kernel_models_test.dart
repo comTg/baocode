@@ -523,6 +523,111 @@ void main() {
     });
 
     test(
+      'attributes reopened Qoder turns from their stored message times',
+      () async {
+        final base = DateTime.utc(2026, 12, 18, 10);
+        final ledger = UsageLedger(MemoryUsageStorage(), clock: () => base);
+        final previous = UsageLedger.current;
+        UsageLedger.current = ledger;
+        addTearDown(() {
+          UsageLedger.current = previous;
+          ledger.dispose();
+        });
+        final (:kernel, :clis, launches: _, environments: _) = start(
+          providers,
+          {'model': ref},
+        );
+        addTearDown(kernel.dispose);
+
+        final firstStored = base.add(
+          const Duration(seconds: 1, milliseconds: 566, microseconds: 3),
+        );
+        final firstPromptAt = base.add(
+          const Duration(seconds: 1, milliseconds: 566, microseconds: 400),
+        );
+        final secondStored = base.add(
+          const Duration(seconds: 10, milliseconds: 100, microseconds: 2),
+        );
+        final secondPromptAt = base.add(
+          const Duration(seconds: 10, milliseconds: 100, microseconds: 600),
+        );
+
+        kernel.send(const KernelTurn(id: 'q-reopen-1', text: 'first'));
+        await pumpEventQueue();
+        final cli = clis.single;
+        cli
+          ..push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 'qoder-reopen-session',
+            'model': 'gemini-3.8-flash',
+          })
+          ..push({
+            'type': 'system',
+            'subtype': QoderRounds.sentEvent,
+            'prompt_uuid': 'q-reopen-1',
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': false,
+            'result': 'first answer',
+            'duration_ms': 5000,
+            'stop_reason': 'end_turn',
+            'model': 'gemini-3.8-flash',
+            'prompt_at': firstPromptAt.toIso8601String(),
+            'usage': {
+              'input_tokens': 100,
+              'output_tokens': 10,
+              'cache_read_input_tokens': 0,
+              'cache_creation_input_tokens': 0,
+            },
+            'qoderCredits': 0.025,
+          });
+        await pumpEventQueue();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        kernel.send(const KernelTurn(id: 'q-reopen-2', text: 'second'));
+        await pumpEventQueue();
+        cli
+          ..push({
+            'type': 'system',
+            'subtype': QoderRounds.sentEvent,
+            'prompt_uuid': 'q-reopen-2',
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': false,
+            'result': 'second answer',
+            'duration_ms': 2000,
+            'stop_reason': 'end_turn',
+            'model': 'gemini-3.8-flash',
+            'prompt_at': secondPromptAt.toIso8601String(),
+            'usage': {
+              'input_tokens': 200,
+              'output_tokens': 20,
+              'cache_read_input_tokens': 0,
+              'cache_creation_input_tokens': 0,
+            },
+            'qoderCredits': 0.007,
+          });
+        await pumpEventQueue();
+
+        final calls = await ledger.ofSession('qoder-reopen-session');
+        expect(calls, hasLength(2));
+        expect(calls[0].at.isBefore(firstStored), isTrue);
+        expect(calls[1].at.isBefore(secondStored), isTrue);
+        final costs = turnCostsOf(calls, [
+          (sentAt: firstStored, worked: const Duration(milliseconds: 5000)),
+          (sentAt: secondStored, worked: const Duration(milliseconds: 2000)),
+        ], prices: UsagePrices());
+        expect(costs[0]!.byCurrency['Credits'], closeTo(0.025, 1e-15));
+        expect(costs[1]!.byCurrency['Credits'], closeTo(0.007, 1e-15));
+      },
+    );
+
+    test(
       'keeps Qoder and Claude total_cost_usd turn costs unchanged',
       () async {
         final (kernel: qoder, clis: qoderClis, launches: _, environments: _) =
