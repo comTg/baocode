@@ -12057,6 +12057,24 @@ abstract class AppLocalizations {
   /// **'Use the CLI default if no model catalog is available. Test the model after adding it to verify the CLI and sign-in.'**
   String get qoderDefaultModelHint;
 
+  /// No description provided for @grokProtocolDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'For local projects on the machine running BaoCode Desktop, not SSH remote projects. Install the official {cli} CLI there and sign in with {login}. Fetch models from the upstream, then use Test in a model’s menu to verify.'**
+  String grokProtocolDescription(String cli, String login);
+
+  /// No description provided for @grokDesktopOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'{protocol} is available only in BaoCode Desktop for local projects, not SSH remote projects.'**
+  String grokDesktopOnly(String protocol);
+
+  /// No description provided for @grokNoModels.
+  ///
+  /// In en, this message translates to:
+  /// **'No models yet. Fetch them from the {edition} CLI.'**
+  String grokNoModels(String edition);
+
   /// No description provided for @agyCli.
   ///
   /// In en, this message translates to:

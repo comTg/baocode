@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:bao_remote/claude.dart' show ClaudeHistoryPage;
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/widgets/kernel_switch_block.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
+import 'package:baocode/kernel/grok/grok_edition.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/model_provider.dart' show ModelProvider, modelRef;
@@ -454,6 +456,12 @@ void main() {
       'user:edited on claude',
       'assistant:claude again',
     ]);
+  });
+
+  test('resolves the Grok Build ACP kernel endpoint', () {
+    final endpoint = KernelSwitchEndpoint.resolve(GrokEdition.kernelId);
+    expect(endpoint.id, 'grok-acp');
+    expect(endpoint.name, 'Grok Build ACP');
   });
 
   test('supports explicit kernelId and system kernel_switch entries for future '

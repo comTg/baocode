@@ -16,6 +16,7 @@ import '../../icons/brand_logos.dart';
 import '../../icons/project_icon.dart';
 import '../../icons/project_icon_picker.dart';
 import '../../kernel/antigravity/agy_runtime.dart';
+import '../../kernel/grok/grok_edition.dart';
 import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
 import '../../l10n/l10n.dart';
@@ -148,6 +149,7 @@ class ModelsSettingsPage extends StatefulWidget {
       ProviderProtocol.agy => 'Antigravity ACP',
       ProviderProtocol.qoder ||
       ProviderProtocol.qoderCn => '${value.qoderEdition!.label} ACP',
+      ProviderProtocol.grok => '${GrokEdition.label} ACP',
     };
   }
 
@@ -431,7 +433,9 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                           unawaited(_providers.setDefaultModel('default')),
                     ),
                   for (final provider in _providers.enabled)
-                    if (!provider.protocol.isQoder || AppPlatform.isDesktop)
+                    if (!(provider.protocol.isQoder ||
+                            provider.protocol.isGrok) ||
+                        AppPlatform.isDesktop)
                       IdeMenuAction(
                         provider.name,
                         checked:
@@ -520,6 +524,8 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                       AgyRuntime.local.signedInAccount ?? 'ACP'
                     else if (provider.protocol.qoderEdition case final edition?)
                       '${edition.command} CLI'
+                    else if (provider.protocol.isGrok)
+                      '${GrokEdition.command} CLI'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl
                     else
@@ -1537,14 +1543,20 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           provider = provider.copyWith(name: 'Antigravity');
         case ProviderProtocol.qoder || ProviderProtocol.qoderCn:
           provider = provider.copyWith(name: protocol.qoderEdition!.label);
+        case ProviderProtocol.grok:
+          provider = provider.copyWith(name: GrokEdition.label);
         default:
           break;
       }
     }
-    final changesCatalog = now.protocol.isQoder || protocol.isQoder;
+    final changesCatalog =
+        now.protocol.isQoder ||
+        protocol.isQoder ||
+        now.protocol.isGrok ||
+        protocol.isGrok;
     if (changesCatalog) {
-      // Each Qoder edition has its own catalog. Don't carry models across
-      // editions or between a CLI and an API.
+      // Each CLI kernel has its own catalog. Don't carry models across
+      // kernels or between a CLI and an API.
       if (now.models.isNotEmpty) {
         final l10n = context.l10n;
         final choice = await showIdeDialog(
@@ -1920,6 +1932,13 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                     edition.tokenVariable,
                   )
                 : l10n.qoderDesktopOnly(protocol),
+          ProviderProtocol.grok =>
+            AppPlatform.isDesktop
+                ? l10n.grokProtocolDescription(
+                    GrokEdition.command,
+                    GrokEdition.loginHint,
+                  )
+                : l10n.grokDesktopOnly(protocol),
           _ => l10n.modelsProtocolDescription,
         },
         trailing: SettingsDropdown(
@@ -1927,7 +1946,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           semanticLabel: l10n.modelsChoiceLabel(l10n.modelsProtocol, protocol),
           entries: () => [
             for (final value in ProviderProtocol.values)
-              if (!value.isQoder ||
+              if (!(value.isQoder || value.isGrok) ||
                   AppPlatform.isDesktop ||
                   value == provider.protocol)
                 IdeMenuAction(
@@ -1996,8 +2015,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ),
         ..._customUrls(context),
       ],
-      // Qoder's catalog can fall back to the CLI default without a
-      // successful probe. A model test, not a list count, verifies it.
+      // CLI catalogs can fall back to defaults without a successful probe.
+      // A model test, not a list count, verifies them.
       if (!provider.protocol.isAcp)
         SettingsRow(
           label: l10n.modelsTest,
@@ -2140,7 +2159,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     final missing = provider.models.where((model) => model.missing).length;
     final edition = provider.protocol.qoderEdition;
     final qoder = edition != null;
-    final available = !qoder || AppPlatform.isDesktop;
+    final grok = provider.protocol.isGrok;
+    final available = !(qoder || grok) || AppPlatform.isDesktop;
     return SettingsGroup(
       title: l10n.modelsModelsGroup,
       description: l10n.modelsModelsDescription,
@@ -2164,7 +2184,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  if (!qoder && shown.isNotEmpty)
+                  if (!qoder && !grok && shown.isNotEmpty)
                     IdeButton(
                       label: l10n.modelsTestModels,
                       secondary: true,
@@ -2199,7 +2219,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                           ? null
                           : () => unawaited(_fetch()),
                     ),
-                    if (!qoder)
+                    if (!qoder && !grok)
                       IdeButton(
                         label: l10n.modelsAddModel,
                         icon: Codicons.add,
@@ -2215,9 +2235,11 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         if (provider.models.isEmpty) ...[
           if (available)
             SettingsRow(
-              label: edition == null
-                  ? l10n.modelsNone
-                  : l10n.qoderNoModels(edition.label),
+              label: edition != null
+                  ? l10n.qoderNoModels(edition.label)
+                  : grok
+                  ? l10n.grokNoModels(GrokEdition.label)
+                  : l10n.modelsNone,
             ),
         ] else if (shown.isEmpty)
           SettingsRow(label: all ? l10n.modelsNoMatch : l10n.modelsNoneChecked)
@@ -2246,7 +2268,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                     : null,
                 // magpie's say of themselves what they are.
                 onEdit: _follows ? null : () => unawaited(_editModel(model)),
-                onDuplicate: _follows || qoder
+                onDuplicate: _follows || qoder || grok
                     ? null
                     : () => unawaited(_editModel(null, model)),
                 onRemove: _follows

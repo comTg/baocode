@@ -613,6 +613,138 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
   }
 
+  testWidgets(
+    'Grok Build ACP uses its own catalog, CLI default and model test',
+    (tester) async {
+      final fetched = <(ProviderProtocol, String?)>[];
+      final tested = <(ProviderProtocol, String)>[];
+      await pump(
+        tester,
+        listModels: (provider, key) async {
+          fetched.add((provider.protocol, key));
+          return const [RemoteModel('grok-4', label: 'Grok 4')];
+        },
+        testModel: (provider, model, {cancel}) async {
+          tested.add((provider.protocol, model.id));
+          return const ClaudeTimedAnswer(
+            '1 2 3',
+            firstText: Duration(milliseconds: 800),
+            lastText: Duration(milliseconds: 2800),
+            outputTokens: 100,
+          );
+        },
+      );
+      await tester.tap(find.text('Add Upstream').last);
+      await tester.pumpAndSettle();
+      final id = providers.providers.single.id;
+      await providers.setKey(id, 'old-http-key');
+      await tester.tap(find.text('Anthropic-compatible'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Grok Build ACP'));
+      await tester.pumpAndSettle();
+      expect(providers.provider(id)!.protocol, ProviderProtocol.grok);
+      expect(providers.provider(id)!.name, 'Grok Build');
+      expect(find.textContaining('grok login'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'No models yet. Fetch them from the Grok Build CLI.',
+        ),
+        findsOneWidget,
+      );
+      for (final label in [
+        'Base URL',
+        'API Key',
+        'Test Connection',
+        'Roles',
+        'Advanced',
+        'Add Model…',
+        'Test All',
+      ]) {
+        expect(find.text(label), findsNothing);
+      }
+
+      final fetch = find.text('Fetch from Upstream…');
+      await tester.tap(fetch);
+      await tester.pumpAndSettle();
+      expect(fetched, [(ProviderProtocol.grok, null)]);
+      await tester.tap(find.text('Select All'));
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(find.text('Grok 4'), findsOneWidget);
+      expect(find.text('Test All'), findsNothing);
+      expect(find.text('Add Model…'), findsNothing);
+
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IdeActionButton && widget.tooltip == 'More Actions',
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Test'));
+      await tester.pumpAndSettle();
+      expect(tested, [(ProviderProtocol.grok, 'grok-4')]);
+      expect(find.text('First token 0.8s · 50 tok/s'), findsOneWidget);
+
+      final model = modelRef(id, 'grok-4');
+      await providers.setDefaultModel(model);
+      Future<void> switchProtocol(String from, String to) async {
+        await tester.tap(find.text(from));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(to));
+        await tester.pumpAndSettle();
+      }
+
+      await switchProtocol('Grok Build ACP', 'Anthropic-compatible');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(providers.provider(id)!.protocol, ProviderProtocol.grok);
+      expect(providers.provider(id)!.model('grok-4'), isNotNull);
+      expect(providers.defaultModel, model);
+
+      await switchProtocol('Grok Build ACP', 'Anthropic-compatible');
+      await tester.tap(find.text('Switch Protocol'));
+      await tester.pumpAndSettle();
+      expect(providers.provider(id)!.protocol, ProviderProtocol.anthropic);
+      expect(providers.provider(id)!.models, isEmpty);
+      expect(providers.defaultModel, isNull);
+      expect(find.text('API Key'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets('Grok Build ACP cannot be selected on mobile', (tester) async {
+    await pump(tester);
+    await tester.tap(find.text('Add Upstream').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Anthropic-compatible'));
+    await tester.pumpAndSettle();
+    expect(find.text('Grok Build ACP'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('an existing Grok Build ACP upstream is desktop-only on mobile', (
+    tester,
+  ) async {
+    await providers.save(
+      const ModelProvider(
+        id: 'grok',
+        name: 'Grok Build',
+        protocol: ProviderProtocol.grok,
+      ),
+    );
+    await pump(tester);
+    await tester.tap(find.text('Grok Build'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining(
+        'Grok Build ACP is available only in BaoCode Desktop',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('API Key'), findsNothing);
+    expect(find.text('Add Model…'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('neither Qoder ACP edition can be selected on mobile', (
     tester,
   ) async {

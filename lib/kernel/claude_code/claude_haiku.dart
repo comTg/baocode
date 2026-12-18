@@ -274,6 +274,14 @@ Future<ClaudeTimedAnswer> timeClaudeAnswer(
       cancel: cancel,
     );
   }
+  if (protocol.isGrok) {
+    return platform.timeGrokAnswer(
+      system,
+      prompt,
+      model: info.id,
+      cancel: cancel,
+    );
+  }
   final Map<String, String> env;
   try {
     env = await providerLaunchEnvironment(provider, info.id);

@@ -133,6 +133,57 @@ void main() {
     });
   });
 
+  group('Grok Build ACP', () {
+    const grok = ModelProvider(
+      id: 'grok',
+      name: 'Grok Build',
+      protocol: ProviderProtocol.grok,
+      baseUrl: 'https://old.example/v1',
+      modelsUrl: 'https://old.example/v1/models',
+      endpointUrl: 'https://old.example/v1/chat/completions',
+      models: [
+        ProviderModel(
+          id: 'grok-4',
+          protocol: ProviderProtocol.openaiChat,
+          endpointUrl: 'https://old.example/model',
+        ),
+      ],
+      roles: ProviderRoles(haiku: '@other/model'),
+    );
+
+    test('round trips as an agent and ignores stale HTTP settings', () {
+      final restored = ModelProvider.fromJson(grok.toJson())!;
+      expect(ProviderProtocol.parse('grok-acp'), ProviderProtocol.grok);
+      expect(restored.protocol, ProviderProtocol.grok);
+      expect(restored.connected, isTrue);
+      expect(
+        restored.protocolOf(restored.models.single),
+        ProviderProtocol.grok,
+      );
+      expect(restored.endpointOf(restored.models.single), isNull);
+      expect(restored.throughProxy, isFalse);
+      expect(UpstreamUrls.models(restored), isEmpty);
+      expect(UpstreamUrls.conversation(restored), isNull);
+    });
+
+    test('is not used by the HTTP proxy or auxiliary jobs', () {
+      final ref = modelRef(grok.id, 'grok-4');
+      final data = <String, Object?>{
+        ModelProviders.providersKey: [grok.toJson(), _gateway.toJson()],
+        ModelProviders.auxiliaryKey: ref,
+        ModelProviders.actionsKey: ref,
+      };
+      final providers = ModelProviders(
+        read: (key) => data[key],
+        write: (key, value) async => data[key] = value,
+      );
+      addTearDown(providers.dispose);
+      expect(providers.proxyModelRefs, [modelRef(_gateway.id, 'gpt-5')]);
+      expect(providers.auxiliary(ref), (model: null, exact: false));
+      expect(providers.actions, (model: null, exact: false));
+    });
+  });
+
   group('ModelProvider', () {
     test('models listed by name, or in the order the user put them', () {
       const byName = ModelProvider(

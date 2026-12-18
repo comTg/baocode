@@ -22,6 +22,7 @@ import '../kernel/antigravity/agy_transport.dart';
 import '../kernel/claude_code/dart_core_transport.dart';
 import '../kernel/claude_code/process_transport.dart';
 import '../kernel/qoder/qoder_transport.dart';
+import '../kernel/grok/grok_transport.dart';
 import '../models/launch_environment.dart';
 import 'remote_agy.dart';
 import 'remote_claude_install.dart';
@@ -47,6 +48,12 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
       throw ClaudeUnavailable('${edition.label} ACP requires a local project.');
     }
     return startQoder(launch, edition);
+  }
+  if (launch.grok) {
+    if (host != null) {
+      throw const ClaudeUnavailable('Grok Build ACP requires a local project.');
+    }
+    return startGrok(launch);
   }
   if (host == null) {
     if (launch.agy) return startAgy(launch);

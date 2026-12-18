@@ -39,6 +39,7 @@ import '../kernel_types.dart';
 import '../transcript.dart';
 import '../queued_messages.dart';
 import '../qoder/qoder_edition.dart';
+import '../grok/grok_edition.dart';
 import '../qoder/qoder_rounds.dart';
 import 'claude_code_transport.dart';
 import 'claude_code_translator.dart';
@@ -770,6 +771,7 @@ class ClaudeCodeKernel
       final protocol = _protocolOf(custom);
       final agy = protocol == ProviderProtocol.agy;
       final qoder = protocol?.qoderEdition;
+      final grok = protocol?.isGrok == true;
       if (_qoderSession case final edition? when edition != qoder) {
         throw ClaudeUnavailable(
           'Choose a ${edition.label} ACP model to continue this session.',
@@ -810,16 +812,21 @@ class ClaudeCodeKernel
           model: model,
           // Plan is entered once started. Qoder confirms its own ACP mode
           // before it can take any user prompts.
-          permissionMode: qoder == null
-              ? _cliMode = _cliApproval
-              : _preferredQoderPermission(qoder),
+          permissionMode: qoder != null
+              ? _preferredQoderPermission(qoder)
+              : grok
+              ? _cliMode = 'default'
+              : _cliMode = _cliApproval,
           autoModeDuringPlan: _planReviewed = _reviewsPlan,
           effort:
               agy ||
+                  grok ||
                   (direct && (custom == null || _cliEfforts.contains(effort)))
               ? effort
               : null,
-          thinking: custom != null && direct && effort == 'none' ? false : null,
+          thinking: custom != null && direct && !grok && effort == 'none'
+              ? false
+              : null,
           autocompact: _autocompact,
           switches: _appliedSwitches,
           attribution: CommitAttribution.current(),
@@ -829,6 +836,7 @@ class ClaudeCodeKernel
           builtinCore: custom != null && _providers.builtinCoreOnly(custom.$1),
           agy: agy,
           qoder: qoder,
+          grok: grok,
           directories: [...?workspace?.folders, ...?workspace?.reaches],
           folderInstructions: workspace?.folders.isNotEmpty ?? false,
           // Long pastes are kept on this machine: only its agent reads them.
@@ -916,6 +924,9 @@ class ClaudeCodeKernel
         _cliMode = initialized['current_permission_mode'] == _qoderBypass
             ? _qoderBypass
             : 'default';
+      } else if (grok) {
+        _qoderSupportsFullAccess = false;
+        _cliMode = 'default';
       } else if (_mode != _cliMode) {
         _cliMode = _mode;
         await control.request('set_permission_mode', {'mode': _mode});
@@ -1027,11 +1038,13 @@ class ClaudeCodeKernel
 
   /// Runs [write] once ready and after the writes before it; a failure to
   /// start ends the turn.
-  void _whenReady(void Function(ClaudeCodeTransport transport) write) {
+  void _whenReady(
+    FutureOr<void> Function(ClaudeCodeTransport transport) write,
+  ) {
     _writes = _writes
         .then((_) => _ensureStarted())
-        .then((_) {
-          if (_transport case final transport?) write(transport);
+        .then((_) async {
+          if (_transport case final transport?) await write(transport);
         })
         .catchError((Object error) {
           if (_turn case final turn?) {
@@ -1249,7 +1262,7 @@ class ClaudeCodeKernel
     }
     emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: busy)));
     // Taken now, as the message was sent.
-    final ask = !_onQoder && _work == 'ask';
+    final ask = !_onQoder && !_grokActive && _work == 'ask';
     if (hold) {
       _held[turn.id] = ask;
     } else {
@@ -1285,7 +1298,11 @@ class ClaudeCodeKernel
     // The message may wait for the CLI to start.
     final askEnded = _inAsk && !ask;
     _inAsk = ask;
-    _whenReady((transport) {
+    _whenReady((transport) async {
+      if (_grokActive) {
+        await _settledChanges();
+        if (!identical(_transport, transport)) return;
+      }
       // Queued to go now, with tasks in the background: the CLI's interrupt
       // ends those too, so the CLI stops the turn for it itself, once the
       // call under way is done.
@@ -2053,7 +2070,9 @@ class ClaudeCodeKernel
     }
     // The app's tools that ask the user themselves, in any mode (see
     // ClaudeSdkTool.asksItself): not asked twice.
-    if (!_onQoder && (ClaudeSdkTools.called(tool)?.asksItself ?? false)) {
+    if (!_onQoder &&
+        !_grokActive &&
+        (ClaudeSdkTools.called(tool)?.asksItself ?? false)) {
       _control!.respond(requestId, {
         'behavior': 'allow',
         'updatedInput': input,
@@ -2064,7 +2083,10 @@ class ClaudeCodeKernel
     // pre-approved is asked about (the CLI asks in Plan all the same). A
     // question is always the user's to answer, in any mode: the approvals
     // are about what the agent does, not what it asks.
-    if (!_onQoder && _approval == 'dontAsk' && tool != 'AskUserQuestion') {
+    if (!_onQoder &&
+        !_grokActive &&
+        _approval == 'dontAsk' &&
+        tool != 'AskUserQuestion') {
       _control!.respond(requestId, {'behavior': 'deny', 'message': _notAsked});
       return;
     }
@@ -2134,6 +2156,7 @@ class ClaudeCodeKernel
   /// has it) is approved, as it would be with no classifier.
   bool _fullAccessAllows(Map<String, Object?> request) =>
       !_onQoder &&
+      !_grokActive &&
       _approval == 'bypassPermissions' &&
       request['tool_name'] != 'AskUserQuestion' &&
       request['decision_reason_type'] != 'classifier' &&
@@ -2143,7 +2166,7 @@ class ClaudeCodeKernel
   /// approve: switched to full access with a card up, it goes, as it would
   /// not have come.
   void _approveWaiting() {
-    if (_onQoder || _approval != 'bypassPermissions') return;
+    if (_onQoder || _grokActive || _approval != 'bypassPermissions') return;
     for (final MapEntry(key: id, value: permission) in [
       ..._permissions.entries,
     ]) {
@@ -3981,6 +4004,14 @@ class ClaudeCodeKernel
 
   Future<void> _changes = Future.value();
 
+  Future<void> _settledChanges() async {
+    while (true) {
+      final pending = _changes;
+      await pending;
+      if (identical(pending, _changes)) return;
+    }
+  }
+
   /// The CLI refused the model last picked (`set_model`): it is on the one
   /// before until started again.
   bool _modelRefused = false;
@@ -4032,7 +4063,7 @@ class ClaudeCodeKernel
   }
 
   bool _protocolAvailable(ProviderProtocol protocol) =>
-      !protocol.isQoder ||
+      !(protocol.isQoder || protocol.isGrok) ||
       (AppPlatform.isDesktop &&
           !RemoteLocation.isRemote(_cwd) &&
           !(_workspace?.approvesAll ?? false) &&
@@ -4064,6 +4095,8 @@ class ClaudeCodeKernel
   bool get _onAcp => _protocolOf(_custom)?.isAcp ?? false;
   QoderEdition? get _qoder => _protocolOf(_custom)?.qoderEdition;
   bool get _onQoder => _qoder != null;
+  bool get _onGrok => _protocolOf(_custom)?.isGrok ?? false;
+  bool get _grokActive => _onGrok || _launched?.grok == true;
 
   @override
   ({String id, String label})? get permissionScope => switch (_qoder) {
@@ -4091,6 +4124,8 @@ class ClaudeCodeKernel
     final protocol = _protocolOf(_resolveCustom(model));
     return protocol == ProviderProtocol.agy
         ? ClaudeTranslator.antigravityKernelId
+        : protocol?.isGrok == true
+        ? GrokEdition.kernelId
         : protocol?.qoderEdition?.kernelId ??
               ClaudeTranslator.claudeCodeKernelId;
   }
@@ -4190,7 +4225,9 @@ class ClaudeCodeKernel
     final again = _fallback != null;
     _fallback = null;
     if (!_conversationStarted &&
-        protocol?.qoderEdition != _protocolOf(_custom)?.qoderEdition) {
+        (protocol?.qoderEdition != _protocolOf(_custom)?.qoderEdition ||
+            (protocol?.isGrok ?? false) !=
+                (_protocolOf(_custom)?.isGrok ?? false))) {
       // A prepared but unused session id belongs to the previous CLI.
       _sessionId = null;
     }
@@ -4328,7 +4365,9 @@ class ClaudeCodeKernel
           'apply_flag_settings',
           {
             'settings': {
-              'effortLevel': ?(_cliEfforts.contains(effort) ? effort : null),
+              'effortLevel': ?(_cliEfforts.contains(effort) || _onGrok
+                  ? effort
+                  : null),
               'alwaysThinkingEnabled': effort != 'none',
             },
           },
@@ -4602,13 +4641,17 @@ class ClaudeCodeKernel
 
   /// The CLI's permission mode for what is picked: the approvals, but in
   /// Plan.
-  String get _mode => !_onQoder && _work == 'plan' ? 'plan' : _cliApproval;
+  String get _mode => _onQoder || _grokActive
+      ? 'default'
+      : _work == 'plan'
+      ? 'plan'
+      : _cliApproval;
 
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
   /// about otherwise is approved in [_permission].
-  String get _cliApproval => _onQoder
+  String get _cliApproval => _onQoder || _grokActive
       ? 'default'
       : _approval == 'bypassPermissions'
       ? 'acceptEdits'
@@ -4643,6 +4686,10 @@ class ClaudeCodeKernel
       emitInfoChanged();
       return;
     }
+    if (_grokActive) {
+      emitInfoChanged();
+      return;
+    }
     _applyPlanReview();
     _approveWaiting();
     emitInfoChanged();
@@ -4662,7 +4709,8 @@ class ClaudeCodeKernel
   /// The CLI's mode as it reports it. A change it made itself (the model
   /// entered plan mode; a plan was approved) moves the picks along.
   void _reported(String mode) {
-    if (_launched?.qoder != null || mode == _cliMode) return;
+    if (_launched?.qoder != null || _launched?.grok == true) return;
+    if (mode == _cliMode) return;
     _cliMode = mode;
     if (mode == 'plan') {
       _work = 'plan';
@@ -4694,10 +4742,10 @@ class ClaudeCodeKernel
 
   @override
   late final KernelChoiceSource mode = _Choice(
-    options: () => _onQoder ? [_works.first] : _works,
-    selected: () => _onQoder ? 'agent' : _work,
+    options: () => _onGrok || _onQoder ? [_works.first] : _works,
+    selected: () => _onGrok || _onQoder ? 'agent' : _work,
     select: (id) {
-      if (_onQoder) return;
+      if (_onQoder || _onGrok) return;
       _work = id;
       _applyMode();
     },
@@ -4791,24 +4839,29 @@ class ClaudeCodeKernel
 
   @override
   late final KernelChoiceSource permission = _Choice(
-    options: () => [
-      for (final option in _approvals)
-        if (_qoder case final edition?) ...[
-          if (option.id == 'default' ||
-              (option.id == 'bypassPermissions' &&
-                  _canUseQoderFullAccess(edition)))
-            option,
-        ] else if (option.id != 'auto' || _classifies)
-          option,
-    ],
-    selected: () => switch (_qoder) {
-      final edition? =>
-        _canUseQoderFullAccess(edition) && _cliMode == _qoderBypass
-            ? 'bypassPermissions'
-            : 'default',
-      null => _approval,
-    },
+    options: () => _onGrok
+        ? [_approvals.firstWhere((option) => option.id == 'default')]
+        : [
+            for (final option in _approvals)
+              if (_qoder case final edition?) ...[
+                if (option.id == 'default' ||
+                    (option.id == 'bypassPermissions' &&
+                        _canUseQoderFullAccess(edition)))
+                  option,
+              ] else if (option.id != 'auto' || _classifies)
+                option,
+          ],
+    selected: () => _onGrok
+        ? 'default'
+        : switch (_qoder) {
+            final edition? =>
+              _canUseQoderFullAccess(edition) && _cliMode == _qoderBypass
+                  ? 'bypassPermissions'
+                  : 'default',
+            null => _approval,
+          },
     select: (id) {
+      if (_onGrok) return;
       if (_qoder case final edition?) {
         unawaited(_setQoderPermission(edition, id));
         return;

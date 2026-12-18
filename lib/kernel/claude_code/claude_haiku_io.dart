@@ -20,6 +20,8 @@ import 'claude_haiku.dart';
 import 'claude_settings_file.dart';
 import 'local_claude_io.dart';
 
+export '../grok/grok_transport_io.dart' show timeGrokAnswer;
+
 /// `claude -p --model haiku`: the prompt on stdin, one JSON result on
 /// stdout. No tools, MCP servers or slash commands, and no session kept;
 /// run outside the project so that its CLAUDE.md is not read.

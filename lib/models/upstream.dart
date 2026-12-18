@@ -142,7 +142,8 @@ abstract final class UpstreamUrls {
         // ACP agents list their own models, not over HTTP.
         ProviderProtocol.agy ||
         ProviderProtocol.qoder ||
-        ProviderProtocol.qoderCn => const [],
+        ProviderProtocol.qoderCn ||
+        ProviderProtocol.grok => const [],
         ProviderProtocol.anthropic => switch (anthropicBase(provider.baseUrl)) {
           final base? => _anthropicModels(Uri.parse(base)),
           null => const [],
@@ -251,7 +252,8 @@ abstract final class UpstreamUrls {
             ProviderProtocol.antigravity ||
             ProviderProtocol.agy ||
             ProviderProtocol.qoder ||
-            ProviderProtocol.qoderCn => null,
+            ProviderProtocol.qoderCn ||
+            ProviderProtocol.grok => null,
           },
           null => null,
         };

@@ -62,6 +62,7 @@ class ClaudeLaunch {
     this.builtinCore = false,
     this.agy = false,
     this.qoder,
+    this.grok = false,
     this.settingsPath,
     this.promptPath,
     this.directories = const [],
@@ -193,6 +194,10 @@ class ClaudeLaunch {
   /// The local Qoder CLI edition, when it runs the session over ACP.
   final QoderEdition? qoder;
 
+  /// Whether it runs on the local Grok Build CLI over ACP: [model] its id,
+  /// [effort] its reasoning level, [env] none.
+  final bool grok;
+
   /// A file the flag settings ([settings]) are written to, given in their
   /// place: so that a key in them is in no command line.
   final String? settingsPath;
@@ -252,6 +257,7 @@ class ClaudeLaunch {
     builtinCore: builtinCore,
     agy: agy,
     qoder: qoder,
+    grok: grok,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
     directories: directories,

@@ -721,6 +721,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
 
   bool get _isAgy => widget.provider.protocol == ProviderProtocol.agy;
   bool get _isQoder => widget.provider.protocol.isQoder;
+  bool get _isGrok => widget.provider.protocol.isGrok;
   bool get _isAcp => widget.provider.protocol.isAcp;
 
   /// [_protocol] as kept: none for a picture's model, or on an upstream
@@ -801,7 +802,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
     final l10n = context.l10n;
     final label = _label.text.trim();
     final model = widget.model;
-    if (_isQoder && model != null) {
+    if ((_isQoder || _isGrok) && model != null) {
       Navigator.pop(
         context,
         model.copyWith(label: () => label.isEmpty ? null : label),
@@ -930,7 +931,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                 onSubmitted: (_) => _save(),
               ),
             ),
-            if (!_isQoder)
+            if (!_isQoder && !_isGrok)
               _field(
                 l10n.modelsKind,
                 Align(
@@ -950,7 +951,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                   ),
                 ),
               ),
-            if (!_isQoder && _shownKind.generatesImages)
+            if (!_isQoder && !_isGrok && _shownKind.generatesImages)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Text(
@@ -961,7 +962,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                   ).copyWith(color: AppColors.textMuted),
                 ),
               )
-            else if (!_isQoder) ...[
+            else if (!_isQoder && !_isGrok) ...[
               if (!widget.provider.protocol.usesAccounts && !_isAcp)
                 _field(
                   l10n.modelsEndpoint,

@@ -7028,6 +7028,21 @@ class AppLocalizationsZh extends AppLocalizations {
       '无法获取模型目录时可使用 CLI 默认模型。添加后请测试该模型，确认 CLI 和登录可用。';
 
   @override
+  String grokProtocolDescription(String cli, String login) {
+    return '仅支持运行 BaoCode 桌面版的主机上的本地项目，不支持 SSH 远程项目。请在该主机安装官方 $cli CLI，并使用 $login 登录。然后从上游获取模型，并用模型菜单中的“测试”验证。';
+  }
+
+  @override
+  String grokDesktopOnly(String protocol) {
+    return '$protocol 仅支持 BaoCode 桌面版的本地项目，不支持 SSH 远程项目。';
+  }
+
+  @override
+  String grokNoModels(String edition) {
+    return '尚无模型，请从 $edition CLI 获取。';
+  }
+
+  @override
   String get agyCli => 'Antigravity ACP';
 
   @override

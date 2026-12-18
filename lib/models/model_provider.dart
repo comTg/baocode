@@ -41,7 +41,11 @@ enum ProviderProtocol {
   qoder('qoder-acp'),
 
   /// Qoder CN's official CLI (`qodercn --acp`), signed in on this host.
-  qoderCn('qoder-cn-acp');
+  qoderCn('qoder-cn-acp'),
+
+  /// xAI's Grok Build CLI (`grok --permission-mode default agent
+  /// --no-leader stdio`), over ACP, signed in as the CLI is on this host.
+  grok('grok-acp');
 
   const ProviderProtocol(this.id);
 
@@ -56,8 +60,10 @@ enum ProviderProtocol {
 
   bool get isQoder => qoderEdition != null;
 
+  bool get isGrok => this == grok;
+
   /// Runs a whole agent session through the vendor's CLI, not an HTTP API.
-  bool get isAcp => this == agy || isQoder;
+  bool get isAcp => this == agy || isQoder || isGrok;
 
   /// Spoken to through the proxy ([ModelProxy]).
   bool get proxied => this != anthropic && !isAcp;

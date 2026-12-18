@@ -32,3 +32,11 @@ Future<ClaudeTimedAnswer> timeAgyAnswer(
   Future<void>? cancel,
 }) async =>
     throw const ClaudeHaikuException('Antigravity runs on the desktop only.');
+
+Future<ClaudeTimedAnswer> timeGrokAnswer(
+  String system,
+  String prompt, {
+  required String model,
+  Future<void>? cancel,
+}) async =>
+    throw const ClaudeHaikuException('Grok Build runs on the desktop only.');

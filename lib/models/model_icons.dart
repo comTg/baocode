@@ -37,6 +37,7 @@ Uri? providerSite(ModelProvider provider) => switch (provider.protocol) {
   ProviderProtocol.codex => Uri.https('chatgpt.com'),
   ProviderProtocol.antigravity ||
   ProviderProtocol.agy => Uri.https('antigravity.google'),
+  ProviderProtocol.grok => Uri.https('x.ai'),
   _ => UpstreamUrls.parse(provider.baseUrl),
 };
 

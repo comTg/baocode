@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:baocode/chat/chat_models.dart' show KernelSwitchItem;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
+import 'package:baocode/kernel/grok/grok_edition.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/transcript.dart';
@@ -85,6 +87,26 @@ const _agy = ModelProvider(
   ],
 );
 
+const _grok = ModelProvider(
+  id: 'grok',
+  name: 'Grok Build',
+  protocol: ProviderProtocol.grok,
+  models: [
+    ProviderModel(
+      id: 'grok-4',
+      label: 'Grok 4',
+      contextWindow: 256000,
+      efforts: ['low', 'medium', 'high'],
+    ),
+    ProviderModel(
+      id: 'grok-4-fast',
+      label: 'Grok 4 Fast',
+      contextWindow: 256000,
+      efforts: ['low', 'high'],
+    ),
+  ],
+);
+
 /// A Claude Code kernel over [providers], each start a CLI of its own,
 /// its launches kept; the environment of a provider's session made up.
 ({
@@ -98,6 +120,7 @@ start(
   Map<String, String> settings, {
   Set<String> refused = const {},
   String cwd = '/p',
+  FakeCli Function()? createCli,
 }) {
   final launches = <ClaudeLaunch>[];
   final clis = <FakeCli>[];
@@ -107,7 +130,7 @@ start(
     KernelContext(cwd: cwd, settings: settings),
     start: (launch) async {
       launches.add(launch);
-      final cli = FakeCli(refused: refused);
+      final cli = createCli?.call() ?? FakeCli(refused: refused);
       clis.add(cli);
       return cli;
     },
@@ -153,6 +176,39 @@ class _PermissionCli extends FakeCli {
     } else {
       super.write(message);
     }
+  }
+}
+
+class _DeferredSettingsCli extends FakeCli {
+  final List<Map<String, Object?>> held = [];
+
+  String? get heldSubtype => held.isEmpty
+      ? null
+      : ((held.first['request'] as Map)['subtype'] as String);
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (message['type'] == 'control_request') {
+      final subtype = (message['request'] as Map)['subtype'];
+      if (subtype == 'set_model' || subtype == 'apply_flag_settings') {
+        written.add(message);
+        held.add(message);
+        return;
+      }
+    }
+    super.write(message);
+  }
+
+  void releaseNext() {
+    final message = held.removeAt(0);
+    push({
+      'type': 'control_response',
+      'response': {
+        'subtype': 'success',
+        'request_id': message['request_id'],
+        'response': const <String, Object?>{},
+      },
+    });
   }
 }
 
@@ -565,6 +621,260 @@ void main() {
         isNot(contains(anyOf(ref, globalRef))),
       );
       expect(launches, isEmpty);
+    });
+  });
+
+  group('Grok Build ACP', () {
+    const ref = '@grok/grok-4';
+    const fastRef = '@grok/grok-4-fast';
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await providers.save(_grok);
+    });
+
+    test('uses the local Grok CLI with default approvals, no HTTP environment '
+        'and raw efforts', () async {
+      final (:kernel, :launches, :environments, :clis) = start(providers, {
+        'model': ref,
+        'mode': 'plan',
+        'permission': 'bypassPermissions',
+        'effort': 'high',
+      });
+      addTearDown(kernel.dispose);
+      expect(kernel.model.options.map((option) => option.id), contains(ref));
+      expect(kernel.mode.options.map((option) => option.id), ['agent']);
+      expect(kernel.mode.selected, 'agent');
+      expect(kernel.permission.options.map((option) => option.id), ['default']);
+      expect(kernel.permission.selected, 'default');
+      expect(kernel.contextSize.optionsFor(ref), isEmpty);
+
+      kernel.prepare();
+      await pumpEventQueue();
+      final launch = launches.single;
+      expect(launch.grok, isTrue);
+      expect(launch.qoder, isNull);
+      expect(launch.agy, isFalse);
+      expect(launch.model, 'grok-4');
+      expect(launch.effort, 'high');
+      expect(launch.thinking, isNull);
+      expect(launch.permissionMode, 'default');
+      expect(launch.env, isNull);
+      expect(environments, isEmpty);
+      expect(clis.single.requests('set_permission_mode'), isEmpty);
+
+      kernel.mode.select('plan');
+      kernel.permission.select('bypassPermissions');
+      await pumpEventQueue();
+      expect(kernel.mode.selected, 'agent');
+      expect(kernel.permission.selected, 'default');
+      expect(clis.single.requests('set_permission_mode'), isEmpty);
+
+      kernel.model.select(fastRef);
+      await pumpEventQueue();
+      expect(clis.single.requests('set_model').single['model'], 'grok-4-fast');
+      expect(clis.single.requests('apply_flag_settings').single['settings'], {
+        'effortLevel': 'high',
+        'alwaysThinkingEnabled': true,
+      });
+
+      (kernel as SelectsEffort).effort.select(fastRef, 'low');
+      await pumpEventQueue();
+      expect(clis.single.requests('apply_flag_settings').last['settings'], {
+        'effortLevel': 'low',
+        'alwaysThinkingEnabled': true,
+      });
+    });
+
+    test('delivers model and effort settings before a queued prompt', () async {
+      final deferred = <_DeferredSettingsCli>[];
+      final (:kernel, :launches, :environments, clis: _) = start(
+        providers,
+        {'model': ref, 'effort': 'high'},
+        createCli: () {
+          final cli = _DeferredSettingsCli();
+          deferred.add(cli);
+          return cli;
+        },
+      );
+      addTearDown(kernel.dispose);
+      kernel.prepare();
+      await pumpEventQueue();
+      final cli = deferred.single;
+      expect(launches.single.grok, isTrue);
+
+      kernel.model.select(fastRef);
+      await pumpEventQueue();
+      expect(cli.heldSubtype, 'set_model');
+      kernel.send(const KernelTurn(id: 'g1', text: 'first grok turn'));
+      await pumpEventQueue();
+      expect(cli.users, isEmpty);
+      cli.releaseNext();
+      await pumpEventQueue();
+      expect(cli.heldSubtype, 'apply_flag_settings');
+      expect(cli.users, isEmpty);
+      cli.releaseNext();
+      await pumpEventQueue();
+      expect(cli.users, hasLength(1));
+      expect(cli.requests('set_model').single['model'], 'grok-4-fast');
+      expect(cli.requests('apply_flag_settings').last['settings'], {
+        'effortLevel': 'high',
+        'alwaysThinkingEnabled': true,
+      });
+
+      cli
+        ..push({
+          'type': 'system',
+          'subtype': 'init',
+          'session_id': 's-grok',
+          'model': 'grok-4-fast',
+          'permissionMode': 'default',
+        })
+        ..push({
+          'type': 'assistant',
+          'message': {
+            'id': 'm1',
+            'role': 'assistant',
+            'model': 'grok-4-fast',
+            'content': [
+              {'type': 'text', 'text': 'ok'},
+            ],
+          },
+        })
+        ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      (kernel as SelectsEffort).effort.select(fastRef, 'low');
+      await pumpEventQueue();
+      expect(cli.heldSubtype, 'apply_flag_settings');
+      kernel.send(const KernelTurn(id: 'g2', text: 'second grok turn'));
+      await pumpEventQueue();
+      expect(cli.users, hasLength(1));
+      cli.releaseNext();
+      await pumpEventQueue();
+      expect(cli.users, hasLength(2));
+      expect(cli.requests('apply_flag_settings').last['settings'], {
+        'effortLevel': 'low',
+        'alwaysThinkingEnabled': true,
+      });
+      final settingIndex = cli.written.indexWhere(
+        (m) =>
+            m['type'] == 'control_request' &&
+            (m['request'] as Map)['subtype'] == 'apply_flag_settings',
+      );
+      final userIndex = cli.written.indexWhere((m) => m['type'] == 'user');
+      expect(settingIndex, lessThan(userIndex));
+    });
+
+    test('marks turns with the grok-acp kernel across switches', () async {
+      final switches = <KernelSwitchItem>[];
+      final (:kernel, :launches, :clis, environments: _) = start(providers, {
+        'model': ref,
+      });
+      addTearDown(kernel.dispose);
+      kernel.events.listen((event) {
+        if (event is ItemUpserted && event.item is KernelSwitchItem) {
+          switches.add(event.item as KernelSwitchItem);
+        }
+      });
+
+      kernel.send(const KernelTurn(id: 'g1', text: 'hello grok'));
+      await pumpEventQueue();
+      expect(launches.single.grok, isTrue);
+      clis.single
+        ..push({
+          'type': 'system',
+          'subtype': 'init',
+          'session_id': 's-grok',
+          'model': 'grok-4',
+          'permissionMode': 'default',
+        })
+        ..push({
+          'type': 'assistant',
+          'message': {
+            'id': 'm1',
+            'role': 'assistant',
+            'model': 'grok-4',
+            'content': [
+              {'type': 'text', 'text': 'hi'},
+            ],
+          },
+        })
+        ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+      expect(switches, isEmpty);
+
+      kernel.model.select('@gw/gpt-5');
+      kernel.send(const KernelTurn(id: 'g2', text: 'back to claude'));
+      await pumpEventQueue();
+      expect(launches, hasLength(2));
+      expect(launches.last.grok, isFalse);
+      expect(switches.single.fromKernel, GrokEdition.kernelId);
+      expect(switches.single.toKernel, 'claude-code');
+      clis.last
+        ..push({
+          'type': 'system',
+          'subtype': 'init',
+          'session_id': 's-claude',
+          'model': 'gpt-5',
+        })
+        ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      kernel.model.select(ref);
+      kernel.send(const KernelTurn(id: 'g3', text: 'back to grok'));
+      await pumpEventQueue();
+      expect(launches, hasLength(3));
+      expect(launches.last.grok, isTrue);
+      expect(switches, hasLength(2));
+      expect(switches.last.fromKernel, 'claude-code');
+      expect(switches.last.toKernel, GrokEdition.kernelId);
+    });
+
+    test('is hidden and never launched in SSH or tool-configured '
+        'workspaces', () async {
+      final (:kernel, :launches, clis: _, environments: _) = start(providers, {
+        'model': ref,
+      }, cwd: 'ssh://test-host/p');
+      addTearDown(kernel.dispose);
+      expect(
+        kernel.model.options.map((option) => option.id),
+        isNot(contains(ref)),
+      );
+      kernel.prepare();
+      await pumpEventQueue();
+      expect(launches.single.grok, isFalse);
+
+      for (final workspace in const [
+        KernelWorkspace(folders: [], approvesAll: true),
+        KernelWorkspace(folders: [], tools: []),
+      ]) {
+        final guardLaunches = <ClaudeLaunch>[];
+        final guard = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          KernelContext(
+            cwd: '/p',
+            settings: const {'model': ref},
+            workspace: () => workspace,
+          ),
+          start: (launch) async {
+            guardLaunches.add(launch);
+            return FakeCli();
+          },
+          providers: providers,
+          providerEnvironment: (provider, model) async => {
+            'ANTHROPIC_BASE_URL': 'http://127.0.0.1:12345/p/${provider.id}',
+          },
+        );
+        addTearDown(guard.dispose);
+        expect(
+          guard.model.options.map((option) => option.id),
+          isNot(contains(ref)),
+        );
+        guard.prepare();
+        await pumpEventQueue();
+        expect(guardLaunches.single.grok, isFalse);
+      }
     });
   });
 

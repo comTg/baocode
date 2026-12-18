@@ -6,6 +6,7 @@ import 'package:bao_websearch/bao_websearch.dart';
 import 'package:path/path.dart' as p;
 
 import '../kernel/antigravity/agy_runtime.dart';
+import '../kernel/grok/grok_transport.dart';
 import '../kernel/qoder/qoder_transport.dart';
 import '../network/network_proxy_io.dart';
 import '../platform/data_dir.dart';
@@ -109,6 +110,9 @@ Future<List<RemoteModel>> listUpstreamModels(
   }
   if (provider.protocol.qoderEdition case final edition?) {
     return listQoderModels(edition);
+  }
+  if (provider.protocol.isGrok) {
+    return listGrokModels();
   }
   final urls = UpstreamUrls.models(provider);
   if (urls.isEmpty) {

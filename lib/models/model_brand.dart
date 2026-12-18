@@ -18,6 +18,7 @@ abstract final class ModelBrand {
   static String? ofProvider(ModelProvider provider) {
     if (provider.protocol == ProviderProtocol.codex) return 'openai';
     if (provider.protocol == ProviderProtocol.antigravity) return 'google';
+    if (provider.protocol.isGrok) return 'xai';
     if (provider.followsMagpie) return 'magpie';
     final uri = Uri.tryParse(provider.baseUrl.trim());
     if (uri == null) return null;
