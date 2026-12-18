@@ -9,18 +9,95 @@ class _LinkedProject {
 
   String get id => _linkedGroupId(host.id, info.id);
   String get label => '${info.name} · ${host.name}';
-  DateTime? get activity =>
-      info.lastActivity ?? rows.firstOrNull?.session.updatedAt;
+  DateTime? get activity {
+    if (info.lastActivity case final at?) return at;
+    DateTime? latest;
+    for (final row in rows) {
+      for (final one in row.withChildren) {
+        final at = one.session.updatedAt;
+        if (latest == null || at.isAfter(latest)) latest = at;
+      }
+    }
+    return latest;
+  }
 }
 
 class _LinkedRow {
-  const _LinkedRow(this.project, this.session);
+  _LinkedRow(this.project, this.session);
 
   final _LinkedProject project;
   final SessionSummary session;
 
+  /// The conversations listed under this one, in creation order.
+  final List<_LinkedRow> children = [];
+
   Key get key => ValueKey((project.host.id, session.id));
   ThreadStatus get status => _linkedStatus(session);
+
+  Iterable<_LinkedRow> get withChildren sync* {
+    yield this;
+    yield* children;
+  }
+
+  bool keepBeforeMore(bool Function(_LinkedRow row) keep) =>
+      withChildren.any(keep);
+}
+
+/// [host]'s [infos] with [sessions] under them, at most one level deep:
+/// a session whose [SessionSummary.parentId] names another listed session of
+/// the same host follows it (across projects too), in
+/// [SessionSummary.asideOrder]. Orphans, self-references and cycles stay
+/// top-level.
+List<_LinkedProject> _groupLinkedSessions(
+  LinkedDesktop host,
+  List<ProjectInfo> infos,
+  Iterable<SessionSummary> sessions,
+) {
+  final projects = <String, _LinkedProject>{
+    for (final info in infos) info.id: _LinkedProject(host, info),
+  };
+  final rows = <_LinkedRow>[];
+  final byId = <String, _LinkedRow>{};
+  for (final session in sessions) {
+    final project = projects[session.project];
+    if (project == null) continue;
+    final row = _LinkedRow(project, session);
+    rows.add(row);
+    byId[session.id] = row;
+  }
+  final childrenByParent = <_LinkedRow, List<(int, _LinkedRow)>>{};
+  for (final (index, row) in rows.indexed) {
+    final parentId = row.session.parentId;
+    final parent = parentId != null && parentId != row.session.id
+        ? byId[parentId]
+        : null;
+    final parentLink = parent?.session.parentId;
+    final parentHasParent =
+        parent != null &&
+        parentLink != null &&
+        parentLink != parent.session.id &&
+        byId.containsKey(parentLink);
+    if (parent == null || parentHasParent) {
+      row.project.rows.add(row);
+    } else {
+      (childrenByParent[parent] ??= []).add((index, row));
+    }
+  }
+  for (final MapEntry(key: parent, value: children)
+      in childrenByParent.entries) {
+    children.sort((a, b) {
+      final (ao, bo) = (a.$2.session.asideOrder, b.$2.session.asideOrder);
+      if (ao != null || bo != null) {
+        if (ao == null) return 1;
+        if (bo == null) return -1;
+        final byOrder = ao.compareTo(bo);
+        if (byOrder != 0) return byOrder;
+      }
+      return a.$1.compareTo(b.$1);
+    });
+    parent.children.addAll([for (final (_, child) in children) child]);
+  }
+  return projects.values.toList();
 }
 
 String _linkedGroupId(String host, String project) =>
@@ -49,16 +126,9 @@ extension _MergedLinkedConversations on _SidebarState {
     for (final host in link.hosts) {
       final snapshot = link.stateOf(host.id);
       if (snapshot == null) continue;
-      final projects = {
-        for (final info in snapshot.projects)
-          info.id: _LinkedProject(host, info),
-      };
-      for (final session in snapshot.sessions) {
-        if (projects[session.project] case final project?) {
-          project.rows.add(_LinkedRow(project, session));
-        }
-      }
-      result.addAll(projects.values);
+      result.addAll(
+        _groupLinkedSessions(host, snapshot.projects, snapshot.sessions),
+      );
     }
     return result;
   }
@@ -134,26 +204,27 @@ extension _MergedLinkedConversations on _SidebarState {
         link?.session?.id == row.session.id;
   }
 
-  Widget _buildMergedLinkedRow(_LinkedRow row, {required bool showProject}) =>
-      _LinkedSessionRow(
-        session: row.session,
-        selected: _isLinkedSelected(row),
-        status: row.status,
-        projectLabel: showProject ? row.project.label : null,
-        menu: () => _linkedSessionMenu(
-          context,
-          widget.linkedDesktop!,
-          row.project.host,
-          row.session,
-        ),
-        onTap: () {
-          widget.linkedDesktop!.openSessionOn(
-            row.project.host.id,
-            row.session.id,
-          );
-          widget.onOpened?.call();
-        },
-      );
+  Widget _buildMergedLinkedRow(
+    _LinkedRow row, {
+    required bool showProject,
+    required bool aside,
+  }) => _LinkedSessionRow(
+    session: row.session,
+    aside: aside,
+    selected: _isLinkedSelected(row),
+    status: row.status,
+    projectLabel: showProject ? row.project.label : null,
+    menu: () => _linkedSessionMenu(
+      context,
+      widget.linkedDesktop!,
+      row.project.host,
+      row.session,
+    ),
+    onTap: () {
+      widget.linkedDesktop!.openSessionOn(row.project.host.id, row.session.id);
+      widget.onOpened?.call();
+    },
+  );
 
   VoidCallback? _newChatOn(_LinkedProject? project) {
     final link = widget.linkedDesktop;
@@ -298,9 +369,6 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
 
   Workspace get _workspace => widget.workspace;
 
-  String _groupId(ProjectInfo project) =>
-      _linkedGroupId(widget.link.host!.id, project.id);
-
   void _closeSearch() => setState(() {
     _searching = false;
     _query = '';
@@ -324,27 +392,31 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
     final l10n = context.l10n;
     final snapshot = widget.link.state;
     final newChat = widget.link.canCreateSession ? widget.onNewChat : null;
-    final sessionsByProject = <String, List<SessionSummary>>{};
-    // The host sends sessions in descending order of activity.
+    final infos = snapshot?.projects ?? const <ProjectInfo>[];
+    final projectsById = {for (final project in infos) project.id: project};
+    // Filter first, then nest: a matching child whose parent was filtered out
+    // stays top-level, and one that does not match is not brought back.
+    final filtered = <SessionSummary>[];
     for (final session in snapshot?.sessions ?? const <SessionSummary>[]) {
-      (sessionsByProject[session.project] ??= []).add(session);
-    }
-    final projects = <(ProjectInfo, List<SessionSummary>)>[];
-    for (final project in snapshot?.projects ?? const <ProjectInfo>[]) {
-      final sessions =
-          sessionsByProject[project.id] ?? const <SessionSummary>[];
-      if (project.name.toLowerCase().contains(_query)) {
-        projects.add((project, sessions));
-      } else {
-        final matches = sessions
-            .where((s) => s.title.toLowerCase().contains(_query))
-            .toList();
-        if (matches.isNotEmpty) projects.add((project, matches));
+      final project = projectsById[session.project];
+      if (project == null) continue;
+      if (project.name.toLowerCase().contains(_query) ||
+          session.title.toLowerCase().contains(_query)) {
+        filtered.add(session);
       }
     }
+    final grouped = snapshot == null
+        ? const <_LinkedProject>[]
+        : _groupLinkedSessions(widget.link.host!, infos, filtered);
+    final projects = [
+      for (final project in grouped)
+        if (project.rows.isNotEmpty ||
+            project.info.name.toLowerCase().contains(_query))
+          project,
+    ];
     final groups = [
-      for (final (project, sessions) in projects)
-        if (sessions.isNotEmpty) _groupId(project),
+      for (final project in projects)
+        if (project.rows.isNotEmpty) project.id,
     ];
     final expand = groups.every(_workspace.isCollapsed);
     return Column(
@@ -423,8 +495,8 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
               child: CustomScrollView(
                 controller: _scroll,
                 slivers: [
-                  for (final (project, sessions) in projects)
-                    ..._projectRows(project, sessions, newChat),
+                  for (final project in projects)
+                    ..._projectRows(project, newChat),
                   const SliverToBoxAdapter(child: SizedBox(height: 12)),
                 ],
               ),
@@ -435,67 +507,94 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
   }
 
   Iterable<Widget> _projectRows(
-    ProjectInfo project,
-    List<SessionSummary> sessions,
+    _LinkedProject project,
     ValueChanged<ProjectInfo?>? newChat,
   ) sync* {
-    final id = _groupId(project);
+    final id = project.id;
+    final info = project.info;
+    final roots = project.rows;
     final filtering = _query.isNotEmpty;
     final collapsed =
-        sessions.isNotEmpty && !filtering && _workspace.isCollapsed(id);
+        roots.isNotEmpty && !filtering && _workspace.isCollapsed(id);
     final selected = widget.link.session?.id;
     final statuses = <ThreadStatus, int>{};
     if (collapsed) {
-      for (final session in sessions) {
-        final status = _linkedStatus(session);
-        if (status != ThreadStatus.idle) {
-          statuses.update(status, (count) => count + 1, ifAbsent: () => 1);
+      for (final row in roots) {
+        for (final one in row.withChildren) {
+          if (one.status != ThreadStatus.idle) {
+            statuses.update(
+              one.status,
+              (count) => count + 1,
+              ifAbsent: () => 1,
+            );
+          }
         }
       }
     }
     yield SliverToBoxAdapter(
       key: ValueKey(id),
       child: _GroupHeader(
-        label: project.name,
-        projectPath: project.path,
-        count: sessions.length,
+        label: info.name,
+        projectPath: info.path,
+        count: roots.length,
         collapsed: collapsed,
         statuses: statuses,
-        located: collapsed && sessions.any((session) => session.id == selected),
-        pinned: project.pinned == true,
-        light: sessions.isEmpty,
-        onToggle: filtering || sessions.isEmpty
+        located:
+            collapsed &&
+            roots.any(
+              (row) =>
+                  row.withChildren.any((one) => one.session.id == selected),
+            ),
+        pinned: info.pinned == true,
+        light: roots.isEmpty,
+        onToggle: filtering || roots.isEmpty
             ? null
             : () => _workspace.toggleCollapsed(id),
-        onCreate: newChat == null ? null : () => newChat(project),
-        icon: _linkedProjectIcon(project, _workspace),
+        onCreate: newChat == null ? null : () => newChat(info),
+        icon: _linkedProjectIcon(info, _workspace),
       ),
     );
-    if (collapsed || sessions.isEmpty) return;
+    if (collapsed || roots.isEmpty) return;
     final expanded = _workspace.isExpanded(id);
-    final recent = filtering || sessions.length <= _recentSessions
-        ? sessions
+    final recent = filtering || roots.length <= _recentSessions
+        ? roots
         : [
-            for (final (index, session) in sessions.indexed)
+            for (final (index, row) in roots.indexed)
               if (index < _recentSessions ||
-                  session.id == selected ||
-                  session.pinned ||
-                  session.status != LinkSessionStatus.idle)
-                session,
+                  row.keepBeforeMore(
+                    (one) =>
+                        one.session.id == selected ||
+                        one.session.pinned ||
+                        one.session.status != LinkSessionStatus.idle,
+                  ))
+                row,
           ];
-    final shown = expanded ? sessions : recent;
-    Widget sessionRows(int start, int end, String key) =>
+    final shown = expanded ? roots : recent;
+    Iterable<({_LinkedRow row, bool aside})> entries(
+      Iterable<_LinkedRow> roots,
+    ) sync* {
+      for (final root in roots) {
+        yield (row: root, aside: false);
+        for (final child in root.children) {
+          yield (row: child, aside: true);
+        }
+      }
+    }
+
+    Widget sessionRows(List<({_LinkedRow row, bool aside})> rows, String key) =>
         SliverFixedExtentList.builder(
           key: ValueKey(key),
           itemExtent: IdeListColors.rowHeight,
-          itemCount: end - start,
+          itemCount: rows.length,
           itemBuilder: (context, index) {
-            final session = shown[start + index];
+            final (:row, :aside) = rows[index];
+            final session = row.session;
             return _LinkedSessionRow(
               key: ValueKey(session.id),
               session: session,
+              aside: aside,
               selected: session.id == selected,
-              status: _linkedStatus(session),
+              status: row.status,
               menu: () => _linkedSessionMenu(
                 context,
                 widget.link,
@@ -509,15 +608,15 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
             );
           },
         );
-    final more = sessions.length - recent.length;
+    final more = roots.length - recent.length;
     final toggle =
-        more > 0 ||
-        (!filtering && expanded && sessions.length > _recentSessions);
+        more > 0 || (!filtering && expanded && roots.length > _recentSessions);
     if (!toggle) {
-      yield sessionRows(0, shown.length, '$id.sessions');
+      yield sessionRows([...entries(shown)], '$id.sessions');
       return;
     }
-    yield sessionRows(0, _recentSessions, '$id.sessions');
+    final headCount = math.min(_recentSessions, shown.length);
+    yield sessionRows([...entries(shown.take(headCount))], '$id.sessions');
     yield SliverToBoxAdapter(
       key: ValueKey('$id.more'),
       child: _MoreRow(
@@ -527,8 +626,9 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
         onTap: () => _workspace.toggleExpanded(id),
       ),
     );
-    if (shown.length > _recentSessions) {
-      yield sessionRows(_recentSessions, shown.length, '$id.olderSessions');
+    final older = [...entries(shown.skip(headCount))];
+    if (older.isNotEmpty) {
+      yield sessionRows(older, '$id.olderSessions');
     }
   }
 }
@@ -540,6 +640,7 @@ class _LinkedSessionRow extends StatelessWidget {
     required this.selected,
     required this.status,
     required this.onTap,
+    this.aside = false,
     this.projectLabel,
     this.menu,
   });
@@ -548,6 +649,7 @@ class _LinkedSessionRow extends StatelessWidget {
   final bool selected;
   final ThreadStatus status;
   final VoidCallback onTap;
+  final bool aside;
   final String? projectLabel;
 
   /// Its right click's menu (see [_linkedSessionMenu]); none when empty.
@@ -597,7 +699,7 @@ class _LinkedSessionRow extends StatelessWidget {
           ? IdeListColors.hoverForeground
           : IdeListColors.foreground;
       return Padding(
-        padding: const EdgeInsets.only(left: 8, right: 6),
+        padding: EdgeInsets.only(left: aside ? 8 + _asideIndent : 8, right: 6),
         child: GiveWayRow(
           children: [
             GiveWay(

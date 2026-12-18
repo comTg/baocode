@@ -547,6 +547,105 @@ void main() {
     expect(SessionSummary.fromJson(summary.toJson()).alias, 'k1');
   });
 
+  test('desktop lists asides under their parent by wire id, in creation '
+      'order', () async {
+    late final KernelDescriptor descriptor;
+    final clis = <FakeCli>[];
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: _KeptCatalog(),
+      create: (context) => ClaudeCodeKernel(
+        descriptor,
+        context,
+        start: (_) async {
+          final cli = FakeCli();
+          clis.add(cli);
+          return cli;
+        },
+      ),
+    );
+    final fresh = Workspace(
+      projects: const [Project('p', '/p')],
+      kernels: [descriptor],
+    );
+    addTearDown(fresh.dispose);
+    final project = fresh.projects.first;
+    Future<AgentThread> open(String id, {bool bindWireId = false}) async {
+      final thread = fresh.startAgent(project);
+      thread.session.attach();
+      await pumpEventQueue();
+      thread.session.send(ComposerMessage(text: 'work'));
+      await pumpEventQueue();
+      if (bindWireId) WorkspaceBridge.idOf(thread);
+      clis.last.push({'type': 'system', 'subtype': 'init', 'session_id': id});
+      await pumpEventQueue();
+      expect(thread.id, id);
+      return thread;
+    }
+
+    final parent = await open('parent', bindWireId: true);
+    final parentWire = WorkspaceBridge.idOf(parent);
+    final first = await open('child-1');
+    final second = await open('child-2');
+    fresh.attachChild(first, parent);
+    fresh.attachChild(second, parent);
+
+    final (_, desktop) = await peers();
+    final desktopBridge = WorkspaceBridge(
+      workspace: fresh,
+      peer: desktop,
+      device: () => const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+      desktop: true,
+    );
+    addTearDown(desktopBridge.dispose);
+    final summaries = desktopBridge.state().sessions;
+    final parentSummary = summaries.singleWhere(
+      (session) => session.alias == 'parent',
+    );
+    expect(parentSummary.id, parentWire);
+    expect(parentSummary.id, isNot('parent'));
+    expect(parentSummary.parentId, isNull);
+    expect(parentSummary.asideOrder, isNull);
+    final byId = {for (final session in summaries) session.id: session};
+    expect(byId['child-1']!.parentId, parentWire);
+    expect(byId['child-1']!.asideOrder, 0);
+    expect(byId['child-2']!.parentId, parentWire);
+    expect(byId['child-2']!.asideOrder, 1);
+
+    final parsed = SessionSummary.fromJson(
+      jsonDecode(jsonEncode(byId['child-2']!.toJson())) as Map<String, Object?>,
+    );
+    expect(parsed.parentId, parentWire);
+    expect(parsed.asideOrder, 1);
+    final old = SessionSummary.fromJson({
+      'id': 'old',
+      'project': project.path,
+      'title': 'Old',
+      'updated': 0,
+    });
+    expect(old.parentId, isNull);
+    expect(old.asideOrder, isNull);
+    expect(old.toJson().containsKey('parentId'), isFalse);
+    expect(old.toJson().containsKey('asideOrder'), isFalse);
+
+    final (_, phonePeer) = await peers();
+    final phoneBridge = WorkspaceBridge(
+      workspace: fresh,
+      peer: phonePeer,
+      device: () => const DeviceInfo(name: 'Phone', kind: 'ios', system: 'iOS'),
+    );
+    addTearDown(phoneBridge.dispose);
+    expect(
+      phoneBridge.state().sessions.every(
+        (session) => session.parentId == null && session.asideOrder == null,
+      ),
+      isTrue,
+    );
+  });
+
   test('a conversation read anew is followed anew, all of it sent', () async {
     await workspace.refresh();
     final kept = workspace.threads.firstWhere(

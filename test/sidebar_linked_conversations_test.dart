@@ -1,0 +1,433 @@
+import 'package:bao_link/bao_link.dart';
+import 'package:baocode/link/desktop_link.dart';
+import 'package:baocode/sidebar/sidebar.dart';
+import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _FakeDesktopLink extends DesktopLink {
+  _FakeDesktopLink({
+    required this.hostList,
+    required this.states,
+    this.filtered,
+    this.active,
+  }) : super(
+         connect: (_) async => throw UnimplementedError(),
+         identity: () => throw UnimplementedError(),
+         device: () => const DeviceInfo(name: '', kind: 'mac', system: 'macOS'),
+         save: () async {},
+       );
+
+  final List<LinkedDesktop> hostList;
+  final Map<String, LinkState> states;
+  final LinkedDesktop? filtered;
+  final LinkedDesktop? active;
+  final opened = <(String, String)>[];
+
+  @override
+  List<LinkedDesktop> get hosts => hostList;
+
+  @override
+  LinkedDesktop? get filteredHost => filtered;
+
+  @override
+  LinkedDesktop? get host => active;
+
+  @override
+  LinkState? get state => switch (active) {
+    final host? => states[host.id],
+    null => null,
+  };
+
+  @override
+  LinkState? stateOf(String id) => states[id];
+
+  @override
+  bool get canCreateSession => false;
+
+  @override
+  bool canCreateSessionOn(String id) => false;
+
+  @override
+  void openSessionOn(String hostId, String sessionId) {
+    opened.add((hostId, sessionId));
+  }
+
+  @override
+  void openSession(String sessionId) {
+    if (active case final host?) opened.add((host.id, sessionId));
+  }
+}
+
+SessionSummary _session(
+  String id, {
+  required String project,
+  required String title,
+  required DateTime updatedAt,
+  String? parentId,
+  int? asideOrder,
+  LinkSessionStatus status = LinkSessionStatus.idle,
+  bool unread = false,
+}) => SessionSummary(
+  id: id,
+  project: project,
+  title: title,
+  updatedAt: updatedAt,
+  parentId: parentId,
+  asideOrder: asideOrder,
+  status: status,
+  unread: unread,
+);
+
+LinkedDesktop _host(String id, String name) =>
+    LinkedDesktop(id, DeviceInfo(name: name, kind: 'mac', system: 'macOS'));
+
+const _projectPath = '/p';
+
+Future<Workspace> _pump(
+  WidgetTester tester,
+  _FakeDesktopLink link, {
+  bool allHosts = true,
+}) async {
+  tester.view.physicalSize = const Size(800, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final workspace = Workspace();
+  if (allHosts) workspace.sidebarAllHosts = true;
+  addTearDown(workspace.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(
+            width: 320,
+            height: 900,
+            child: ListenableBuilder(
+              listenable: link,
+              builder: (context, _) => Sidebar(
+                workspace: workspace,
+                linkedDesktop: link,
+                onCollapse: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  return workspace;
+}
+
+Finder _inSidebar(Finder finder) =>
+    find.descendant(of: find.byType(Sidebar), matching: finder);
+
+double _left(WidgetTester tester, String title) =>
+    tester.getTopLeft(_inSidebar(find.text(title))).dx;
+
+double _top(WidgetTester tester, String title) =>
+    tester.getTopLeft(_inSidebar(find.text(title))).dy;
+
+void main() {
+  final base = DateTime(2026, 1, 1, 12);
+
+  testWidgets('merged view lists newer asides under their parent, in order', (
+    tester,
+  ) async {
+    final host = _host('host-a', 'Studio');
+    final link = _FakeDesktopLink(
+      hostList: [host],
+      states: {
+        host.id: LinkState(
+          device: host.device,
+          projects: const [
+            ProjectInfo(id: _projectPath, name: 'Alpha', path: _projectPath),
+            ProjectInfo(id: 'beta', name: 'Beta', path: '/beta'),
+          ],
+          sessions: [
+            _session(
+              'child-later',
+              project: _projectPath,
+              title: 'Later Child',
+              updatedAt: base.add(const Duration(minutes: 10)),
+              parentId: 'parent',
+              asideOrder: 1,
+            ),
+            _session(
+              'parent',
+              project: _projectPath,
+              title: 'Parent',
+              updatedAt: base,
+            ),
+            _session(
+              'newer',
+              project: _projectPath,
+              title: 'Newer Root',
+              updatedAt: base.add(const Duration(minutes: 20)),
+            ),
+            _session(
+              'child-first',
+              project: 'beta',
+              title: 'First Child',
+              updatedAt: base.add(const Duration(minutes: 5)),
+              parentId: 'parent',
+              asideOrder: 0,
+            ),
+          ],
+        ),
+      },
+    );
+    await _pump(tester, link);
+
+    expect(_inSidebar(find.text('Newer Root')), findsOneWidget);
+    expect(_inSidebar(find.text('Parent')), findsOneWidget);
+    expect(_inSidebar(find.text('First Child')), findsOneWidget);
+    expect(_inSidebar(find.text('Later Child')), findsOneWidget);
+    expect(_top(tester, 'Newer Root'), lessThan(_top(tester, 'Parent')));
+    expect(_top(tester, 'Parent'), lessThan(_top(tester, 'First Child')));
+    expect(_top(tester, 'First Child'), lessThan(_top(tester, 'Later Child')));
+    expect(_left(tester, 'First Child') - _left(tester, 'Parent'), 16.0);
+    expect(_left(tester, 'Later Child') - _left(tester, 'Parent'), 16.0);
+    expect(_inSidebar(find.text('Beta · Studio')), findsNWidgets(2));
+    await tester.tap(_inSidebar(find.text('First Child')));
+    await tester.pump();
+    expect(link.opened, [('host-a', 'child-first')]);
+  });
+
+  testWidgets('host view nests cross-project asides, then filters before '
+      'nesting', (tester) async {
+    final host = _host('host-a', 'Studio');
+    final link = _FakeDesktopLink(
+      hostList: [host],
+      filtered: host,
+      active: host,
+      states: {
+        host.id: LinkState(
+          device: host.device,
+          projects: const [
+            ProjectInfo(id: 'alpha', name: 'Alpha', path: '/alpha'),
+            ProjectInfo(id: 'beta', name: 'Beta', path: '/beta'),
+            ProjectInfo(id: 'gamma', name: 'Gamma', path: '/gamma'),
+          ],
+          sessions: [
+            _session(
+              'child',
+              project: 'beta',
+              title: 'Child Task',
+              updatedAt: base.add(const Duration(minutes: 5)),
+              parentId: 'parent',
+              asideOrder: 0,
+            ),
+            _session(
+              'parent',
+              project: 'alpha',
+              title: 'Parent Task',
+              updatedAt: base,
+            ),
+          ],
+        ),
+      },
+    );
+    await _pump(tester, link, allHosts: false);
+
+    expect(_inSidebar(find.text('Parent Task')), findsOneWidget);
+    expect(_inSidebar(find.text('Child Task')), findsOneWidget);
+    expect(_inSidebar(find.text('Beta')), findsOneWidget);
+    expect(_inSidebar(find.text('Gamma')), findsOneWidget);
+    expect(_top(tester, 'Parent Task'), lessThan(_top(tester, 'Child Task')));
+    expect(_left(tester, 'Child Task') - _left(tester, 'Parent Task'), 16.0);
+
+    await tester.tap(_inSidebar(find.text('Search')));
+    await tester.pump();
+    final field = _inSidebar(find.byType(TextField));
+    await tester.enterText(field, 'Child');
+    await tester.pump();
+    expect(_inSidebar(find.text('Parent Task')), findsNothing);
+    expect(_inSidebar(find.text('Child Task')), findsOneWidget);
+    expect(_inSidebar(find.text('Beta')), findsOneWidget);
+    expect(_inSidebar(find.text('Alpha')), findsNothing);
+    expect(_inSidebar(find.text('Gamma')), findsNothing);
+
+    await tester.enterText(field, 'Parent');
+    await tester.pump();
+    expect(_inSidebar(find.text('Parent Task')), findsOneWidget);
+    expect(_inSidebar(find.text('Child Task')), findsNothing);
+    expect(_inSidebar(find.text('Alpha')), findsOneWidget);
+    expect(_inSidebar(find.text('Beta')), findsNothing);
+    expect(_inSidebar(find.text('Gamma')), findsNothing);
+
+    await tester.enterText(field, 'Gam');
+    await tester.pump();
+    expect(_inSidebar(find.text('Gamma')), findsOneWidget);
+    expect(_inSidebar(find.text('Parent Task')), findsNothing);
+    expect(_inSidebar(find.text('Child Task')), findsNothing);
+    expect(_inSidebar(find.text('Alpha')), findsNothing);
+    expect(_inSidebar(find.text('Beta')), findsNothing);
+  });
+
+  testWidgets('orphans stay top-level and hosts never share parent ids', (
+    tester,
+  ) async {
+    final a = _host('host-a', 'Studio');
+    final b = _host('host-b', 'Laptop');
+    final link = _FakeDesktopLink(
+      hostList: [a, b],
+      states: {
+        a.id: LinkState(
+          device: a.device,
+          projects: const [
+            ProjectInfo(id: 'alpha', name: 'Alpha', path: '/alpha'),
+          ],
+          sessions: [
+            _session(
+              'shared',
+              project: 'alpha',
+              title: 'A Root',
+              updatedAt: base.add(const Duration(minutes: 5)),
+            ),
+            _session(
+              'orphan',
+              project: 'alpha',
+              title: 'A Orphan',
+              updatedAt: base.add(const Duration(minutes: 2)),
+              parentId: 'gone',
+            ),
+            _session(
+              'a-kid',
+              project: 'alpha',
+              title: 'A Kid',
+              updatedAt: base.add(const Duration(minutes: 4)),
+              parentId: 'shared',
+              asideOrder: 0,
+            ),
+            _session(
+              'a-stray',
+              project: 'alpha',
+              title: 'A Stray',
+              updatedAt: base.add(const Duration(minutes: 3)),
+              parentId: 'b-only',
+              asideOrder: 0,
+            ),
+            _session(
+              'loop-a',
+              project: 'alpha',
+              title: 'A Loop A',
+              updatedAt: base.add(const Duration(minutes: 2)),
+              parentId: 'loop-b',
+            ),
+            _session(
+              'loop-b',
+              project: 'alpha',
+              title: 'A Loop B',
+              updatedAt: base.add(const Duration(minutes: 1)),
+              parentId: 'loop-a',
+            ),
+          ],
+        ),
+        b.id: LinkState(
+          device: b.device,
+          projects: const [
+            ProjectInfo(id: 'beta', name: 'Beta', path: '/beta'),
+          ],
+          sessions: [
+            _session(
+              'shared',
+              project: 'beta',
+              title: 'B Root',
+              updatedAt: base,
+            ),
+            _session(
+              'b-only',
+              project: 'beta',
+              title: 'B Only Parent',
+              updatedAt: base.add(const Duration(minutes: 1)),
+            ),
+            _session(
+              'b-kid',
+              project: 'beta',
+              title: 'B Kid',
+              updatedAt: base.add(const Duration(minutes: 3)),
+              parentId: 'shared',
+              asideOrder: 0,
+            ),
+          ],
+        ),
+      },
+    );
+    await _pump(tester, link);
+
+    for (final title in [
+      'A Root',
+      'A Kid',
+      'A Orphan',
+      'A Stray',
+      'A Loop A',
+      'A Loop B',
+      'B Root',
+      'B Only Parent',
+      'B Kid',
+    ]) {
+      expect(_inSidebar(find.text(title)), findsOneWidget, reason: title);
+    }
+    expect(_top(tester, 'A Root'), lessThan(_top(tester, 'A Kid')));
+    expect(_left(tester, 'A Kid') - _left(tester, 'A Root'), 16.0);
+    expect(_top(tester, 'B Root'), lessThan(_top(tester, 'B Kid')));
+    expect(_left(tester, 'B Kid') - _left(tester, 'B Root'), 16.0);
+    expect(_left(tester, 'A Orphan'), _left(tester, 'A Root'));
+    expect(_left(tester, 'A Stray'), _left(tester, 'A Root'));
+    expect(_left(tester, 'A Loop A'), _left(tester, 'A Root'));
+    expect(_left(tester, 'A Loop B'), _left(tester, 'A Root'));
+    await tester.tap(_inSidebar(find.text('B Kid')));
+    await tester.pump();
+    expect(link.opened, [('host-b', 'b-kid')]);
+  });
+
+  testWidgets('a running child keeps its parent before Show more, counted by '
+      'root', (tester) async {
+    final host = _host('host-a', 'Studio');
+    final sessions = [
+      for (var i = 1; i <= 7; i++)
+        _session(
+          'root-$i',
+          project: _projectPath,
+          title: 'Root $i',
+          updatedAt: base.subtract(Duration(minutes: i)),
+          unread: i == 6,
+        ),
+      _session(
+        'child',
+        project: _projectPath,
+        title: 'Running Child',
+        updatedAt: base.subtract(const Duration(hours: 1)),
+        parentId: 'root-7',
+        asideOrder: 0,
+        status: LinkSessionStatus.running,
+      ),
+    ];
+    final link = _FakeDesktopLink(
+      hostList: [host],
+      filtered: host,
+      active: host,
+      states: {
+        host.id: LinkState(
+          device: host.device,
+          projects: const [
+            ProjectInfo(id: _projectPath, name: 'Alpha', path: _projectPath),
+          ],
+          sessions: sessions,
+        ),
+      },
+    );
+    await _pump(tester, link, allHosts: false);
+
+    for (final i in [1, 2, 3, 4, 5, 7]) {
+      expect(_inSidebar(find.text('Root $i')), findsOneWidget, reason: '$i');
+    }
+    expect(_inSidebar(find.text('Root 6')), findsNothing);
+    expect(_inSidebar(find.text('Running Child')), findsOneWidget);
+    expect(_top(tester, 'Root 7'), lessThan(_top(tester, 'Running Child')));
+    expect(_left(tester, 'Running Child') - _left(tester, 'Root 7'), 16.0);
+    expect(_inSidebar(find.text('Show more (1)')), findsOneWidget);
+  });
+}

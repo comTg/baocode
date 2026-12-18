@@ -377,6 +377,7 @@ class WorkspaceBridge {
     final activity = desktop ? workspace.sidebarProjectActivity() : null;
     final sessions = threads.take(maxSessions);
     final order = <AgentThread, int>{};
+    final asides = <AgentThread, ({String parentId, int asideOrder})>{};
     if (desktop) {
       final byProject = <Project, List<AgentThread>>{};
       for (final thread in sessions) {
@@ -395,6 +396,17 @@ class WorkspaceBridge {
               in workspace.inProjectOrder(entry.key, entry.value).indexed)
             thread: index,
       });
+      final listed = sessions.toSet();
+      for (final MapEntry(key: parent, value: children)
+          in workspace.asidesByParent.entries) {
+        if (!listed.contains(parent)) continue;
+        final parentId = idOf(parent);
+        var asideOrder = 0;
+        for (final child in children) {
+          if (!listed.contains(child) || identical(child, parent)) continue;
+          asides[child] = (parentId: parentId, asideOrder: asideOrder++);
+        }
+      }
     }
     final l10n = workspace.l10n();
     return LinkState(
@@ -416,6 +428,8 @@ class WorkspaceBridge {
           SessionSummary(
             id: idOf(thread),
             sidebarOrder: order[thread],
+            parentId: asides[thread]?.parentId,
+            asideOrder: asides[thread]?.asideOrder,
             alias: _aliasOf(thread),
             project: thread.project.path,
             title: thread.localizedTitle(l10n),

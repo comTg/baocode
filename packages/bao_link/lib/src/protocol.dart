@@ -810,6 +810,8 @@ class SessionSummary {
     this.permission,
     this.alias,
     this.sidebarOrder,
+    this.parentId,
+    this.asideOrder,
   });
 
   factory SessionSummary.fromJson(Map<String, Object?> json) => SessionSummary(
@@ -829,12 +831,22 @@ class SessionSummary {
     permission: json['permission'] as String?,
     alias: json['alias'] as String?,
     sidebarOrder: json['sidebarOrder'] as int?,
+    parentId: json['parentId'] as String?,
+    asideOrder: json['asideOrder'] as int?,
   );
 
   final String id;
 
   /// The host's order within its Pinned group or a manually ordered project.
   final int? sidebarOrder;
+
+  /// The conversation it is listed under, of the same desktop's sessions;
+  /// null for a top-level one, or from a desktop from before it said.
+  final String? parentId;
+
+  /// Its creation order among the conversations listed under its [parentId],
+  /// the first started first; null from before it said.
+  final int? asideOrder;
 
   /// What the agents call it, when it is not [id]: a conversation the
   /// phone was told of before it had a session of its own goes by an id
@@ -866,6 +878,8 @@ class SessionSummary {
     'permission': ?permission,
     'alias': ?alias,
     'sidebarOrder': ?sidebarOrder,
+    'parentId': ?parentId,
+    'asideOrder': ?asideOrder,
   };
 }
 

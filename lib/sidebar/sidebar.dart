@@ -196,7 +196,7 @@ class _ListRow {
   final _LinkedRow? linked;
   final _Rows? more;
 
-  /// Whether [thread] is an aside, under the one it was asked beside.
+  /// Whether this row is listed under the one it follows.
   final bool aside;
 }
 
@@ -601,8 +601,10 @@ class _SidebarState extends State<Sidebar>
       }
     }
     for (final row in group.linkedSessions) {
-      if (row.status != ThreadStatus.idle) {
-        counts.update(row.status, (count) => count + 1, ifAbsent: () => 1);
+      for (final one in row.withChildren) {
+        if (one.status != ThreadStatus.idle) {
+          counts.update(one.status, (count) => count + 1, ifAbsent: () => 1);
+        }
       }
     }
     return counts;
@@ -610,7 +612,8 @@ class _SidebarState extends State<Sidebar>
 
   /// A project's most recent agents, unless asked for all (the open one
   /// too, wherever it is, and those at work or waiting on the user: not to
-  /// be lost under "show more").
+  /// be lost under "show more"). Linked conversations count by their roots,
+  /// a parent and its children shown together.
   _Rows _rows(_Group group) {
     if (_collapsed(group)) {
       return (threads: const [], linked: const [], more: 0, less: false);
@@ -635,8 +638,11 @@ class _SidebarState extends State<Sidebar>
     final shownLinked = [
       for (final (i, row) in linked.indexed)
         if (i < _recentSessions ||
-            _isLinkedSelected(row) ||
-            row.status.index <= ThreadStatus.running.index)
+            row.keepBeforeMore(
+              (one) =>
+                  _isLinkedSelected(one) ||
+                  one.status.index <= ThreadStatus.running.index,
+            ))
           row,
     ];
     return (
@@ -2092,6 +2098,18 @@ class _SidebarState extends State<Sidebar>
             linked: row,
           ),
         );
+        for (final child in row.children) {
+          rows.add(
+            _ListRow(
+              _ListRowKind.linked,
+              group,
+              child.key,
+              _rowHeight,
+              linked: child,
+              aside: true,
+            ),
+          );
+        }
         finishSession();
       }
 
@@ -2252,7 +2270,12 @@ class _SidebarState extends State<Sidebar>
                           ),
                           _ListRowKind.linked => _buildMergedLinkedRow(
                             row.linked!,
-                            showProject: !row.group.isProject,
+                            showProject:
+                                !row.group.isProject ||
+                                (row.aside &&
+                                    row.linked!.project !=
+                                        row.group.linkedProject),
+                            aside: row.aside,
                           ),
                           _ListRowKind.pinZone => _PinZone(
                             height: _rowHeight,
@@ -2388,7 +2411,9 @@ class _SidebarState extends State<Sidebar>
           (_speedQuery.isEmpty &&
               _collapsed(group) &&
               (_showingLinked
-                  ? group.linkedSessions.any(_isLinkedSelected)
+                  ? group.linkedSessions.any(
+                      (row) => row.withChildren.any(_isLinkedSelected),
+                    )
                   : group.threads.contains(_current))),
       pinned: _isPinnedProject(group),
       icon: project == null
