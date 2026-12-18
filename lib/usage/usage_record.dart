@@ -343,6 +343,7 @@ class UsageCall {
     this.cacheWrite = 0,
     this.cacheWriteLong = 0,
     this.reasoning = 0,
+    this.qoderCredits,
     this.stopReason,
     this.context,
     this.messages = 0,
@@ -434,6 +435,9 @@ class UsageCall {
 
   /// Of [output], the reasoning (where the upstream tells it).
   final int reasoning;
+
+  /// What Qoder said this turn took in Credits, not priced by token rates.
+  final double? qoderCredits;
   final String? stopReason;
 
   /// What filled its context.
@@ -537,6 +541,8 @@ class UsageCall {
     if (cacheWrite > 0) 'cw': cacheWrite,
     if (cacheWriteLong > 0) 'cw1': cacheWriteLong,
     if (reasoning > 0) 'rt': reasoning,
+    if (qoderCredits case final credits? when credits.isFinite && credits >= 0)
+      'qc': credits,
     'sr': ?stopReason,
     if (context?.toJson() case final context? when context.isNotEmpty)
       'cx': context,
@@ -631,6 +637,10 @@ class UsageCall {
       cacheWrite: count('cw'),
       cacheWriteLong: count('cw1'),
       reasoning: count('rt'),
+      qoderCredits: switch (json['qc']) {
+        final num value when value.isFinite && value >= 0 => value.toDouble(),
+        _ => null,
+      },
       stopReason: text('sr'),
       context: UsageContext.fromJson(json['cx'], shapes: shapes),
       messages: count('nm'),
@@ -695,6 +705,7 @@ class UsageCall {
     cacheWrite: cacheWrite,
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
+    qoderCredits: qoderCredits,
     stopReason: stopReason,
     messages: messages,
     toolCount: toolCount,
@@ -738,6 +749,7 @@ class UsageCall {
         cacheWrite: cacheWrite,
         cacheWriteLong: cacheWriteLong,
         reasoning: reasoning,
+        qoderCredits: qoderCredits,
         stopReason: stopReason,
         context: context,
         messages: messages,
@@ -790,6 +802,7 @@ class UsageCall {
     cacheWrite: cacheWrite,
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
+    qoderCredits: qoderCredits,
     stopReason: stopReason,
     context: context,
     messages: messages,

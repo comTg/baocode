@@ -111,6 +111,256 @@ void main() {
     );
   });
 
+  test(
+    'Qoder actual Credits are priced in Credits, apart from token prices',
+    () async {
+      final prices = UsagePrices(
+        {
+          'qoder/gemini-3.8-flash': const ModelPrice(
+            input: 1000,
+            output: 1000,
+            currency: 'USD',
+          ),
+        },
+        const {'qoder': UpstreamRate(multiplier: 4, perCall: 5)},
+      );
+      const credits = 0.039638837942857136;
+      final call = UsageCall(
+        at: now,
+        duration: const Duration(seconds: 3),
+        status: 200,
+        provider: 'qoder',
+        providerName: 'Qoder CN ACP',
+        protocol: 'qoder',
+        model: 'gemini-3.8-flash',
+        session: 's1',
+        input: 1392,
+        output: 22,
+        cacheRead: 2304,
+        qoderCredits: credits,
+      );
+      final price = prices.priceOf(call)!;
+      expect(price.currency, 'Credits');
+      expect(price.perCall, closeTo(credits, 1e-15));
+      expect(price.input, 0);
+      expect(price.output, 0);
+      expect(price.cost(call), closeTo(credits, 1e-15));
+      // The synthetic Credits price is not saved in the price settings.
+      expect(prices.all.keys, ['qoder/gemini-3.8-flash']);
+      expect(prices.of('qoder', 'gemini-3.8-flash')?.currency, 'USD');
+      expect(UsagePrices.money(credits, 'Credits'), '0.0396 Credits');
+      expect(UsagePrices.money(1.5, 'Credits'), '1.50 Credits');
+      expect(UsagePrices.money(0.005, 'Credits'), '0.005000 Credits');
+      expect(UsagePrices.money(0.0042, 'CNY'), '¥0.0042');
+    },
+  );
+
+  test('Qoder Credits survive kept calls, copies and old records', () {
+    const credits = 0.039638837942857136;
+    final call = UsageCall(
+      at: now,
+      duration: const Duration(seconds: 3),
+      status: 200,
+      provider: 'qoder',
+      protocol: 'qoder',
+      model: 'gemini-3.8-flash',
+      session: 's1',
+      qoderCredits: credits,
+    );
+    final restored = UsageCall.decode(call.encode())!;
+    expect(restored.qoderCredits, closeTo(credits, 1e-15));
+    expect(call.brief.qoderCredits, closeTo(credits, 1e-15));
+    expect(
+      call.labeled(sessionTitle: 'Chat').qoderCredits,
+      closeTo(credits, 1e-15),
+    );
+    expect(
+      call.withQuota(const {'seven_day': 0.2}, const {}).qoderCredits,
+      closeTo(credits, 1e-15),
+    );
+    final old = call.toJson()..remove('qc');
+    expect(
+      UsageCall.decode(
+        UsageCall(
+          at: now,
+          duration: const Duration(seconds: 3),
+          status: 200,
+          provider: 'qoder',
+          model: 'gemini-3.8-flash',
+        ).encode(),
+      )!.qoderCredits,
+      isNull,
+    );
+    expect(UsageCall.fromJson(old)!.qoderCredits, isNull);
+  });
+
+  test('reported zero Credits survive records and price as zero Credits, not '
+      'dollars', () {
+    final prices = UsagePrices({
+      'qoder/gemini-3.8-flash': const ModelPrice(
+        input: 1000,
+        output: 1000,
+        currency: 'USD',
+      ),
+    });
+    final call = UsageCall(
+      at: now,
+      duration: const Duration(seconds: 3),
+      status: 200,
+      provider: 'qoder',
+      providerName: 'Qoder CN ACP',
+      protocol: 'qoder',
+      model: 'gemini-3.8-flash',
+      session: 's1',
+      input: 100,
+      output: 20,
+      qoderCredits: 0,
+    );
+    expect(call.toJson()['qc'], 0);
+    final decoded = UsageCall.decode(call.encode())!;
+    expect(decoded.qoderCredits, 0);
+    expect(decoded.qoderCredits, isNotNull);
+    expect(call.brief.qoderCredits, 0);
+    expect(call.labeled(sessionTitle: 'Chat').qoderCredits, 0);
+    expect(call.withQuota(const {'seven_day': 0.2}, const {}).qoderCredits, 0);
+    final price = prices.priceOf(call)!;
+    expect(price.currency, 'Credits');
+    expect(price.perCall, 0);
+    expect(price.input, 0);
+    expect(price.output, 0);
+    expect(price.cost(call), 0);
+    // The configured USD price stays separate and is never picked for it.
+    expect(prices.of('qoder', 'gemini-3.8-flash')?.currency, 'USD');
+    final cost = prices.costOf([call]);
+    expect(cost.unpriced, 0);
+    expect(cost.byCurrency.keys, ['Credits']);
+    expect(cost.text, '0.00 Credits');
+    final summary = UsageSummary.of([call], const UsageFilter());
+    expect(summary.totals.cost.byCurrency['Credits'], 0);
+    expect(summary.totals.cost.text, '0.00 Credits');
+
+    final old = call.toJson()..remove('qc');
+    expect(UsageCall.fromJson(old)!.qoderCredits, isNull);
+  });
+
+  test('cancelled Qoder calls with reported Credits are charged those actual '
+      'Credits', () {
+    final prices = UsagePrices({
+      'qoder/gemini-3.8-flash': const ModelPrice(
+        input: 1000,
+        output: 1000,
+        currency: 'USD',
+      ),
+    });
+    const credits = 0.039638837942857136;
+    final cancelled = UsageCall(
+      at: now,
+      duration: const Duration(seconds: 3),
+      status: UsageCall.cancelledStatus,
+      provider: 'qoder',
+      protocol: 'qoder',
+      model: 'gemini-3.8-flash',
+      session: 's1',
+      input: 100,
+      output: 5,
+      qoderCredits: credits,
+    );
+    final price = prices.priceOf(cancelled)!;
+    expect(price.currency, 'Credits');
+    expect(price.cost(cancelled), closeTo(credits, 1e-15));
+    final cost = prices.costOf([cancelled]);
+    expect(cost.unpriced, 0);
+    expect(cost.text, '0.0396 Credits');
+    // Ordinary configured fees still skip cancelled calls.
+    const ordinary = ModelPrice(input: 0, output: 0, perCall: 5);
+    expect(ordinary.cost(cancelled), 0);
+  });
+
+  test(
+    'Credits aggregate beside CNY and USD in summaries and reports',
+    () async {
+      final prices = UsagePrices({
+        'gw/glm-5': const ModelPrice(input: 1, output: 2, currency: 'CNY'),
+      });
+      UsagePrices.current = prices;
+      const firstCredits = 0.039638837942857136;
+      const secondCredits = 0.03560866777142856;
+      final first = UsageCall(
+        at: now,
+        duration: const Duration(seconds: 3),
+        status: 200,
+        provider: 'qoder',
+        protocol: 'qoder',
+        model: 'gemini-3.8-flash',
+        session: 's1',
+        input: 1392,
+        output: 22,
+        cacheRead: 2304,
+        qoderCredits: firstCredits,
+      );
+      final second = UsageCall(
+        at: now.add(const Duration(minutes: 1)),
+        duration: const Duration(seconds: 2),
+        status: 200,
+        provider: 'qoder',
+        protocol: 'qoder',
+        model: 'qwen3-coder',
+        session: 's2',
+        input: 1229,
+        output: 23,
+        cacheRead: 2496,
+        qoderCredits: secondCredits,
+      );
+      final summary = UsageSummary.of([
+        _call(now),
+        first,
+        second,
+      ], const UsageFilter());
+      expect(summary.totals.cost.byCurrency['CNY'], closeTo(3.2, 1e-9));
+      expect(
+        summary.totals.cost.byCurrency['Credits'],
+        closeTo(firstCredits + secondCredits, 1e-12),
+      );
+      expect(summary.totals.cost.unpriced, 0);
+      expect(
+        summary.byModel['gemini-3.8-flash']!.totals.cost.text,
+        '0.0396 Credits',
+      );
+      expect(
+        summary.byModel['qwen3-coder']!.totals.cost.text,
+        '0.0356 Credits',
+      );
+      expect(
+        summary.bySession['s2']!.totals.cost.byCurrency['Credits'],
+        closeTo(secondCredits, 1e-12),
+      );
+      expect(summary.totals.cost.text, '¥3.20 + 0.0752 Credits');
+
+      final ledger = UsageLedger(MemoryUsageStorage(), clock: () => now);
+      addTearDown(ledger.dispose);
+      ledger
+        ..record(_call(now))
+        ..record(first)
+        ..record(second)
+        ..flush();
+      final report = await UsageTools.reportOf(
+        const {'session': 'all'},
+        current: null,
+        ledger: ledger,
+        prices: prices,
+        now: now,
+      );
+      final totals = report['totals']! as Map;
+      final cost = totals['cost']! as Map;
+      expect(cost['CNY'], closeTo(3.2, 1e-9));
+      expect(cost['Credits'], closeTo(0.075248, 1e-6));
+      final latest = (report['latestCalls']! as List).first as Map;
+      expect(latest['model'], 'qwen3-coder');
+      expect(latest['cost'], {'Credits': closeTo(0.035609, 1e-6)});
+      expect(latest['pricedBy'], {'fees': closeTo(0.035609, 1e-6)});
+    },
+  );
+
   group('the agents\' tools', () {
     late UsageLedger ledger;
 

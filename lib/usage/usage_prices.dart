@@ -338,6 +338,7 @@ class ModelPrice {
     this.geo = const {},
     this.multiplier = 1,
     this.perCall = 0,
+    this.actual = false,
     this.tools = const {},
     this.from,
   });
@@ -375,6 +376,10 @@ class ModelPrice {
   /// What each call costs besides its tokens, answered or not.
   final double perCall;
 
+  /// Whether [perCall] is an amount the call actually came to (Qoder's
+  /// reported Credits), charged even for a cancelled or failed call.
+  final bool actual;
+
   /// What each use of the upstream's tools costs ([UsageCall.serverTools]:
   /// `web_search`), besides the tokens.
   final Map<String, double> tools;
@@ -401,11 +406,14 @@ class ModelPrice {
     }
     final window = schedule?.windowAt(call.at);
     var fees = 0.0;
-    if (!call.failed && !call.cancelled) {
+    if (actual) {
+      fees = perCall;
+    } else if (!call.failed && !call.cancelled) {
       fees = perCall;
       for (final MapEntry(:key, :value) in call.serverTools.entries) {
         fees += (tools[key] ?? 0) * value;
       }
+      fees *= multiplier;
     }
     return (
       tier: tier,
@@ -415,7 +423,7 @@ class ModelPrice {
       service: serviceTiers[call.serviceTier] ?? 1,
       geo: geo[call.geo] ?? 1,
       multiplier: multiplier,
-      fees: fees * multiplier,
+      fees: fees,
     );
   }
 
@@ -462,6 +470,7 @@ class ModelPrice {
       geo.isNotEmpty ||
       multiplier != 1 ||
       perCall > 0 ||
+      actual ||
       tools.isNotEmpty ||
       fast != 1;
 
@@ -489,6 +498,7 @@ class ModelPrice {
     geo: geo,
     multiplier: multiplier,
     perCall: perCall,
+    actual: actual,
     tools: tools,
     from: from,
   );
@@ -514,6 +524,7 @@ class ModelPrice {
     perCall: multiplier == 0
         ? perCall
         : perCall + rate.perCall / (multiplier * rate.multiplier),
+    actual: actual,
     tools: tools,
     from: from,
   );
@@ -834,8 +845,19 @@ class UsagePrices extends ChangeNotifier {
     return null;
   }
 
-  ModelPrice? priceOf(UsageCall call) =>
-      of(call.provider, call.model, at: call.at);
+  ModelPrice? priceOf(UsageCall call) {
+    if (call.qoderCredits case final credits?
+        when credits.isFinite && credits >= 0) {
+      return ModelPrice(
+        input: 0,
+        output: 0,
+        currency: 'Credits',
+        perCall: credits,
+        actual: true,
+      );
+    }
+    return of(call.provider, call.model, at: call.at);
+  }
 
   /// What [calls] cost, by currency.
   UsageCost costOf(Iterable<UsageCall> calls) {
@@ -1001,13 +1023,24 @@ class UsagePrices extends ChangeNotifier {
   /// [amount] in [currency]: $1.23, ¥4.56, 7.89 EUR; small amounts with
   /// more digits.
   static String money(double amount, String currency) {
-    final digits = amount == 0
-        ? 2
-        : amount < 0.01
-        ? 4
-        : amount < 1
-        ? 3
-        : 2;
+    final digits = switch (currency) {
+      'Credits' =>
+        amount == 0
+            ? 2
+            : amount < 0.01
+            ? 6
+            : amount < 1
+            ? 4
+            : 2,
+      _ =>
+        amount == 0
+            ? 2
+            : amount < 0.01
+            ? 4
+            : amount < 1
+            ? 3
+            : 2,
+    };
     final number = amount.toStringAsFixed(digits);
     return switch (currency) {
       'USD' => '\$$number',

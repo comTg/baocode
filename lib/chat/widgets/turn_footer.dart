@@ -167,17 +167,19 @@ class TurnFooter extends StatelessWidget {
   );
 
   String? _costText() {
-    if (cost case final priced?) {
-      if (priced.text case final text?) return text;
+    final priced = cost;
+    if (priced?.text case final text?) return text;
+    if (usage?.qoderCredits case final credits?
+        when credits.isFinite && credits >= 0) {
+      return UsagePrices.money(credits, 'Credits');
+    }
+    final usd = usage?.costUsd;
+    if (priced != null) {
       // Calls were recorded for this turn but none are priced yet: avoid
       // showing a misleading $0.00 from a CLI unfamiliar with the model.
-      if (usage?.costUsd case final usd? when usd > 0) {
-        return formatCost(usd);
-      }
-      return null;
+      return usd != null && usd > 0 ? formatCost(usd) : null;
     }
-    if (usage?.costUsd case final usd?) return formatCost(usd);
-    return null;
+    return usd == null ? null : formatCost(usd);
   }
 
   List<Widget> _stats(AppLocalizations l10n) {

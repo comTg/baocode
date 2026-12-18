@@ -128,6 +128,7 @@ class QoderTransport implements ClaudeCodeTransport {
   QoderModels? _models;
   String? _defaultModel;
   String? _model;
+  double? _credits;
   List<_Json> _commands = const [];
   _Turn? _turn;
   Timer? _cancelTimer;
@@ -231,6 +232,7 @@ class QoderTransport implements ClaudeCodeTransport {
         throw const ClaudeUnavailable('Qoder returned no ACP session ID.');
       }
     }
+    _credits = _totalCredits(session) ?? 0;
     await _openPermissions(session);
     _models = QoderModels.read(session) ?? _models;
     _model = _defaultModel = _models?.current;
@@ -564,6 +566,9 @@ class QoderTransport implements ClaudeCodeTransport {
     _lifecycle('started', user['uuid']);
     String? error;
     String? reason;
+    _Json? turnUsage;
+    double? turnCredits;
+    String? turnModel;
     try {
       final message = _map(user['message']);
       final blocks = _promptBlocks(message['content']);
@@ -615,6 +620,9 @@ class QoderTransport implements ClaudeCodeTransport {
       final response = await pending;
       _sendInstructions = false;
       if (response['stopReason'] case final String value) reason = value;
+      turnUsage = _resultUsage(response);
+      turnCredits = _creditsDelta(response);
+      turnModel = _resultModel(response);
       switch (reason) {
         case 'end_turn' || 'cancelled' || 'max_tokens' || 'max_turn_requests':
           break;
@@ -625,6 +633,8 @@ class QoderTransport implements ClaudeCodeTransport {
       }
     } on Object catch (failure) {
       error = _redact('Qoder session/prompt: $failure');
+      // No response snapshot: the next valid one only calibrates.
+      _credits = null;
     } finally {
       _cancelTimer?.cancel();
       _clearPermissions();
@@ -652,6 +662,9 @@ class QoderTransport implements ClaudeCodeTransport {
             'result': cancelled ? '' : error ?? '${turn.answer}',
             'duration_ms': turn.watch.elapsedMilliseconds,
             'stop_reason': ?reason,
+            'usage': ?turnUsage,
+            'qoderCredits': ?turnCredits,
+            'model': ?turnModel,
           });
           _emit({
             'type': 'system',
@@ -666,6 +679,36 @@ class QoderTransport implements ClaudeCodeTransport {
         _next();
       }
     }
+  }
+
+  double? _creditsDelta(_Json response) {
+    final total = _totalCredits(response);
+    if (total == null) {
+      // A snapshot lost mid-session: the next valid one only calibrates.
+      _credits = null;
+      return null;
+    }
+    final before = _credits;
+    _credits = total;
+    if (before == null) return null;
+    if (total < before) return total;
+    return total - before;
+  }
+
+  String? _resultModel(_Json response) {
+    if (response['model'] case final String model
+        when model.trim().isNotEmpty) {
+      return model;
+    }
+    final meta = _asMap(response['_meta']);
+    if (meta != null) {
+      for (final key in const ['model', 'modelId']) {
+        if (meta[key] case final String model when model.trim().isNotEmpty) {
+          return model;
+        }
+      }
+    }
+    return _model;
   }
 
   List<_Json> _promptBlocks(Object? content) {
@@ -811,6 +854,9 @@ class QoderTransport implements ClaudeCodeTransport {
       }
       if (kind == 'config_option_update') {
         _models = QoderModels.read(update) ?? _models;
+        if (_models?.current case final current? when current.isNotEmpty) {
+          _model = current;
+        }
       }
       return;
     }
@@ -961,7 +1007,6 @@ class QoderTransport implements ClaudeCodeTransport {
         'id': id,
         'model': _model ?? 'auto',
         'content': [block],
-        'usage': const {'input_tokens': 0, 'output_tokens': 0},
       },
     };
     if (persist) _store.append(entry);
@@ -1042,6 +1087,109 @@ class QoderTransport implements ClaudeCodeTransport {
     });
   }
 }
+
+_Json? _resultUsage(_Json response) {
+  final tokens =
+      _usableTokens(_asMap(response['usage']), const [
+        'inputTokens',
+        'outputTokens',
+        'cachedReadTokens',
+        'cachedWriteTokens',
+      ]) ??
+      _usableTokens(
+        _asMap(_asMap(_asMap(response['_meta'])?['quota'])?['token_count']),
+        const [
+          'input_tokens',
+          'output_tokens',
+          'cache_read_input_tokens',
+          'cache_creation_input_tokens',
+        ],
+      );
+  if (tokens == null) return null;
+  return {
+    'input_tokens': tokens.input,
+    'output_tokens': tokens.output,
+    'cache_read_input_tokens': tokens.cacheRead,
+    'cache_creation_input_tokens': tokens.cacheWrite,
+  };
+}
+
+typedef _TokenCounts = ({int input, int output, int cacheRead, int cacheWrite});
+
+_TokenCounts? _usableTokens(Map<Object?, Object?>? map, List<String> keys) {
+  final tokens = _readTokens(map, keys);
+  if (tokens == null) return null;
+  final cleaned = _cleanTokens(tokens);
+  return cleaned.input > 0 ||
+          cleaned.output > 0 ||
+          cleaned.cacheRead > 0 ||
+          cleaned.cacheWrite > 0
+      ? cleaned
+      : null;
+}
+
+_TokenCounts _cleanTokens(_TokenCounts tokens) {
+  var cacheRead = tokens.cacheRead;
+  var cacheWrite = tokens.cacheWrite;
+  if (cacheRead + cacheWrite > tokens.input) {
+    // Anomalous cache counts must not grow the call's total past its input.
+    cacheRead = 0;
+    cacheWrite = 0;
+  }
+  final uncached = tokens.input - cacheRead - cacheWrite;
+  return (
+    input: uncached > 0 ? uncached : 0,
+    output: tokens.output,
+    cacheRead: cacheRead,
+    cacheWrite: cacheWrite,
+  );
+}
+
+_TokenCounts? _readTokens(Map<Object?, Object?>? map, List<String> keys) {
+  if (map == null) return null;
+  final input = _tokenCount(map[keys[0]]);
+  final output = _tokenCount(map[keys[1]]);
+  final cacheRead = _tokenCount(map[keys[2]]);
+  final cacheWrite = _tokenCount(map[keys[3]]);
+  if (input == null &&
+      output == null &&
+      cacheRead == null &&
+      cacheWrite == null) {
+    return null;
+  }
+  return (
+    input: input ?? 0,
+    output: output ?? 0,
+    cacheRead: cacheRead ?? 0,
+    cacheWrite: cacheWrite ?? 0,
+  );
+}
+
+int? _tokenCount(Object? value) {
+  final number = _finiteNumber(value);
+  if (number == null || number < 0) return null;
+  return number.round();
+}
+
+double? _totalCredits(_Json response) {
+  final meta = _asMap(response['_meta']);
+  final quota = _asMap(meta?['quota']);
+  final value = _finiteNumber(quota?['total_credits']);
+  if (value == null || value < 0) return null;
+  return value.toDouble();
+}
+
+Map<Object?, Object?>? _asMap(Object? value) =>
+    value is Map ? value.cast<Object?, Object?>() : null;
+
+num? _finiteNumber(Object? value) => switch (value) {
+  final num number when number.isFinite => number,
+  final String text => switch (num.tryParse(text.trim())) {
+    final number? when number.isFinite => number,
+    _ => null,
+  },
+  _ => null,
+};
 
 _Json _map(Object? value) =>
     value is Map ? value.cast<String, Object?>() : const {};

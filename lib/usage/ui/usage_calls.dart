@@ -270,7 +270,7 @@ abstract final class _Columns {
   static const time2 = 44.0;
   static const speed = 40.0;
   static const total = 52.0;
-  static const cost = 56.0;
+  static const cost = 96.0;
 }
 
 class _CallHeader extends StatelessWidget {
@@ -557,7 +557,7 @@ class _CallRow extends StatelessWidget {
               (underway ? null : _cost) ?? '—',
               textAlign: TextAlign.right,
               maxLines: 1,
-              overflow: TextOverflow.clip,
+              overflow: TextOverflow.ellipsis,
               style: UsageText.tabular.copyWith(fontWeight: FontWeight.w600),
             ),
           ),

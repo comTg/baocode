@@ -96,22 +96,45 @@ void main() {
     // What it does, not where: the address is the step's target already.
     expect(step.input, {'url': ''});
 
+    final encoded = ChatCodec.encode(
+      const UserMessageItem(
+        text: 'go',
+        usage: TurnUsage(
+          inputTokens: 10,
+          outputTokens: 5,
+          costUsd: 0.5,
+          qoderCredits: 0.039638837942857136,
+        ),
+      ),
+    );
     final prompt =
-        ChatCodec.decode(
-              ChatCodec.encode(
-                const UserMessageItem(
-                  text: 'go',
-                  usage: TurnUsage(
-                    inputTokens: 10,
-                    outputTokens: 5,
-                    costUsd: 0.5,
-                  ),
-                ),
-              ),
-            )!
-            as UserMessageItem;
+        ChatCodec.decode(jsonDecode(jsonEncode(encoded)))! as UserMessageItem;
     expect(prompt.usage?.totalTokens, 15);
     expect(prompt.usage?.costUsd, 0.5);
+    expect(prompt.usage?.qoderCredits, closeTo(0.039638837942857136, 1e-15));
+    final usage = Map<String, Object?>.from(encoded['usage']! as Map);
+    expect(usage['credits'], closeTo(0.039638837942857136, 1e-15));
+    // Older peers' records carry no credits: read as none.
+    final older = {...encoded, 'usage': usage..remove('credits')};
+    expect(
+      (ChatCodec.decode(older)! as UserMessageItem).usage?.qoderCredits,
+      isNull,
+    );
+    final zeroEncoded = ChatCodec.encode(
+      const UserMessageItem(
+        text: 'free',
+        usage: TurnUsage(inputTokens: 10, outputTokens: 5, qoderCredits: 0),
+      ),
+    );
+    final zeroUsage = Map<String, Object?>.from(zeroEncoded['usage']! as Map);
+    expect(zeroUsage['credits'], 0);
+    expect(
+      (ChatCodec.decode(jsonDecode(jsonEncode(zeroEncoded)))!
+              as UserMessageItem)
+          .usage
+          ?.qoderCredits,
+      0,
+    );
     final sent = DateTime(2026, 10, 29, 14, 5);
     expect(
       (ChatCodec.decode(

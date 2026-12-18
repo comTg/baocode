@@ -200,6 +200,53 @@ void main() {
     expect(tester.element(find.byType(UsageCallDetail)), same(opened));
   });
 
+  testWidgets(
+    'a Qoder call shows its actual Credits narrow, wide and in detail',
+    (tester) async {
+      tester.view
+        ..physicalSize = const Size(480, 800)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final now = DateTime(2026, 11, 1, 16);
+      final ledger = UsageLedger(MemoryUsageStorage(), clock: () => now);
+      addTearDown(ledger.dispose);
+      final call = UsageCall(
+        at: now,
+        duration: const Duration(seconds: 2),
+        status: 200,
+        provider: 'qoder',
+        providerName: 'Qoder CN ACP',
+        protocol: 'qoder',
+        model: 'gemini-3.8-flash',
+        session: 's1',
+        input: 1392,
+        output: 22,
+        cacheRead: 2304,
+        qoderCredits: 0.039638837942857136,
+      );
+      ledger.record(call);
+      await tester.pumpWidget(_app([call], ledger));
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('0.0396 Credits'), findsWidgets);
+
+      await tester.tap(find.byType(UsageClassTag).first);
+      await tester.pump();
+      expect(find.byType(UsageCallDetail), findsOneWidget);
+      expect(find.textContaining('0.0396 Credits'), findsWidgets);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byType(UsageClassTag).first);
+      await tester.pump();
+      expect(find.byType(UsageCallDetail), findsNothing);
+      tester.view.physicalSize = const Size(900, 800);
+      await tester.pumpWidget(_app([UsageCall.decode(call.encode())!], ledger));
+      expect(tester.takeException(), isNull);
+      expect(find.text('0.0396 Credits'), findsOneWidget);
+      // The ledger's telling and writing.
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
   testWidgets('underway and kept calls sharing a timestamp do not collide', (
     tester,
   ) async {

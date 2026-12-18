@@ -210,6 +210,87 @@ void main() {
     },
   );
 
+  testWidgets('TurnFooter shows Qoder Credits once, without duplicating cost', (
+    tester,
+  ) async {
+    const credits = 0.039638837942857136;
+    await _pump(
+      tester,
+      const TurnFooter(
+        worked: Duration(seconds: 5),
+        usage: TurnUsage(
+          inputTokens: 3696,
+          outputTokens: 22,
+          costUsd: 0.5,
+          qoderCredits: credits,
+        ),
+      ),
+    );
+    expect(find.text('0.0396 Credits'), findsOneWidget);
+    expect(find.text(r'$0.50'), findsNothing);
+
+    final priced = UsageCost()..add('Credits', credits);
+    await _pump(
+      tester,
+      TurnFooter(
+        worked: const Duration(seconds: 5),
+        usage: const TurnUsage(
+          inputTokens: 3696,
+          outputTokens: 22,
+          qoderCredits: credits,
+        ),
+        cost: priced,
+      ),
+    );
+    expect(find.text('0.0396 Credits'), findsOneWidget);
+
+    final unpriced = UsageCost()..unpriced = 1;
+    await _pump(
+      tester,
+      TurnFooter(
+        worked: const Duration(seconds: 5),
+        usage: const TurnUsage(
+          inputTokens: 3696,
+          outputTokens: 22,
+          costUsd: 0,
+          qoderCredits: credits,
+        ),
+        cost: unpriced,
+      ),
+    );
+    expect(find.text('0.0396 Credits'), findsOneWidget);
+    expect(find.text(r'$0.00'), findsNothing);
+
+    await _pump(
+      tester,
+      const TurnFooter(
+        worked: Duration(seconds: 5),
+        usage: TurnUsage(
+          inputTokens: 3696,
+          outputTokens: 22,
+          costUsd: 0.5,
+          qoderCredits: 0,
+        ),
+      ),
+    );
+    expect(find.text('0.00 Credits'), findsOneWidget);
+    expect(find.text(r'$0.50'), findsNothing);
+    final zeroCost = UsageCost()..add('Credits', 0);
+    await _pump(
+      tester,
+      TurnFooter(
+        worked: const Duration(seconds: 5),
+        usage: const TurnUsage(
+          inputTokens: 3696,
+          outputTokens: 22,
+          qoderCredits: 0,
+        ),
+        cost: zeroCost,
+      ),
+    );
+    expect(find.text('0.00 Credits'), findsOneWidget);
+  });
+
   testWidgets('ChatHistoryView updates turn footer costs live as UsagePrices '
       'changes', (tester) async {
     final prevLedger = UsageLedger.current;

@@ -225,23 +225,43 @@ Future<AcpTransport> _start(
   QoderEdition edition, {
   required Map<String, String> environment,
   bool noTools = false,
-}) => _spawn(cwd, edition, _editionEnvironment(environment, edition), [
+}) => _spawn(cwd, edition, qoderAcpEnvironment(environment, edition), [
   '--acp',
   '--permission-mode',
   'default',
   if (noTools) ...['--tools', '', '--strict-mcp-config'],
 ]);
 
+/// The environment for an ACP child of [edition]: the other edition's
+/// variables are left out, and token usage is exposed unless the user set
+/// that variable themselves.
+Map<String, String> qoderAcpEnvironment(
+  Map<String, String> environment,
+  QoderEdition edition, {
+  bool? windows,
+}) {
+  final env = _editionEnvironment(environment, edition, windows: windows);
+  final want = _environmentKey(edition.usageVariable, windows: windows);
+  final configured = env.keys.any(
+    (key) => _environmentKey(key, windows: windows) == want,
+  );
+  return configured ? env : {...env, edition.usageVariable: '1'};
+}
+
 Map<String, String> _editionEnvironment(
   Map<String, String> environment,
-  QoderEdition edition,
-) {
+  QoderEdition edition, {
+  bool? windows,
+}) {
   final other = edition == QoderEdition.global
       ? QoderEdition.cn
       : QoderEdition.global;
   return {
     for (final entry in environment.entries)
-      if (_environmentKey(entry.key) != other.tokenVariable)
+      if (_environmentKey(entry.key, windows: windows) !=
+              _environmentKey(other.tokenVariable, windows: windows) &&
+          _environmentKey(entry.key, windows: windows) !=
+              _environmentKey(other.usageVariable, windows: windows))
         entry.key: entry.value,
   };
 }
@@ -282,8 +302,8 @@ Future<AcpTransport> _spawn(
   }
 }
 
-String _environmentKey(String key) =>
-    Platform.isWindows ? key.toUpperCase() : key;
+String _environmentKey(String key, {bool? windows}) =>
+    (windows ?? Platform.isWindows) ? key.toUpperCase() : key;
 
 String? _environmentValue(Map<String, String> env, String name) =>
     env[name] ??

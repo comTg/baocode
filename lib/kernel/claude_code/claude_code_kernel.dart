@@ -27,6 +27,7 @@ import '../../swarm/swarm_model.dart';
 import '../../swarm/swarm_watcher.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
+import '../../usage/qoder_usage_meter.dart';
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
@@ -871,6 +872,13 @@ class ClaudeCodeKernel
           providerName: provider.name,
           effort: effort,
         ),
+        (final provider, _) when qoder != null => QoderUsageMeter(
+          record: (call, {trace}) => UsageLedger.current.record(call),
+          session: () => _sessionId,
+          provider: provider.id,
+          providerName: provider.name,
+          effort: effort,
+        ),
         null => ClaudeUsageMeter(
           record: (call, {trace}) =>
               UsageLedger.current.record(call, trace: trace),
@@ -889,6 +897,9 @@ class ClaudeCodeKernel
           session: () => _sessionId,
         ),
       };
+      // A Qoder turn began while its process was starting: its prompt is
+      // about to go, so the meter times it from here.
+      if (qoder != null && _turn != null) _usage?.requested();
       final control = _control = ControlChannel(transport.write);
       _subscription = transport.messages.listen(_receive);
       final initialized = await control.request('initialize', {
@@ -1400,21 +1411,42 @@ class ClaudeCodeKernel
       null => null,
     };
     _translator.settle();
+    final reported = usage;
+    final keepReported =
+        _onQoder &&
+        reported != null &&
+        (reported.inputTokens != null || reported.outputTokens != null);
+    // Qoder's meter has read this result already: its speed is the measured
+    // one, or none when the turn cannot tell it, never the stream's estimate.
+    final qoderSpeed = _onQoder
+        ? switch (_usage) {
+            final QoderUsageMeter meter => meter.lastTurnSpeed,
+            _ => null,
+          }
+        : null;
     // As streamed, where it was: the agent's own requests, timed.
     if (_translator.turnUsage case final streamed?) {
       usage = TurnUsage(
-        inputTokens: streamed.inputTokens,
-        outputTokens: streamed.outputTokens,
-        tokensPerSecond: streamed.tokensPerSecond,
-        costUsd: usage?.costUsd,
+        inputTokens: keepReported ? reported.inputTokens : streamed.inputTokens,
+        outputTokens: keepReported
+            ? reported.outputTokens
+            : streamed.outputTokens,
+        tokensPerSecond: _onQoder
+            ? qoderSpeed
+            : streamed.tokensPerSecond ?? reported?.tokensPerSecond,
+        costUsd: reported?.costUsd,
+        qoderCredits: reported?.qoderCredits ?? streamed.qoderCredits,
       );
     } else if (usage != null && usage.tokensPerSecond == null) {
       // Counted by the result alone: timed as it streamed all the same.
       usage = TurnUsage(
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
-        tokensPerSecond: _translator.averageSpeed ?? _translator.estimatedSpeed,
+        tokensPerSecond: _onQoder
+            ? qoderSpeed
+            : _translator.averageSpeed ?? _translator.estimatedSpeed,
         costUsd: usage.costUsd,
+        qoderCredits: usage.qoderCredits,
       );
     }
     for (final MapEntry(key: id, value: permission) in _permissions.entries) {
@@ -2662,6 +2694,10 @@ class ClaudeCodeKernel
         );
       }
     }
+    final qoderCredits = switch (claudeNumber(message['qoderCredits'])) {
+      final credits? when credits >= 0 => credits.toDouble(),
+      _ => null,
+    };
     _endTurn(
       interrupted: message['subtype'] != 'success',
       worked: switch (message['duration_ms']) {
@@ -2679,8 +2715,9 @@ class ClaudeCodeKernel
           ].fold<int>(0, (sum, key) => sum + (claudeInt(usage[key]) ?? 0)),
           outputTokens: claudeInt(usage['output_tokens']),
           costUsd: turnCost,
+          qoderCredits: qoderCredits,
         ),
-        _ => TurnUsage(costUsd: turnCost),
+        _ => TurnUsage(costUsd: turnCost, qoderCredits: qoderCredits),
       },
     );
     unawaited(_refreshContext(completed: _custom == null || _onAcp));

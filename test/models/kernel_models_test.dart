@@ -15,6 +15,7 @@ import 'package:baocode/kernel/qoder/qoder_rounds.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/settings/user_settings.dart';
+import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
@@ -248,6 +249,198 @@ void main() {
         expect(kernel.model.selected, ref);
       },
     );
+
+    test(
+      'records a Qoder turn\'s reported tokens and Credits, not streamed zeros',
+      () async {
+        final ledger = UsageLedger(MemoryUsageStorage());
+        final previous = UsageLedger.current;
+        UsageLedger.current = ledger;
+        addTearDown(() {
+          UsageLedger.current = previous;
+          ledger.dispose();
+        });
+        final (:kernel, :launches, :environments, :clis) = start(providers, {
+          'model': ref,
+        });
+        addTearDown(kernel.dispose);
+        final events = <KernelEvent>[];
+        kernel.events.listen(events.add);
+        kernel.send(const KernelTurn(id: 'q-usage', text: 'hello'));
+        await pumpEventQueue();
+        final cli = clis.single;
+        cli.push({
+          'type': 'system',
+          'subtype': 'init',
+          'session_id': 'qoder-usage-session',
+          'model': 'gemini-3.8-flash',
+        });
+        cli.push({
+          'type': 'system',
+          'subtype': QoderRounds.sentEvent,
+          'prompt_uuid': 'q-usage',
+        });
+        await pumpEventQueue();
+        // A streamed assistant usage figure must not replace the result's.
+        cli.push({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'm-usage',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'hi'},
+            ],
+            'usage': {'input_tokens': 999, 'output_tokens': 1},
+          },
+        });
+        cli.push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'result': 'hi',
+          'duration_ms': 1200,
+          'model': 'gemini-3.8-flash',
+          'usage': {
+            'input_tokens': 100,
+            'output_tokens': 20,
+            'cache_read_input_tokens': 50,
+            'cache_creation_input_tokens': 5,
+          },
+          'qoderCredits': 0.039638837942857136,
+        });
+        await pumpEventQueue();
+
+        final ended = events.whereType<TurnEnded>().single;
+        expect(ended.usage?.inputTokens, 155);
+        expect(ended.usage?.outputTokens, 20);
+        expect(ended.usage?.qoderCredits, closeTo(0.039638837942857136, 1e-15));
+        expect(ended.usage?.costUsd, isNull);
+
+        final calls = await ledger.ofSession('qoder-usage-session');
+        expect(calls, hasLength(1));
+        final call = calls.single;
+        expect(call.provider, 'qoder');
+        expect(call.providerName, 'Qoder CN ACP');
+        expect(call.protocol, 'qoder');
+        expect(call.model, 'gemini-3.8-flash');
+        expect(call.session, 'qoder-usage-session');
+        expect(
+          (call.input, call.output, call.cacheRead, call.cacheWrite),
+          (100, 20, 50, 5),
+        );
+        expect(call.qoderCredits, closeTo(0.039638837942857136, 1e-15));
+        expect(call.failed, isFalse);
+        expect(environments, isEmpty);
+        expect(launches.single.qoder, QoderEdition.cn);
+      },
+    );
+
+    test('finishes a Qoder turn at the meter\'s measured speed, not the '
+        'stream\'s estimate', () async {
+      final ledger = UsageLedger(MemoryUsageStorage());
+      final previous = UsageLedger.current;
+      UsageLedger.current = ledger;
+      addTearDown(() {
+        UsageLedger.current = previous;
+        ledger.dispose();
+      });
+      final (:kernel, :clis, launches: _, environments: _) = start(providers, {
+        'model': ref,
+      });
+      addTearDown(kernel.dispose);
+      final events = <KernelEvent>[];
+      kernel.events.listen(events.add);
+      kernel.send(const KernelTurn(id: 'q-speed', text: 'hello'));
+      await pumpEventQueue();
+      final cli = clis.single;
+      cli.push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'qoder-speed-session',
+        'model': 'gemini-3.8-flash',
+      });
+      cli.push({
+        'type': 'system',
+        'subtype': QoderRounds.sentEvent,
+        'prompt_uuid': 'q-speed',
+      });
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {
+          'type': 'message_start',
+          'message': {
+            'id': 'm-speed',
+            'role': 'assistant',
+            'model': 'gemini-3.8-flash',
+            'usage': {},
+          },
+        },
+      });
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {
+          'type': 'content_block_start',
+          'index': 0,
+          'content_block': {'type': 'text', 'text': ''},
+        },
+      });
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {
+          'type': 'content_block_delta',
+          'index': 0,
+          'delta': {'type': 'text_delta', 'text': 'hello'},
+        },
+      });
+      await pumpEventQueue();
+      // Long enough for the meter's speed, too short for the translator's
+      // average, which must not stand in for it.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {
+          'type': 'message_delta',
+          'delta': {'stop_reason': 'end_turn'},
+          'usage': {'output_tokens': 4},
+        },
+      });
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {'type': 'message_stop'},
+      });
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'result': 'hello',
+        'duration_ms': 500,
+        'model': 'gemini-3.8-flash',
+        'usage': {
+          'input_tokens': 100,
+          'output_tokens': 4,
+          'cache_read_input_tokens': 0,
+          'cache_creation_input_tokens': 0,
+        },
+        'qoderCredits': 0.01,
+      });
+      await pumpEventQueue();
+
+      final ended = events.whereType<TurnEnded>().single;
+      final call = (await ledger.ofSession('qoder-speed-session')).single;
+      expect(call.firstToken, isNotNull);
+      expect(call.speed, isNotNull);
+      expect(ended.usage?.outputTokens, 4);
+      // The stored line keeps whole milliseconds; still the same measure.
+      expect(ended.usage?.tokensPerSecond, closeTo(call.speed!, 0.1));
+    });
 
     test(
       'routes a new conversation to the international CLI without CN fallback',

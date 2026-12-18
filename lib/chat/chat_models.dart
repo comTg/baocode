@@ -83,6 +83,7 @@ class TurnUsage {
     this.outputTokens,
     this.tokensPerSecond,
     this.costUsd,
+    this.qoderCredits,
   });
 
   /// Tokens the model read, all its requests together, the prompt cache's
@@ -97,6 +98,9 @@ class TurnUsage {
 
   /// What the turn cost, in dollars.
   final double? costUsd;
+
+  /// What Qoder reported the turn took in Credits, where it did.
+  final double? qoderCredits;
 
   /// Read and written, when either is known.
   int? get totalTokens => inputTokens == null && outputTokens == null
@@ -118,6 +122,9 @@ class TurnUsage {
       costUsd: first.costUsd == null && second.costUsd == null
           ? null
           : (first.costUsd ?? 0) + (second.costUsd ?? 0),
+      qoderCredits: first.qoderCredits == null && second.qoderCredits == null
+          ? null
+          : (first.qoderCredits ?? 0) + (second.qoderCredits ?? 0),
     );
   }
 }

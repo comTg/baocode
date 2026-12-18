@@ -628,6 +628,7 @@ abstract final class ChatCodec {
     'out': ?usage.outputTokens,
     'speed': ?usage.tokensPerSecond,
     'cost': ?usage.costUsd,
+    'credits': ?usage.qoderCredits,
   };
 
   static TurnUsage? _decodeUsage(Object? raw) => switch (raw) {
@@ -636,6 +637,7 @@ abstract final class ChatCodec {
       outputTokens: (usage['out'] as num?)?.toInt(),
       tokensPerSecond: (usage['speed'] as num?)?.toDouble(),
       costUsd: (usage['cost'] as num?)?.toDouble(),
+      qoderCredits: (usage['credits'] as num?)?.toDouble(),
     ),
     _ => null,
   };

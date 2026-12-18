@@ -7,6 +7,8 @@ import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/qoder/qoder_edition.dart';
 import 'package:baocode/kernel/qoder/qoder_rounds.dart';
 import 'package:baocode/kernel/qoder/qoder_transport_core.dart';
+import 'package:baocode/usage/qoder_usage_meter.dart';
+import 'package:baocode/usage/usage_record.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 typedef _Json = Map<String, Object?>;
@@ -802,8 +804,669 @@ void main() {
       final result = seen.singleWhere((m) => m['type'] == 'result');
       expect(result['result'], contains('test RPC failure'));
       expect(result['is_error'], true);
+      expect(result, isNot(contains('usage')));
+      expect(result, isNot(contains('qoderCredits')));
     },
   );
+
+  group('token usage and Credits', () {
+    _Json user(String id) => {
+      'type': 'user',
+      'uuid': id,
+      'message': {'role': 'user', 'content': 'Hello'},
+    };
+
+    test('reports per-turn tokens once, falls back to token_count, and charges '
+        'only the Credits delta', () async {
+      wire.catalog = _config('a');
+      final transport = await _start(wire, _launch, store);
+      final seen = <_Json>[];
+      transport.messages.listen(seen.add);
+
+      transport.write(user('turn-1'));
+      wire.chunk('agent_message_chunk', 'one');
+      wire.finish(
+        extra: {
+          'usage': {
+            'inputTokens': 3696,
+            'outputTokens': 22,
+            'totalTokens': 3718,
+            'cachedReadTokens': 2304,
+            'cachedWriteTokens': 0,
+          },
+          '_meta': {
+            'quota': {
+              'token_count': {
+                'input_tokens': 999999,
+                'output_tokens': 999999,
+                'cache_read_input_tokens': 999999,
+                'cache_creation_input_tokens': 999999,
+              },
+              'total_credits': 0.039638837942857136,
+              'credits_by_model': {'b': 0.039638837942857136},
+            },
+          },
+        },
+      );
+      await pumpEventQueue();
+      final assistant = seen.lastWhere((m) => m['type'] == 'assistant');
+      expect(assistant['message'], isNot(contains('usage')));
+      final first = seen.lastWhere((m) => m['type'] == 'result');
+      expect(first['is_error'], false);
+      expect(first['usage'], {
+        'input_tokens': 1392,
+        'output_tokens': 22,
+        'cache_read_input_tokens': 2304,
+        'cache_creation_input_tokens': 0,
+      });
+      expect(first['qoderCredits'], closeTo(0.039638837942857136, 1e-15));
+      expect(first['model'], 'a');
+
+      transport.write(user('turn-2'));
+      wire.chunk('agent_message_chunk', 'two');
+      wire.finish(
+        extra: {
+          '_meta': {
+            'quota': {
+              'token_count': {
+                'input_tokens': 3725,
+                'output_tokens': 23,
+                'cache_read_input_tokens': 2496,
+                'cache_creation_input_tokens': 12,
+              },
+              'total_credits': 0.0752475057142857,
+              'credits_by_model': {'a': 0.0752475057142857},
+            },
+          },
+        },
+      );
+      await pumpEventQueue();
+      final second = seen.lastWhere((m) => m['type'] == 'result');
+      expect(second['usage'], {
+        'input_tokens': 1217,
+        'output_tokens': 23,
+        'cache_read_input_tokens': 2496,
+        'cache_creation_input_tokens': 12,
+      });
+      expect(
+        second['qoderCredits'],
+        closeTo(0.0752475057142857 - 0.039638837942857136, 1e-15),
+      );
+      transport.close();
+      await transport.exited;
+    });
+
+    test('credits baseline handles missing, invalid, equal, recalibration and '
+        'reset totals', () async {
+      wire.catalog = {
+        ..._config('a'),
+        '_meta': {
+          'quota': {'total_credits': 0.5},
+        },
+      };
+      final transport = await _start(wire, _launch, store);
+      final seen = <_Json>[];
+      transport.messages.listen(seen.add);
+      Future<_Json> turn(String id, _Json extra) async {
+        transport.write(user(id));
+        wire.finish(
+          extra: {
+            'usage': {
+              'inputTokens': 10,
+              'outputTokens': 2,
+              'cachedReadTokens': 3,
+              'cachedWriteTokens': 1,
+            },
+            ...extra,
+          },
+        );
+        await pumpEventQueue();
+        return seen.lastWhere((m) => m['type'] == 'result');
+      }
+
+      _Json quota(Object? total) => {
+        '_meta': {
+          'quota': {'total_credits': total},
+        },
+      };
+      final first = await turn('t1', quota(0.6));
+      expect(first['qoderCredits'], closeTo(0.1, 1e-12));
+      final same = await turn('t2', quota(0.6));
+      expect(same['qoderCredits'], 0);
+      final missing = await turn('t3', const {});
+      expect(missing, isNot(contains('qoderCredits')));
+      final invalid = await turn('t4', quota('bad'));
+      expect(invalid, isNot(contains('qoderCredits')));
+      final calibrated = await turn('t5', quota(0.8));
+      expect(calibrated, isNot(contains('qoderCredits')));
+      final later = await turn('t6', quota(0.9));
+      expect(later['qoderCredits'], closeTo(0.1, 1e-12));
+      final reset = await turn('t7', quota(0.1));
+      expect(reset['qoderCredits'], closeTo(0.1, 1e-12));
+      final duplicate = await turn('t8', quota(0.1));
+      expect(duplicate['qoderCredits'], 0);
+      transport.close();
+      await transport.exited;
+    });
+
+    test(
+      'a missing snapshot mid-session only calibrates the next valid one, even '
+      'after an RPC error without a response',
+      () async {
+        wire.catalog = _config('a');
+        final transport = await _start(wire, _launch, store);
+        final seen = <_Json>[];
+        transport.messages.listen(seen.add);
+        Future<_Json> turn(String id, _Json extra) async {
+          transport.write(user(id));
+          wire.finish(
+            extra: {
+              'usage': {'inputTokens': 10, 'outputTokens': 2},
+              ...extra,
+            },
+          );
+          await pumpEventQueue();
+          return seen.lastWhere((m) => m['type'] == 'result');
+        }
+
+        _Json quota(double total) => {
+          '_meta': {
+            'quota': {'total_credits': total},
+          },
+        };
+        // No session/new snapshot: a fresh CLI starts at zero.
+        final first = await turn('s1', quota(0.1));
+        expect(first['qoderCredits'], closeTo(0.1, 1e-12));
+        final missing = await turn('s2', const {});
+        expect(missing, isNot(contains('qoderCredits')));
+        final calibrated = await turn('s3', quota(0.3));
+        expect(calibrated, isNot(contains('qoderCredits')));
+        final next = await turn('s4', quota(0.35));
+        expect(next['qoderCredits'], closeTo(0.05, 1e-12));
+
+        wire.failure = 'session/prompt';
+        transport.write(user('s5'));
+        await pumpEventQueue();
+        final failed = seen.lastWhere((m) => m['type'] == 'result');
+        expect(failed['is_error'], true);
+        expect(failed, isNot(contains('usage')));
+        expect(failed, isNot(contains('qoderCredits')));
+        wire.failure = null;
+
+        final recalibrated = await turn('s6', quota(0.5));
+        expect(recalibrated, isNot(contains('qoderCredits')));
+        final afterError = await turn('s7', quota(0.6));
+        expect(afterError['qoderCredits'], closeTo(0.1, 1e-12));
+        transport.close();
+        await transport.exited;
+      },
+    );
+
+    test(
+      'cancelled and refused tries keep reported usage and Credits as failed '
+      'or cancelled',
+      () async {
+        wire.catalog = {
+          ..._config('a'),
+          '_meta': {
+            'quota': {'total_credits': 0.5},
+          },
+        };
+        final transport = await _start(wire, _launch, store);
+        final seen = <_Json>[];
+        transport.messages.listen(seen.add);
+        _Json extra(double total) => {
+          'usage': {'inputTokens': 100, 'outputTokens': 5},
+          '_meta': {
+            'quota': {'total_credits': total},
+          },
+        };
+
+        transport.write(user('cancelled-turn'));
+        wire.finish(stopReason: 'cancelled', extra: extra(0.6));
+        await pumpEventQueue();
+        final cancelled = seen.lastWhere((m) => m['type'] == 'result');
+        expect(cancelled['subtype'], 'cancelled');
+        expect(cancelled['usage'], {
+          'input_tokens': 100,
+          'output_tokens': 5,
+          'cache_read_input_tokens': 0,
+          'cache_creation_input_tokens': 0,
+        });
+        expect(cancelled['qoderCredits'], closeTo(0.1, 1e-12));
+
+        transport.write(user('refused-turn'));
+        wire.finish(stopReason: 'refusal', extra: extra(0.7));
+        await pumpEventQueue();
+        final refused = seen.lastWhere((m) => m['type'] == 'result');
+        expect(refused['subtype'], 'error_during_execution');
+        expect(refused['is_error'], true);
+        expect(refused['result'], 'Qoder refused the prompt.');
+        expect(refused['usage'], {
+          'input_tokens': 100,
+          'output_tokens': 5,
+          'cache_read_input_tokens': 0,
+          'cache_creation_input_tokens': 0,
+        });
+        expect(refused['qoderCredits'], closeTo(0.1, 1e-12));
+
+        transport.write(user('ok-turn'));
+        wire.finish(extra: extra(0.8));
+        await pumpEventQueue();
+        final ok = seen.lastWhere((m) => m['type'] == 'result');
+        expect(ok['is_error'], false);
+        expect(ok['qoderCredits'], closeTo(0.1, 1e-12));
+        transport.close();
+        await transport.exited;
+      },
+    );
+
+    test('a cancelled try without metadata fabricates no data and loses the '
+        'baseline', () async {
+      wire.catalog = {
+        ..._config('a'),
+        '_meta': {
+          'quota': {'total_credits': 0.5},
+        },
+      };
+      final transport = await _start(wire, _launch, store);
+      final seen = <_Json>[];
+      transport.messages.listen(seen.add);
+      _Json extra(double total) => {
+        'usage': {'inputTokens': 10, 'outputTokens': 2},
+        '_meta': {
+          'quota': {'total_credits': total},
+        },
+      };
+
+      transport.write(user('cancelled-turn'));
+      wire.finish(stopReason: 'cancelled');
+      await pumpEventQueue();
+      final cancelled = seen.lastWhere((m) => m['type'] == 'result');
+      expect(cancelled['subtype'], 'cancelled');
+      expect(cancelled, isNot(contains('usage')));
+      expect(cancelled, isNot(contains('qoderCredits')));
+
+      transport.write(user('calibrate-turn'));
+      wire.finish(extra: extra(0.9));
+      await pumpEventQueue();
+      final calibrated = seen.lastWhere((m) => m['type'] == 'result');
+      expect(calibrated, isNot(contains('qoderCredits')));
+
+      transport.write(user('next-turn'));
+      wire.finish(extra: extra(1.0));
+      await pumpEventQueue();
+      final next = seen.lastWhere((m) => m['type'] == 'result');
+      expect(next['qoderCredits'], closeTo(0.1, 1e-12));
+      transport.close();
+      await transport.exited;
+    });
+
+    test('malformed usage metadata never breaks a turn', () async {
+      final transport = await _start(wire, _launch, store);
+      final seen = <_Json>[];
+      transport.messages.listen(seen.add);
+      transport.write(user('bad-shape'));
+      wire.finish(
+        extra: {
+          'usage': 'not a map',
+          '_meta': {'quota': 'not a map'},
+        },
+      );
+      await pumpEventQueue();
+      final result = seen.lastWhere((m) => m['type'] == 'result');
+      expect(result['is_error'], false);
+      expect(result, isNot(contains('usage')));
+      expect(result, isNot(contains('qoderCredits')));
+
+      transport.write(user('bad-values'));
+      wire.finish(
+        extra: {
+          'usage': {
+            'inputTokens': -10,
+            'outputTokens': 'bad',
+            'cachedReadTokens': double.infinity,
+          },
+          '_meta': {
+            'quota': {'total_credits': -0.5},
+          },
+        },
+      );
+      await pumpEventQueue();
+      final ignored = seen.lastWhere((m) => m['type'] == 'result');
+      expect(ignored['is_error'], false);
+      expect(ignored, isNot(contains('usage')));
+      expect(ignored, isNot(contains('qoderCredits')));
+
+      transport.write(user('fallback-values'));
+      wire.finish(
+        extra: {
+          'usage': {'inputTokens': -1, 'outputTokens': 'bad'},
+          '_meta': {
+            'quota': {
+              'token_count': {
+                'input_tokens': 5,
+                'output_tokens': 2,
+                'cache_read_input_tokens': 1,
+                'cache_creation_input_tokens': 1,
+              },
+              'total_credits': 0.25,
+            },
+          },
+        },
+      );
+      await pumpEventQueue();
+      final fallback = seen.lastWhere((m) => m['type'] == 'result');
+      expect(fallback['usage'], {
+        'input_tokens': 3,
+        'output_tokens': 2,
+        'cache_read_input_tokens': 1,
+        'cache_creation_input_tokens': 1,
+      });
+      // The first valid snapshot after malformed ones only calibrates.
+      expect(fallback, isNot(contains('qoderCredits')));
+
+      transport.write(user('after-fallback'));
+      wire.finish(
+        extra: {
+          'usage': {'inputTokens': 10, 'outputTokens': 2},
+          '_meta': {
+            'quota': {'total_credits': 0.5},
+          },
+        },
+      );
+      await pumpEventQueue();
+      final after = seen.lastWhere((m) => m['type'] == 'result');
+      expect(after['qoderCredits'], closeTo(0.25, 1e-12));
+    });
+
+    test(
+      'zero usage falls back to token_count and anomalous cache details do not '
+      'grow the total',
+      () async {
+        final transport = await _start(wire, _launch, store);
+        final seen = <_Json>[];
+        transport.messages.listen(seen.add);
+
+        transport.write(user('zero-usage'));
+        wire.finish(
+          extra: {
+            'usage': {
+              'inputTokens': 0,
+              'outputTokens': 0,
+              'cachedReadTokens': 0,
+              'cachedWriteTokens': 0,
+            },
+            '_meta': {
+              'quota': {
+                'token_count': {
+                  'input_tokens': 5,
+                  'output_tokens': 2,
+                  'cache_read_input_tokens': 1,
+                  'cache_creation_input_tokens': 1,
+                },
+                'total_credits': 0.25,
+              },
+            },
+          },
+        );
+        await pumpEventQueue();
+        final zeroUsage = seen.lastWhere((m) => m['type'] == 'result');
+        expect(zeroUsage['usage'], {
+          'input_tokens': 3,
+          'output_tokens': 2,
+          'cache_read_input_tokens': 1,
+          'cache_creation_input_tokens': 1,
+        });
+        expect(zeroUsage['qoderCredits'], closeTo(0.25, 1e-12));
+
+        transport.write(user('anomalous-cache'));
+        wire.finish(
+          extra: {
+            'usage': {
+              'inputTokens': 10,
+              'outputTokens': 2,
+              'cachedReadTokens': 8,
+              'cachedWriteTokens': 5,
+            },
+          },
+        );
+        await pumpEventQueue();
+        final anomalous = seen.lastWhere((m) => m['type'] == 'result');
+        expect(anomalous['usage'], {
+          'input_tokens': 10,
+          'output_tokens': 2,
+          'cache_read_input_tokens': 0,
+          'cache_creation_input_tokens': 0,
+        });
+
+        transport.write(user('valid-cache'));
+        wire.finish(
+          extra: {
+            'usage': {
+              'inputTokens': 10,
+              'outputTokens': 2,
+              'cachedReadTokens': 4,
+              'cachedWriteTokens': 2,
+            },
+          },
+        );
+        await pumpEventQueue();
+        final valid = seen.lastWhere((m) => m['type'] == 'result');
+        expect(valid['usage'], {
+          'input_tokens': 4,
+          'output_tokens': 2,
+          'cache_read_input_tokens': 4,
+          'cache_creation_input_tokens': 2,
+        });
+        transport.close();
+        await transport.exited;
+      },
+    );
+
+    test('resumed sessions start from the loaded cumulative credits', () async {
+      wire.capabilities = {'loadSession': true};
+      wire.catalog = {
+        ..._config('a'),
+        '_meta': {
+          'quota': {'total_credits': 0.5},
+        },
+      };
+      final transport = await _start(wire, _launch, store, resume: 'qoder-id');
+      final seen = <_Json>[];
+      transport.messages.listen(seen.add);
+      await pumpEventQueue();
+      expect(seen.where((m) => m['type'] == 'result'), isEmpty);
+
+      transport.write(user('after-resume'));
+      wire.finish(
+        extra: {
+          'usage': {'inputTokens': 20, 'outputTokens': 4},
+          '_meta': {
+            'quota': {'total_credits': 0.6},
+          },
+        },
+      );
+      await pumpEventQueue();
+      final result = seen.singleWhere((m) => m['type'] == 'result');
+      expect(result['qoderCredits'], closeTo(0.1, 1e-12));
+      transport.close();
+      await transport.exited;
+    });
+
+    test(
+      'an ACP turn becomes one measured, credits-bearing usage call',
+      () async {
+        wire.catalog = _config('a');
+        final transport = await _start(wire, _launch, store);
+        final kept = <UsageCall>[];
+        var now = DateTime(2026, 11, 24, 10);
+        final meter = QoderUsageMeter(
+          record: (call, {trace}) => kept.add(call),
+          session: () => 'bao-id',
+          provider: 'qoder',
+          providerName: 'Qoder CN ACP',
+          effort: 'high',
+          clock: () => now,
+        );
+        final seen = <_Json>[];
+        transport.messages.listen((message) {
+          seen.add(message);
+          meter.receive(message);
+        });
+
+        meter.requested();
+        transport.write(user('chain-1'));
+        now = now.add(const Duration(seconds: 1));
+        wire.chunk('agent_message_chunk', 'one');
+        await pumpEventQueue();
+        now = now.add(const Duration(seconds: 2));
+        wire.finish(
+          extra: {
+            'model': 'gemini-3.8-flash',
+            'usage': {
+              'inputTokens': 3696,
+              'outputTokens': 22,
+              'cachedReadTokens': 2304,
+              'cachedWriteTokens': 0,
+            },
+            '_meta': {
+              'quota': {
+                'total_credits': 0.039638837942857136,
+                'credits_by_model': {'other-model': 0.039638837942857136},
+              },
+            },
+          },
+        );
+        await pumpEventQueue();
+
+        meter.requested();
+        transport.write(user('chain-2'));
+        now = now.add(const Duration(seconds: 1));
+        wire.chunk('agent_message_chunk', 'two');
+        await pumpEventQueue();
+        now = now.add(const Duration(seconds: 2));
+        wire.finish(
+          extra: {
+            'model': 'gemini-3.8-flash',
+            '_meta': {
+              'quota': {
+                'token_count': {
+                  'input_tokens': 3725,
+                  'output_tokens': 23,
+                  'cache_read_input_tokens': 2496,
+                  'cache_creation_input_tokens': 0,
+                },
+                'total_credits': 0.0752475057142857,
+              },
+            },
+          },
+        );
+        await pumpEventQueue();
+
+        meter.requested();
+        transport.write(user('chain-3-cancelled'));
+        now = now.add(const Duration(seconds: 1));
+        wire.chunk('agent_message_chunk', 'three');
+        await pumpEventQueue();
+        now = now.add(const Duration(seconds: 2));
+        wire.finish(
+          stopReason: 'cancelled',
+          extra: {
+            'model': 'gemini-3.8-flash',
+            'usage': {
+              'inputTokens': 100,
+              'outputTokens': 7,
+              'cachedReadTokens': 20,
+              'cachedWriteTokens': 5,
+            },
+            '_meta': {
+              'quota': {'total_credits': 0.08},
+            },
+          },
+        );
+        await pumpEventQueue();
+
+        meter.requested();
+        transport.write(user('chain-4-refused'));
+        now = now.add(const Duration(seconds: 1));
+        wire.chunk('agent_message_chunk', 'four');
+        await pumpEventQueue();
+        now = now.add(const Duration(seconds: 2));
+        wire.finish(
+          stopReason: 'refusal',
+          extra: {
+            'model': 'gemini-3.8-flash',
+            'usage': {
+              'inputTokens': 40,
+              'outputTokens': 3,
+              'cachedReadTokens': 2,
+              'cachedWriteTokens': 0,
+            },
+            '_meta': {
+              'quota': {'total_credits': 0.09},
+            },
+          },
+        );
+        await pumpEventQueue();
+
+        expect(kept, hasLength(4));
+        final first = kept[0];
+        expect(first.protocol, 'qoder');
+        expect(first.provider, 'qoder');
+        expect(first.providerName, 'Qoder CN ACP');
+        expect(first.model, 'gemini-3.8-flash');
+        expect(first.effort, 'high');
+        expect(first.session, 'bao-id');
+        expect(first.firstToken, const Duration(seconds: 1));
+        expect(first.duration, const Duration(seconds: 3));
+        expect(
+          (first.input, first.output, first.cacheRead, first.cacheWrite),
+          (1392, 22, 2304, 0),
+        );
+        expect(first.qoderCredits, closeTo(0.039638837942857136, 1e-15));
+        final second = kept[1];
+        expect(
+          (second.input, second.output, second.cacheRead, second.cacheWrite),
+          (1229, 23, 2496, 0),
+        );
+        expect(
+          second.qoderCredits,
+          closeTo(0.0752475057142857 - 0.039638837942857136, 1e-15),
+        );
+        final third = kept[2];
+        expect(third.status, UsageCall.cancelledStatus);
+        expect(third.cancelled, isTrue);
+        expect(third.failed, isFalse);
+        expect(
+          (third.input, third.output, third.cacheRead, third.cacheWrite),
+          (75, 7, 20, 5),
+        );
+        expect(third.qoderCredits, closeTo(0.08 - 0.0752475057142857, 1e-15));
+        final fourth = kept[3];
+        expect(fourth.status, 0);
+        expect(fourth.failed, isTrue);
+        expect(fourth.cancelled, isFalse);
+        expect(fourth.error, 'Qoder refused the prompt.');
+        expect(fourth.stopReason, isNull);
+        expect(
+          (fourth.input, fourth.output, fourth.cacheRead, fourth.cacheWrite),
+          (38, 3, 2, 0),
+        );
+        expect(fourth.qoderCredits, closeTo(0.09 - 0.08, 1e-15));
+        expect(
+          kept.fold<double>(0, (sum, call) => sum + (call.qoderCredits ?? 0)),
+          closeTo(0.09, 1e-15),
+        );
+        expect(seen.where((m) => m['type'] == 'result'), hasLength(4));
+        for (final assistant in seen.where((m) => m['type'] == 'assistant')) {
+          expect(assistant['message'], isNot(contains('usage')));
+        }
+        transport.close();
+        await transport.exited;
+      },
+    );
+  });
 }
 
 _Json _content(_Json entry) =>
@@ -989,10 +1652,11 @@ class _Wire implements AcpTransport {
         : {'sessionUpdate': 'current_mode_update', 'currentModeId': current},
   );
 
-  void finish({String stopReason = 'end_turn'}) => _add({
-    'id': requests.lastWhere((m) => m['method'] == 'session/prompt')['id'],
-    'result': {'stopReason': stopReason},
-  });
+  void finish({String stopReason = 'end_turn', _Json extra = const {}}) =>
+      _add({
+        'id': requests.lastWhere((m) => m['method'] == 'session/prompt')['id'],
+        'result': {'stopReason': stopReason, ...extra},
+      });
 
   void permission(
     int id, {

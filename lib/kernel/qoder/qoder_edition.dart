@@ -8,6 +8,7 @@ enum QoderEdition {
     'qoder',
     'qodercli',
     'QODER_PERSONAL_ACCESS_TOKEN',
+    'QODER_EXPOSE_TOKEN_USAGE',
     'docs.qoder.com',
   ),
   cn(
@@ -16,6 +17,7 @@ enum QoderEdition {
     'qodercn',
     'qoderclicn',
     'QODERCN_PERSONAL_ACCESS_TOKEN',
+    'QODERCN_EXPOSE_TOKEN_USAGE',
     'docs.qoder.cn',
   );
 
@@ -25,6 +27,7 @@ enum QoderEdition {
     this.command,
     this.nativeAlias,
     this.tokenVariable,
+    this.usageVariable,
     this.docsHost,
   );
 
@@ -33,6 +36,7 @@ enum QoderEdition {
   final String command;
   final String nativeAlias;
   final String tokenVariable;
+  final String usageVariable;
   final String docsHost;
 
   String get acpDocs => 'https://$docsHost/cli/acp';
