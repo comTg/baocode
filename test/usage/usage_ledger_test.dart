@@ -606,6 +606,47 @@ void main() {
     expect(updated[1]?.text, '¥10.00');
   });
 
+  test(
+    'turnCostsOf floors turn starts to the millisecond calls are kept in',
+    () {
+      final t0 = DateTime(2026, 11, 21, 10, 0, 0, 0, 300);
+      final queuedStart = t0.add(const Duration(seconds: 60));
+      final secondSent = t0.add(const Duration(seconds: 120, milliseconds: 5));
+      DateTime stored(DateTime real) =>
+          UsageCall.decode(_call(real).encode())!.at;
+      final queuedCall = stored(
+        queuedStart.add(const Duration(microseconds: 100)),
+      );
+      final secondCall = stored(
+        secondSent.add(const Duration(microseconds: 100)),
+      );
+      expect(queuedCall.isBefore(queuedStart), isTrue);
+      expect(secondCall.isBefore(secondSent), isTrue);
+
+      final prices = UsagePrices({
+        'gw/gpt-5': const ModelPrice(input: 1, output: 0),
+      });
+      final costs = turnCostsOf(
+        [
+          _call(queuedCall, input: 1000000, output: 0),
+          _call(secondCall, input: 2000000, output: 0),
+        ],
+        [
+          (sentAt: t0, worked: const Duration(seconds: 60)),
+          (
+            sentAt: t0.add(const Duration(seconds: 30)),
+            worked: const Duration(seconds: 10),
+          ),
+          (sentAt: secondSent, worked: const Duration(seconds: 10)),
+        ],
+        prices: prices,
+      );
+      expect(costs[0], isNull);
+      expect(costs[1]?.byCurrency['USD'], closeTo(1, 1e-12));
+      expect(costs[2]?.byCurrency['USD'], closeTo(2, 1e-12));
+    },
+  );
+
   test('sessionVersion only advances for that session and caches today reads', () async {
     final now = DateTime(2026, 11, 21, 10);
     var reads = 0;

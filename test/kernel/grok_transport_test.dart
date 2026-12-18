@@ -671,6 +671,11 @@ void main() {
     final refusal = seen.singleWhere((m) => m['type'] == 'result');
     expect(refusal['is_error'], true);
     expect(refusal['result'], contains('refused'));
+    expect(
+      DateTime.parse('${refusal['prompt_at']}')
+          .isBefore(DateTime.parse('${store.chain.first['timestamp']}')),
+      isFalse,
+    );
     final toolResult = _content(store.chain.last);
     expect(toolResult['type'], 'tool_result');
     expect(toolResult['is_error'], true);
@@ -686,6 +691,11 @@ void main() {
     final error = failedSeen.singleWhere((m) => m['type'] == 'result');
     expect(error['is_error'], true);
     expect(error['result'], contains('test RPC failure'));
+    expect(
+      DateTime.parse('${error['prompt_at']}')
+          .isBefore(DateTime.parse('${failedStore.chain.first['timestamp']}')),
+      isFalse,
+    );
     failed.close();
     transport.close();
   });
@@ -1260,6 +1270,486 @@ void main() {
     timeout: const Timeout(Duration(minutes: 1)),
   );
 
+  group('reported usage', () {
+    test('splits cached input and converts cost ticks to USD', () {
+      final report = readGrokUsage({
+        '_meta': {
+          'totalTokens': 19026,
+          'modelId': 'grok-4.7-build-fast',
+          'usage': {
+            'inputTokens': 19000,
+            'outputTokens': 19,
+            'cachedReadTokens': 18304,
+            'cacheCreationTokens': 0,
+            'reasoningTokens': 18,
+            'costUsdTicks': 72474400,
+          },
+        },
+      });
+      expect(report.usage, {
+        'input_tokens': 696,
+        'output_tokens': 19,
+        'cache_read_input_tokens': 18304,
+        'cache_creation_input_tokens': 0,
+        'reasoning_tokens': 18,
+      });
+      expect(report.model, 'grok-4.7-build-fast');
+      expect(report.contextTokens, 19026);
+      expect(report.costUsd, closeTo(0.00724744, 1e-15));
+    });
+
+    test('treats missing, negative and non-finite figures as unknown', () {
+      final missing = readGrokUsage({'stopReason': 'end_turn'});
+      expect(missing.usage, isNull);
+      expect(missing.model, isNull);
+      expect(missing.contextTokens, isNull);
+      expect(missing.costUsd, isNull);
+
+      final cleaned = readGrokUsage({
+        '_meta': {
+          'totalTokens': -1,
+          'modelId': '  ',
+          'usage': {
+            'inputTokens': 100,
+            'outputTokens': 8,
+            'cachedReadTokens': 90,
+            'cacheCreationTokens': 20,
+            'reasoningTokens': -1,
+            'costUsdTicks': -5,
+          },
+        },
+      });
+      expect(cleaned.usage, {
+        'input_tokens': 100,
+        'output_tokens': 8,
+        'cache_read_input_tokens': 0,
+        'cache_creation_input_tokens': 0,
+      });
+      expect(cleaned.model, isNull);
+      expect(cleaned.contextTokens, isNull);
+      expect(cleaned.costUsd, isNull);
+
+      for (final usage in <_Json>[
+        const {'inputTokens': 10},
+        const {'outputTokens': 1},
+        const {'inputTokens': -1, 'outputTokens': 1},
+        {'inputTokens': double.nan, 'outputTokens': 1},
+        {'inputTokens': 10, 'outputTokens': double.infinity},
+      ]) {
+        expect(
+          readGrokUsage({
+            '_meta': {'usage': usage},
+          }).usage,
+          isNull,
+        );
+      }
+      for (final ticks in <Object?>[
+        -1,
+        double.nan,
+        double.infinity,
+        'bad',
+        null,
+      ]) {
+        final parsed = readGrokUsage({
+          '_meta': {
+            'usage': {'costUsdTicks': ticks},
+          },
+        });
+        expect(parsed.usage, isNull);
+        expect(parsed.costUsd, isNull);
+      }
+    });
+
+    test('treats absent cache counts as zero and rejects invalid ones', () {
+      final absent = readGrokUsage({
+        '_meta': {
+          'usage': {'inputTokens': 100, 'outputTokens': 5},
+        },
+      });
+      expect(absent.usage, {
+        'input_tokens': 100,
+        'output_tokens': 5,
+        'cache_read_input_tokens': 0,
+        'cache_creation_input_tokens': 0,
+      });
+
+      final readOnly = readGrokUsage({
+        '_meta': {
+          'usage': {
+            'inputTokens': 100,
+            'outputTokens': 5,
+            'cachedReadTokens': 30,
+          },
+        },
+      });
+      expect(readOnly.usage, {
+        'input_tokens': 70,
+        'output_tokens': 5,
+        'cache_read_input_tokens': 30,
+        'cache_creation_input_tokens': 0,
+      });
+
+      final writeOnly = readGrokUsage({
+        '_meta': {
+          'usage': {
+            'inputTokens': 100,
+            'outputTokens': 5,
+            'cacheCreationTokens': 20,
+          },
+        },
+      });
+      expect(writeOnly.usage, {
+        'input_tokens': 80,
+        'output_tokens': 5,
+        'cache_read_input_tokens': 0,
+        'cache_creation_input_tokens': 20,
+      });
+
+      for (final caches in <_Json>[
+        {'cachedReadTokens': -1},
+        {'cachedReadTokens': double.nan},
+        {'cachedReadTokens': double.infinity},
+        {'cachedReadTokens': 'bad'},
+        {'cachedReadTokens': null},
+        {'cacheCreationTokens': -1},
+        {'cacheCreationTokens': double.nan},
+        {'cacheCreationTokens': double.infinity},
+        {'cacheCreationTokens': 'bad'},
+        {'cacheCreationTokens': null},
+      ]) {
+        expect(
+          readGrokUsage({
+            '_meta': {
+              'usage': {'inputTokens': 10, 'outputTokens': 2, ...caches},
+            },
+          }).usage,
+          isNull,
+        );
+      }
+    });
+  });
+
+  test('reports turn usage, actual USD, model and context without assistant '
+      'zeros', () async {
+    final transport = await GrokTransport.start(wire, _launch, store);
+    final seen = <_Json>[];
+    transport.messages.listen(seen.add);
+    transport.write(_user);
+    wire.chunk('agent_message_chunk', 'hello');
+    wire.finish(
+      meta: {
+        'totalTokens': 19026,
+        'modelId': 'grok-4.7-build-fast',
+        'usage': {
+          'inputTokens': 19000,
+          'outputTokens': 19,
+          'cachedReadTokens': 18304,
+          'cacheCreationTokens': 0,
+          'reasoningTokens': 18,
+          'costUsdTicks': 72474400,
+        },
+      },
+    );
+    await pumpEventQueue();
+
+    final assistants = seen.where((m) => m['type'] == 'assistant').toList();
+    expect(assistants, isNotEmpty);
+    expect(_map(assistants.single['message']).containsKey('usage'), isFalse);
+    final stored = store.chain.singleWhere((e) => e['type'] == 'assistant');
+    expect(_map(stored['message']).containsKey('usage'), isFalse);
+    final result = seen.singleWhere((m) => m['type'] == 'result');
+    expect(result['subtype'], 'success');
+    expect(result['usage'], {
+      'input_tokens': 696,
+      'output_tokens': 19,
+      'cache_read_input_tokens': 18304,
+      'cache_creation_input_tokens': 0,
+      'reasoning_tokens': 18,
+    });
+    expect(result['model'], 'grok-4.7-build-fast');
+    expect(result['grokCostUsd'], closeTo(0.00724744, 1e-15));
+    expect(result.containsKey('total_cost_usd'), isFalse);
+    expect(
+      DateTime.parse('${result['prompt_at']}')
+          .isBefore(DateTime.parse('${store.chain.first['timestamp']}')),
+      isFalse,
+    );
+
+    transport.write(_control('get_context_usage'));
+    await pumpEventQueue();
+    final reply = seen.lastWhere(
+      (m) =>
+          m['type'] == 'control_response' &&
+          _map(m['response'])['request_id'] == 'get_context_usage',
+    );
+    final payload = _map(reply['response']);
+    expect(payload['subtype'], 'success');
+    expect(_map(payload['response']), {
+      'totalTokens': 19026,
+      'maxTokens': 256000,
+      'rawMaxTokens': 256000,
+      'percentage': 7,
+      'categories': [
+        {'name': 'Messages', 'tokens': 19026, 'kind': 'used'},
+        {'name': 'Free space', 'tokens': 236974, 'kind': 'free'},
+      ],
+      'isAutoCompactEnabled': false,
+    });
+
+    transport.write(_control('set_model', {'model': 'grok-code'}));
+    await pumpEventQueue();
+    transport.write(_control('get_context_usage'));
+    await pumpEventQueue();
+    final switched = seen.lastWhere(
+      (m) =>
+          m['type'] == 'control_response' &&
+          _map(m['response'])['request_id'] == 'get_context_usage',
+    );
+    final switchedResponse = _map(_map(switched['response'])['response']);
+    expect(switchedResponse['maxTokens'], 128000);
+    expect(switchedResponse['rawMaxTokens'], 128000);
+    expect(switchedResponse['percentage'], 15);
+    expect((switchedResponse['categories']! as List).last, {
+      'name': 'Free space',
+      'tokens': 128000 - 19026,
+      'kind': 'free',
+    });
+    transport.close();
+    await transport.exited;
+  });
+
+  test('keeps context usage unsupported before the first reported usage, '
+      'including after resume', () async {
+    final transport = await GrokTransport.start(
+      wire,
+      _launch,
+      store,
+      resume: 'grok-id',
+    );
+    final seen = <_Json>[];
+    transport.messages.listen(seen.add);
+    await pumpEventQueue();
+    transport.write(_control('get_context_usage'));
+    await pumpEventQueue();
+    final before = _map(
+      seen.lastWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            _map(m['response'])['request_id'] == 'get_context_usage',
+      )['response'],
+    );
+    expect(before['subtype'], 'error');
+    expect(
+      before['error'],
+      contains('Not supported by Grok Build ACP: get_context_usage.'),
+    );
+
+    transport.write(_user);
+    wire.finish(
+      meta: {
+        'totalTokens': 321,
+        'usage': {
+          'inputTokens': 100,
+          'outputTokens': 5,
+          'cachedReadTokens': 20,
+          'cacheCreationTokens': 0,
+        },
+      },
+    );
+    await pumpEventQueue();
+    transport.write(_control('get_context_usage'));
+    await pumpEventQueue();
+    final after = _map(
+      seen.lastWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            _map(m['response'])['request_id'] == 'get_context_usage',
+      )['response'],
+    );
+    expect(after['subtype'], 'success');
+    final usage = _map(after['response']);
+    expect(usage['totalTokens'], 321);
+    expect(usage['maxTokens'], 256000);
+    expect(usage['rawMaxTokens'], 256000);
+    transport.close();
+    await transport.exited;
+  });
+
+  test('reports each turn\'s own cost without accumulating totals', () async {
+    final transport = await GrokTransport.start(wire, _launch, store);
+    final seen = <_Json>[];
+    transport.messages.listen(seen.add);
+    _Json user(String uuid) => {
+      'type': 'user',
+      'uuid': uuid,
+      'message': {'role': 'user', 'content': 'Hello $uuid'},
+    };
+    const usage = {
+      'inputTokens': 10,
+      'outputTokens': 2,
+      'cachedReadTokens': 4,
+      'cacheCreationTokens': 0,
+    };
+    _Json lastResult() => seen.lastWhere((m) => m['type'] == 'result');
+
+    transport.write(user('user-1'));
+    wire.finish(
+      meta: {
+        'usage': {...usage, 'costUsdTicks': 72474400},
+      },
+    );
+    await pumpEventQueue();
+    expect(lastResult()['grokCostUsd'], closeTo(0.00724744, 1e-15));
+    expect(lastResult().containsKey('total_cost_usd'), isFalse);
+
+    transport.write(user('user-2'));
+    wire.finish(
+      meta: {
+        'usage': {...usage, 'costUsdTicks': 5000000000},
+      },
+    );
+    await pumpEventQueue();
+    expect(lastResult()['grokCostUsd'], closeTo(0.5, 1e-15));
+    expect(lastResult().containsKey('total_cost_usd'), isFalse);
+
+    transport.write(user('user-3'));
+    wire.finish(
+      meta: {
+        'usage': {...usage, 'costUsdTicks': -1},
+      },
+    );
+    await pumpEventQueue();
+    expect(lastResult()['usage'], isNotNull);
+    expect(lastResult().containsKey('grokCostUsd'), isFalse);
+
+    transport.write(user('user-4'));
+    wire.finish(
+      meta: {
+        'usage': {...usage, 'costUsdTicks': 100000000},
+      },
+    );
+    await pumpEventQueue();
+    expect(lastResult()['grokCostUsd'], closeTo(0.01, 1e-15));
+    transport.close();
+    await transport.exited;
+  });
+
+  test('cancelled prompts still report usage, cost and context', () async {
+    final transport = await GrokTransport.start(wire, _launch, store);
+    final seen = <_Json>[];
+    transport.messages.listen(seen.add);
+    transport.write(_user);
+    wire.chunk('agent_message_chunk', 'partial');
+    wire.finish(
+      stopReason: 'cancelled',
+      meta: {
+        'totalTokens': 555,
+        'modelId': 'grok-4.7-build-fast',
+        'usage': {
+          'inputTokens': 100,
+          'outputTokens': 5,
+          'cachedReadTokens': 40,
+          'cacheCreationTokens': 10,
+          'reasoningTokens': 2,
+          'costUsdTicks': 250000000,
+        },
+      },
+    );
+    await pumpEventQueue();
+    final result = seen.singleWhere((m) => m['type'] == 'result');
+    expect(result['subtype'], 'cancelled');
+    expect(result['is_error'], isFalse);
+    expect(result['usage'], {
+      'input_tokens': 50,
+      'output_tokens': 5,
+      'cache_read_input_tokens': 40,
+      'cache_creation_input_tokens': 10,
+      'reasoning_tokens': 2,
+    });
+    expect(result['model'], 'grok-4.7-build-fast');
+    expect(result['grokCostUsd'], closeTo(0.025, 1e-15));
+    expect(result.containsKey('total_cost_usd'), isFalse);
+    expect(
+      DateTime.parse('${result['prompt_at']}')
+          .isBefore(DateTime.parse('${store.chain.first['timestamp']}')),
+      isFalse,
+    );
+
+    transport.write(_control('get_context_usage'));
+    await pumpEventQueue();
+    final reply = _map(
+      seen.lastWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            _map(m['response'])['request_id'] == 'get_context_usage',
+      )['response'],
+    );
+    expect(_map(reply['response'])['totalTokens'], 555);
+    transport.close();
+    await transport.exited;
+  });
+
+  test(
+    'malformed or missing usage leaves results without fake zeros or cost',
+    () async {
+      final transport = await GrokTransport.start(wire, _launch, store);
+      final seen = <_Json>[];
+      transport.messages.listen(seen.add);
+      transport.write(_user);
+      wire.chunk('agent_message_chunk', 'hello');
+      wire.finish(
+        meta: {
+          'totalTokens': -1,
+          'modelId': '',
+          'usage': {
+            'inputTokens': -5,
+            'outputTokens': 7,
+            'cachedReadTokens': 0,
+            'cacheCreationTokens': 0,
+          },
+          'costUsdTicks': double.nan,
+        },
+      );
+      await pumpEventQueue();
+      final malformed = seen.singleWhere((m) => m['type'] == 'result');
+      expect(malformed['subtype'], 'success');
+      expect(malformed.containsKey('usage'), isFalse);
+      expect(malformed.containsKey('grokCostUsd'), isFalse);
+      expect(malformed.containsKey('total_cost_usd'), isFalse);
+      expect(malformed['model'], 'grok-4');
+
+      transport.write(_control('get_context_usage'));
+      await pumpEventQueue();
+      final reply = _map(
+        seen.lastWhere(
+          (m) =>
+              m['type'] == 'control_response' &&
+              _map(m['response'])['request_id'] == 'get_context_usage',
+        )['response'],
+      );
+      expect(reply['subtype'], 'error');
+      expect(
+        reply['error'],
+        contains('Not supported by Grok Build ACP: get_context_usage.'),
+      );
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'user-2',
+        'message': {'role': 'user', 'content': 'No meta'},
+      });
+      wire.finish();
+      await pumpEventQueue();
+      final missing = seen.where((m) => m['type'] == 'result').last;
+      expect(missing.containsKey('usage'), isFalse);
+      expect(missing.containsKey('grokCostUsd'), isFalse);
+      expect(missing.containsKey('total_cost_usd'), isFalse);
+      expect(missing['model'], 'grok-4');
+      transport.close();
+      await transport.exited;
+    },
+  );
+
   test('startGrok guards missing resume files, persists sessions, and resumes by marker', () async {
     final workspace = Directory(p.join(root.path, 'work'))..createSync();
     final env = {
@@ -1663,7 +2153,7 @@ class _GrokWire implements AcpTransport {
   void _notifyConfig() =>
       update({'sessionUpdate': 'config_option_update', ..._catalog()});
 
-  void finish({String stopReason = 'end_turn'}) {
+  void finish({String stopReason = 'end_turn', _Json meta = const {}}) {
     final id = _lastPromptId != 0
         ? _lastPromptId
         : requests.lastWhere((m) => m['method'] == 'session/prompt')['id']!
@@ -1671,7 +2161,7 @@ class _GrokWire implements AcpTransport {
     _lastPromptId = 0;
     _add({
       'id': id,
-      'result': {'stopReason': stopReason},
+      'result': {'stopReason': stopReason, if (meta.isNotEmpty) '_meta': meta},
     });
   }
 

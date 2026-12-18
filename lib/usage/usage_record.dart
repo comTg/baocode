@@ -344,6 +344,7 @@ class UsageCall {
     this.cacheWriteLong = 0,
     this.reasoning = 0,
     this.qoderCredits,
+    this.reportedUsd,
     this.stopReason,
     this.context,
     this.messages = 0,
@@ -438,6 +439,9 @@ class UsageCall {
 
   /// What Qoder said this turn took in Credits, not priced by token rates.
   final double? qoderCredits;
+
+  /// What the agent said this turn cost in USD, not priced by token rates.
+  final double? reportedUsd;
   final String? stopReason;
 
   /// What filled its context.
@@ -543,6 +547,7 @@ class UsageCall {
     if (reasoning > 0) 'rt': reasoning,
     if (qoderCredits case final credits? when credits.isFinite && credits >= 0)
       'qc': credits,
+    if (reportedUsd case final usd? when usd.isFinite && usd >= 0) 'ru': usd,
     'sr': ?stopReason,
     if (context?.toJson() case final context? when context.isNotEmpty)
       'cx': context,
@@ -641,6 +646,10 @@ class UsageCall {
         final num value when value.isFinite && value >= 0 => value.toDouble(),
         _ => null,
       },
+      reportedUsd: switch (json['ru']) {
+        final num value when value.isFinite && value >= 0 => value.toDouble(),
+        _ => null,
+      },
       stopReason: text('sr'),
       context: UsageContext.fromJson(json['cx'], shapes: shapes),
       messages: count('nm'),
@@ -706,6 +715,7 @@ class UsageCall {
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
     qoderCredits: qoderCredits,
+    reportedUsd: reportedUsd,
     stopReason: stopReason,
     messages: messages,
     toolCount: toolCount,
@@ -750,6 +760,7 @@ class UsageCall {
         cacheWriteLong: cacheWriteLong,
         reasoning: reasoning,
         qoderCredits: qoderCredits,
+        reportedUsd: reportedUsd,
         stopReason: stopReason,
         context: context,
         messages: messages,
@@ -803,6 +814,7 @@ class UsageCall {
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
     qoderCredits: qoderCredits,
+    reportedUsd: reportedUsd,
     stopReason: stopReason,
     context: context,
     messages: messages,

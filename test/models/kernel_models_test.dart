@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:baocode/chat/chat_models.dart' show KernelSwitchItem;
+import 'package:baocode/chat/chat_models.dart'
+    show KernelSwitchItem, UserMessageItem;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
@@ -18,6 +19,10 @@ import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/usage/usage_ledger.dart';
+import 'package:baocode/usage/usage_prices.dart';
+import 'package:baocode/usage/usage_query.dart';
+import 'package:baocode/usage/usage_record.dart';
+import 'package:baocode/usage/usage_trace.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
@@ -232,6 +237,25 @@ class _KeptQoder implements SessionCatalog {
 
   @override
   Future<void> delete(String id) async {}
+}
+
+/// Keeps recorded calls at full precision: persisted lines keep milliseconds.
+class _ExactUsageLedger extends UsageLedger {
+  _ExactUsageLedger() : super(MemoryUsageStorage());
+
+  final _calls = <UsageCall>[];
+
+  @override
+  void record(UsageCall call, {UsageTrace? trace}) {
+    _calls.add(call);
+    super.record(call, trace: trace);
+  }
+
+  @override
+  Future<List<UsageCall>> ofSession(String session) async => [
+    for (final call in _calls)
+      if (call.session == session) call,
+  ]..sort((a, b) => a.at.compareTo(b.at));
 }
 
 void main() {
@@ -497,6 +521,110 @@ void main() {
       // The stored line keeps whole milliseconds; still the same measure.
       expect(ended.usage?.tokensPerSecond, closeTo(call.speed!, 0.1));
     });
+
+    test(
+      'keeps Qoder and Claude total_cost_usd turn costs unchanged',
+      () async {
+        final (kernel: qoder, clis: qoderClis, launches: _, environments: _) =
+            start(providers, {'model': ref});
+        addTearDown(qoder.dispose);
+        final qoderEnds = <TurnEnded>[];
+        final qoderCosts = <double?>[];
+        qoder.events.listen((event) {
+          if (event is TurnEnded) qoderEnds.add(event);
+          if (event is StatsReported) qoderCosts.add(event.stats.costUsd);
+        });
+        qoder.send(const KernelTurn(id: 'q-cost-1', text: 'one'));
+        await pumpEventQueue();
+        qoderClis.single
+          ..push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 'qoder-cost-session',
+            'model': 'gemini-3.8-flash',
+          })
+          ..push({
+            'type': 'system',
+            'subtype': QoderRounds.sentEvent,
+            'prompt_uuid': 'q-cost-1',
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': false,
+            'result': 'one',
+            'duration_ms': 100,
+            'total_cost_usd': 0.5,
+          });
+        await pumpEventQueue();
+        expect(qoderEnds.last.usage?.costUsd, closeTo(0.5, 1e-15));
+        expect(qoderCosts.last, closeTo(0.5, 1e-15));
+
+        qoder.send(const KernelTurn(id: 'q-cost-2', text: 'two'));
+        await pumpEventQueue();
+        qoderClis.single
+          ..push({
+            'type': 'system',
+            'subtype': QoderRounds.sentEvent,
+            'prompt_uuid': 'q-cost-2',
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': false,
+            'result': 'two',
+            'duration_ms': 100,
+            'total_cost_usd': 0.8,
+          });
+        await pumpEventQueue();
+        expect(qoderEnds.last.usage?.costUsd, closeTo(0.3, 1e-15));
+        expect(qoderCosts.last, closeTo(0.8, 1e-15));
+
+        final (kernel: claude, clis: claudeClis, launches: _, environments: _) =
+            start(providers, {'model': '@gw/gpt-5'});
+        addTearDown(claude.dispose);
+        final claudeEnds = <TurnEnded>[];
+        final claudeCosts = <double?>[];
+        claude.events.listen((event) {
+          if (event is TurnEnded) claudeEnds.add(event);
+          if (event is StatsReported) claudeCosts.add(event.stats.costUsd);
+        });
+        claude.send(const KernelTurn(id: 'c-cost-1', text: 'one'));
+        await pumpEventQueue();
+        claudeClis.single
+          ..push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 'claude-cost-session',
+            'model': 'gpt-5',
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': false,
+            'result': 'one',
+            'duration_ms': 100,
+            'total_cost_usd': 0.4,
+          });
+        await pumpEventQueue();
+        expect(claudeEnds.last.usage?.costUsd, closeTo(0.4, 1e-15));
+        expect(claudeCosts.last, closeTo(0.4, 1e-15));
+
+        claude.send(const KernelTurn(id: 'c-cost-2', text: 'two'));
+        await pumpEventQueue();
+        claudeClis.single.push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'result': 'two',
+          'duration_ms': 100,
+          'total_cost_usd': 0.9,
+        });
+        await pumpEventQueue();
+        expect(claudeEnds.last.usage?.costUsd, closeTo(0.5, 1e-15));
+        expect(claudeCosts.last, closeTo(0.9, 1e-15));
+      },
+    );
 
     test(
       'routes a new conversation to the international CLI without CN fallback',
@@ -876,6 +1004,532 @@ void main() {
         expect(guardLaunches.single.grok, isFalse);
       }
     });
+
+    test('records a Grok turn\'s reported tokens, actual USD and model, not '
+        'streamed zeros', () async {
+      final ledger = UsageLedger(MemoryUsageStorage());
+      final previous = UsageLedger.current;
+      UsageLedger.current = ledger;
+      addTearDown(() {
+        UsageLedger.current = previous;
+        ledger.dispose();
+      });
+      final (:kernel, :launches, :environments, :clis) = start(providers, {
+        'model': ref,
+        'effort': 'high',
+      });
+      addTearDown(kernel.dispose);
+      final events = <KernelEvent>[];
+      kernel.events.listen(events.add);
+      kernel.send(const KernelTurn(id: 'g-usage', text: 'hello'));
+      await pumpEventQueue();
+      final cli = clis.single;
+      cli.push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'grok-usage-session',
+        'model': 'grok-4',
+        'permissionMode': 'default',
+      });
+      await pumpEventQueue();
+      // A streamed assistant usage figure must not replace the result's.
+      cli.push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'm-usage',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'hi'},
+          ],
+          'usage': {'input_tokens': 999, 'output_tokens': 1},
+        },
+      });
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'result': 'hi',
+        'duration_ms': 1200,
+        'stop_reason': 'end_turn',
+        'model': 'grok-4.7-build-fast',
+        'usage': {
+          'input_tokens': 696,
+          'output_tokens': 19,
+          'cache_read_input_tokens': 18304,
+          'cache_creation_input_tokens': 0,
+          'reasoning_tokens': 18,
+        },
+        'grokCostUsd': 0.00724744,
+      });
+      await pumpEventQueue();
+
+      final ended = events.whereType<TurnEnded>().single;
+      expect(ended.usage?.inputTokens, 19000);
+      expect(ended.usage?.outputTokens, 19);
+      expect(ended.usage?.costUsd, closeTo(0.00724744, 1e-15));
+      expect(ended.usage?.qoderCredits, isNull);
+
+      final calls = await ledger.ofSession('grok-usage-session');
+      expect(calls, hasLength(1));
+      final call = calls.single;
+      expect(call.provider, 'grok');
+      expect(call.providerName, 'Grok Build');
+      expect(call.protocol, 'grok');
+      expect(call.model, 'grok-4.7-build-fast');
+      expect(call.effort, 'high');
+      expect(call.session, 'grok-usage-session');
+      expect(
+        (call.input, call.output, call.cacheRead, call.cacheWrite),
+        (696, 19, 18304, 0),
+      );
+      expect(call.reasoning, 18);
+      expect(call.reportedUsd, closeTo(0.00724744, 1e-15));
+      expect(call.qoderCredits, isNull);
+      expect(call.stopReason, 'end_turn');
+      expect(call.failed, isFalse);
+      expect(environments, isEmpty);
+      expect(launches.single.grok, isTrue);
+    });
+
+    test('finishes a Grok turn at the meter\'s measured speed, not the '
+        'stream\'s estimate', () async {
+      final ledger = UsageLedger(MemoryUsageStorage());
+      final previous = UsageLedger.current;
+      UsageLedger.current = ledger;
+      addTearDown(() {
+        UsageLedger.current = previous;
+        ledger.dispose();
+      });
+      final (:kernel, :clis, launches: _, environments: _) = start(providers, {
+        'model': ref,
+      });
+      addTearDown(kernel.dispose);
+      final events = <KernelEvent>[];
+      kernel.events.listen(events.add);
+      kernel.send(const KernelTurn(id: 'g-speed', text: 'hello'));
+      await pumpEventQueue();
+      final cli = clis.single;
+      cli.push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'grok-speed-session',
+        'model': 'grok-4',
+        'permissionMode': 'default',
+      });
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {
+          'type': 'message_start',
+          'message': {'id': 'm-speed', 'role': 'assistant', 'model': 'grok-4'},
+        },
+      });
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {
+          'type': 'content_block_start',
+          'index': 0,
+          'content_block': {'type': 'text', 'text': ''},
+        },
+      });
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {
+          'type': 'content_block_delta',
+          'index': 0,
+          'delta': {'type': 'text_delta', 'text': 'hello'},
+        },
+      });
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {
+          'type': 'message_delta',
+          'delta': {'stop_reason': 'end_turn'},
+          'usage': {'output_tokens': 4},
+        },
+      });
+      cli.push({
+        'type': 'stream_event',
+        'parent_tool_use_id': null,
+        'event': {'type': 'message_stop'},
+      });
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'result': 'hello',
+        'duration_ms': 500,
+        'stop_reason': 'end_turn',
+        'model': 'grok-4',
+        'usage': {
+          'input_tokens': 100,
+          'output_tokens': 4,
+          'cache_read_input_tokens': 0,
+          'cache_creation_input_tokens': 0,
+        },
+        'grokCostUsd': 0.01,
+      });
+      await pumpEventQueue();
+
+      final ended = events.whereType<TurnEnded>().single;
+      final call = (await ledger.ofSession('grok-speed-session')).single;
+      expect(call.firstToken, isNotNull);
+      expect(call.speed, isNotNull);
+      expect(call.reportedUsd, closeTo(0.01, 1e-15));
+      expect(ended.usage?.outputTokens, 4);
+      expect(ended.usage?.costUsd, closeTo(0.01, 1e-15));
+      // The stored line keeps whole milliseconds; still the same measure.
+      expect(ended.usage?.tokensPerSecond, closeTo(call.speed!, 0.1));
+    });
+
+    test('keeps a restarted Grok process\'s first turn cost whole despite a '
+        'lower process total', () async {
+      final (:kernel, :launches, :clis, environments: _) = start(providers, {
+        'model': ref,
+      });
+      addTearDown(kernel.dispose);
+      final ends = <TurnEnded>[];
+      final costs = <double?>[];
+      kernel.events.listen((event) {
+        if (event is TurnEnded) ends.add(event);
+        if (event is StatsReported) costs.add(event.stats.costUsd);
+      });
+
+      kernel.send(const KernelTurn(id: 'g-cost-1', text: 'one'));
+      await pumpEventQueue();
+      clis[0]
+        ..push({
+          'type': 'system',
+          'subtype': 'init',
+          'session_id': 'grok-old-session',
+          'model': 'grok-4',
+          'permissionMode': 'default',
+        })
+        ..push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'result': 'one',
+          'duration_ms': 100,
+          'stop_reason': 'end_turn',
+          'model': 'grok-4',
+          'grokCostUsd': 0.05,
+          'total_cost_usd': 0.05,
+        });
+      await pumpEventQueue();
+      expect(ends.last.usage?.costUsd, closeTo(0.05, 1e-15));
+      expect(costs.last, closeTo(0.05, 1e-15));
+
+      kernel.model.select('@gw/gpt-5');
+      kernel.send(const KernelTurn(id: 'g-cost-away', text: 'away'));
+      await pumpEventQueue();
+      expect(launches, hasLength(2));
+      clis[1]
+        ..push({
+          'type': 'system',
+          'subtype': 'init',
+          'session_id': 'claude-away-session',
+          'model': 'gpt-5',
+        })
+        ..push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'result': 'away',
+          'duration_ms': 100,
+        });
+      await pumpEventQueue();
+      expect(ends.last.usage?.costUsd, isNull);
+      expect(costs.last, closeTo(0.05, 1e-15));
+
+      kernel.model.select(ref);
+      kernel.send(const KernelTurn(id: 'g-cost-2', text: 'two'));
+      await pumpEventQueue();
+      expect(launches, hasLength(3));
+      clis[2]
+        ..push({
+          'type': 'system',
+          'subtype': 'init',
+          'session_id': 'grok-new-session',
+          'model': 'grok-4',
+          'permissionMode': 'default',
+        })
+        ..push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'result': 'two',
+          'duration_ms': 100,
+          'stop_reason': 'end_turn',
+          'model': 'grok-4',
+          'grokCostUsd': 0.06,
+          'total_cost_usd': 0.06,
+        });
+      await pumpEventQueue();
+      expect(ends.last.usage?.costUsd, closeTo(0.06, 1e-15));
+      expect(costs.last, closeTo(0.11, 1e-15));
+    });
+
+    test(
+      'attributes each Grok turn cost to that turn\'s message time',
+      () async {
+        final ledger = _ExactUsageLedger();
+        final previous = UsageLedger.current;
+        UsageLedger.current = ledger;
+        addTearDown(() {
+          UsageLedger.current = previous;
+          ledger.dispose();
+        });
+        final (:kernel, :clis, launches: _, environments: _) = start(
+          providers,
+          {'model': ref},
+        );
+        addTearDown(kernel.dispose);
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+
+        kernel.send(const KernelTurn(id: 'g-attr-1', text: 'first'));
+        await pumpEventQueue();
+        final cli = clis.single;
+        cli
+          ..push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 'grok-attribution-session',
+            'model': 'grok-4',
+            'permissionMode': 'default',
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': false,
+            'result': 'first answer',
+            'duration_ms': 1,
+            'stop_reason': 'end_turn',
+            'model': 'grok-4',
+            'usage': {
+              'input_tokens': 100,
+              'output_tokens': 10,
+              'cache_read_input_tokens': 0,
+              'cache_creation_input_tokens': 0,
+            },
+            'grokCostUsd': 0.025,
+          });
+        await pumpEventQueue();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        kernel.send(const KernelTurn(id: 'g-attr-2', text: 'second'));
+        await pumpEventQueue();
+        cli.push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'result': 'second answer',
+          'duration_ms': 1,
+          'stop_reason': 'end_turn',
+          'model': 'grok-4',
+          'usage': {
+            'input_tokens': 200,
+            'output_tokens': 20,
+            'cache_read_input_tokens': 0,
+            'cache_creation_input_tokens': 0,
+          },
+          'grokCostUsd': 0.007,
+        });
+        await pumpEventQueue();
+
+        final first = transcript.itemAt(
+          transcript.indexOf('g-attr-1')!,
+        ) as UserMessageItem;
+        final second = transcript.itemAt(
+          transcript.indexOf('g-attr-2')!,
+        ) as UserMessageItem;
+        expect(first.worked, const Duration(milliseconds: 1));
+        expect(second.worked, const Duration(milliseconds: 1));
+        final calls = await ledger.ofSession('grok-attribution-session');
+        expect(calls, hasLength(2));
+        expect(calls[1].at.isBefore(second.sentAt!), isFalse);
+        final costs = turnCostsOf(calls, [
+          (sentAt: first.sentAt, worked: first.worked),
+          (sentAt: second.sentAt, worked: second.worked),
+        ], prices: UsagePrices());
+        expect(costs[0]!.byCurrency['USD'], closeTo(0.025, 1e-15));
+        expect(costs[1]!.byCurrency['USD'], closeTo(0.007, 1e-15));
+      },
+    );
+
+    test(
+      'attributes reopened Grok turns from their stored message times',
+      () async {
+        final base = DateTime.utc(2026, 12, 18, 10);
+        final ledger = UsageLedger(MemoryUsageStorage(), clock: () => base);
+        final previous = UsageLedger.current;
+        UsageLedger.current = ledger;
+        addTearDown(() {
+          UsageLedger.current = previous;
+          ledger.dispose();
+        });
+        final (:kernel, :clis, launches: _, environments: _) = start(
+          providers,
+          {'model': ref},
+        );
+        addTearDown(kernel.dispose);
+
+        final firstStored = base.add(
+          const Duration(seconds: 1, milliseconds: 566, microseconds: 3),
+        );
+        final firstPromptAt = base.add(
+          const Duration(seconds: 1, milliseconds: 566, microseconds: 400),
+        );
+        final secondStored = base.add(
+          const Duration(seconds: 10, milliseconds: 100, microseconds: 2),
+        );
+        final secondPromptAt = base.add(
+          const Duration(seconds: 10, milliseconds: 100, microseconds: 600),
+        );
+
+        kernel.send(const KernelTurn(id: 'g-reopen-1', text: 'first'));
+        await pumpEventQueue();
+        final cli = clis.single;
+        cli
+          ..push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 'grok-reopen-session',
+            'model': 'grok-4',
+            'permissionMode': 'default',
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': false,
+            'result': 'first answer',
+            'duration_ms': 5000,
+            'stop_reason': 'end_turn',
+            'model': 'grok-4',
+            'prompt_at': firstPromptAt.toIso8601String(),
+            'usage': {
+              'input_tokens': 100,
+              'output_tokens': 10,
+              'cache_read_input_tokens': 0,
+              'cache_creation_input_tokens': 0,
+            },
+            'grokCostUsd': 0.025,
+          });
+        await pumpEventQueue();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        kernel.send(const KernelTurn(id: 'g-reopen-2', text: 'second'));
+        await pumpEventQueue();
+        cli.push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'result': 'second answer',
+          'duration_ms': 2000,
+          'stop_reason': 'end_turn',
+          'model': 'grok-4',
+          'prompt_at': secondPromptAt.toIso8601String(),
+          'usage': {
+            'input_tokens': 200,
+            'output_tokens': 20,
+            'cache_read_input_tokens': 0,
+            'cache_creation_input_tokens': 0,
+          },
+          'grokCostUsd': 0.007,
+        });
+        await pumpEventQueue();
+
+        final calls = await ledger.ofSession('grok-reopen-session');
+        expect(calls, hasLength(2));
+        expect(calls[0].at.isBefore(firstStored), isTrue);
+        expect(calls[1].at.isBefore(secondStored), isTrue);
+        final costs = turnCostsOf(calls, [
+          (sentAt: firstStored, worked: const Duration(milliseconds: 5000)),
+          (sentAt: secondStored, worked: const Duration(milliseconds: 2000)),
+        ], prices: UsagePrices());
+        expect(costs[0]!.byCurrency['USD'], closeTo(0.025, 1e-15));
+        expect(costs[1]!.byCurrency['USD'], closeTo(0.007, 1e-15));
+      },
+    );
+
+    test(
+      'reports Grok context usage to the conversation after a turn',
+      () async {
+        const context = {
+          'totalTokens': 19026,
+          'maxTokens': 256000,
+          'rawMaxTokens': 256000,
+          'percentage': 7,
+          'categories': [
+            {'name': 'Messages', 'tokens': 19026, 'kind': 'used'},
+            {'name': 'Free space', 'tokens': 236974, 'kind': 'free'},
+          ],
+          'isAutoCompactEnabled': false,
+        };
+        final (:kernel, :launches, :clis, environments: _) = start(
+          providers,
+          {'model': ref},
+          createCli: () => FakeCli(
+            answers: {'get_context_usage': Map<String, Object?>.from(context)},
+          ),
+        );
+        addTearDown(kernel.dispose);
+        final usages = <ContextUsage>[];
+        kernel.events.listen((event) {
+          if (event is UsageReported) usages.add(event.usage);
+        });
+        kernel.send(const KernelTurn(id: 'g-context', text: 'hello'));
+        await pumpEventQueue();
+        final cli = clis.single;
+        cli
+          ..push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 'grok-context-session',
+            'model': 'grok-4',
+            'permissionMode': 'default',
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': false,
+            'result': 'hello',
+            'duration_ms': 900,
+            'stop_reason': 'end_turn',
+            'model': 'grok-4',
+            'usage': {
+              'input_tokens': 100,
+              'output_tokens': 10,
+              'cache_read_input_tokens': 0,
+              'cache_creation_input_tokens': 0,
+            },
+          });
+        await pumpEventQueue();
+
+        expect(launches.single.grok, isTrue);
+        expect(cli.requests('get_context_usage'), isNotEmpty);
+        final last = usages.last;
+        expect(last.window, 256000);
+        expect(last.used, 19026);
+        expect(
+          [for (final s in last.segments) (s.label, s.tokens, s.kind)],
+          [
+            ('Messages', 19026, ContextKind.used),
+            ('Free space', 236974, ContextKind.free),
+          ],
+        );
+        expect(kernel.contextWindow, 256000);
+      },
+    );
   });
 
   test('a session on a provider\'s model starts on it, its effort after '

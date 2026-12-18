@@ -192,8 +192,20 @@ class GrokTransport implements ClaudeCodeTransport {
   /// was handed to it across switches.
   String? _synced;
   int _handedOff = 0;
+  int? _contextTokens;
 
   List<RemoteModel> get models => _catalog?.models ?? const [];
+
+  int? get _contextWindow {
+    final model = _model;
+    if (model == null) return null;
+    for (final entry in _catalog?.models ?? const <RemoteModel>[]) {
+      if (entry.id != model) continue;
+      final window = entry.contextWindow;
+      return window != null && window > 0 ? window : null;
+    }
+    return null;
+  }
 
   bool _onActiveBranch(String uuid) =>
       _store.chain.any((entry) => entry['uuid'] == uuid);
@@ -554,6 +566,25 @@ class GrokTransport implements ClaudeCodeTransport {
           response = const {};
         case 'mcp_status':
           response = {'mcpServers': const []};
+        case 'get_context_usage':
+          final used = _contextTokens;
+          final max = _contextWindow;
+          if (used == null || max == null) {
+            throw ClaudeUnavailable(
+              'Not supported by Grok Build ACP: ${request['subtype']}.',
+            );
+          }
+          response = {
+            'totalTokens': used,
+            'maxTokens': max,
+            'rawMaxTokens': max,
+            'percentage': (used * 100 / max).round(),
+            'categories': [
+              {'name': 'Messages', 'tokens': used, 'kind': 'used'},
+              {'name': 'Free space', 'tokens': max - used, 'kind': 'free'},
+            ],
+            'isAutoCompactEnabled': false,
+          };
         default:
           throw ClaudeUnavailable(
             'Not supported by Grok Build ACP: ${request['subtype']}.',
@@ -593,6 +624,10 @@ class GrokTransport implements ClaudeCodeTransport {
     _lifecycle('started', user['uuid']);
     String? error;
     String? reason;
+    _Json? turnUsage;
+    double? turnCostUsd;
+    DateTime? promptAt;
+    var turnModel = _model ?? 'auto';
     try {
       final message = _map(user['message']);
       final blocks = _promptBlocks(message['content']);
@@ -619,6 +654,7 @@ class GrokTransport implements ClaudeCodeTransport {
         'kernelId': GrokEdition.kernelId,
         'message': message,
       });
+      promptAt = DateTime.now();
       if (!_publishedId && launch.persist) {
         _publishedId = true;
         _emitInit();
@@ -656,6 +692,13 @@ class GrokTransport implements ClaudeCodeTransport {
       final response = await pending;
       _sendInstructions = false;
       if (response['stopReason'] case final String value) reason = value;
+      final report = readGrokUsage(response);
+      turnUsage = report.usage;
+      turnModel = report.model ?? _model ?? 'auto';
+      if (report.contextTokens case final tokens?) {
+        _contextTokens = tokens;
+      }
+      if (report.costUsd case final cost?) turnCostUsd = cost;
       switch (reason) {
         case 'end_turn' || 'cancelled' || 'max_tokens' || 'max_turn_requests':
           break;
@@ -710,6 +753,10 @@ class GrokTransport implements ClaudeCodeTransport {
             'result': cancelled ? '' : error ?? '${turn.answer}',
             'duration_ms': turn.watch.elapsedMilliseconds,
             'stop_reason': ?reason,
+            'usage': ?turnUsage,
+            'grokCostUsd': ?turnCostUsd,
+            'model': turnModel,
+            'prompt_at': ?promptAt?.toUtc().toIso8601String(),
           });
           _emit({
             'type': 'system',
@@ -1010,7 +1057,6 @@ class GrokTransport implements ClaudeCodeTransport {
         'id': id,
         'model': _model ?? 'auto',
         'content': [block],
-        'usage': const {'input_tokens': 0, 'output_tokens': 0},
       },
     };
     if (persist) _store.append(entry);
@@ -1096,6 +1142,107 @@ class GrokTransport implements ClaudeCodeTransport {
     });
   }
 }
+
+/// What a Grok Build prompt response reported in its `_meta`.
+class GrokUsageReport {
+  const GrokUsageReport({
+    this.usage,
+    this.model,
+    this.contextTokens,
+    this.costUsd,
+  });
+
+  /// Anthropic-shaped usage for the turn, or null when input or output
+  /// tokens were not reported or any reported count was invalid.
+  final Map<String, Object?>? usage;
+
+  /// The model Grok Build named for the turn, when it named one.
+  final String? model;
+
+  /// The conversation's context size after the turn.
+  final int? contextTokens;
+
+  /// What the turn cost in USD, as reported by Grok Build.
+  final double? costUsd;
+}
+
+/// Reads usage, cost, model and context from a `session/prompt` response.
+///
+/// Grok reports one tick as 1e-10 USD and includes cached input in
+/// `inputTokens`, so the usage map splits out the uncached input the way
+/// Anthropic's contract expects. Invalid figures are unknown, never zero.
+GrokUsageReport readGrokUsage(Map<String, Object?> response) {
+  final meta = _map(response['_meta']);
+  final rawUsage = meta['usage'];
+  final usage = rawUsage is Map
+      ? rawUsage.cast<String, Object?>()
+      : const <String, Object?>{};
+  final input = _count(usage['inputTokens']);
+  final output = _count(usage['outputTokens']);
+  final reportedRead = usage.containsKey('cachedReadTokens')
+      ? _count(usage['cachedReadTokens'])
+      : 0;
+  final reportedWrite = usage.containsKey('cacheCreationTokens')
+      ? _count(usage['cacheCreationTokens'])
+      : 0;
+  final reasoning = _count(usage['reasoningTokens']);
+  Map<String, Object?>? tokens;
+  if (input != null &&
+      output != null &&
+      reportedRead != null &&
+      reportedWrite != null) {
+    var cacheRead = reportedRead;
+    var cacheWrite = reportedWrite;
+    if (cacheRead + cacheWrite > input) {
+      // Anomalous cache counts must not grow the turn's input past itself.
+      cacheRead = 0;
+      cacheWrite = 0;
+    }
+    final uncached = input - cacheRead - cacheWrite;
+    final cleanedInput = uncached > 0 ? uncached : 0;
+    final hasReasoning = reasoning != null && reasoning > 0;
+    if (cleanedInput > 0 ||
+        output > 0 ||
+        cacheRead > 0 ||
+        cacheWrite > 0 ||
+        hasReasoning) {
+      tokens = {
+        'input_tokens': cleanedInput,
+        'output_tokens': output,
+        'cache_read_input_tokens': cacheRead,
+        'cache_creation_input_tokens': cacheWrite,
+        'reasoning_tokens': ?reasoning,
+      };
+    }
+  }
+  final ticks = _number(usage['costUsdTicks']);
+  final costUsd = ticks != null && ticks >= 0 ? ticks / 1e10 : null;
+  final rawModel = meta['modelId'];
+  final model = rawModel is String && rawModel.trim().isNotEmpty
+      ? rawModel
+      : null;
+  return GrokUsageReport(
+    usage: tokens,
+    model: model,
+    contextTokens: _count(meta['totalTokens']),
+    costUsd: costUsd,
+  );
+}
+
+int? _count(Object? value) {
+  final number = _number(value);
+  if (number == null || number < 0) return null;
+  return number.round();
+}
+
+num? _number(Object? value) => switch (value) {
+  final num number when number.isFinite => number,
+  final String text => switch (num.tryParse(text.trim())) {
+    final number? when number.isFinite => number,
+    _ => null,
+  },
+  _ => null,
+};
 
 /// Adds the key spellings the shared ACP->Claude tool converter reads when
 /// Grok Build's raw input uses lowercase names, keeping the original fields.

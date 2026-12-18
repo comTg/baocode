@@ -460,10 +460,15 @@ List<UsageCost?> turnCostsOf(
       prevEnd = null;
       continue;
     }
-    final start = prevEnd != null && sent.isBefore(prevEnd) ? prevEnd : sent;
+    final raw = prevEnd != null && sent.isBefore(prevEnd) ? prevEnd : sent;
+    // Calls are kept in milliseconds, so a turn starts at that millisecond.
+    final start = DateTime.fromMillisecondsSinceEpoch(
+      raw.millisecondsSinceEpoch,
+      isUtc: raw.isUtc,
+    );
     starts.add((i, start));
     prevEnd = switch (turns[i].worked) {
-      final worked? => start.add(worked),
+      final worked? => raw.add(worked),
       null => null,
     };
   }

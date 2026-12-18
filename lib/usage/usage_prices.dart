@@ -377,7 +377,8 @@ class ModelPrice {
   final double perCall;
 
   /// Whether [perCall] is an amount the call actually came to (Qoder's
-  /// reported Credits), charged even for a cancelled or failed call.
+  /// reported Credits, Grok Build's reported USD), charged even for a
+  /// cancelled or failed call.
   final bool actual;
 
   /// What each use of the upstream's tools costs ([UsageCall.serverTools]:
@@ -853,6 +854,15 @@ class UsagePrices extends ChangeNotifier {
         output: 0,
         currency: 'Credits',
         perCall: credits,
+        actual: true,
+      );
+    }
+    if (call.reportedUsd case final usd? when usd.isFinite && usd >= 0) {
+      return ModelPrice(
+        input: 0,
+        output: 0,
+        currency: 'USD',
+        perCall: usd,
         actual: true,
       );
     }

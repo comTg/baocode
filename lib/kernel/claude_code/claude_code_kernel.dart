@@ -27,6 +27,7 @@ import '../../swarm/swarm_model.dart';
 import '../../swarm/swarm_watcher.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
+import '../../usage/grok_usage_meter.dart';
 import '../../usage/qoder_usage_meter.dart';
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
@@ -887,6 +888,13 @@ class ClaudeCodeKernel
           providerName: provider.name,
           effort: effort,
         ),
+        (final provider, _) when grok => GrokUsageMeter(
+          record: (call, {trace}) => UsageLedger.current.record(call),
+          session: () => _sessionId,
+          provider: provider.id,
+          providerName: provider.name,
+          effort: effort,
+        ),
         null => ClaudeUsageMeter(
           record: (call, {trace}) =>
               UsageLedger.current.record(call, trace: trace),
@@ -905,9 +913,9 @@ class ClaudeCodeKernel
           session: () => _sessionId,
         ),
       };
-      // A Qoder turn began while its process was starting: its prompt is
-      // about to go, so the meter times it from here.
-      if (qoder != null && _turn != null) _usage?.requested();
+      // A Qoder or Grok Build turn began while its process was starting: its
+      // prompt is about to go, so the meter times it from here.
+      if ((qoder != null || grok) && _turn != null) _usage?.requested();
       final control = _control = ControlChannel(transport.write);
       _subscription = transport.messages.listen(_receive);
       final initialized = await control.request('initialize', {
@@ -1240,6 +1248,7 @@ class ClaudeCodeKernel
   /// Starts a turn with [turn], or queues it behind the one running.
   void _submit(KernelTurn turn) {
     final busy = _turn != null;
+    final sent = _sentItem(turn, queued: busy);
     final hold = busy && _holds;
     if (busy) {
       _queued.add(turn.id);
@@ -1260,7 +1269,7 @@ class ClaudeCodeKernel
       _turnKernels.add((promptId: turn.id, kernelId: nextKernel));
       _beginTurn(turn.id);
     }
-    emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: busy)));
+    emit(ItemUpserted(nextSeq, turn.id, sent));
     // Taken now, as the message was sent.
     final ask = !_onQoder && !_grokActive && _work == 'ask';
     if (hold) {
@@ -1430,14 +1439,16 @@ class ClaudeCodeKernel
     _translator.settle();
     final reported = usage;
     final keepReported =
-        _onQoder &&
+        _acpReportedUsage &&
         reported != null &&
         (reported.inputTokens != null || reported.outputTokens != null);
-    // Qoder's meter has read this result already: its speed is the measured
-    // one, or none when the turn cannot tell it, never the stream's estimate.
-    final qoderSpeed = _onQoder
+    // Qoder's and Grok Build's meters have read this result already: their
+    // speed is the measured one, or none when the turn cannot tell it, never
+    // the stream's estimate.
+    final measuredSpeed = _acpReportedUsage
         ? switch (_usage) {
             final QoderUsageMeter meter => meter.lastTurnSpeed,
+            final GrokUsageMeter meter => meter.lastTurnSpeed,
             _ => null,
           }
         : null;
@@ -1448,8 +1459,8 @@ class ClaudeCodeKernel
         outputTokens: keepReported
             ? reported.outputTokens
             : streamed.outputTokens,
-        tokensPerSecond: _onQoder
-            ? qoderSpeed
+        tokensPerSecond: _acpReportedUsage
+            ? measuredSpeed
             : streamed.tokensPerSecond ?? reported?.tokensPerSecond,
         costUsd: reported?.costUsd,
         qoderCredits: reported?.qoderCredits ?? streamed.qoderCredits,
@@ -1459,8 +1470,8 @@ class ClaudeCodeKernel
       usage = TurnUsage(
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
-        tokensPerSecond: _onQoder
-            ? qoderSpeed
+        tokensPerSecond: _acpReportedUsage
+            ? measuredSpeed
             : _translator.averageSpeed ?? _translator.estimatedSpeed,
         costUsd: usage.costUsd,
         qoderCredits: usage.qoderCredits,
@@ -2690,7 +2701,12 @@ class ClaudeCodeKernel
     // The session's cost so far: the turn's is what it grew by (all of it
     // when it fell, the CLI having started over).
     double? turnCost;
-    if (message['total_cost_usd'] case final num cost) {
+    final grokCost = claudeNumber(message['grokCostUsd']);
+    if (grokCost != null && grokCost >= 0) {
+      turnCost = grokCost.toDouble();
+      _cost = (_cost ?? 0) + turnCost;
+      _reportStats();
+    } else if (message['total_cost_usd'] case final num cost) {
       final before = _cost ?? 0;
       _cost = cost.toDouble();
       turnCost = _cost! >= before ? _cost! - before : _cost;
@@ -4093,6 +4109,7 @@ class ClaudeCodeKernel
       };
 
   bool get _onAcp => _protocolOf(_custom)?.isAcp ?? false;
+  bool get _acpReportedUsage => _onQoder || _onGrok;
   QoderEdition? get _qoder => _protocolOf(_custom)?.qoderEdition;
   bool get _onQoder => _qoder != null;
   bool get _onGrok => _protocolOf(_custom)?.isGrok ?? false;

@@ -277,6 +277,174 @@ void main() {
   });
 
   test(
+    'Grok reported USD is priced as actual USD, apart from token prices',
+    () async {
+      final prices = UsagePrices(
+        {
+          'grok/grok-4.7-build-fast': const ModelPrice(
+            input: 1000,
+            output: 1000,
+            currency: 'USD',
+          ),
+        },
+        const {'grok': UpstreamRate(multiplier: 4, perCall: 5)},
+      );
+      const reported = 0.00724744;
+      final call = UsageCall(
+        at: now,
+        duration: const Duration(seconds: 3),
+        status: 200,
+        provider: 'grok',
+        providerName: 'Grok Build',
+        protocol: 'grok',
+        model: 'grok-4.7-build-fast',
+        session: 's1',
+        input: 696,
+        output: 19,
+        cacheRead: 18304,
+        reasoning: 18,
+        reportedUsd: reported,
+      );
+      final price = prices.priceOf(call)!;
+      expect(price.currency, 'USD');
+      expect(price.input, 0);
+      expect(price.output, 0);
+      expect(price.perCall, closeTo(reported, 1e-15));
+      expect(price.actual, isTrue);
+      expect(price.cost(call), closeTo(reported, 1e-15));
+      expect(
+        prices.priceOf(call)!.applied(call).fees,
+        closeTo(reported, 1e-15),
+      );
+      // The synthetic reported price is not saved in the price settings.
+      expect(prices.all.keys, ['grok/grok-4.7-build-fast']);
+      expect(prices.of('grok', 'grok-4.7-build-fast')?.currency, 'USD');
+      expect(prices.of('grok', 'grok-4.7-build-fast')?.actual, isFalse);
+      final cost = prices.costOf([call]);
+      expect(cost.unpriced, 0);
+      expect(cost.byCurrency['USD'], closeTo(reported, 1e-15));
+      expect(cost.text, UsagePrices.money(reported, 'USD'));
+    },
+  );
+
+  test('Grok reported USD survives kept calls, copies and old records', () {
+    const reported = 0.00724744;
+    final call = UsageCall(
+      at: now,
+      duration: const Duration(seconds: 3),
+      status: 200,
+      provider: 'grok',
+      protocol: 'grok',
+      model: 'grok-4.7-build-fast',
+      session: 's1',
+      reportedUsd: reported,
+    );
+    expect(call.toJson()['ru'], closeTo(reported, 1e-15));
+    final restored = UsageCall.decode(call.encode())!;
+    expect(restored.reportedUsd, closeTo(reported, 1e-15));
+    expect(call.brief.reportedUsd, closeTo(reported, 1e-15));
+    expect(
+      call.labeled(sessionTitle: 'Chat').reportedUsd,
+      closeTo(reported, 1e-15),
+    );
+    expect(
+      call.withQuota(const {'seven_day': 0.2}, const {}).reportedUsd,
+      closeTo(reported, 1e-15),
+    );
+    final old = call.toJson()..remove('ru');
+    expect(UsageCall.fromJson(old)!.reportedUsd, isNull);
+    expect(
+      UsageCall.fromJson({...call.toJson(), 'ru': -1})!.reportedUsd,
+      isNull,
+    );
+    expect(
+      UsageCall.fromJson({...call.toJson(), 'ru': 'bad'})!.reportedUsd,
+      isNull,
+    );
+  });
+
+  test('reported zero USD survives records and prices as zero USD, not token '
+      'rates', () {
+    final prices = UsagePrices({
+      'grok/grok-4.7-build-fast': const ModelPrice(
+        input: 1000,
+        output: 1000,
+        perCall: 2,
+      ),
+    });
+    final call = UsageCall(
+      at: now,
+      duration: const Duration(seconds: 3),
+      status: 200,
+      provider: 'grok',
+      providerName: 'Grok Build',
+      protocol: 'grok',
+      model: 'grok-4.7-build-fast',
+      session: 's1',
+      input: 100,
+      output: 20,
+      reportedUsd: 0,
+    );
+    expect(call.toJson()['ru'], 0);
+    final decoded = UsageCall.decode(call.encode())!;
+    expect(decoded.reportedUsd, 0);
+    expect(decoded.reportedUsd, isNotNull);
+    expect(call.brief.reportedUsd, 0);
+    expect(call.labeled(sessionTitle: 'Chat').reportedUsd, 0);
+    expect(call.withQuota(const {'seven_day': 0.2}, const {}).reportedUsd, 0);
+    final price = prices.priceOf(call)!;
+    expect(price.currency, 'USD');
+    expect(price.input, 0);
+    expect(price.output, 0);
+    expect(price.perCall, 0);
+    expect(price.actual, isTrue);
+    expect(price.cost(call), 0);
+    expect(prices.of('grok', 'grok-4.7-build-fast')?.currency, 'USD');
+    final cost = prices.costOf([call]);
+    expect(cost.unpriced, 0);
+    expect(cost.byCurrency['USD'], 0);
+  });
+
+  test('cancelled and failed Grok calls with reported USD are charged that '
+      'actual USD', () {
+    final prices = UsagePrices({
+      'grok/grok-4.7-build-fast': const ModelPrice(
+        input: 1000,
+        output: 1000,
+        perCall: 2,
+      ),
+    });
+    const reported = 0.00724744;
+    UsageCall make(int status, {String? error}) => UsageCall(
+      at: now,
+      duration: const Duration(seconds: 3),
+      status: status,
+      error: error,
+      provider: 'grok',
+      protocol: 'grok',
+      model: 'grok-4.7-build-fast',
+      session: 's1',
+      input: 100,
+      output: 5,
+      reportedUsd: reported,
+    );
+    final cancelled = make(UsageCall.cancelledStatus);
+    final failed = make(0, error: 'boom');
+    for (final call in [cancelled, failed]) {
+      final price = prices.priceOf(call)!;
+      expect(price.currency, 'USD');
+      expect(price.actual, isTrue);
+      expect(price.cost(call), closeTo(reported, 1e-15));
+    }
+    final cost = prices.costOf([cancelled, failed]);
+    expect(cost.unpriced, 0);
+    expect(cost.byCurrency['USD'], closeTo(reported * 2, 1e-15));
+    // Ordinary configured fees still skip cancelled calls.
+    const ordinary = ModelPrice(input: 0, output: 0, perCall: 5);
+    expect(ordinary.cost(cancelled), 0);
+  });
+
+  test(
     'Credits aggregate beside CNY and USD in summaries and reports',
     () async {
       final prices = UsagePrices({
