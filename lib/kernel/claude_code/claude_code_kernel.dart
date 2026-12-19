@@ -196,6 +196,9 @@ class ClaudeCodeKernel
       'default',
     );
     _model = settings[KernelChoiceKind.model.name];
+    // Opened on Grok: snapshot the remembered choice now. One opened on
+    // another kernel reads it only if and when it first uses Grok.
+    if (_onGrok) _grokPermissionStored = _rememberedGrokPermission();
     _effort = settings[KernelChoiceKind.effort.name];
     _window = switch (parseTokens(
       settings[KernelChoiceKind.context.name] ?? '',
@@ -591,6 +594,20 @@ class ClaudeCodeKernel
   bool _qoderSupportsFullAccess = false;
   ControlChannel? _settingQoderPermission;
   final Map<QoderEdition, String> _standaloneQoderPermissions = {};
+
+  /// The approval picked for Grok Build, kept apart from Claude Code's:
+  /// read once when this session first uses Grok, so another open session
+  /// switching does not change it. The CLI itself always stays default.
+  String? _grokPermissionStored;
+
+  String get _grokPermission =>
+      _grokPermissionStored ??= _rememberedGrokPermission();
+
+  String _rememberedGrokPermission() =>
+      _context.permissionPreferences?.read(GrokEdition.kernelId) ==
+          'bypassPermissions'
+      ? 'bypassPermissions'
+      : 'default';
 
   /// Whether the CLI was last told to leave Plan's commands to the auto
   /// mode classifier (`useAutoModeDuringPlan`).
@@ -2101,7 +2118,9 @@ class ClaudeCodeKernel
       _control!.respond(requestId, {'behavior': 'deny', 'message': _notAsked});
       return;
     }
-    if (_fullAccessAllows(request)) {
+    // Grok Build's ACP session/set_mode rejects bypassPermissions, so its
+    // full access is applied here locally (see [_grokFullAccessAllows]).
+    if (_fullAccessAllows(request) || _grokFullAccessAllows(tool)) {
       _control!.respond(requestId, {
         'behavior': 'allow',
         'updatedInput': input,
@@ -2172,6 +2191,16 @@ class ClaudeCodeKernel
       request['tool_name'] != 'AskUserQuestion' &&
       request['decision_reason_type'] != 'classifier' &&
       ((_workspace?.approvesAll ?? false) || !_askedInFullAccess(request));
+
+  /// Whether Grok Build's full access approves this request here: the ACP
+  /// session/set_mode rejects bypassPermissions, so a GrokTool request from
+  /// the running Grok transport (already checked there) is allowed locally
+  /// while the Grok model is picked now with full access on for Grok.
+  bool _grokFullAccessAllows(String tool) =>
+      _onGrok &&
+      _launched?.grok == true &&
+      _grokPermission == 'bypassPermissions' &&
+      tool == 'GrokTool';
 
   /// Answers what is waiting on the user that the approvals now picked
   /// approve: switched to full access with a card up, it goes, as it would
@@ -4118,6 +4147,7 @@ class ClaudeCodeKernel
   @override
   ({String id, String label})? get permissionScope => switch (_qoder) {
     final edition? => (id: edition.kernelId, label: edition.label),
+    null when _onGrok => (id: GrokEdition.kernelId, label: GrokEdition.label),
     null => null,
   };
 
@@ -4854,10 +4884,21 @@ class ClaudeCodeKernel
     );
   }
 
+  void _setGrokPermission(String id) {
+    if (id != 'default' && id != 'bypassPermissions') return;
+    _grokPermissionStored = id;
+    _context.permissionPreferences?.write(GrokEdition.kernelId, id);
+    emitInfoChanged();
+  }
+
   @override
   late final KernelChoiceSource permission = _Choice(
     options: () => _onGrok
-        ? [_approvals.firstWhere((option) => option.id == 'default')]
+        ? [
+            for (final option in _approvals)
+              if (option.id == 'default' || option.id == 'bypassPermissions')
+                option,
+          ]
         : [
             for (final option in _approvals)
               if (_qoder case final edition?) ...[
@@ -4869,7 +4910,7 @@ class ClaudeCodeKernel
                 option,
           ],
     selected: () => _onGrok
-        ? 'default'
+        ? _grokPermission
         : switch (_qoder) {
             final edition? =>
               _canUseQoderFullAccess(edition) && _cliMode == _qoderBypass
@@ -4878,7 +4919,10 @@ class ClaudeCodeKernel
             null => _approval,
           },
     select: (id) {
-      if (_onGrok) return;
+      if (_onGrok) {
+        _setGrokPermission(id);
+        return;
+      }
       if (_qoder case final edition?) {
         unawaited(_setQoderPermission(edition, id));
         return;

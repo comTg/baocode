@@ -126,13 +126,18 @@ start(
   Set<String> refused = const {},
   String cwd = '/p',
   FakeCli Function()? createCli,
+  KernelPermissionPreferences? permissionPreferences,
 }) {
   final launches = <ClaudeLaunch>[];
   final clis = <FakeCli>[];
   final environments = <(String, String)>[];
   final kernel = ClaudeCodeKernel(
     MockKernels.claudeCode,
-    KernelContext(cwd: cwd, settings: settings),
+    KernelContext(
+      cwd: cwd,
+      settings: settings,
+      permissionPreferences: permissionPreferences,
+    ),
     start: (launch) async {
       launches.add(launch);
       final cli = createCli?.call() ?? FakeCli(refused: refused);
@@ -217,13 +222,16 @@ class _DeferredSettingsCli extends FakeCli {
   }
 }
 
-class _KeptQoder implements SessionCatalog {
-  final session = SessionRecord(
-    id: 'kept-qoder',
-    title: 'Qoder history',
-    cwd: '/project',
-    updatedAt: DateTime(2026, 1, 1),
-  );
+class _KeptSession implements SessionCatalog {
+  _KeptSession(String id, String title)
+    : session = SessionRecord(
+        id: id,
+        title: title,
+        cwd: '/project',
+        updatedAt: DateTime(2026, 1, 1),
+      );
+
+  final SessionRecord session;
 
   @override
   Future<List<ProjectRecord>> projects() async => [
@@ -238,6 +246,26 @@ class _KeptQoder implements SessionCatalog {
   @override
   Future<void> delete(String id) async {}
 }
+
+KernelPermissionPreferences _mapPermissionPreferences(
+  Map<String, String> stored,
+) => (
+  read: (scope) => stored[scope],
+  write: (scope, choice) => stored[scope] = choice,
+);
+
+Map<String, Object?> _grokToolRequest(String id, Map<String, Object?> input) =>
+    {
+      'type': 'control_request',
+      'request_id': id,
+      'request': {
+        'subtype': 'can_use_tool',
+        'tool_name': 'GrokTool',
+        'display_name': 'Grok Build: write',
+        'input': input,
+        'decision_reason_type': 'classifier',
+      },
+    };
 
 /// Keeps recorded calls at full precision: persisted lines keep milliseconds.
 class _ExactUsageLedger extends UsageLedger {
@@ -757,7 +785,7 @@ void main() {
       'remembers confirmed Qoder permissions for new and resumed chats',
       () async {
         final launches = <ClaudeLaunch>[];
-        final catalog = _KeptQoder();
+        final catalog = _KeptSession('kept-qoder', 'Qoder history');
         late final KernelDescriptor descriptor;
         descriptor = KernelDescriptor(
           id: MockKernels.claudeCode.id,
@@ -878,9 +906,30 @@ void main() {
       expect(kernel.model.options.map((option) => option.id), contains(ref));
       expect(kernel.mode.options.map((option) => option.id), ['agent']);
       expect(kernel.mode.selected, 'agent');
-      expect(kernel.permission.options.map((option) => option.id), ['default']);
+      expect(kernel.permission.options.map((option) => option.id), [
+        'default',
+        'bypassPermissions',
+      ]);
+      expect(
+        kernel.permission.options
+            .singleWhere((option) => option.id == 'bypassPermissions')
+            .caution,
+        isTrue,
+      );
       expect(kernel.permission.selected, 'default');
+      expect(kernel.permissionScope, (
+        id: GrokEdition.kernelId,
+        label: GrokEdition.label,
+      ));
       expect(kernel.contextSize.optionsFor(ref), isEmpty);
+
+      // Pickable before the CLI is prepared; invalid choices change nothing.
+      kernel.permission.select('bypassPermissions');
+      expect(kernel.permission.selected, 'bypassPermissions');
+      kernel.permission.select('acceptEdits');
+      expect(kernel.permission.selected, 'bypassPermissions');
+      kernel.permission.select('default');
+      expect(kernel.permission.selected, 'default');
 
       kernel.prepare();
       await pumpEventQueue();
@@ -900,7 +949,8 @@ void main() {
       kernel.permission.select('bypassPermissions');
       await pumpEventQueue();
       expect(kernel.mode.selected, 'agent');
-      expect(kernel.permission.selected, 'default');
+      expect(kernel.permission.selected, 'bypassPermissions');
+      expect(launch.permissionMode, 'default');
       expect(clis.single.requests('set_permission_mode'), isEmpty);
 
       kernel.model.select(fastRef);
@@ -917,6 +967,309 @@ void main() {
         'effortLevel': 'low',
         'alwaysThinkingEnabled': true,
       });
+    });
+
+    test('answers GrokTool locally in full access and asks again after '
+        'revoking', () async {
+      final stored = <String, String>{};
+      final (:kernel, :launches, :clis, environments: _) = start(providers, {
+        'model': ref,
+        'permission': 'bypassPermissions',
+      }, permissionPreferences: _mapPermissionPreferences(stored));
+      addTearDown(kernel.dispose);
+      final interactions = <InteractionRequest>[];
+      final resolved = <String>[];
+      kernel.events.listen((event) {
+        if (event case InteractionRequested(:final request)) {
+          interactions.add(request);
+        } else if (event case InteractionResolved(:final requestId)) {
+          resolved.add(requestId);
+        }
+      });
+      kernel.prepare();
+      await pumpEventQueue();
+      final launch = launches.single;
+      final cli = clis.single;
+      expect(launch.grok, isTrue);
+      expect(launch.permissionMode, 'default');
+      expect(kernel.permission.selected, 'default');
+
+      void ask(String id, Map<String, Object?> input) =>
+          cli.push(_grokToolRequest(id, input));
+
+      // Claude Code's own bypass picked in settings does not approve Grok.
+      ask('g1', {'path': 'a.txt'});
+      await pumpEventQueue();
+      expect(interactions, hasLength(1));
+      expect((interactions.single as ApprovalRequest).toolName, 'GrokTool');
+      expect(cli.responses, isEmpty);
+      kernel.answer('g1', const ApprovalAnswer(ApprovalDecision.deny));
+      await pumpEventQueue();
+      expect(cli.responses.single['behavior'], 'deny');
+      expect(resolved, ['g1']);
+
+      kernel.permission.select('bypassPermissions');
+      expect(stored[GrokEdition.kernelId], 'bypassPermissions');
+      ask('g2', {'command': 'make'});
+      await pumpEventQueue();
+      expect(interactions, hasLength(1));
+      expect(cli.responses, hasLength(2));
+      expect(cli.responses.last, {
+        'behavior': 'allow',
+        'updatedInput': {'command': 'make'},
+      });
+      expect(resolved, ['g1']);
+      expect(launch.permissionMode, 'default');
+      expect(cli.requests('set_permission_mode'), isEmpty);
+
+      kernel.permission.select('default');
+      expect(stored[GrokEdition.kernelId], 'default');
+      ask('g3', {'path': 'b.txt'});
+      await pumpEventQueue();
+      expect(interactions, hasLength(2));
+      expect((interactions.last as ApprovalRequest).id, 'g3');
+      expect(cli.responses, hasLength(2));
+
+      // Picking full access with a card up leaves it for the user.
+      kernel.permission.select('bypassPermissions');
+      await pumpEventQueue();
+      expect(resolved, ['g1']);
+      expect(cli.responses, hasLength(2));
+      ask('g4', {'path': 'c.txt'});
+      await pumpEventQueue();
+      expect(interactions, hasLength(2));
+      expect(cli.responses, hasLength(3));
+      expect(cli.responses.last, {
+        'behavior': 'allow',
+        'updatedInput': {'path': 'c.txt'},
+      });
+
+      kernel.answer('g3', const ApprovalAnswer(ApprovalDecision.allowOnce));
+      await pumpEventQueue();
+      expect(cli.responses, hasLength(4));
+      expect(cli.responses.last['behavior'], 'allow');
+      expect((cli.responses.last['updatedInput'] as Map)['path'], 'b.txt');
+      expect(resolved, containsAll(['g1', 'g3']));
+      expect(launch.permissionMode, 'default');
+      expect(cli.requests('set_permission_mode'), isEmpty);
+    });
+
+    test('keeps Grok full access per open session and remembers it', () async {
+      final stored = <String, String>{};
+      final preferences = _mapPermissionPreferences(stored);
+      final first = start(providers, {
+        'model': ref,
+      }, permissionPreferences: preferences);
+      final second = start(providers, {
+        'model': ref,
+      }, permissionPreferences: preferences);
+      addTearDown(first.kernel.dispose);
+      addTearDown(second.kernel.dispose);
+      expect(first.kernel.permission.selected, 'default');
+      expect(second.kernel.permission.selected, 'default');
+
+      first.kernel.permission.select('bypassPermissions');
+      expect(first.kernel.permission.selected, 'bypassPermissions');
+      expect(stored, {GrokEdition.kernelId: 'bypassPermissions'});
+      // The other already-open session is not elevated silently.
+      expect(second.kernel.permission.selected, 'default');
+
+      second.kernel.prepare();
+      await pumpEventQueue();
+      final cli = second.clis.single;
+      final interactions = <InteractionRequest>[];
+      second.kernel.events.listen((event) {
+        if (event case InteractionRequested(:final request)) {
+          interactions.add(request);
+        }
+      });
+      cli.push(_grokToolRequest('g-other', {'path': 'b.txt'}));
+      await pumpEventQueue();
+      expect(interactions, hasLength(1));
+      expect(cli.responses, isEmpty);
+
+      final third = start(providers, {
+        'model': ref,
+      }, permissionPreferences: preferences);
+      addTearDown(third.kernel.dispose);
+      expect(third.kernel.permission.selected, 'bypassPermissions');
+
+      first.kernel.permission.select('default');
+      expect(stored, {GrokEdition.kernelId: 'default'});
+      final fourth = start(providers, {
+        'model': ref,
+      }, permissionPreferences: preferences);
+      addTearDown(fourth.kernel.dispose);
+      expect(fourth.kernel.permission.selected, 'default');
+    });
+
+    test(
+      'Grok full access does not leak to another kernel or its requests',
+      () async {
+        final stored = <String, String>{
+          GrokEdition.kernelId: 'bypassPermissions',
+        };
+        final (:kernel, :launches, :clis, environments: _) = start(providers, {
+          'model': ref,
+        }, permissionPreferences: _mapPermissionPreferences(stored));
+        addTearDown(kernel.dispose);
+        expect(kernel.permission.selected, 'bypassPermissions');
+        expect(kernel.permissionScope, (
+          id: GrokEdition.kernelId,
+          label: GrokEdition.label,
+        ));
+        kernel.model.select('@gw/gpt-5');
+        expect(kernel.permissionScope, isNull);
+        expect(kernel.permission.selected, 'default');
+
+        final interactions = <InteractionRequest>[];
+        kernel.events.listen((event) {
+          if (event case InteractionRequested(:final request)) {
+            interactions.add(request);
+          }
+        });
+        kernel.send(const KernelTurn(id: 'c1', text: 'hello claude'));
+        await pumpEventQueue();
+        expect(launches.single.grok, isFalse);
+        final cli = clis.single
+          ..push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 's-claude',
+            'model': 'gpt-5',
+          })
+          ..push(_grokToolRequest('c-tool', {'command': 'make'}));
+        await pumpEventQueue();
+        expect(interactions, hasLength(1));
+        expect(cli.responses, isEmpty);
+        expect(stored[GrokEdition.kernelId], 'bypassPermissions');
+      },
+    );
+
+    test(
+      'reads a revoked Grok preference only when first switching to Grok',
+      () async {
+        final stored = <String, String>{
+          GrokEdition.kernelId: 'bypassPermissions',
+        };
+        final (:kernel, :launches, :clis, environments: _) = start(providers, {
+          'model': '@gw/gpt-5',
+        }, permissionPreferences: _mapPermissionPreferences(stored));
+        addTearDown(kernel.dispose);
+        expect(kernel.permissionScope, isNull);
+        // Another session revokes full access while this one is on Claude.
+        stored[GrokEdition.kernelId] = 'default';
+
+        kernel.model.select(ref);
+        expect(kernel.permissionScope, (
+          id: GrokEdition.kernelId,
+          label: GrokEdition.label,
+        ));
+        expect(kernel.permission.selected, 'default');
+        final interactions = <InteractionRequest>[];
+        kernel.events.listen((event) {
+          if (event case InteractionRequested(:final request)) {
+            interactions.add(request);
+          }
+        });
+        kernel.prepare();
+        await pumpEventQueue();
+        expect(launches.single.grok, isTrue);
+        final cli = clis.single
+          ..push(_grokToolRequest('g-lazy', {'path': 'a.txt'}));
+        await pumpEventQueue();
+        expect(interactions, hasLength(1));
+        expect(cli.responses, isEmpty);
+      },
+    );
+
+    test('remembers Grok full access for new and resumed chats without '
+        'touching other kernels', () async {
+      final launches = <ClaudeLaunch>[];
+      final catalog = _KeptSession('kept-grok', 'Grok history');
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: MockKernels.claudeCode.id,
+        label: MockKernels.claudeCode.label,
+        icon: MockKernels.claudeCode.icon,
+        description: '',
+        catalog: catalog,
+        create: (context) => ClaudeCodeKernel(
+          descriptor,
+          context,
+          providers: providers,
+          start: (launch) async {
+            launches.add(launch);
+            return FakeCli();
+          },
+        ),
+      );
+      final preferences = MemoryPreferenceStore({
+        'settings': {'model': ref, 'permission': 'acceptEdits'},
+        'agents': {
+          catalog.session.id: {'model': ref, 'permission': 'default'},
+        },
+      });
+      Future<Workspace> open() async {
+        final workspace = Workspace(
+          kernels: [descriptor],
+          preferences: preferences,
+        );
+        addTearDown(workspace.dispose);
+        await workspace.load();
+        return workspace;
+      }
+
+      final first = await open();
+      final existing = first.threadOfSession(catalog.session.id)!.session;
+      existing.attach();
+      await pumpEventQueue();
+      expect(launches.last.grok, isTrue);
+      expect(launches.last.permissionMode, 'default');
+      expect(existing.permissionScope, (
+        id: GrokEdition.kernelId,
+        label: GrokEdition.label,
+      ));
+      expect(existing.permissions!.selected.id, 'default');
+      expect(existing.permissions!.options.map((option) => option.id), [
+        'default',
+        'bypassPermissions',
+      ]);
+      final options = existing.permissions!;
+      options.onSelected(
+        options.options.singleWhere((o) => o.id == 'bypassPermissions'),
+      );
+      expect(existing.permissions!.selected.id, 'bypassPermissions');
+      await pumpEventQueue();
+      final settings = preferences.preferences['settings'] as Map;
+      expect(settings['grok-acp.permission'], 'bypassPermissions');
+      expect(settings['permission'], 'acceptEdits');
+
+      final reopened = await open();
+      final resumed = reopened.threadOfSession(catalog.session.id)!.session;
+      resumed.attach();
+      await pumpEventQueue();
+      expect(launches.last.resume, catalog.session.id);
+      expect(launches.last.permissionMode, 'default');
+      expect(resumed.permissions!.selected.id, 'bypassPermissions');
+
+      final fresh = reopened.create().session;
+      fresh.attach();
+      await pumpEventQueue();
+      expect(launches.last.permissionMode, 'default');
+      expect(fresh.permissions!.selected.id, 'bypassPermissions');
+
+      final resumedOptions = resumed.permissions!;
+      resumedOptions.onSelected(
+        resumedOptions.options.singleWhere((o) => o.id == 'default'),
+      );
+      await pumpEventQueue();
+      expect(resumed.permissions!.selected.id, 'default');
+      expect(fresh.permissions!.selected.id, 'bypassPermissions');
+      final afterRevoke = (await open()).create().session;
+      afterRevoke.attach();
+      await pumpEventQueue();
+      expect(afterRevoke.permissions!.selected.id, 'default');
     });
 
     test('delivers model and effort settings before a queued prompt', () async {
