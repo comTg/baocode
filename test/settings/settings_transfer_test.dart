@@ -43,6 +43,8 @@ void main() {
       await here.settings.load();
       await here.settings.update('workbench.colorTheme', 'Bao Light');
       await here.settings.update('claudeCode.path', '/opt/claude');
+      await here.settings.update('modelPlugins.nodeMode', 'custom');
+      await here.settings.update('modelPlugins.nodePath', '/opt/node/bin/node');
       await here.settings.update(ModelProviders.providersKey, [
         const ModelProvider(
           id: 'gw',
@@ -64,6 +66,9 @@ void main() {
       );
       expect(without, isNot(contains('sk-gw')));
       expect(without, isNot(contains('/opt/claude')));
+      expect(without, isNot(contains('/opt/node/bin/node')));
+      expect(without, isNot(contains('modelPlugins.nodeMode')));
+      expect(without, isNot(contains('modelPlugins.nodePath')));
       final text = await SettingsTransfer.export(
         settings: here.settings,
         keybindings: here.keybindings,
@@ -77,6 +82,11 @@ void main() {
       await there.settings.load();
       await there.settings.update('editor.fontSize', 15);
       await there.settings.update('claudeCode.path', r'C:\claude.exe');
+      await there.settings.update('modelPlugins.nodeMode', 'system');
+      await there.settings.update(
+        'modelPlugins.nodePath',
+        r'C:\Program Files\nodejs\node.exe',
+      );
       final file = SettingsTransfer.parse(text)!;
       expect(file.upstreams.single.id, 'gw');
       await SettingsTransfer.import(
@@ -90,6 +100,11 @@ void main() {
       // Its own kept: what the file has not, and what is this computer's.
       expect(there.settings['editor.fontSize'], 15);
       expect(there.settings['claudeCode.path'], r'C:\claude.exe');
+      expect(there.settings['modelPlugins.nodeMode'], 'system');
+      expect(
+        there.settings['modelPlugins.nodePath'],
+        r'C:\Program Files\nodejs\node.exe',
+      );
       expect(
         there.providers.providers.single.models.single.contextWindow,
         400000,
@@ -101,6 +116,20 @@ void main() {
 
       expect(SettingsTransfer.parse('{"settings": {}}'), isNull);
       expect(SettingsTransfer.parse('not json'), isNull);
+      expect(
+        SettingsTransfer.parse(
+          jsonEncode({
+            'kind': SettingsTransfer.kind,
+            'version': SettingsTransfer.version,
+            'settings': {
+              'modelPlugins.nodeMode': 'managed',
+              'modelPlugins.nodePath': '/somewhere/node',
+              'editor.tabSize': 2,
+            },
+          }),
+        )!.settings,
+        {'editor.tabSize': 2},
+      );
     },
   );
 
