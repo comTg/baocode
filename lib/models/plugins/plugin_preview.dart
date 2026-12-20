@@ -99,6 +99,8 @@ class PluginPreviewBinding {
   final PluginPreviewResponder _responder;
   ModelProvider? _provider;
   bool _enabled = true;
+  bool _retired = false;
+  int _epoch = 0;
 
   bool get enabled => _enabled;
 
@@ -107,7 +109,9 @@ class PluginPreviewBinding {
 
   bool allowsModel(String modelId) {
     final provider = _provider;
-    if (!_enabled || !_catalog.synced || provider == null) return false;
+    if (_retired || !_enabled || !_catalog.synced || provider == null) {
+      return false;
+    }
     final entry = _catalog.byId[modelId];
     if (entry == null || !entry.available) return false;
     final model = provider.model(modelId);
@@ -117,13 +121,34 @@ class PluginPreviewBinding {
   Stream<List<int>> respond({
     required String modelId,
     required Map<String, Object?> body,
-  }) => _responder.respond(
-    PluginPreviewRequest(
-      site: site,
-      model: modelId,
-      body: Map.unmodifiable(body),
-    ),
-  );
+  }) {
+    if (_retired || !_enabled || _provider == null) {
+      return Stream<List<int>>.error(
+        StateError(pluginPreviewUnavailableMessage),
+      );
+    }
+    return _responder.respond(
+      PluginPreviewRequest(
+        site: site,
+        model: modelId,
+        body: Map.unmodifiable(body),
+      ),
+    );
+  }
+
+  void _retire() {
+    _retired = true;
+    _enabled = false;
+    _provider = null;
+    _epoch++;
+  }
+}
+
+class _IssuedBinding {
+  const _IssuedBinding(this.binding, this.epoch);
+
+  final PluginPreviewBinding binding;
+  final int epoch;
 }
 
 class _PreviewCatalog {
@@ -159,6 +184,7 @@ class PluginPreviewRegistry {
   PluginPreviewRegistry({
     required this.responder,
     Map<ModelPluginSite, PluginPreviewCatalog> catalogs = const {},
+    this._retainHistoricalProviders = false,
   }) {
     for (final MapEntry(key: site, value: catalog) in catalogs.entries) {
       bind(site, catalog);
@@ -166,7 +192,9 @@ class PluginPreviewRegistry {
   }
 
   final PluginPreviewResponder responder;
+  final bool _retainHistoricalProviders;
   final Map<ModelPluginSite, PluginPreviewBinding> _bindings = {};
+  final Expando<_IssuedBinding> _issuedBindings = Expando<_IssuedBinding>();
 
   /// Opens a fresh read-only selection snapshot: a [ModelProviders.memory]
   /// holding only the enabled sites' current catalogs. The exact provider
@@ -174,6 +202,10 @@ class PluginPreviewRegistry {
   /// registry; opening another snapshot, disabling or unbinding invalidates
   /// earlier identities. Callers refresh the snapshot after lifecycle
   /// changes so removed or disabled sites leave the selection source.
+  ///
+  /// With [retainHistoricalProviders], earlier provider objects of an
+  /// unchanged binding remain valid through weak identity references, while
+  /// rebinding, unbinding or disabling a site still retires its old objects.
   ModelProviders memorySelection() {
     final active = <ModelProvider>[
       for (final binding in _bindings.values)
@@ -184,9 +216,13 @@ class PluginPreviewRegistry {
       for (final provider in store.providers) provider.id: provider,
     };
     for (final binding in _bindings.values) {
-      binding._provider = binding._enabled
+      final provider = binding._enabled
           ? exact[pluginPreviewProviderId(binding.site)]
           : null;
+      binding._provider = provider;
+      if (provider != null && _retainHistoricalProviders) {
+        _issuedBindings[provider] = _IssuedBinding(binding, binding._epoch);
+      }
     }
     return store;
   }
@@ -203,22 +239,31 @@ class PluginPreviewRegistry {
   }
 
   /// The active binding for [provider], only for the exact provider object
-  /// created by the latest [memorySelection] snapshot for a reserved id.
+  /// created by a valid selection snapshot for a reserved id.
   PluginPreviewBinding? bindingFor(ModelProvider provider) {
     final site = ModelPluginSite.values
         .where((site) => pluginPreviewProviderId(site) == provider.id)
         .firstOrNull;
     if (site == null) return null;
     final binding = _bindings[site];
-    if (binding == null || !binding._enabled) return null;
-    if (!identical(provider, binding._provider)) return null;
+    if (binding == null || !binding._enabled || binding._retired) return null;
     if (!provider.enabled || provider.protocol != ProviderProtocol.openaiChat) {
+      return null;
+    }
+    if (identical(provider, binding._provider)) return binding;
+    if (!_retainHistoricalProviders) return null;
+    final issued = _issuedBindings[provider];
+    if (issued == null ||
+        !identical(issued.binding, binding) ||
+        issued.epoch != binding._epoch) {
       return null;
     }
     return binding;
   }
 
   void bind(ModelPluginSite site, PluginPreviewCatalog catalog) {
+    final previous = _bindings[site];
+    if (previous != null) previous._retire();
     _bindings[site] = PluginPreviewBinding._(
       site,
       _PreviewCatalog(synced: catalog.synced, models: catalog.models),
@@ -229,9 +274,9 @@ class PluginPreviewRegistry {
   void disable(ModelPluginSite site) {
     final binding = _bindings[site];
     if (binding == null) return;
-    binding
-      .._enabled = false
-      .._provider = null;
+    binding._enabled = false;
+    binding._provider = null;
+    binding._epoch++;
   }
 
   void enable(ModelPluginSite site) {
@@ -240,7 +285,8 @@ class PluginPreviewRegistry {
   }
 
   void unbind(ModelPluginSite site) {
-    _bindings.remove(site);
+    final binding = _bindings.remove(site);
+    binding?._retire();
   }
 
   static ModelProvider _providerFor(
