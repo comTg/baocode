@@ -25386,6 +25386,636 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Review & Restore'**
   String get claudeSettingsGuardReview;
+
+  /// No description provided for @modelPluginTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Community Model Plugin'**
+  String get modelPluginTitle;
+
+  /// No description provided for @modelPluginSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline check only'**
+  String get modelPluginSummary;
+
+  /// No description provided for @modelPluginDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage the community plugin shared by Qoder and Qoder CN on this machine. Offline check only; sign-in and chat are not available yet.'**
+  String get modelPluginDescription;
+
+  /// No description provided for @modelPluginMacUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline sandboxing is not yet supported on macOS, so this plugin cannot be checked or managed here.'**
+  String get modelPluginMacUnsupported;
+
+  /// No description provided for @modelPluginPackageDisplayName.
+  ///
+  /// In en, this message translates to:
+  /// **'Qoder / Qoder CN'**
+  String get modelPluginPackageDisplayName;
+
+  /// No description provided for @modelPluginSandboxTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline sandbox'**
+  String get modelPluginSandboxTitle;
+
+  /// No description provided for @modelPluginStatusTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Status'**
+  String get modelPluginStatusTitle;
+
+  /// No description provided for @modelPluginSandboxUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline sandbox helper is unavailable; install, check, update and rollback are disabled.'**
+  String get modelPluginSandboxUnavailable;
+
+  /// No description provided for @modelPluginSandboxUnavailableLinux.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline sandbox unavailable: Linux requires bubblewrap (/usr/bin/bwrap). Install, check, update and rollback are disabled.'**
+  String get modelPluginSandboxUnavailableLinux;
+
+  /// No description provided for @modelPluginStatusLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading local plugin state…'**
+  String get modelPluginStatusLoading;
+
+  /// No description provided for @modelPluginStatusLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read local plugin state.'**
+  String get modelPluginStatusLoadFailed;
+
+  /// No description provided for @modelPluginNotInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Not installed'**
+  String get modelPluginNotInstalled;
+
+  /// No description provided for @modelPluginCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Current version'**
+  String get modelPluginCurrent;
+
+  /// No description provided for @modelPluginLatestApproved.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest approved version'**
+  String get modelPluginLatestApproved;
+
+  /// No description provided for @modelPluginPrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous version'**
+  String get modelPluginPrevious;
+
+  /// No description provided for @modelPluginLockTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Version lock'**
+  String get modelPluginLockTitle;
+
+  /// No description provided for @modelPluginLockedTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Locked to {version}; unlock before updating or rolling back.'**
+  String modelPluginLockedTo(String version);
+
+  /// No description provided for @modelPluginLockUnlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Not locked'**
+  String get modelPluginLockUnlocked;
+
+  /// No description provided for @modelPluginLock.
+  ///
+  /// In en, this message translates to:
+  /// **'Lock current version'**
+  String get modelPluginLock;
+
+  /// No description provided for @modelPluginUnlock.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock'**
+  String get modelPluginUnlock;
+
+  /// No description provided for @modelPluginInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install {version}'**
+  String modelPluginInstall(String version);
+
+  /// No description provided for @modelPluginCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Check installed version'**
+  String get modelPluginCheck;
+
+  /// No description provided for @modelPluginUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'Update to {version}'**
+  String modelPluginUpdate(String version);
+
+  /// No description provided for @modelPluginRollback.
+  ///
+  /// In en, this message translates to:
+  /// **'Roll back to {version}'**
+  String modelPluginRollback(String version);
+
+  /// No description provided for @modelPluginPreflightPassed.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline preflight passed.'**
+  String get modelPluginPreflightPassed;
+
+  /// No description provided for @modelPluginCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled. Check the current status before retrying.'**
+  String get modelPluginCancelled;
+
+  /// No description provided for @modelPluginBusyInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing plugin…'**
+  String get modelPluginBusyInstall;
+
+  /// No description provided for @modelPluginBusyCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Running offline preflight…'**
+  String get modelPluginBusyCheck;
+
+  /// No description provided for @modelPluginBusyUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating plugin…'**
+  String get modelPluginBusyUpdate;
+
+  /// No description provided for @modelPluginBusyRollback.
+  ///
+  /// In en, this message translates to:
+  /// **'Rolling back plugin…'**
+  String get modelPluginBusyRollback;
+
+  /// No description provided for @modelPluginBusyLock.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating version lock…'**
+  String get modelPluginBusyLock;
+
+  /// No description provided for @modelPluginBusyNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing managed Node…'**
+  String get modelPluginBusyNode;
+
+  /// No description provided for @modelPluginErrorUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline sandbox checks are not supported on this platform.'**
+  String get modelPluginErrorUnsupported;
+
+  /// No description provided for @modelPluginErrorSandbox.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline sandbox is unavailable; the operation was refused.'**
+  String get modelPluginErrorSandbox;
+
+  /// No description provided for @modelPluginErrorNode.
+  ///
+  /// In en, this message translates to:
+  /// **'No usable Node {version} was found; check and prepare Node first.'**
+  String modelPluginErrorNode(String version);
+
+  /// No description provided for @modelPluginErrorNodeInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing managed Node failed; try again.'**
+  String get modelPluginErrorNodeInstall;
+
+  /// No description provided for @modelPluginErrorNotInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'The plugin is not installed.'**
+  String get modelPluginErrorNotInstalled;
+
+  /// No description provided for @modelPluginErrorDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not download the plugin package; check the network and try again.'**
+  String get modelPluginErrorDownload;
+
+  /// No description provided for @modelPluginErrorVerification.
+  ///
+  /// In en, this message translates to:
+  /// **'Verification of the downloaded content failed; it was refused.'**
+  String get modelPluginErrorVerification;
+
+  /// No description provided for @modelPluginErrorPreflight.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline preflight failed; the plugin was not activated.'**
+  String get modelPluginErrorPreflight;
+
+  /// No description provided for @modelPluginErrorLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'The plugin version is locked; unlock it first.'**
+  String get modelPluginErrorLocked;
+
+  /// No description provided for @modelPluginErrorNoPrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'There is no previous version to roll back to.'**
+  String get modelPluginErrorNoPrevious;
+
+  /// No description provided for @modelPluginErrorIo.
+  ///
+  /// In en, this message translates to:
+  /// **'A local file operation failed; try again.'**
+  String get modelPluginErrorIo;
+
+  /// No description provided for @modelPluginErrorUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'The operation failed; try again.'**
+  String get modelPluginErrorUnknown;
+
+  /// No description provided for @modelPluginConfirmInstallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Install community model plugin?'**
+  String get modelPluginConfirmInstallTitle;
+
+  /// No description provided for @modelPluginConfirmCheckTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Check installed community model plugin?'**
+  String get modelPluginConfirmCheckTitle;
+
+  /// No description provided for @modelPluginConfirmUpdateTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update community model plugin?'**
+  String get modelPluginConfirmUpdateTitle;
+
+  /// No description provided for @modelPluginConfirmRollbackTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Roll back community model plugin?'**
+  String get modelPluginConfirmRollbackTitle;
+
+  /// No description provided for @modelPluginConfirmLockTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Lock plugin version?'**
+  String get modelPluginConfirmLockTitle;
+
+  /// No description provided for @modelPluginConfirmUnlockTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock plugin version?'**
+  String get modelPluginConfirmUnlockTitle;
+
+  /// No description provided for @modelPluginConfirmLockDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Records a local version lock only; nothing is downloaded or run, and no account is signed in or authorized.'**
+  String get modelPluginConfirmLockDetail;
+
+  /// No description provided for @modelPluginConfirmUnlockDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Clears the local version lock only; nothing is downloaded or run, and no account is signed in or authorized.'**
+  String get modelPluginConfirmUnlockDetail;
+
+  /// No description provided for @modelPluginConfirmPackage.
+  ///
+  /// In en, this message translates to:
+  /// **'Third-party package: {packageName} {version}'**
+  String modelPluginConfirmPackage(String packageName, String version);
+
+  /// No description provided for @modelPluginConfirmSandbox.
+  ///
+  /// In en, this message translates to:
+  /// **'The plugin runs an offline preflight in a local network-isolated sandbox (both Qoder and Qoder CN sites).'**
+  String get modelPluginConfirmSandbox;
+
+  /// No description provided for @modelPluginConfirmDownloadPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloads the plugin package (about 110 KB).'**
+  String get modelPluginConfirmDownloadPlugin;
+
+  /// No description provided for @modelPluginConfirmDownloadNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloads managed Node {version} (about 34–59 MB) for this plugin only; the system environment is not changed.'**
+  String modelPluginConfirmDownloadNode(String version);
+
+  /// No description provided for @modelPluginConfirmDownloadBoth.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloads the plugin package (about 110 KB) and managed Node {version} (about 34–59 MB) for this plugin only; the system environment is not changed.'**
+  String modelPluginConfirmDownloadBoth(String version);
+
+  /// No description provided for @modelPluginConfirmNoDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing will be downloaded.'**
+  String get modelPluginConfirmNoDownload;
+
+  /// No description provided for @modelPluginConfirmNoAuth.
+  ///
+  /// In en, this message translates to:
+  /// **'No account will be signed in or authorized.'**
+  String get modelPluginConfirmNoAuth;
+
+  /// No description provided for @modelPluginConfirmInstallAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get modelPluginConfirmInstallAction;
+
+  /// No description provided for @modelPluginConfirmCheckAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Run check'**
+  String get modelPluginConfirmCheckAction;
+
+  /// No description provided for @modelPluginConfirmUpdateAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get modelPluginConfirmUpdateAction;
+
+  /// No description provided for @modelPluginConfirmRollbackAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Roll back'**
+  String get modelPluginConfirmRollbackAction;
+
+  /// No description provided for @modelPluginConfirmLockAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Lock'**
+  String get modelPluginConfirmLockAction;
+
+  /// No description provided for @modelPluginConfirmUnlockAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock'**
+  String get modelPluginConfirmUnlockAction;
+
+  /// No description provided for @modelPluginNodeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Node runtime'**
+  String get modelPluginNodeTitle;
+
+  /// No description provided for @modelPluginNodePolicy.
+  ///
+  /// In en, this message translates to:
+  /// **'Only a verified Node {version} is supported. Auto prefers a trusted system version.'**
+  String modelPluginNodePolicy(String version);
+
+  /// No description provided for @modelPluginNodeMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Node selection'**
+  String get modelPluginNodeMode;
+
+  /// No description provided for @modelPluginNodeResultTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Check result'**
+  String get modelPluginNodeResultTitle;
+
+  /// No description provided for @modelPluginNodeModeAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto'**
+  String get modelPluginNodeModeAuto;
+
+  /// No description provided for @modelPluginNodeModeSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'System only'**
+  String get modelPluginNodeModeSystem;
+
+  /// No description provided for @modelPluginNodeModeManaged.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed only'**
+  String get modelPluginNodeModeManaged;
+
+  /// No description provided for @modelPluginNodeModeCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom path'**
+  String get modelPluginNodeModeCustom;
+
+  /// No description provided for @modelPluginNodeAutoPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred path (optional)'**
+  String get modelPluginNodeAutoPath;
+
+  /// No description provided for @modelPluginNodeCustomPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Node executable path'**
+  String get modelPluginNodeCustomPath;
+
+  /// No description provided for @modelPluginNodeClearPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get modelPluginNodeClearPath;
+
+  /// No description provided for @modelPluginNodePathHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Absolute path ending in node or node.exe.'**
+  String get modelPluginNodePathHint;
+
+  /// No description provided for @modelPluginNodeCustomRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'A Node path is required in custom path mode.'**
+  String get modelPluginNodeCustomRequired;
+
+  /// No description provided for @modelPluginNodeSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save Node settings.'**
+  String get modelPluginNodeSaveFailed;
+
+  /// No description provided for @modelPluginNodeDetect.
+  ///
+  /// In en, this message translates to:
+  /// **'Check Node'**
+  String get modelPluginNodeDetect;
+
+  /// No description provided for @modelPluginNodeDetecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking Node…'**
+  String get modelPluginNodeDetecting;
+
+  /// No description provided for @modelPluginNodeFoundTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Node available'**
+  String get modelPluginNodeFoundTitle;
+
+  /// No description provided for @modelPluginNodeSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source: {source}'**
+  String modelPluginNodeSource(String source);
+
+  /// No description provided for @modelPluginNodePath.
+  ///
+  /// In en, this message translates to:
+  /// **'Path: {path}'**
+  String modelPluginNodePath(String path);
+
+  /// No description provided for @modelPluginNodeVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Version: {version}'**
+  String modelPluginNodeVersion(String version);
+
+  /// No description provided for @modelPluginNodeUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No usable Node {version} was found.'**
+  String modelPluginNodeUnavailable(String version);
+
+  /// No description provided for @modelPluginNodeIssueNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'No Node executable was found.'**
+  String get modelPluginNodeIssueNotFound;
+
+  /// No description provided for @modelPluginNodeIssueRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'The path or executable is not accepted.'**
+  String get modelPluginNodeIssueRejected;
+
+  /// No description provided for @modelPluginNodeIssueUntrusted.
+  ///
+  /// In en, this message translates to:
+  /// **'The file did not pass the pinned trust check.'**
+  String get modelPluginNodeIssueUntrusted;
+
+  /// No description provided for @modelPluginNodeIssueProbeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not run or confirm the Node version.'**
+  String get modelPluginNodeIssueProbeFailed;
+
+  /// No description provided for @modelPluginNodeIssueIncompatible.
+  ///
+  /// In en, this message translates to:
+  /// **'Node {version} or a newer compatible version is required.'**
+  String modelPluginNodeIssueIncompatible(String version);
+
+  /// No description provided for @modelPluginNodeIssueChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The file changed during the check.'**
+  String get modelPluginNodeIssueChanged;
+
+  /// No description provided for @modelPluginNodeIssueNeedsDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed Node {version} needs to be prepared.'**
+  String modelPluginNodeIssueNeedsDownload(String version);
+
+  /// No description provided for @modelPluginNodeIssueManagedFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not check managed Node.'**
+  String get modelPluginNodeIssueManagedFailed;
+
+  /// No description provided for @modelPluginNodeIssueInstallFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing managed Node failed.'**
+  String get modelPluginNodeIssueInstallFailed;
+
+  /// No description provided for @modelPluginSourcePreferred.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred path'**
+  String get modelPluginSourcePreferred;
+
+  /// No description provided for @modelPluginSourceCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom path'**
+  String get modelPluginSourceCustom;
+
+  /// No description provided for @modelPluginSourceSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'System'**
+  String get modelPluginSourceSystem;
+
+  /// No description provided for @modelPluginSourceManaged.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed'**
+  String get modelPluginSourceManaged;
+
+  /// No description provided for @modelPluginSourceDownloaded.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed (downloaded)'**
+  String get modelPluginSourceDownloaded;
+
+  /// No description provided for @modelPluginPrepareNode.
+  ///
+  /// In en, this message translates to:
+  /// **'Prepare managed Node'**
+  String get modelPluginPrepareNode;
+
+  /// No description provided for @modelPluginConfirmPrepareNodeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Prepare managed Node {version}?'**
+  String modelPluginConfirmPrepareNodeTitle(String version);
+
+  /// No description provided for @modelPluginConfirmPrepareNodeDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloads managed Node {version} (about 34–59 MB) for offline plugin checks only; the system environment is not changed and no account is signed in or authorized.'**
+  String modelPluginConfirmPrepareNodeDetail(String version);
+
+  /// No description provided for @modelPluginConfirmPrepareNodeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Download'**
+  String get modelPluginConfirmPrepareNodeAction;
+
+  /// No description provided for @modelPluginNodePrepared.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed Node is prepared; check again.'**
+  String get modelPluginNodePrepared;
 }
 
 class _AppLocalizationsDelegate

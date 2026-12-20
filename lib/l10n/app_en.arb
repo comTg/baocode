@@ -9798,5 +9798,232 @@
       }
     }
   },
-  "claudeSettingsGuardReview": "Review & Restore"
+  "claudeSettingsGuardReview": "Review & Restore",
+  "modelPluginTitle": "Community Model Plugin",
+  "modelPluginSummary": "Offline check only",
+  "modelPluginDescription": "Manage the community plugin shared by Qoder and Qoder CN on this machine. Offline check only; sign-in and chat are not available yet.",
+  "modelPluginMacUnsupported": "Offline sandboxing is not yet supported on macOS, so this plugin cannot be checked or managed here.",
+  "modelPluginPackageDisplayName": "Qoder / Qoder CN",
+  "modelPluginSandboxTitle": "Offline sandbox",
+  "modelPluginStatusTitle": "Status",
+  "modelPluginSandboxUnavailable": "Offline sandbox helper is unavailable; install, check, update and rollback are disabled.",
+  "modelPluginSandboxUnavailableLinux": "Offline sandbox unavailable: Linux requires bubblewrap (/usr/bin/bwrap). Install, check, update and rollback are disabled.",
+  "modelPluginStatusLoading": "Reading local plugin state…",
+  "modelPluginStatusLoadFailed": "Could not read local plugin state.",
+  "modelPluginNotInstalled": "Not installed",
+  "modelPluginCurrent": "Current version",
+  "modelPluginLatestApproved": "Latest approved version",
+  "modelPluginPrevious": "Previous version",
+  "modelPluginLockTitle": "Version lock",
+  "modelPluginLockedTo": "Locked to {version}; unlock before updating or rolling back.",
+  "@modelPluginLockedTo": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginLockUnlocked": "Not locked",
+  "modelPluginLock": "Lock current version",
+  "modelPluginUnlock": "Unlock",
+  "modelPluginInstall": "Install {version}",
+  "@modelPluginInstall": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginCheck": "Check installed version",
+  "modelPluginUpdate": "Update to {version}",
+  "@modelPluginUpdate": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginRollback": "Roll back to {version}",
+  "@modelPluginRollback": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginPreflightPassed": "Offline preflight passed.",
+  "modelPluginCancelled": "Cancelled. Check the current status before retrying.",
+  "modelPluginBusyInstall": "Installing plugin…",
+  "modelPluginBusyCheck": "Running offline preflight…",
+  "modelPluginBusyUpdate": "Updating plugin…",
+  "modelPluginBusyRollback": "Rolling back plugin…",
+  "modelPluginBusyLock": "Updating version lock…",
+  "modelPluginBusyNode": "Preparing managed Node…",
+  "modelPluginErrorUnsupported": "Offline sandbox checks are not supported on this platform.",
+  "modelPluginErrorSandbox": "Offline sandbox is unavailable; the operation was refused.",
+  "modelPluginErrorNode": "No usable Node {version} was found; check and prepare Node first.",
+  "@modelPluginErrorNode": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginErrorNodeInstall": "Preparing managed Node failed; try again.",
+  "modelPluginErrorNotInstalled": "The plugin is not installed.",
+  "modelPluginErrorDownload": "Could not download the plugin package; check the network and try again.",
+  "modelPluginErrorVerification": "Verification of the downloaded content failed; it was refused.",
+  "modelPluginErrorPreflight": "Offline preflight failed; the plugin was not activated.",
+  "modelPluginErrorLocked": "The plugin version is locked; unlock it first.",
+  "modelPluginErrorNoPrevious": "There is no previous version to roll back to.",
+  "modelPluginErrorIo": "A local file operation failed; try again.",
+  "modelPluginErrorUnknown": "The operation failed; try again.",
+  "modelPluginConfirmInstallTitle": "Install community model plugin?",
+  "modelPluginConfirmCheckTitle": "Check installed community model plugin?",
+  "modelPluginConfirmUpdateTitle": "Update community model plugin?",
+  "modelPluginConfirmRollbackTitle": "Roll back community model plugin?",
+  "modelPluginConfirmLockTitle": "Lock plugin version?",
+  "modelPluginConfirmUnlockTitle": "Unlock plugin version?",
+  "modelPluginConfirmLockDetail": "Records a local version lock only; nothing is downloaded or run, and no account is signed in or authorized.",
+  "modelPluginConfirmUnlockDetail": "Clears the local version lock only; nothing is downloaded or run, and no account is signed in or authorized.",
+  "modelPluginConfirmPackage": "Third-party package: {packageName} {version}",
+  "@modelPluginConfirmPackage": {
+    "placeholders": {
+      "packageName": {
+        "type": "String"
+      },
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginConfirmSandbox": "The plugin runs an offline preflight in a local network-isolated sandbox (both Qoder and Qoder CN sites).",
+  "modelPluginConfirmDownloadPlugin": "Downloads the plugin package (about 110 KB).",
+  "modelPluginConfirmDownloadNode": "Downloads managed Node {version} (about 34–59 MB) for this plugin only; the system environment is not changed.",
+  "@modelPluginConfirmDownloadNode": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginConfirmDownloadBoth": "Downloads the plugin package (about 110 KB) and managed Node {version} (about 34–59 MB) for this plugin only; the system environment is not changed.",
+  "@modelPluginConfirmDownloadBoth": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginConfirmNoDownload": "Nothing will be downloaded.",
+  "modelPluginConfirmNoAuth": "No account will be signed in or authorized.",
+  "modelPluginConfirmInstallAction": "Install",
+  "modelPluginConfirmCheckAction": "Run check",
+  "modelPluginConfirmUpdateAction": "Update",
+  "modelPluginConfirmRollbackAction": "Roll back",
+  "modelPluginConfirmLockAction": "Lock",
+  "modelPluginConfirmUnlockAction": "Unlock",
+  "modelPluginNodeTitle": "Node runtime",
+  "modelPluginNodePolicy": "Only a verified Node {version} is supported. Auto prefers a trusted system version.",
+  "@modelPluginNodePolicy": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginNodeMode": "Node selection",
+  "modelPluginNodeResultTitle": "Check result",
+  "modelPluginNodeModeAuto": "Auto",
+  "modelPluginNodeModeSystem": "System only",
+  "modelPluginNodeModeManaged": "Managed only",
+  "modelPluginNodeModeCustom": "Custom path",
+  "modelPluginNodeAutoPath": "Preferred path (optional)",
+  "modelPluginNodeCustomPath": "Node executable path",
+  "modelPluginNodeClearPath": "Clear",
+  "modelPluginNodePathHint": "Absolute path ending in node or node.exe.",
+  "modelPluginNodeCustomRequired": "A Node path is required in custom path mode.",
+  "modelPluginNodeSaveFailed": "Could not save Node settings.",
+  "modelPluginNodeDetect": "Check Node",
+  "modelPluginNodeDetecting": "Checking Node…",
+  "modelPluginNodeFoundTitle": "Node available",
+  "modelPluginNodeSource": "Source: {source}",
+  "@modelPluginNodeSource": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginNodePath": "Path: {path}",
+  "@modelPluginNodePath": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginNodeVersion": "Version: {version}",
+  "@modelPluginNodeVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginNodeUnavailable": "No usable Node {version} was found.",
+  "@modelPluginNodeUnavailable": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginNodeIssueNotFound": "No Node executable was found.",
+  "modelPluginNodeIssueRejected": "The path or executable is not accepted.",
+  "modelPluginNodeIssueUntrusted": "The file did not pass the pinned trust check.",
+  "modelPluginNodeIssueProbeFailed": "Could not run or confirm the Node version.",
+  "modelPluginNodeIssueIncompatible": "Node {version} or a newer compatible version is required.",
+  "@modelPluginNodeIssueIncompatible": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginNodeIssueChanged": "The file changed during the check.",
+  "modelPluginNodeIssueNeedsDownload": "Managed Node {version} needs to be prepared.",
+  "@modelPluginNodeIssueNeedsDownload": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginNodeIssueManagedFailed": "Could not check managed Node.",
+  "modelPluginNodeIssueInstallFailed": "Preparing managed Node failed.",
+  "modelPluginSourcePreferred": "Preferred path",
+  "modelPluginSourceCustom": "Custom path",
+  "modelPluginSourceSystem": "System",
+  "modelPluginSourceManaged": "Managed",
+  "modelPluginSourceDownloaded": "Managed (downloaded)",
+  "modelPluginPrepareNode": "Prepare managed Node",
+  "modelPluginConfirmPrepareNodeTitle": "Prepare managed Node {version}?",
+  "@modelPluginConfirmPrepareNodeTitle": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginConfirmPrepareNodeDetail": "Downloads managed Node {version} (about 34–59 MB) for offline plugin checks only; the system environment is not changed and no account is signed in or authorized.",
+  "@modelPluginConfirmPrepareNodeDetail": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "modelPluginConfirmPrepareNodeAction": "Download",
+  "modelPluginNodePrepared": "Managed Node is prepared; check again."
 }

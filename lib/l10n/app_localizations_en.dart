@@ -15708,4 +15708,384 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get claudeSettingsGuardReview => 'Review & Restore';
+
+  @override
+  String get modelPluginTitle => 'Community Model Plugin';
+
+  @override
+  String get modelPluginSummary => 'Offline check only';
+
+  @override
+  String get modelPluginDescription =>
+      'Manage the community plugin shared by Qoder and Qoder CN on this machine. Offline check only; sign-in and chat are not available yet.';
+
+  @override
+  String get modelPluginMacUnsupported =>
+      'Offline sandboxing is not yet supported on macOS, so this plugin cannot be checked or managed here.';
+
+  @override
+  String get modelPluginPackageDisplayName => 'Qoder / Qoder CN';
+
+  @override
+  String get modelPluginSandboxTitle => 'Offline sandbox';
+
+  @override
+  String get modelPluginStatusTitle => 'Status';
+
+  @override
+  String get modelPluginSandboxUnavailable =>
+      'Offline sandbox helper is unavailable; install, check, update and rollback are disabled.';
+
+  @override
+  String get modelPluginSandboxUnavailableLinux =>
+      'Offline sandbox unavailable: Linux requires bubblewrap (/usr/bin/bwrap). Install, check, update and rollback are disabled.';
+
+  @override
+  String get modelPluginStatusLoading => 'Reading local plugin state…';
+
+  @override
+  String get modelPluginStatusLoadFailed =>
+      'Could not read local plugin state.';
+
+  @override
+  String get modelPluginNotInstalled => 'Not installed';
+
+  @override
+  String get modelPluginCurrent => 'Current version';
+
+  @override
+  String get modelPluginLatestApproved => 'Latest approved version';
+
+  @override
+  String get modelPluginPrevious => 'Previous version';
+
+  @override
+  String get modelPluginLockTitle => 'Version lock';
+
+  @override
+  String modelPluginLockedTo(String version) {
+    return 'Locked to $version; unlock before updating or rolling back.';
+  }
+
+  @override
+  String get modelPluginLockUnlocked => 'Not locked';
+
+  @override
+  String get modelPluginLock => 'Lock current version';
+
+  @override
+  String get modelPluginUnlock => 'Unlock';
+
+  @override
+  String modelPluginInstall(String version) {
+    return 'Install $version';
+  }
+
+  @override
+  String get modelPluginCheck => 'Check installed version';
+
+  @override
+  String modelPluginUpdate(String version) {
+    return 'Update to $version';
+  }
+
+  @override
+  String modelPluginRollback(String version) {
+    return 'Roll back to $version';
+  }
+
+  @override
+  String get modelPluginPreflightPassed => 'Offline preflight passed.';
+
+  @override
+  String get modelPluginCancelled =>
+      'Cancelled. Check the current status before retrying.';
+
+  @override
+  String get modelPluginBusyInstall => 'Installing plugin…';
+
+  @override
+  String get modelPluginBusyCheck => 'Running offline preflight…';
+
+  @override
+  String get modelPluginBusyUpdate => 'Updating plugin…';
+
+  @override
+  String get modelPluginBusyRollback => 'Rolling back plugin…';
+
+  @override
+  String get modelPluginBusyLock => 'Updating version lock…';
+
+  @override
+  String get modelPluginBusyNode => 'Preparing managed Node…';
+
+  @override
+  String get modelPluginErrorUnsupported =>
+      'Offline sandbox checks are not supported on this platform.';
+
+  @override
+  String get modelPluginErrorSandbox =>
+      'Offline sandbox is unavailable; the operation was refused.';
+
+  @override
+  String modelPluginErrorNode(String version) {
+    return 'No usable Node $version was found; check and prepare Node first.';
+  }
+
+  @override
+  String get modelPluginErrorNodeInstall =>
+      'Preparing managed Node failed; try again.';
+
+  @override
+  String get modelPluginErrorNotInstalled => 'The plugin is not installed.';
+
+  @override
+  String get modelPluginErrorDownload =>
+      'Could not download the plugin package; check the network and try again.';
+
+  @override
+  String get modelPluginErrorVerification =>
+      'Verification of the downloaded content failed; it was refused.';
+
+  @override
+  String get modelPluginErrorPreflight =>
+      'Offline preflight failed; the plugin was not activated.';
+
+  @override
+  String get modelPluginErrorLocked =>
+      'The plugin version is locked; unlock it first.';
+
+  @override
+  String get modelPluginErrorNoPrevious =>
+      'There is no previous version to roll back to.';
+
+  @override
+  String get modelPluginErrorIo => 'A local file operation failed; try again.';
+
+  @override
+  String get modelPluginErrorUnknown => 'The operation failed; try again.';
+
+  @override
+  String get modelPluginConfirmInstallTitle =>
+      'Install community model plugin?';
+
+  @override
+  String get modelPluginConfirmCheckTitle =>
+      'Check installed community model plugin?';
+
+  @override
+  String get modelPluginConfirmUpdateTitle => 'Update community model plugin?';
+
+  @override
+  String get modelPluginConfirmRollbackTitle =>
+      'Roll back community model plugin?';
+
+  @override
+  String get modelPluginConfirmLockTitle => 'Lock plugin version?';
+
+  @override
+  String get modelPluginConfirmUnlockTitle => 'Unlock plugin version?';
+
+  @override
+  String get modelPluginConfirmLockDetail =>
+      'Records a local version lock only; nothing is downloaded or run, and no account is signed in or authorized.';
+
+  @override
+  String get modelPluginConfirmUnlockDetail =>
+      'Clears the local version lock only; nothing is downloaded or run, and no account is signed in or authorized.';
+
+  @override
+  String modelPluginConfirmPackage(String packageName, String version) {
+    return 'Third-party package: $packageName $version';
+  }
+
+  @override
+  String get modelPluginConfirmSandbox =>
+      'The plugin runs an offline preflight in a local network-isolated sandbox (both Qoder and Qoder CN sites).';
+
+  @override
+  String get modelPluginConfirmDownloadPlugin =>
+      'Downloads the plugin package (about 110 KB).';
+
+  @override
+  String modelPluginConfirmDownloadNode(String version) {
+    return 'Downloads managed Node $version (about 34–59 MB) for this plugin only; the system environment is not changed.';
+  }
+
+  @override
+  String modelPluginConfirmDownloadBoth(String version) {
+    return 'Downloads the plugin package (about 110 KB) and managed Node $version (about 34–59 MB) for this plugin only; the system environment is not changed.';
+  }
+
+  @override
+  String get modelPluginConfirmNoDownload => 'Nothing will be downloaded.';
+
+  @override
+  String get modelPluginConfirmNoAuth =>
+      'No account will be signed in or authorized.';
+
+  @override
+  String get modelPluginConfirmInstallAction => 'Install';
+
+  @override
+  String get modelPluginConfirmCheckAction => 'Run check';
+
+  @override
+  String get modelPluginConfirmUpdateAction => 'Update';
+
+  @override
+  String get modelPluginConfirmRollbackAction => 'Roll back';
+
+  @override
+  String get modelPluginConfirmLockAction => 'Lock';
+
+  @override
+  String get modelPluginConfirmUnlockAction => 'Unlock';
+
+  @override
+  String get modelPluginNodeTitle => 'Node runtime';
+
+  @override
+  String modelPluginNodePolicy(String version) {
+    return 'Only a verified Node $version is supported. Auto prefers a trusted system version.';
+  }
+
+  @override
+  String get modelPluginNodeMode => 'Node selection';
+
+  @override
+  String get modelPluginNodeResultTitle => 'Check result';
+
+  @override
+  String get modelPluginNodeModeAuto => 'Auto';
+
+  @override
+  String get modelPluginNodeModeSystem => 'System only';
+
+  @override
+  String get modelPluginNodeModeManaged => 'Managed only';
+
+  @override
+  String get modelPluginNodeModeCustom => 'Custom path';
+
+  @override
+  String get modelPluginNodeAutoPath => 'Preferred path (optional)';
+
+  @override
+  String get modelPluginNodeCustomPath => 'Node executable path';
+
+  @override
+  String get modelPluginNodeClearPath => 'Clear';
+
+  @override
+  String get modelPluginNodePathHint =>
+      'Absolute path ending in node or node.exe.';
+
+  @override
+  String get modelPluginNodeCustomRequired =>
+      'A Node path is required in custom path mode.';
+
+  @override
+  String get modelPluginNodeSaveFailed => 'Could not save Node settings.';
+
+  @override
+  String get modelPluginNodeDetect => 'Check Node';
+
+  @override
+  String get modelPluginNodeDetecting => 'Checking Node…';
+
+  @override
+  String get modelPluginNodeFoundTitle => 'Node available';
+
+  @override
+  String modelPluginNodeSource(String source) {
+    return 'Source: $source';
+  }
+
+  @override
+  String modelPluginNodePath(String path) {
+    return 'Path: $path';
+  }
+
+  @override
+  String modelPluginNodeVersion(String version) {
+    return 'Version: $version';
+  }
+
+  @override
+  String modelPluginNodeUnavailable(String version) {
+    return 'No usable Node $version was found.';
+  }
+
+  @override
+  String get modelPluginNodeIssueNotFound => 'No Node executable was found.';
+
+  @override
+  String get modelPluginNodeIssueRejected =>
+      'The path or executable is not accepted.';
+
+  @override
+  String get modelPluginNodeIssueUntrusted =>
+      'The file did not pass the pinned trust check.';
+
+  @override
+  String get modelPluginNodeIssueProbeFailed =>
+      'Could not run or confirm the Node version.';
+
+  @override
+  String modelPluginNodeIssueIncompatible(String version) {
+    return 'Node $version or a newer compatible version is required.';
+  }
+
+  @override
+  String get modelPluginNodeIssueChanged =>
+      'The file changed during the check.';
+
+  @override
+  String modelPluginNodeIssueNeedsDownload(String version) {
+    return 'Managed Node $version needs to be prepared.';
+  }
+
+  @override
+  String get modelPluginNodeIssueManagedFailed =>
+      'Could not check managed Node.';
+
+  @override
+  String get modelPluginNodeIssueInstallFailed =>
+      'Preparing managed Node failed.';
+
+  @override
+  String get modelPluginSourcePreferred => 'Preferred path';
+
+  @override
+  String get modelPluginSourceCustom => 'Custom path';
+
+  @override
+  String get modelPluginSourceSystem => 'System';
+
+  @override
+  String get modelPluginSourceManaged => 'Managed';
+
+  @override
+  String get modelPluginSourceDownloaded => 'Managed (downloaded)';
+
+  @override
+  String get modelPluginPrepareNode => 'Prepare managed Node';
+
+  @override
+  String modelPluginConfirmPrepareNodeTitle(String version) {
+    return 'Prepare managed Node $version?';
+  }
+
+  @override
+  String modelPluginConfirmPrepareNodeDetail(String version) {
+    return 'Downloads managed Node $version (about 34–59 MB) for offline plugin checks only; the system environment is not changed and no account is signed in or authorized.';
+  }
+
+  @override
+  String get modelPluginConfirmPrepareNodeAction => 'Download';
+
+  @override
+  String get modelPluginNodePrepared =>
+      'Managed Node is prepared; check again.';
 }

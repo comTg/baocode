@@ -14809,4 +14809,356 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get claudeSettingsGuardReview => '查看并恢复';
+
+  @override
+  String get modelPluginTitle => '社区模型插件';
+
+  @override
+  String get modelPluginSummary => '仅离线检查';
+
+  @override
+  String get modelPluginDescription =>
+      '管理本机 Qoder 与 Qoder CN 共享的社区插件。仅离线检查，尚不能登录或对话。';
+
+  @override
+  String get modelPluginMacUnsupported => 'macOS 暂不支持离线沙箱，无法检查或管理该插件。';
+
+  @override
+  String get modelPluginPackageDisplayName => 'Qoder / Qoder CN';
+
+  @override
+  String get modelPluginSandboxTitle => '离线沙箱';
+
+  @override
+  String get modelPluginStatusTitle => '状态';
+
+  @override
+  String get modelPluginSandboxUnavailable => '离线沙箱组件不可用，无法安装、检查、更新或回退插件。';
+
+  @override
+  String get modelPluginSandboxUnavailableLinux =>
+      '离线沙箱不可用：Linux 需要安装 bubblewrap（/usr/bin/bwrap）。无法安装、检查、更新或回退插件。';
+
+  @override
+  String get modelPluginStatusLoading => '正在读取本地插件状态…';
+
+  @override
+  String get modelPluginStatusLoadFailed => '无法读取本地插件状态。';
+
+  @override
+  String get modelPluginNotInstalled => '未安装';
+
+  @override
+  String get modelPluginCurrent => '当前版本';
+
+  @override
+  String get modelPluginLatestApproved => '最新已核准版本';
+
+  @override
+  String get modelPluginPrevious => '上一个版本';
+
+  @override
+  String get modelPluginLockTitle => '版本锁定';
+
+  @override
+  String modelPluginLockedTo(String version) {
+    return '已锁定到 $version，解锁前不能更新或回退。';
+  }
+
+  @override
+  String get modelPluginLockUnlocked => '未锁定';
+
+  @override
+  String get modelPluginLock => '锁定当前版本';
+
+  @override
+  String get modelPluginUnlock => '解锁';
+
+  @override
+  String modelPluginInstall(String version) {
+    return '安装 $version';
+  }
+
+  @override
+  String get modelPluginCheck => '检查已安装版本';
+
+  @override
+  String modelPluginUpdate(String version) {
+    return '更新到 $version';
+  }
+
+  @override
+  String modelPluginRollback(String version) {
+    return '回退到 $version';
+  }
+
+  @override
+  String get modelPluginPreflightPassed => '离线预检通过。';
+
+  @override
+  String get modelPluginCancelled => '已取消。请先查看当前状态后再重试。';
+
+  @override
+  String get modelPluginBusyInstall => '正在安装插件…';
+
+  @override
+  String get modelPluginBusyCheck => '正在运行离线预检…';
+
+  @override
+  String get modelPluginBusyUpdate => '正在更新插件…';
+
+  @override
+  String get modelPluginBusyRollback => '正在回退插件…';
+
+  @override
+  String get modelPluginBusyLock => '正在更新版本锁…';
+
+  @override
+  String get modelPluginBusyNode => '正在准备托管 Node…';
+
+  @override
+  String get modelPluginErrorUnsupported => '当前平台不支持离线沙箱检查。';
+
+  @override
+  String get modelPluginErrorSandbox => '离线沙箱不可用，操作已拒绝。';
+
+  @override
+  String modelPluginErrorNode(String version) {
+    return '没有可用的 Node $version，请先检测并准备 Node。';
+  }
+
+  @override
+  String get modelPluginErrorNodeInstall => '托管 Node 准备失败，请重试。';
+
+  @override
+  String get modelPluginErrorNotInstalled => '插件尚未安装。';
+
+  @override
+  String get modelPluginErrorDownload => '下载插件包失败，请检查网络后重试。';
+
+  @override
+  String get modelPluginErrorVerification => '下载内容校验失败，已拒绝使用。';
+
+  @override
+  String get modelPluginErrorPreflight => '离线预检失败，插件未启用。';
+
+  @override
+  String get modelPluginErrorLocked => '插件版本已锁定，请先解锁。';
+
+  @override
+  String get modelPluginErrorNoPrevious => '没有可回退的上一个版本。';
+
+  @override
+  String get modelPluginErrorIo => '本地文件读写失败，请重试。';
+
+  @override
+  String get modelPluginErrorUnknown => '操作失败，请重试。';
+
+  @override
+  String get modelPluginConfirmInstallTitle => '安装社区模型插件？';
+
+  @override
+  String get modelPluginConfirmCheckTitle => '检查已安装的社区模型插件？';
+
+  @override
+  String get modelPluginConfirmUpdateTitle => '更新社区模型插件？';
+
+  @override
+  String get modelPluginConfirmRollbackTitle => '回退社区模型插件？';
+
+  @override
+  String get modelPluginConfirmLockTitle => '锁定插件版本？';
+
+  @override
+  String get modelPluginConfirmUnlockTitle => '解锁插件版本？';
+
+  @override
+  String get modelPluginConfirmLockDetail => '仅记录本地版本锁，不下载文件、不运行插件，也不登录或授权。';
+
+  @override
+  String get modelPluginConfirmUnlockDetail => '仅清除本地版本锁，不下载文件、不运行插件，也不登录或授权。';
+
+  @override
+  String modelPluginConfirmPackage(String packageName, String version) {
+    return '第三方包：$packageName $version';
+  }
+
+  @override
+  String get modelPluginConfirmSandbox =>
+      '插件会在本机断网沙箱中运行离线预检（Qoder 与 Qoder CN 两个站点）。';
+
+  @override
+  String get modelPluginConfirmDownloadPlugin => '将下载插件包约 110 KB。';
+
+  @override
+  String modelPluginConfirmDownloadNode(String version) {
+    return '将下载托管 Node $version 约 34–59 MB，仅用于本插件，不修改系统环境。';
+  }
+
+  @override
+  String modelPluginConfirmDownloadBoth(String version) {
+    return '将下载插件包约 110 KB，并下载托管 Node $version 约 34–59 MB，仅用于本插件，不修改系统环境。';
+  }
+
+  @override
+  String get modelPluginConfirmNoDownload => '不会下载任何内容。';
+
+  @override
+  String get modelPluginConfirmNoAuth => '不会登录或授权任何账号。';
+
+  @override
+  String get modelPluginConfirmInstallAction => '确认安装';
+
+  @override
+  String get modelPluginConfirmCheckAction => '确认检查';
+
+  @override
+  String get modelPluginConfirmUpdateAction => '确认更新';
+
+  @override
+  String get modelPluginConfirmRollbackAction => '确认回退';
+
+  @override
+  String get modelPluginConfirmLockAction => '确认锁定';
+
+  @override
+  String get modelPluginConfirmUnlockAction => '确认解锁';
+
+  @override
+  String get modelPluginNodeTitle => 'Node 运行环境';
+
+  @override
+  String modelPluginNodePolicy(String version) {
+    return '当前仅支持校验通过的 Node $version；自动模式会优先复用可信的系统版本。';
+  }
+
+  @override
+  String get modelPluginNodeMode => 'Node 选择方式';
+
+  @override
+  String get modelPluginNodeResultTitle => '检测结果';
+
+  @override
+  String get modelPluginNodeModeAuto => '自动';
+
+  @override
+  String get modelPluginNodeModeSystem => '仅系统';
+
+  @override
+  String get modelPluginNodeModeManaged => '仅托管';
+
+  @override
+  String get modelPluginNodeModeCustom => '指定路径';
+
+  @override
+  String get modelPluginNodeAutoPath => '首选路径（可选）';
+
+  @override
+  String get modelPluginNodeCustomPath => 'Node 可执行文件路径';
+
+  @override
+  String get modelPluginNodeClearPath => '清除';
+
+  @override
+  String get modelPluginNodePathHint => '绝对路径，文件名需为 node 或 node.exe。';
+
+  @override
+  String get modelPluginNodeCustomRequired => '指定路径模式下必须填写 Node 路径。';
+
+  @override
+  String get modelPluginNodeSaveFailed => '无法保存 Node 设置。';
+
+  @override
+  String get modelPluginNodeDetect => '检测 Node';
+
+  @override
+  String get modelPluginNodeDetecting => '正在检测 Node…';
+
+  @override
+  String get modelPluginNodeFoundTitle => 'Node 可用';
+
+  @override
+  String modelPluginNodeSource(String source) {
+    return '来源：$source';
+  }
+
+  @override
+  String modelPluginNodePath(String path) {
+    return '路径：$path';
+  }
+
+  @override
+  String modelPluginNodeVersion(String version) {
+    return '版本：$version';
+  }
+
+  @override
+  String modelPluginNodeUnavailable(String version) {
+    return '未找到可用的 Node $version。';
+  }
+
+  @override
+  String get modelPluginNodeIssueNotFound => '未找到 Node 可执行文件。';
+
+  @override
+  String get modelPluginNodeIssueRejected => '路径或可执行文件不符合要求。';
+
+  @override
+  String get modelPluginNodeIssueUntrusted => '校验失败，文件未通过信任检查。';
+
+  @override
+  String get modelPluginNodeIssueProbeFailed => '无法运行或确认 Node 版本。';
+
+  @override
+  String modelPluginNodeIssueIncompatible(String version) {
+    return '需要 Node $version 或更新的兼容版本。';
+  }
+
+  @override
+  String get modelPluginNodeIssueChanged => '检测期间文件发生变化。';
+
+  @override
+  String modelPluginNodeIssueNeedsDownload(String version) {
+    return '需要准备托管 Node $version。';
+  }
+
+  @override
+  String get modelPluginNodeIssueManagedFailed => '无法检查托管 Node。';
+
+  @override
+  String get modelPluginNodeIssueInstallFailed => '托管 Node 准备失败。';
+
+  @override
+  String get modelPluginSourcePreferred => '首选路径';
+
+  @override
+  String get modelPluginSourceCustom => '指定路径';
+
+  @override
+  String get modelPluginSourceSystem => '系统';
+
+  @override
+  String get modelPluginSourceManaged => '托管';
+
+  @override
+  String get modelPluginSourceDownloaded => '托管（已下载）';
+
+  @override
+  String get modelPluginPrepareNode => '准备托管 Node';
+
+  @override
+  String modelPluginConfirmPrepareNodeTitle(String version) {
+    return '准备托管 Node $version？';
+  }
+
+  @override
+  String modelPluginConfirmPrepareNodeDetail(String version) {
+    return '将下载托管 Node $version 约 34–59 MB，仅用于本插件的离线检查，不修改系统环境，也不登录或授权任何账号。';
+  }
+
+  @override
+  String get modelPluginConfirmPrepareNodeAction => '确认下载';
+
+  @override
+  String get modelPluginNodePrepared => '托管 Node 已准备，可重新检测。';
 }

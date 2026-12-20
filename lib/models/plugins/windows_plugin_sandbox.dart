@@ -38,6 +38,13 @@ String windowsPluginSandboxHelperPath(String resolvedExecutable) {
   return context.join(context.dirname(resolvedExecutable), _helperName);
 }
 
+/// Whether the fixed helper exists beside this executable as a regular file.
+bool get windowsPluginSandboxHelperAvailable {
+  final path = windowsPluginSandboxHelperPath(Platform.resolvedExecutable);
+  return FileSystemEntity.typeSync(path, followLinks: false) ==
+      FileSystemEntityType.file;
+}
+
 /// Builds the fixed five arguments the helper accepts, in order: runtime
 /// executable, host script, reviewed package directory, version, site.
 /// Exposed only so offline tests can verify validation and argument order.
