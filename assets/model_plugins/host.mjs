@@ -7,6 +7,11 @@ import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+// Windows AppContainer launches keep symlink paths intact and use the native
+// resolver so checking the reviewed copy never walks parent directories.
+const resolvePath =
+  process.platform === 'win32' ? realpathSync.native : realpathSync;
+
 const PROTOCOL = 'baocode-model-plugin';
 const PROTOCOL_VERSION = 1;
 const PACKAGE_NAME = '@magpie-community/opencode-qoder-auth';
@@ -590,7 +595,7 @@ function onData(chunk) {
 async function loadPlugin() {
   let entryPath;
   try {
-    const dirReal = realpathSync(packageDirArg);
+    const dirReal = resolvePath(packageDirArg);
     if (!statSync(dirReal).isDirectory()) throw new HostError('invalid_package');
     const packagePath = join(dirReal, 'package.json');
     if (!lstatSync(packagePath).isFile()) throw new HostError('invalid_package');
@@ -605,7 +610,7 @@ async function loadPlugin() {
     }
     entryPath = join(dirReal, ENTRY);
     if (!lstatSync(entryPath).isFile()) throw new HostError('invalid_package');
-    const entryReal = realpathSync(entryPath);
+    const entryReal = resolvePath(entryPath);
     const prefix = dirReal.endsWith(sep) ? dirReal : dirReal + sep;
     if (!entryReal.startsWith(prefix)) throw new HostError('invalid_package');
   } catch (error) {
