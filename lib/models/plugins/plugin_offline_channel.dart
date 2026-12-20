@@ -72,6 +72,7 @@ const Set<String> _knownWireCodes = {
   'invalid_handshake',
   'invalid_message',
   'too_large',
+  'catalog_unavailable',
 };
 
 const Map<String, PluginOfflineFailure> _operationErrorFailures = {
@@ -82,6 +83,7 @@ const Map<String, PluginOfflineFailure> _operationErrorFailures = {
   'unsupported': PluginOfflineFailure.protocolFailed,
   'invalid_message': PluginOfflineFailure.protocolFailed,
   'too_large': PluginOfflineFailure.frameTooLarge,
+  'catalog_unavailable': PluginOfflineFailure.responderFailed,
 };
 
 /// The single operation a channel performs. Auth and catalog never share a
