@@ -1,0 +1,6 @@
+{
+  "name": "@magpie-community/opencode-qoder-auth",
+  "version": "0.2.109",
+  "main": "index.mjs",
+  "type": "module"
+}
