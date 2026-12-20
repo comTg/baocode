@@ -1577,6 +1577,30 @@ void main() {
       },
     );
 
+    test('reports a distinguishable catalog unavailable error code', () async {
+      final process = _fake();
+      final channel = _channel(
+        process,
+        _FakeResponder(),
+        purpose: PluginOfflinePurpose.simulatedCatalog,
+      );
+      final opened = await _openCatalog(process, channel);
+      process.send(<String, Object?>{
+        'type': 'error',
+        'id': opened.hello['id'],
+        'code': 'catalog_unavailable',
+      });
+      final error = await _expectFailure(
+        opened.future,
+        PluginOfflineFailure.responderFailed,
+        code: 'catalog_unavailable',
+      );
+      expect(error.message, 'The simulated offline responder failed.');
+      expect(process.frames, hasLength(2));
+      expect(process.killCalled, isTrue);
+      expect(process.inputClosed, isTrue);
+    });
+
     test(
       'rejects forged, extra, reordered or malformed catalog completions',
       () async {

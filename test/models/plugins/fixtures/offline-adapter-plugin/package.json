@@ -1,0 +1,6 @@
+{
+  "name": "@baocode-fixture/offline-adapter-plugin",
+  "version": "0.2.109",
+  "main": "./opencode.mjs",
+  "type": "module"
+}
