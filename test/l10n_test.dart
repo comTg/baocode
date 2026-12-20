@@ -7,11 +7,13 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:baocode/chat/composer/kernel_option_text.dart';
 import 'package:baocode/chat/widgets/activity_row.dart';
+import 'package:baocode/ide/ide_spinning.dart';
 import 'package:bao_editor/monaco/flutter/editor_keybindings.dart';
 import 'package:baocode/ide/ide_commands.dart';
 import 'package:baocode/ide/ide_quick_open.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/keybindings/default_keybindings.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
@@ -28,6 +30,7 @@ import 'package:baocode/settings/jsonc.dart';
 import 'package:baocode/settings/jsonc_file.dart';
 import 'package:baocode/settings/pages/keybindings_page.dart';
 import 'package:baocode/settings/pages/language_page.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 
 /// A [LocaleStorage] that records what it was asked to keep.
@@ -561,5 +564,40 @@ void main() {
       localizedKernelOption(_zh, 'codex', KernelChoiceKind.mode, other),
       same(other),
     );
+  });
+
+  test('a pending Qoder full access option is localized with a spinner', () {
+    const option = KernelOption(
+      'qoderFullAccessPending',
+      'Full access',
+      Icons.gpp_maybe_outlined,
+      'Starting…',
+      caution: true,
+    );
+    const color = Color(0xFF123456);
+    for (final (l10n, label, description) in [
+      (englishLocalizations, 'Full access', 'Starting…'),
+      (_zh, '完全访问', '正在启动…'),
+    ]) {
+      final localized = localizedKernelOption(
+        l10n,
+        'claude-code',
+        KernelChoiceKind.permission,
+        option,
+      );
+      expect(
+        (
+          localized.id,
+          localized.label,
+          localized.description,
+          localized.caution,
+        ),
+        ('qoderFullAccessPending', label, description, true),
+      );
+      final widget = localized.iconBuilder!(13, color);
+      expect(widget, isA<IdeSpinning>());
+      final icon = (widget as IdeSpinning).child as Icon;
+      expect((icon.icon, icon.size, icon.color), (Codicons.loading, 13, color));
+    }
   });
 }

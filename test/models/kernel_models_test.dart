@@ -125,7 +125,8 @@ start(
   Map<String, String> settings, {
   Set<String> refused = const {},
   String cwd = '/p',
-  FakeCli Function()? createCli,
+  Completer<void>? gate,
+  FakeCli Function(ClaudeLaunch launch)? createCli,
   KernelPermissionPreferences? permissionPreferences,
 }) {
   final launches = <ClaudeLaunch>[];
@@ -140,8 +141,9 @@ start(
     ),
     start: (launch) async {
       launches.add(launch);
-      final cli = createCli?.call() ?? FakeCli(refused: refused);
+      final cli = createCli?.call(launch) ?? FakeCli(refused: refused);
       clis.add(cli);
+      if (gate != null) await gate.future;
       return cli;
     },
     providers: providers,
@@ -870,6 +872,142 @@ void main() {
       },
     );
 
+    test(
+      'shows pending full access until Qoder confirms remembered full access',
+      () async {
+        final gate = Completer<void>();
+        final run = start(
+          providers,
+          {'model': globalRef},
+          permissionPreferences: _mapPermissionPreferences({
+            'qoder-acp': 'bypass_permissions',
+          }),
+          createCli: _PermissionCli.new,
+          gate: gate,
+        );
+        addTearDown(run.kernel.dispose);
+        expect(run.kernel.permission.options.map((o) => o.id), [
+          'qoderFullAccessPending',
+        ]);
+        expect(run.kernel.permission.selected, 'qoderFullAccessPending');
+        run.kernel.permission.select('qoderFullAccessPending');
+        run.kernel.prepare();
+        await pumpEventQueue();
+        expect(run.launches.single.permissionMode, 'bypass_permissions');
+        final cli = run.clis.single;
+        expect(cli.users, isEmpty);
+        expect(run.kernel.permission.selected, 'qoderFullAccessPending');
+
+        run.kernel.send(const KernelTurn(id: 'q1', text: 'hello'));
+        await pumpEventQueue();
+        expect(cli.users, isEmpty);
+        gate.complete();
+        await pumpEventQueue();
+
+        expect(cli.users.single['uuid'], 'q1');
+        expect(cli.users.single['message'], {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'hello'},
+          ],
+        });
+        expect(run.kernel.permission.options.map((o) => o.id), [
+          'default',
+          'bypassPermissions',
+        ]);
+        expect(run.kernel.permission.selected, 'bypassPermissions');
+        expect(cli.requests('set_permission_mode'), isEmpty);
+      },
+    );
+
+    test(
+      'falls back to approvals when Qoder does not support full access',
+      () async {
+        final run = start(
+          providers,
+          {'model': globalRef},
+          permissionPreferences: _mapPermissionPreferences({
+            'qoder-acp': 'bypass_permissions',
+          }),
+          createCli: (_) => FakeCli(
+            answers: {
+              'initialize': {
+                'current_permission_mode': 'default',
+                'qoderSupportsFullAccess': false,
+              },
+            },
+          ),
+        );
+        addTearDown(run.kernel.dispose);
+        expect(run.kernel.permission.selected, 'qoderFullAccessPending');
+        run.kernel.prepare();
+        await pumpEventQueue();
+        expect(run.launches.single.permissionMode, 'bypass_permissions');
+        expect(run.kernel.permission.options.map((o) => o.id), ['default']);
+        expect(run.kernel.permission.selected, 'default');
+        expect(run.clis.single.requests('set_permission_mode'), isEmpty);
+      },
+    );
+
+    test('falls back to approvals when Qoder fails to start', () async {
+      final run = start(
+        providers,
+        {'model': globalRef},
+        permissionPreferences: _mapPermissionPreferences({
+          'qoder-acp': 'bypass_permissions',
+        }),
+        createCli: (_) => throw const ClaudeUnavailable('not installed'),
+      );
+      addTearDown(run.kernel.dispose);
+      expect(run.kernel.permission.selected, 'qoderFullAccessPending');
+      run.kernel.prepare();
+      await pumpEventQueue();
+      expect(run.launches.single.permissionMode, 'bypass_permissions');
+      expect(run.kernel.permission.options.map((o) => o.id), ['default']);
+      expect(run.kernel.permission.selected, 'default');
+    });
+
+    test(
+      'shows pending full access only for the edition that remembered it',
+      () async {
+        for (final (model, stored, pending) in [
+          (globalRef, <String, String>{}, false),
+          (globalRef, {'qoder-cn-acp': 'bypass_permissions'}, false),
+          (ref, {'qoder-acp': 'bypass_permissions'}, false),
+          (ref, {'qoder-cn-acp': 'bypass_permissions'}, true),
+        ]) {
+          final run = start(
+            providers,
+            {'model': model},
+            permissionPreferences: _mapPermissionPreferences(stored),
+            createCli: _PermissionCli.new,
+          );
+          addTearDown(run.kernel.dispose);
+          final reason = '$model $stored';
+          expect(run.kernel.permission.options.map((o) => o.id), [
+            pending ? 'qoderFullAccessPending' : 'default',
+          ], reason: reason);
+          expect(
+            run.kernel.permission.selected,
+            pending ? 'qoderFullAccessPending' : 'default',
+            reason: reason,
+          );
+          run.kernel.prepare();
+          await pumpEventQueue();
+          expect(
+            run.launches.single.permissionMode,
+            pending ? 'bypass_permissions' : 'default',
+            reason: reason,
+          );
+          expect(
+            run.kernel.permission.selected,
+            pending ? 'bypassPermissions' : 'default',
+            reason: reason,
+          );
+        }
+      },
+    );
+
     test('does not offer either local agent in an SSH project', () {
       final (:kernel, :launches, clis: _, environments: _) = start(
         providers,
@@ -1277,7 +1415,7 @@ void main() {
       final (:kernel, :launches, :environments, clis: _) = start(
         providers,
         {'model': ref, 'effort': 'high'},
-        createCli: () {
+        createCli: (_) {
           final cli = _DeferredSettingsCli();
           deferred.add(cli);
           return cli;
@@ -1936,7 +2074,7 @@ void main() {
         final (:kernel, :launches, :clis, environments: _) = start(
           providers,
           {'model': ref},
-          createCli: () => FakeCli(
+          createCli: (_) => FakeCli(
             answers: {'get_context_usage': Map<String, Object?>.from(context)},
           ),
         );

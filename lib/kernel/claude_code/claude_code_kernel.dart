@@ -591,7 +591,16 @@ class ClaudeCodeKernel
   /// The permission mode the CLI was last told, or last reported.
   String _cliMode = 'default';
   static const _qoderBypass = 'bypass_permissions';
+  static const _qoderFullAccessPendingId = 'qoderFullAccessPending';
+  static const _qoderFullAccessPendingOption = KernelOption(
+    _qoderFullAccessPendingId,
+    'Full access',
+    Icons.gpp_maybe_outlined,
+    'Starting…',
+    caution: true,
+  );
   bool _qoderSupportsFullAccess = false;
+  (QoderEdition, String)? _qoderLaunch;
   ControlChannel? _settingQoderPermission;
   final Map<QoderEdition, String> _standaloneQoderPermissions = {};
 
@@ -830,11 +839,11 @@ class ClaudeCodeKernel
           model: model,
           // Plan is entered once started. Qoder confirms its own ACP mode
           // before it can take any user prompts.
-          permissionMode: qoder != null
-              ? _preferredQoderPermission(qoder)
-              : grok
-              ? _cliMode = 'default'
-              : _cliMode = _cliApproval,
+          permissionMode: switch (qoder) {
+            final edition? => _qoderLaunchMode(edition),
+            null when grok => _cliMode = 'default',
+            null => _cliMode = _cliApproval,
+          },
           autoModeDuringPlan: _planReviewed = _reviewsPlan,
           effort:
               agy ||
@@ -1048,6 +1057,7 @@ class ClaudeCodeKernel
     _control = null;
     _settingQoderPermission = null;
     _qoderSupportsFullAccess = false;
+    _qoderLaunch = null;
     if (_transport case final transport?) {
       // A process that will not end is not waited on for ever.
       _stopped = transport.exited.timeout(
@@ -4806,6 +4816,27 @@ class ClaudeCodeKernel
     return picked == _qoderBypass ? _qoderBypass : 'default';
   }
 
+  /// Whether [edition] is waiting for the CLI to confirm remembered full
+  /// access: idle or starting on `bypass_permissions`, following this launch's
+  /// option once chosen. Ready or failed never guesses from the preference.
+  bool _qoderFullAccessPendingFor(QoderEdition edition) {
+    if (_health.status != KernelHealthStatus.idle &&
+        _health.status != KernelHealthStatus.starting) {
+      return false;
+    }
+    final mode = switch (_qoderLaunch) {
+      (final launchEdition, final mode) when launchEdition == edition => mode,
+      _ => _preferredQoderPermission(edition),
+    };
+    return mode == _qoderBypass;
+  }
+
+  String _qoderLaunchMode(QoderEdition edition) {
+    final mode = _preferredQoderPermission(edition);
+    _qoderLaunch = (edition, mode);
+    return mode;
+  }
+
   void _rememberQoderPermission(QoderEdition edition, String mode) {
     if (_context.permissionPreferences case final preferences?) {
       preferences.write(edition.kernelId, mode);
@@ -4893,27 +4924,34 @@ class ClaudeCodeKernel
 
   @override
   late final KernelChoiceSource permission = _Choice(
-    options: () => _onGrok
-        ? [
-            for (final option in _approvals)
-              if (option.id == 'default' || option.id == 'bypassPermissions')
-                option,
-          ]
-        : [
-            for (final option in _approvals)
-              if (_qoder case final edition?) ...[
-                if (option.id == 'default' ||
-                    (option.id == 'bypassPermissions' &&
-                        _canUseQoderFullAccess(edition)))
+    options: () {
+      if (_qoder case final edition? when _qoderFullAccessPendingFor(edition)) {
+        return const [_qoderFullAccessPendingOption];
+      }
+      return _onGrok
+          ? [
+              for (final option in _approvals)
+                if (option.id == 'default' || option.id == 'bypassPermissions')
                   option,
-              ] else if (option.id != 'auto' || _classifies)
-                option,
-          ],
+            ]
+          : [
+              for (final option in _approvals)
+                if (_qoder case final edition?) ...[
+                  if (option.id == 'default' ||
+                      (option.id == 'bypassPermissions' &&
+                          _canUseQoderFullAccess(edition)))
+                    option,
+                ] else if (option.id != 'auto' || _classifies)
+                  option,
+            ];
+    },
     selected: () => _onGrok
         ? _grokPermission
         : switch (_qoder) {
             final edition? =>
-              _canUseQoderFullAccess(edition) && _cliMode == _qoderBypass
+              _qoderFullAccessPendingFor(edition)
+                  ? _qoderFullAccessPendingId
+                  : _canUseQoderFullAccess(edition) && _cliMode == _qoderBypass
                   ? 'bypassPermissions'
                   : 'default',
             null => _approval,

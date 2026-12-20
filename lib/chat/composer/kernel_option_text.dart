@@ -1,6 +1,10 @@
+import 'package:flutter/widgets.dart';
+
+import '../../ide/ide_spinning.dart';
 import '../../kernel/agent_kernel.dart';
 import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
+import '../../theme/codicons.dart';
 
 /// [option], one of [kernel]'s approvals, in the app's language: kernels
 /// name them in English. Those not known here stay as they are, and the
@@ -11,6 +15,18 @@ KernelOption localizedKernelOption(
   KernelChoiceKind kind,
   KernelOption option,
 ) {
+  if ((kernel, kind, option.id) ==
+      ('claude-code', KernelChoiceKind.permission, 'qoderFullAccessPending')) {
+    return KernelOption(
+      option.id,
+      l10n.composerApprovalFullAccess,
+      option.icon,
+      l10n.mobileStatusStarting,
+      caution: option.caution,
+      iconBuilder: (double size, Color color) =>
+          IdeSpinning(Icon(Codicons.loading, size: size, color: color)),
+    );
+  }
   final text = switch ((kernel, kind, option.id)) {
     ('claude-code', KernelChoiceKind.permission, 'default') => (
       l10n.composerApprovalDefault,
