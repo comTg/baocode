@@ -175,7 +175,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -245,7 +245,7 @@ void main() {
             deviceChat: true,
           ),
         );
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -285,7 +285,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -318,7 +318,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -362,7 +362,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -400,7 +400,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -448,7 +448,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -495,7 +495,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -559,7 +559,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -617,7 +617,7 @@ void main() {
         final adapter = _FakeAdapter();
         var now = _fixedNow;
 
-        final first = PluginAccountManager(
+        final first = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -636,7 +636,7 @@ void main() {
         await first.close();
 
         now = now.add(const Duration(seconds: 11));
-        final second = PluginAccountManager(
+        final second = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -692,7 +692,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -737,7 +737,7 @@ void main() {
         expect(record['deviceToken'], 'device-only');
         expect(record['chatToken'], 'chat-only');
 
-        final restoredManager = PluginAccountManager(
+        final restoredManager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -758,7 +758,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -819,7 +819,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -866,7 +866,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -991,7 +991,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1082,7 +1082,7 @@ void main() {
           final store = _FakeSecretStore();
           store.values['qoder'] = entry.value;
           final adapter = _FakeAdapter();
-          final manager = PluginAccountManager(
+          final manager = PluginAccountManager.uncoordinated(
             secretStore: store,
             loginAdapter: adapter,
             now: () => _fixedNow,
@@ -1115,7 +1115,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1132,7 +1132,7 @@ void main() {
       expect(stored['deviceRefresh'], isNull);
       expect(stored['chatRefresh'], isNull);
 
-      final restored = await PluginAccountManager(
+      final restored = await PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: _FakeAdapter(),
         now: () => now,
@@ -1151,7 +1151,7 @@ void main() {
         );
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -1193,7 +1193,7 @@ void main() {
         for (final entry in cases.entries) {
           final store = _FakeSecretStore();
           store.values['qoder-cn'] = jsonEncode(entry.value);
-          final manager = PluginAccountManager(
+          final manager = PluginAccountManager.uncoordinated(
             secretStore: store,
             loginAdapter: _FakeAdapter(),
             now: () => _fixedNow,
@@ -1214,7 +1214,7 @@ void main() {
         store.values['qoder'] = '{"version":1}';
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -1253,7 +1253,7 @@ void main() {
         final store = _FakeSecretStore();
         store.failRead = true;
         store.errorDetail = 'secret-read-detail';
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: _FakeAdapter(),
           now: () => _fixedNow,
@@ -1274,7 +1274,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1310,7 +1310,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1354,7 +1354,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1413,7 +1413,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -1462,7 +1462,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1498,7 +1498,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1524,7 +1524,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1550,7 +1550,7 @@ void main() {
       store.values['qoder'] = jsonEncode(_recordMap(uid: 'uid-stored'));
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1574,7 +1574,7 @@ void main() {
         store.failRead = true;
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -1596,7 +1596,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -1647,7 +1647,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -1697,7 +1697,7 @@ void main() {
       final store = _FakeSecretStore();
       final adapter = _FakeAdapter();
       final now = _fixedNow;
-      final manager = PluginAccountManager(
+      final manager = PluginAccountManager.uncoordinated(
         secretStore: store,
         loginAdapter: adapter,
         now: () => now,
@@ -1726,7 +1726,7 @@ void main() {
         store.values['qoder'] = jsonEncode(_recordMap());
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -1781,7 +1781,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
@@ -1832,7 +1832,7 @@ void main() {
         final store = _FakeSecretStore();
         final adapter = _FakeAdapter();
         final now = _fixedNow;
-        final manager = PluginAccountManager(
+        final manager = PluginAccountManager.uncoordinated(
           secretStore: store,
           loginAdapter: adapter,
           now: () => now,
