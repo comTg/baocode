@@ -16,11 +16,13 @@ import '../bots/bot_groups.dart';
 import '../bots/bots.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
-import '../chat/composer/composer_files.dart' show fileReferenceText;
+import '../chat/composer/composer_files.dart'
+    show codeAppendix, fileReferenceText;
 import '../chat/composer/composer_images.dart' show compactImage;
 import '../chat/composer/paste_store.dart';
 import '../chat/composer/remote_drops.dart';
 import '../chat/panels/context_usage_panel.dart' show ContextUsagePanel;
+import '../chat/panels/goal_panel.dart' show GoalPanel;
 import '../chat/rewind_files_setting.dart';
 import '../customize/customization_store.dart';
 import '../customize/customizations.dart';
@@ -31,6 +33,9 @@ import '../kernel/qoder/qoder_edition.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
+import '../stash/stash_actions.dart' show stashReferenceOf;
+import '../stash/stash_note.dart' show StashStatus;
+import '../stash/stash_store.dart';
 import '../workspace/agent_work_path.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
@@ -807,6 +812,72 @@ class WorkspaceBridge {
       case LinkMethods.stop:
         _thread(params['session']).session.stop();
         return null;
+      case LinkMethods.chatMentions when desktop:
+        final from = _thread(params['session']);
+        final l10n = workspace.l10n();
+        return {
+          'sessions': [
+            for (final group in workspace.mentionable(from))
+              for (final thread in group.threads)
+                {
+                  'id': thread.id!,
+                  'title': thread.localizedTitle(l10n),
+                  'project': group.project.name,
+                },
+          ],
+          'stashes': [
+            if (StashStore.current case final store?)
+              for (final note in store.notes)
+                if (!note.isBlank && note.status != StashStatus.done)
+                  {'id': note.id, 'title': note.displayTitle},
+          ],
+        };
+      case LinkMethods.chatCommand when desktop:
+        final session = _thread(params['session']).session;
+        final command = params['command'];
+        if (!session.canSend ||
+            !session.commands.any((c) => c.name == command)) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Command unavailable',
+          );
+        }
+        switch (command) {
+          case 'goal':
+            if (params['condition'] case final String condition
+                when condition.trim().isNotEmpty &&
+                    condition.length <= GoalPanel.maxLength) {
+              session.setGoal(condition);
+            } else if (!params.containsKey('condition') &&
+                session.goal != null) {
+              session.clearGoal();
+            } else {
+              throw const LinkRemoteException('bad', 'Invalid goal');
+            }
+          case 'compact':
+            session.send(const ComposerMessage(text: '/compact'));
+          default:
+            throw const LinkRemoteException(
+              LinkErrors.unsupported,
+              'Unknown command',
+            );
+        }
+        return null;
+      case LinkMethods.editQueued when desktop:
+        final thread = _thread(params['session']);
+        if (params case {'id': final String id, 'text': final String text}
+            when text.trim().isNotEmpty) {
+          final replaced = await thread.session.replaceQueuedText(
+            id,
+            text.trim(),
+            from: _from(thread),
+          );
+          if (replaced) return null;
+        }
+        throw const LinkRemoteException(
+          LinkErrors.notFound,
+          'No longer queued',
+        );
       case LinkMethods.cancelQueued:
         final session = _thread(params['session']).session;
         final id = params['id'];
@@ -1317,6 +1388,28 @@ class WorkspaceBridge {
         fileReferenceText(full),
       );
       mentions.add(full);
+    }
+    // Resolve only explicit picks, on this machine. Neither a typed marker
+    // nor a same-numbered stash on the connecting computer supplies a body.
+    if (params['stashes'] case final List<Object?> ids when desktop) {
+      final store = StashStore.current;
+      final selected = ids.toSet();
+      final notes = [
+        for (final id in selected)
+          if (id is int && text.contains('[Stash #$id]'))
+            if (store?.byId(id) case final note?
+                when note.id == id &&
+                    !note.isBlank &&
+                    note.status != StashStatus.done)
+              stashReferenceOf(store!, note),
+      ];
+      if (notes.length != selected.length) {
+        throw const LinkRemoteException(
+          LinkErrors.notFound,
+          'Stash no longer available',
+        );
+      }
+      text += codeAppendix(notes);
     }
     return ComposerMessage(text: text, mentions: mentions, images: numbered);
   }

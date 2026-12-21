@@ -1637,6 +1637,7 @@ class LinkHost extends ChangeNotifier {
     'modelChoices': true,
     'sessionChoices': true,
     'queueActions': true,
+    'chatActions': true,
     'questionAnswers': true,
     'filePreview': true,
     'projectFiles': true,
@@ -1680,6 +1681,9 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.filePreview:
       case LinkMethods.gitStatus:
       case LinkMethods.gitDiff:
+      case LinkMethods.chatMentions:
+      case LinkMethods.chatCommand:
+      case LinkMethods.editQueued:
       case LinkMethods.desktopTaskOutput:
         return bridge.handle(method, params);
       // A project's files, as the phone browses them (the side panel's):
@@ -1705,6 +1709,7 @@ class LinkHost extends ChangeNotifier {
             'imageRefs': refs,
           if (params['mentions'] case final List<Object?> mentions)
             'mentions': mentions,
+          if (params['stashes'] case final List<Object?> ids) 'stashes': ids,
           if (params['suggest'] case final bool suggest) 'suggest': suggest,
         });
       // A listed conversation's own controls, as its card has them here:

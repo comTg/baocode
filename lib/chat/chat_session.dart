@@ -1280,43 +1280,8 @@ class ChatSession extends ChangeNotifier
     return null;
   }
 
-  /// The subagent [task] runs, wherever it shows: in the conversation
-  /// itself or in another subagent's (one a subagent started). With the ids
-  /// of those leading to it, outermost first and its own last: the path a
-  /// [SubagentFeed] takes.
-  ///
-  /// Found by the tool call that started it; where the kernel did not say
-  /// which, by its description, among those still running.
-  ({AgentItem agent, List<String> path})? agentOf(KernelTask task) {
-    final id = task.toolUseId;
-    bool matches(AgentItem agent) => id != null
-        ? agent.id == id
-        : agent.status == CommandStatus.running &&
-              agent.description == task.description;
-    ({AgentItem agent, List<String> path})? within(
-      AgentItem agent,
-      List<String> path,
-    ) {
-      final own = agent.id;
-      if (own == null) return null;
-      final here = [...path, own];
-      if (matches(agent)) return (agent: agent, path: here);
-      for (final child in agent.children.reversed) {
-        if (child is AgentItem) {
-          if (within(child, here) case final found?) return found;
-        }
-      }
-      return null;
-    }
-
-    if (id == null && task.kind != KernelTaskKind.agent) return null;
-    for (var index = _transcript.length - 1; index >= 0; index--) {
-      if (_transcript.itemAt(index) case final AgentItem agent) {
-        if (within(agent, const []) case final found?) return found;
-      }
-    }
-    return null;
-  }
+  ({AgentItem agent, List<String> path})? agentOf(KernelTask task) =>
+      SubagentFeed.agentOf(this, task);
 
   /// The command the tool call [id] ran, in the conversation itself: what a
   /// background command's task does.
@@ -1623,13 +1588,14 @@ class ChatSession extends ChangeNotifier
     UserPlace? from,
     List<String> notes = const [],
     bool? suggestReplies,
+    List<String>? beforeQueued,
   }) {
     if (message.isEmpty || !canSend) return null;
     int? targetIndex;
     final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
-    if (!isAgentMessage && _editBeforeIds != null) {
-      final before = _editBeforeIds!;
-      _editBeforeIds = null;
+    final before = beforeQueued ?? _editBeforeIds;
+    if (!isAgentMessage && before != null) {
+      if (beforeQueued == null) _editBeforeIds = null;
       if (!now) {
         final current = _transcript.queued;
         for (final afterId in before) {
@@ -1773,6 +1739,31 @@ class ChatSession extends ChangeNotifier
       _editBeforeIds = afterIds;
       draft.restore(message.text, message.images);
     }
+  }
+
+  /// A linked editor keeps the original waiting until Submit. Preserve its
+  /// host-side pictures and position without consuming the host's own edit.
+  Future<bool> replaceQueuedText(
+    String id,
+    String text, {
+    UserPlace? from,
+  }) async {
+    final waiting = queued;
+    final index = waiting.indexWhere((row) => row.$1 == id);
+    if (index < 0 || text.trim().isEmpty || !canSend) return false;
+    final original = waiting[index].$2;
+    if (original.fromAgent != null ||
+        (original.images.isNotEmpty && !acceptsImages)) {
+      return false;
+    }
+    final following = waiting.skip(index + 1).map((row) => row.$1).toList();
+    if (!await cancelQueued(id) || _disposed) return false;
+    final replacement = send(
+      ComposerMessage(text: text, images: original.images),
+      from: from,
+      beforeQueued: following,
+    );
+    return replacement != null;
   }
 
   /// Takes up the queued message [id] now: the turn running stops for it.
