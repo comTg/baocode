@@ -23,6 +23,7 @@ abstract final class LinkMethods {
   /// files browsed in a side panel). `"gitChanges": true` and
   /// `"taskOutput": true` offer [gitStatus]/[gitDiff] and [desktopTaskOutput].
   /// `"sessionUsage": true` offers [sessionUsage].
+  /// `"chatActions": true` offers [editQueued], [chatMentions] and [chatCommand].
   /// `"qoderUsage": true` opts into the model catalog refresh variant of [quota].
   static const hello = 'hello';
 
@@ -114,6 +115,18 @@ abstract final class LinkMethods {
   /// among those queued (0 is next). `unknown` from a desktop before queue
   /// sync.
   static const moveQueued = 'moveQueued';
+
+  /// Desktop `chatActions`: replace a waiting message's text, not its
+  /// attachments. `{"session", "id", "text"}`. Fails if already started.
+  static const editQueued = 'editQueued';
+
+  /// Desktop `chatActions`: `{"session", "command": "goal" | "compact",
+  /// "condition"?}`. An absent goal condition clears the current goal.
+  static const chatCommand = 'chatCommand';
+
+  /// Desktop `chatActions`: `{"session"}` → mentionable sessions and
+  /// unfinished stash titles. Only selected stash ids go back on `send`.
+  static const chatMentions = 'chatMentions';
 
   /// `{"session", "request", "answer"}`: answers what the agent asked (see
   /// [LinkSessionUpdate.interaction]).
@@ -406,6 +419,7 @@ abstract final class LinkMethods {
     uploadPieces,
     icon,
     files,
+    chatMentions,
     folder,
     botAvatar,
     extensions,

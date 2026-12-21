@@ -490,6 +490,8 @@ class ComposerTokenEmbed {
       SuggestionKind.command => '/${token.value}',
       SuggestionKind.session => sessionReferenceText(token.value, token.label),
       SuggestionKind.member => '@${token.value}',
+      // A linked desktop references a host note, not a local stash file.
+      SuggestionKind.stash => '[Stash #${token.value}]',
       _ => fileReferenceText(
         token.value,
         directory: token.kind == SuggestionKind.folder,
@@ -1484,13 +1486,13 @@ class ComposerStashChip extends StatelessWidget {
           onOpen: () {
             // The stash itself, as the Stash page shows it, while it is
             // kept; else the text it was sent with.
-            if ((
-                  FileOpenScope.find(context),
-                  StashStore.current?.fileOf(stash.id),
-                )
-                case (final scope?, final file?)) {
-              scope.showLocal(file);
-              return;
+            // A linked desktop's #12 isn't this computer's #12.
+            final scope = FileOpenScope.find(context);
+            if (scope != null && scope.allowLocal) {
+              if (StashStore.current?.fileOf(stash.id) case final file?) {
+                scope.showLocal(file);
+                return;
+              }
             }
             unawaited(
               showTextPreview(

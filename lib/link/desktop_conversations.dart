@@ -8,10 +8,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show KeyUpEvent, PlatformException;
 import 'package:path/path.dart' as p;
 
+import '../chat/agent_view.dart' show SubagentHeader;
+import '../chat/chat_feed.dart' show SubagentFeed;
 import '../chat/chat_history_view.dart';
 import '../chat/chat_keys.dart';
 import '../chat/chat_models.dart'
     show
+        AgentItem,
         AssistantTextItem,
         FileChange,
         ImageAttachment,
@@ -40,6 +43,7 @@ import '../chat/side_panel/file_open.dart' show FileOpenRequest;
 import '../chat/floating/floating_registry.dart';
 import '../chat/panels/activity_strip.dart';
 import '../chat/panels/context_usage_panel.dart';
+import '../chat/panels/goal_panel.dart';
 import '../chat/panels/interaction_panel.dart';
 import '../chat/panels/queue_panel.dart';
 import '../chat/panels/reply_suggestion_bar.dart';
@@ -335,6 +339,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   final _draft = _LinkedDraft();
   final _inputFocus = FocusNode();
   final _historyKey = GlobalKey();
+  final _agents = <({SubagentFeed feed, GlobalKey key, FocusNode back})>[];
+  Future<List<Suggestion>>? _references;
+  (String, UserMessageItem)? _queueEdit;
   final _keyScope = FocusNode(
     debugLabel: 'Linked chat',
     canRequestFocus: false,
@@ -429,6 +436,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   @override
   Object? chatContextKey(String key) => switch (key) {
     ChatContextKeys.inChat => _keyScope.hasFocus,
+    ChatContextKeys.subagentVisible => _agents.isNotEmpty,
     ChatContextKeys.inChatInput => _inputFocus.hasFocus,
     // Don't let Ctrl+Enter submit while an approval is being acknowledged.
     ChatContextKeys.hasToolConfirmation => _approvalId != null,
@@ -440,7 +448,13 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
 
   @override
   Map<String, VoidCallback> get chatCommands {
-    final approval = _approvalId;
+    if (_agents.isNotEmpty) {
+      return {
+        ChatCommandIds.find: () => ChatHistoryView.find(_agents.last.key),
+        ChatCommandIds.closeSubagent: () => _backTo(_agents.length - 1),
+      };
+    }
+    final approval = _queueEdit == null ? _approvalId : null;
     return {
       ChatCommandIds.find: () => ChatHistoryView.find(_historyKey),
       if (approval != null &&
@@ -468,6 +482,40 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
         ChatCommandIds.hideSuggestWidget: _closeMenu,
       },
     };
+  }
+
+  void _openAgent(AgentItem agent, {List<String>? path}) {
+    final id = agent.id;
+    if (id == null) return;
+    final target = path ?? [...?_agents.lastOrNull?.feed.path, id];
+    setState(() {
+      for (var i = _agents.length; i < target.length; i++) {
+        _agents.add((
+          feed: SubagentFeed(widget.session, target.take(i + 1).toList()),
+          key: GlobalKey(),
+          back: FocusNode(),
+        ));
+      }
+    });
+    _focusVisibleLayer();
+  }
+
+  void _focusVisibleLayer() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) (_agents.lastOrNull?.back ?? _inputFocus).requestFocus();
+    });
+  }
+
+  void _backTo(int depth) {
+    if (depth < 0 || depth >= _agents.length) return;
+    setState(() {
+      while (_agents.length > depth) {
+        final layer = _agents.removeLast();
+        layer.feed.dispose();
+        layer.back.dispose();
+      }
+    });
+    _focusVisibleLayer();
   }
 
   void _quote(String text) {
@@ -524,6 +572,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
           id,
           suggestReplies: PromptSuggestions.current(),
           images: images,
+          stashes: _draft.stashIds,
           mentions: [
             for (final path in _mentions)
               if (text.contains(fileReferenceText(path))) path,
@@ -690,8 +739,8 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     _replaceDraft(range, '$gap${fileReferenceText(path)} ');
   }
 
-  /// Puts [suggestion] in the draft in place of [replace], as its tag.
-  void _insertCommand(Suggestion suggestion, TextRange replace) {
+  /// Host commands, conversations and stashes are tags, not file paths.
+  void _insertToken(Suggestion suggestion, TextRange replace) {
     final token = ComposerTokenEmbed.fromSuggestion(suggestion);
     _replaceDraft(replace, '${token.atom} ');
   }
@@ -773,6 +822,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final dismissed = _dismissed != null;
     if (trigger == _trigger) return;
     final previous = _trigger;
+    if (trigger?.kind != SuggestionKind.file ||
+        trigger?.start != previous?.start) {
+      _references = null;
+    }
     _rankLater?.cancel();
     _ranking++;
     if (trigger == null) {
@@ -794,14 +847,38 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       });
       return;
     }
-    if (_matches.isNotEmpty &&
-        (previous == null || previous.kind != SuggestionKind.file)) {
+    // Never accept a stale file or stash while the next lookup is pending.
+    if (_matches.isNotEmpty) {
       setState(() => _matches = const []);
     }
     _rankLater = Timer(
       const Duration(milliseconds: 60),
       () => unawaited(_rank(typed)),
     );
+  }
+
+  /// Fetch once per @ query, never from the connecting computer's stores.
+  Future<List<Suggestion>> _hostReferences() async {
+    final heading = context.l10n.stashHeading;
+    try {
+      final catalog = await widget.link.chatMentions(widget.session);
+      return [
+        if (catalog['sessions'] case final List sessions)
+          for (final row in sessions)
+            if (row case {
+              'title': final String title,
+              'project': final String project,
+              'id': final String id,
+            })
+              Suggestion.session(title: title, project: project, id: id),
+        if (catalog['stashes'] case final List stashes)
+          for (final row in stashes)
+            if (row case {'title': final String title, 'id': final int id})
+              Suggestion.stash(number: id, title: title, heading: heading),
+      ];
+    } on Object {
+      return const [];
+    }
   }
 
   /// The project's files matching [trigger]'s query, the best first; the
@@ -813,6 +890,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     if (project == null) return;
     final seq = ++_ranking;
     bool stale() => !mounted || seq != _ranking || _trigger != trigger;
+    final references = _references ??= _hostReferences();
     List<String> paths;
     try {
       paths = await widget.link.projectPaths(project);
@@ -840,6 +918,8 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       hits = _rankPaths((paths, query));
     }
     if (stale()) return;
+    // Cached files should stay responsive on a slow connection. Append
+    // conversations and notes when they arrive without moving the selection.
     setState(() {
       _highlighted = 0;
       _matches = [
@@ -858,6 +938,39 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
           ),
       ];
     });
+    final extra = await references;
+    if (stale() || extra.isEmpty) return;
+    setState(() {
+      _matches = [
+        ..._matches,
+        ...rankGroupedSuggestions(
+          extra.where((s) => s.kind == SuggestionKind.session).toList(),
+          query,
+        ).take(_maxMentions),
+        ...rankSuggestions(
+          extra.where((s) => s.kind == SuggestionKind.stash).toList(),
+          query,
+        ).take(_maxMentions),
+      ];
+    });
+  }
+
+  void _beginQueueEdit(String id) {
+    final message = widget.session.queued
+        .where((row) => row.$1 == id)
+        .firstOrNull;
+    if (message == null) return;
+    _closeMenu();
+    setState(() => _queueEdit = message);
+  }
+
+  void _endQueueEdit() {
+    if (!mounted) return;
+    setState(() {
+      _queueEdit = null;
+      _error = null;
+    });
+    _focusVisibleLayer();
   }
 
   void _moveHighlight(int by) {
@@ -875,8 +988,8 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
         : _draft.text.length;
     final suggestion = _matches[index].suggestion;
     final replace = TextRange(start: trigger.start, end: caret);
-    if (trigger.kind == SuggestionKind.command) {
-      _insertCommand(suggestion, replace);
+    if (suggestion.kind != SuggestionKind.file) {
+      _insertToken(suggestion, replace);
     } else {
       _insertMention(suggestion.value, replace: replace);
     }
@@ -933,6 +1046,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
 
   Widget _replySuggestions() {
     if (!_ready ||
+        _queueEdit != null ||
         _sending ||
         _images.isNotEmpty ||
         !PromptSuggestions.current()) {
@@ -1139,6 +1253,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   void didUpdateWidget(covariant _DesktopSessionView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_answered != widget.session.interaction?['id']) _answered = null;
+    // A rewind can remove an open agent and all its children.
+    final missing = _agents.indexWhere((layer) => layer.feed.agent == null);
+    if (missing >= 0) _backTo(missing);
     final trigger = _trigger;
     if (trigger?.kind == SuggestionKind.command &&
         !identical(widget.session.commands, _commandSource)) {
@@ -1170,6 +1287,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     _saved.removeListener(_sendFinished);
     _lifecycle.dispose();
     _keyScope.dispose();
+    for (final layer in _agents) {
+      layer.back.dispose();
+      layer.feed.dispose();
+    }
     _draft.dispose();
     _inputFocus.dispose();
     super.dispose();
@@ -1218,6 +1339,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final failure = _failureText(current.failure);
     // Its plan's card starts it there, where the host takes it (see
     // [DesktopSession.awaitingPlan]).
+    final setGoal = current.canRun('goal')
+        ? (String condition) => current.runCommand('goal', condition: condition)
+        : null;
     final history = PlanStartScope(
       session: current,
       child: ChatHistoryView(
@@ -1227,13 +1351,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
         maxContentWidth: width,
         minimap: ChatMinimap.enabled.value,
         messageEditor: controls ? _messageEditor : null,
+        onSetGoal: setGoal,
+        onOpenAgent: _openAgent,
         onFindClosed: () {
           if (mounted) _inputFocus.requestFocus();
         },
-        onQuote: _quote,
+        onQuote: _queueEdit == null ? _quote : null,
       ),
     );
-    return Column(
+    final main = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (link.sessionError != null)
@@ -1348,12 +1474,30 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                         );
                 },
               ),
+              if (current.goal case final goal?)
+                GoalPanel(
+                  key: ValueKey((goal.condition, goal.setAt)),
+                  goal: goal,
+                  activity: interaction != null
+                      ? GoalActivity.needsYou
+                      : current.isStreaming
+                      ? GoalActivity.working
+                      : GoalActivity.waiting,
+                  onSet: setGoal,
+                  onClear: setGoal == null
+                      ? null
+                      : () => current.runCommand('goal'),
+                  onDismiss: current.dismissGoal,
+                ),
               if (_contextPanelOpen && usage != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: ContextUsagePanel(
                     usage: usage,
                     onClose: _toggleContextPanel,
+                    onCompact: current.canRun('compact')
+                        ? () => current.runCommand('compact')
+                        : null,
                   ),
                 ),
               if (controls &&
@@ -1397,10 +1541,17 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                       },
                       onStopTask: (task) => unawaited(_stopTask(task)),
                       canStopTask: (task) => task.stoppable,
-                      canOpenTask: (task) =>
-                          task.kind == KernelTaskKind.command &&
-                          widget.onOpenTask != null,
-                      onOpenTask: (task) => widget.onOpenTask?.call(task.id),
+                      canOpenTask: (task) => task.kind == KernelTaskKind.command
+                          ? widget.onOpenTask != null
+                          : SubagentFeed.agentOf(current, task) != null,
+                      onOpenTask: (task) {
+                        if (task.kind == KernelTaskKind.command) {
+                          widget.onOpenTask?.call(task.id);
+                        } else if (SubagentFeed.agentOf(current, task)
+                            case final found?) {
+                          _openAgent(found.agent, path: found.path);
+                        }
+                      },
                     ),
                   ),
                 ),
@@ -1426,7 +1577,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                   padding: const EdgeInsets.only(bottom: 6),
                   child: QueuePanel(
                     messages: current.queued,
-                    enabled: !_changingQueue,
+                    enabled: !_changingQueue && _queueEdit == null,
+                    onEdit: queueActions && link.supportsChatActions
+                        ? _beginQueueEdit
+                        : null,
                     onMove: queueActions
                         ? (id, index) => unawaited(
                             _changeQueue(
@@ -1459,130 +1613,152 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                         : null,
                   ),
                 ),
-              ListenableBuilder(
-                listenable: _inputFocus,
-                builder: (context, child) => FileDropRegion(
-                  delegate: _drop,
-                  child: ComposerSurface(
-                    focused: _inputFocus.hasFocus || _dropOver,
-                    child: child!,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _LinkedComposerEditor(
-                      draft: _draft,
-                      focusNode: _inputFocus,
-                      enabled: enabled,
-                      minHeight: 50,
-                      maxHeight: 86,
-                      placeholder: current.draftProject == null
-                          ? l10n.desktopLinkContinue
-                          : l10n.desktopLinkFirstMessage,
-                      onPaste: _paste,
-                      onPasteCopy: (content) => _draft.pasteCopy(
-                        content,
-                        acceptsImages: _canPasteImages && !_sending,
-                        afterNumber: _lastImageNumber,
-                      ),
+              if (_queueEdit case (final id, final message))
+                IgnorePointer(
+                  ignoring: _changingQueue,
+                  child: _DesktopMessageEditor(
+                    key: ValueKey(id),
+                    text: message.text,
+                    // Pictures remain on the host with the queued message.
+                    images: const [],
+                    acceptsImages: false,
+                    onCancel: _endQueueEdit,
+                    onSubmit: (edited) => unawaited(
+                      _changeQueue(() async {
+                        await link.editQueued(current, id, edited.text);
+                        _endQueueEdit();
+                      }),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: IgnorePointer(
-                              ignoring: !_canSend,
-                              child: ExcludeFocus(
-                                excluding: !_canSend,
-                                child: Wrap(
-                                  spacing: 2,
-                                  runSpacing: 4,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    if (_canUpload &&
-                                        WindowControls.canPickFiles)
-                                      _uploading > 0
-                                          ? const Padding(
-                                              padding: EdgeInsets.all(4),
-                                              child: SizedBox.square(
-                                                dimension: 14,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                      strokeWidth: 1.5,
-                                                    ),
+                  ),
+                )
+              else
+                ListenableBuilder(
+                  listenable: _inputFocus,
+                  builder: (context, child) => FileDropRegion(
+                    delegate: _drop,
+                    child: ComposerSurface(
+                      focused: _inputFocus.hasFocus || _dropOver,
+                      child: child!,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _LinkedComposerEditor(
+                        draft: _draft,
+                        focusNode: _inputFocus,
+                        enabled: enabled,
+                        minHeight: 50,
+                        maxHeight: 86,
+                        placeholder: current.draftProject == null
+                            ? l10n.desktopLinkContinue
+                            : l10n.desktopLinkFirstMessage,
+                        onPaste: _paste,
+                        onPasteCopy: (content) => _draft.pasteCopy(
+                          content,
+                          acceptsImages: _canPasteImages && !_sending,
+                          afterNumber: _lastImageNumber,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: IgnorePointer(
+                                ignoring: !_canSend,
+                                child: ExcludeFocus(
+                                  excluding: !_canSend,
+                                  child: Wrap(
+                                    spacing: 2,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      if (_canUpload &&
+                                          WindowControls.canPickFiles)
+                                        _uploading > 0
+                                            ? const Padding(
+                                                padding: EdgeInsets.all(4),
+                                                child: SizedBox.square(
+                                                  dimension: 14,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                        strokeWidth: 1.5,
+                                                      ),
+                                                ),
+                                              )
+                                            : IdeActionButton(
+                                                icon: Codicons.attach,
+                                                tooltip: l10n.desktopLinkAttach,
+                                                onPressed: () =>
+                                                    unawaited(_attach()),
                                               ),
-                                            )
-                                          : IdeActionButton(
-                                              icon: Codicons.attach,
-                                              tooltip: l10n.desktopLinkAttach,
-                                              onPressed: () =>
-                                                  unawaited(_attach()),
-                                            ),
-                                    if (mode != null) _picker(mode),
-                                    if (permission != null) _picker(permission),
-                                    if (model != null) _picker(model),
-                                    if (model?.selected case final id?
-                                        when effort != null)
-                                      _picker(effort, model: id),
-                                    if (model?.selected case final id?
-                                        when contextSize != null)
-                                      _picker(contextSize, model: id),
-                                  ],
+                                      if (mode != null) _picker(mode),
+                                      if (permission != null)
+                                        _picker(permission),
+                                      if (model != null) _picker(model),
+                                      if (model?.selected case final id?
+                                          when effort != null)
+                                        _picker(effort, model: id),
+                                      if (model?.selected case final id?
+                                          when contextSize != null)
+                                        _picker(contextSize, model: id),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          if (usage != null) ...[
-                            ContextMeter(
-                              usage: usage,
-                              active: _contextPanelOpen,
-                              labeled: true,
-                              tooltip: ChatKeys.titleWithKey(
-                                l10n.composerContextUsage,
-                                ChatCommandIds.toggleContextPanel,
-                                const {ChatContextKeys.inChat: true},
+                            const SizedBox(width: 8),
+                            if (usage != null) ...[
+                              ContextMeter(
+                                usage: usage,
+                                active: _contextPanelOpen,
+                                labeled: true,
+                                tooltip: ChatKeys.titleWithKey(
+                                  l10n.composerContextUsage,
+                                  ChatCommandIds.toggleContextPanel,
+                                  const {ChatContextKeys.inChat: true},
+                                ),
+                                onTap: _toggleContextPanel,
                               ),
-                              onTap: _toggleContextPanel,
+                              const SizedBox(width: 2),
+                            ],
+                            ListenableBuilder(
+                              listenable: _draft,
+                              builder: (context, _) {
+                                // Stopped while there is nothing to send, or
+                                // what there is cannot wait its turn there.
+                                final stops =
+                                    _canStop &&
+                                    !(_hasDraft && current.canQueue);
+                                return ComposerSendButton(
+                                  streaming: stops,
+                                  enabled:
+                                      _canSend && _hasDraft && !_imagesRefused,
+                                  onSend: () => unawaited(_send()),
+                                  onStop: _stopping
+                                      ? null
+                                      : () => unawaited(_stop()),
+                                  tooltip: stops
+                                      ? null
+                                      : ChatKeys.titleWithKey(
+                                          l10n.desktopLinkSend,
+                                          ChatCommandIds.submit,
+                                          const {
+                                            ChatContextKeys.inChatInput: true,
+                                            ChatContextKeys.inputHasText: true,
+                                          },
+                                        ),
+                                );
+                              },
                             ),
-                            const SizedBox(width: 2),
                           ],
-                          ListenableBuilder(
-                            listenable: _draft,
-                            builder: (context, _) {
-                              // Stopped while there is nothing to send, or
-                              // what there is cannot wait its turn there.
-                              final stops =
-                                  _canStop && !(_hasDraft && current.canQueue);
-                              return ComposerSendButton(
-                                streaming: stops,
-                                enabled:
-                                    _canSend && _hasDraft && !_imagesRefused,
-                                onSend: () => unawaited(_send()),
-                                onStop: _stopping
-                                    ? null
-                                    : () => unawaited(_stop()),
-                                tooltip: stops
-                                    ? null
-                                    : ChatKeys.titleWithKey(
-                                        l10n.desktopLinkSend,
-                                        ChatCommandIds.submit,
-                                        const {
-                                          ChatContextKeys.inChatInput: true,
-                                          ChatContextKeys.inputHasText: true,
-                                        },
-                                      ),
-                              );
-                            },
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
               if (current.quota case final snapshot? when enabled)
                 Align(
                   alignment: AlignmentDirectional.centerStart,
@@ -1598,6 +1774,37 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
             ],
           ),
         ),
+      ],
+    );
+    return IndexedStack(
+      index: _agents.length,
+      children: [
+        main,
+        for (final (i, layer) in _agents.indexed)
+          Column(
+            children: [
+              SubagentHeader(
+                trail: [
+                  for (final entry in _agents.take(i + 1))
+                    entry.feed.agent?.description ?? l10n.chatSubagent,
+                ],
+                maxContentWidth: width,
+                backFocusNode: layer.back,
+                onBack: _backTo,
+              ),
+              Expanded(
+                child: ChatHistoryView(
+                  key: layer.key,
+                  feed: layer.feed,
+                  underTitle: true,
+                  maxContentWidth: width,
+                  minimap: ChatMinimap.enabled.value,
+                  onOpenAgent: _openAgent,
+                  onFindClosed: layer.back.requestFocus,
+                ),
+              ),
+            ],
+          ),
       ],
     );
   }
@@ -1656,6 +1863,18 @@ class _LinkedDraft extends ComposerController {
     selection = saved.selection.isValid && saved.selection.end <= length
         ? saved.selection
         : TextSelection.collapsed(offset: length);
+  }
+
+  List<int> get stashIds {
+    final ids = <int>{};
+    for (final entry in embeds) {
+      if (entry.embed.type != ComposerTokenEmbed.type) continue;
+      final token = ComposerTokenEmbed.decode(entry.embed.data);
+      if (token.kind == SuggestionKind.stash) {
+        if (int.tryParse(token.value) case final id?) ids.add(id);
+      }
+    }
+    return ids.toList();
   }
 
   Iterable<PastedText> get quotes sync* {
@@ -2051,10 +2270,10 @@ class _UploadDrop implements FileDropDelegate {
   }
 }
 
-/// A sent message of a linked conversation, edited in place: sent again
-/// as edited, everything after it on the host dropped.
+/// Edits a message from history or the queue. Only a history edit rewinds.
 class _DesktopMessageEditor extends StatefulWidget {
   const _DesktopMessageEditor({
+    super.key,
     required this.text,
     required this.images,
     required this.acceptsImages,

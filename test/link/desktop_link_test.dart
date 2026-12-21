@@ -5,6 +5,7 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bao_link/bao_link.dart';
 import 'package:bao_markdown/bao_markdown.dart';
+import 'package:baocode/chat/agent_view.dart' show SubagentHeader;
 import 'package:baocode/chat/chat_find.dart' show ChatFindBar;
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
@@ -18,6 +19,7 @@ import 'package:baocode/chat/composer/composer_embeds.dart'
 import 'package:baocode/chat/composer/composer_surface.dart';
 import 'package:baocode/chat/composer/suggestion_menu.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
+import 'package:baocode/chat/panels/goal_panel.dart';
 import 'package:baocode/chat/panels/interaction_panel.dart';
 import 'package:baocode/chat/panels/queue_panel.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
@@ -58,6 +60,8 @@ import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/app_settings.dart';
 import 'package:baocode/sidebar/sidebar.dart';
+import 'package:baocode/stash/stash_disk.dart';
+import 'package:baocode/stash/stash_store.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/usage/ui/conversation_usage_view.dart';
@@ -1280,6 +1284,205 @@ void main() {
     ]);
   });
 
+  testWidgets(
+    'mentions host conversations and stashes without importing note bodies into the menu',
+    (tester) async {
+      final originalStore = StashStore.current;
+      final notes = StashStore.current = StashStore(MemoryStashDisk());
+      addTearDown(() {
+        StashStore.current = originalStore;
+        notes.dispose();
+      });
+      final note = await notes.create(
+        body: 'ChecklistLink\n\nPrivate note body',
+      );
+      late _ApprovalKernel first;
+      final composer = await openLinkedDesktop(
+        tester,
+        beforePairing: () {
+          first = kernel;
+          first.sessionId = 'current-session';
+          final other = workspace.startAgent(workspace.projects.first);
+          other.session.attach();
+          other.session.send(const ComposerMessage(text: 'Previous question'));
+          kernel.sessionId = 'host-session';
+          workspace.rename(other, 'OtherTopicLink');
+        },
+      );
+      final links = client.desktops;
+      final current = links.session!;
+      final suggestions = await links.chatMentions(current);
+      expect(suggestions.toString(), isNot(contains('Private note body')));
+      expect(suggestions.toString(), isNot(contains('current-session')));
+      expect(suggestions.toString(), contains('host-session'));
+      await expectLater(
+        links.send(
+          current,
+          '[Stash #999]',
+          'missing-stash',
+          suggestReplies: false,
+          stashes: [999],
+        ),
+        throwsA(isA<LinkRemoteException>()),
+      );
+      expect(first.sent, hasLength(1));
+      final controller =
+          tester.widget<MarkdownEditor>(composer).controller
+              as ComposerController;
+      await _enterDraft(tester, composer, '@OtherTopic');
+      Future<void> accept() async {
+        await tester.pump(const Duration(milliseconds: 100));
+        await waitForAsync(
+          tester,
+          () => find.byType(SuggestionMenu).evaluate().isNotEmpty,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+      }
+
+      await accept();
+      expect(
+        controller.plainText,
+        contains('[Session host-session: OtherTopicLink]'),
+      );
+      controller.replace(controller.length, controller.length, '@Checklist');
+      await accept();
+      expect(controller.plainText, contains('[Stash #${note.id}]'));
+      expect(controller.text, isNot(contains('Private note body')));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(first.sent.last.text, contains('Private note body'));
+      expect(
+        first.sent.last.text,
+        contains('[Session host-session: OtherTopicLink]'),
+      );
+      expect(first.sent.last.mentions, isEmpty);
+      await closeLinkedDesktop(tester);
+    },
+  );
+
+  testWidgets(
+    'linked goal follows the host and changes without sending the draft',
+    (tester) async {
+      final composer = await openLinkedDesktop(
+        tester,
+        beforePairing: () {
+          kernel.setCommands(const [
+            KernelCommand('goal', 'Set goal', Icons.flag),
+          ]);
+          kernel.reportGoal(
+            const KernelGoal('Initial goal', checks: 2, lastReason: 'Not yet'),
+          );
+        },
+      );
+      await _enterDraft(tester, composer, 'keep this');
+      final panel = tester.widget<GoalPanel>(find.byType(GoalPanel));
+      expect(panel.goal.checks, 2);
+      expect(panel.goal.lastReason, 'Not yet');
+      panel.onSet!('New condition');
+      await tester.pumpAndSettle();
+      expect(kernel.sent.last.text, '/goal New condition');
+      expect(kernel.sent.last.now, isTrue);
+      expect(
+        tester.widget<MarkdownEditor>(composer).controller.text,
+        'keep this',
+      );
+      kernel.reportGoal(null);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.byType(GoalPanel), findsNothing);
+      await closeLinkedDesktop(tester);
+    },
+  );
+
+  testWidgets(
+    'linked clear goal sends the immediate command only while supported',
+    (tester) async {
+      await openLinkedDesktop(
+        tester,
+        beforePairing: () {
+          kernel.reportGoal(const KernelGoal('Running goal'));
+        },
+      );
+      GoalPanel panel() => tester.widget<GoalPanel>(find.byType(GoalPanel));
+      expect(panel().onClear, isNull);
+      kernel.setCommands(const [KernelCommand('goal', 'Set goal', Icons.flag)]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      panel().onClear!();
+      await tester.pumpAndSettle();
+      expect(kernel.sent.last.text, '/goal clear');
+      expect(kernel.sent.last.now, isTrue);
+      await closeLinkedDesktop(tester);
+    },
+  );
+
+  testWidgets('linked subagent history opens nested reports and goes back', (
+    tester,
+  ) async {
+    const nested = AgentItem(
+      id: 'child',
+      description: 'Nested job',
+      prompt: 'Nested prompt',
+      status: CommandStatus.succeeded,
+      result: 'Nested conclusion',
+    );
+    const agent = AgentItem(
+      id: 'parent',
+      description: 'Outer job',
+      prompt: 'Outer prompt',
+      children: [nested],
+      status: CommandStatus.succeeded,
+    );
+    final composer = await openLinkedDesktop(
+      tester,
+      beforePairing: () => kernel.reportAgent(agent),
+    );
+    await _enterDraft(tester, composer, 'before opening');
+    ChatHistoryView history() =>
+        tester.widget<ChatHistoryView>(find.byType(ChatHistoryView));
+    void openChild() {
+      final feed = history().feed;
+      history().onOpenAgent!(
+        [for (var i = 0; i < feed.itemCount; i++) feed.itemAt(i)]
+            .whereType<AgentItem>()
+            .single,
+      );
+    }
+
+    openChild();
+    await tester.pumpAndSettle();
+    expect(tester.widget<SubagentHeader>(find.byType(SubagentHeader)).trail, [
+      'Outer job',
+    ]);
+    expect(history().feed.canEditMessages, isFalse);
+    openChild();
+    await tester.pumpAndSettle();
+    expect(tester.widget<SubagentHeader>(find.byType(SubagentHeader)).trail, [
+      'Outer job',
+      'Nested job',
+    ]);
+    expect(
+      (history().feed.itemAt(1) as AssistantTextItem).text,
+      'Nested conclusion',
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SubagentHeader>(find.byType(SubagentHeader)).trail, [
+      'Outer job',
+    ]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(SubagentHeader), findsNothing);
+    expect(
+      tester.widget<MarkdownEditor>(composer).controller.text,
+      'before opening',
+    );
+    await closeLinkedDesktop(tester);
+  });
+
   testWidgets('linked desktops show and manage messages queued while working', (
     tester,
   ) async {
@@ -1378,9 +1581,43 @@ void main() {
       'Another from the laptop',
       'Queued on the host',
     ]);
+    // Editing leaves the original queued until confirmed and keeps the
+    // separate unsent draft intact. It is restored ahead of the same waiter.
+    await _enterDraft(tester, composer, 'saved draft');
+    final oldId = remote.queued[1].$1;
+    await tester.tap(button(Codicons.edit).at(1));
+    await sync();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await sync();
+    expect(remote.queued[1].$1, oldId);
+    expect(
+      tester.widget<MarkdownEditor>(composer).controller.text,
+      'saved draft',
+    );
+    await tester.tap(button(Codicons.edit).at(1));
+    await sync();
+    expect(queued()[1], 'Another from the laptop');
+    final editor = find.byType(MarkdownEditor).last;
+    await _enterDraft(tester, editor, 'Revised from the laptop');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await sync();
+    await sync();
+    expect(queued(), [
+      'Queued from the laptop',
+      'Revised from the laptop',
+      'Queued on the host',
+    ]);
+    expect(
+      tester.widget<MarkdownEditor>(composer).controller.text,
+      'saved draft',
+    );
+    await expectLater(
+      client.desktops.editQueued(remote, oldId, 'too late'),
+      throwsA(isA<LinkRemoteException>()),
+    );
     await tester.tap(button(Codicons.trash).last);
     await sync();
-    expect(queued(), ['Queued from the laptop', 'Another from the laptop']);
+    expect(queued(), ['Queued from the laptop', 'Revised from the laptop']);
 
     final first = remote.queued.first.$1;
     await tester.tap(button(Codicons.arrowUp).first);
@@ -1388,7 +1625,7 @@ void main() {
     expect(cli.requests('interrupt'), hasLength(1));
     takeUp(first);
     await sync();
-    expect(queued(), ['Another from the laptop']);
+    expect(queued(), ['Revised from the laptop']);
     expect(prompts(), ['Work before pairing', 'Queued from the laptop']);
 
     cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
@@ -1396,7 +1633,7 @@ void main() {
     await sync();
     expect(panel, findsNothing);
     expect(remote.isStreaming, isTrue);
-    expect(prompts().last, 'Another from the laptop');
+    expect(prompts().last, 'Revised from the laptop');
 
     // The host's setting inserts the next message before the active turn ends.
     QueuedMessages.current = () => QueuedMessages.duringTurn;
@@ -1562,6 +1799,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('124.0k to auto-compact'), findsOneWidget);
+    expect(find.text('Compact context'), findsNothing);
 
     kernel.reportContext(const ContextUsage(window: 200000, used: 86000));
     await tester.pump();
@@ -1570,6 +1808,15 @@ void main() {
     expect(find.text('86K / 200K'), findsOneWidget);
     expect(find.textContaining('86.0k / 200.0k tokens · 43%'), findsOneWidget);
     expect(find.text('System prompt'), findsNothing);
+    kernel.setCommands(const [
+      KernelCommand('compact', 'Summarize', Icons.compress),
+    ]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Compact context'));
+    await tester.pumpAndSettle();
+    expect(kernel.sent.last.text, '/compact');
     await tester.tap(
       find.descendant(of: panel, matching: find.byTooltip('Close')),
     );
@@ -3675,6 +3922,12 @@ class _ApprovalKernel
     _events.add(ItemUpserted(++_seq, turn, AssistantTextItem(text)));
     _events.add(TurnEnded(++_seq, turn));
   }
+
+  void reportAgent(AgentItem agent) {
+    _events.add(ItemUpserted(++_seq, 'agent-card', agent));
+  }
+
+  void reportGoal(KernelGoal? goal) => _events.add(GoalReported(++_seq, goal));
 
   void reportWorkPath(String path) {
     final turn = 'fixture-work-${_seq + 1}';

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../kernel/kernel_types.dart' show KernelTask, KernelTaskKind;
 import 'chat_models.dart';
 import 'chat_session.dart';
 import 'composer/composer_draft.dart';
@@ -97,7 +98,48 @@ class SubagentFeed extends ChangeNotifier implements ChatFeed {
     _resolve();
   }
 
-  final ChatSession session;
+  /// The subagent [task] runs, wherever it shows: in the conversation
+  /// itself or in another subagent's (one a subagent started). With the ids
+  /// of those leading to it, outermost first and its own last: the path a
+  /// [SubagentFeed] takes.
+  ///
+  /// Found by the tool call that started it; where the kernel did not say
+  /// which, by its description, among those still running.
+  static ({AgentItem agent, List<String> path})? agentOf(
+    ChatFeed feed,
+    KernelTask task,
+  ) {
+    final id = task.toolUseId;
+    bool matches(AgentItem agent) => id != null
+        ? agent.id == id
+        : agent.status == CommandStatus.running &&
+              agent.description == task.description;
+    ({AgentItem agent, List<String> path})? within(
+      AgentItem agent,
+      List<String> path,
+    ) {
+      final own = agent.id;
+      if (own == null) return null;
+      final here = [...path, own];
+      if (matches(agent)) return (agent: agent, path: here);
+      for (final child in agent.children.reversed) {
+        if (child is AgentItem) {
+          if (within(child, here) case final found?) return found;
+        }
+      }
+      return null;
+    }
+
+    if (id == null && task.kind != KernelTaskKind.agent) return null;
+    for (var index = feed.itemCount - 1; index >= 0; index--) {
+      if (feed.itemAt(index) case final AgentItem agent) {
+        if (within(agent, const []) case final found?) return found;
+      }
+    }
+    return null;
+  }
+
+  final ChatFeed session;
   final List<String> path;
 
   /// The subagent, as last reported; null once it is gone (e.g. its turn
@@ -199,14 +241,16 @@ class SubagentFeed extends ChangeNotifier implements ChatFeed {
   void editMessage(int index, ComposerMessage message, {UserPlace? from}) {}
 
   @override
-  VoidCallback? moveToBackgroundAt(int index) => switch (_items[index]) {
-    AgentItem(:final id) => session.moveToBackgroundOf(id),
-    _ => null,
-  };
+  VoidCallback? moveToBackgroundAt(int index) =>
+      switch ((session, _items[index])) {
+        (final ChatSession local, AgentItem(:final id)) =>
+          local.moveToBackgroundOf(id),
+        _ => null,
+      };
 
   @override
-  VoidCallback? stopAt(int index) => switch (_items[index]) {
-    AgentItem(:final id) => session.stopOf(id),
+  VoidCallback? stopAt(int index) => switch ((session, _items[index])) {
+    (final ChatSession local, AgentItem(:final id)) => local.stopOf(id),
     _ => null,
   };
 

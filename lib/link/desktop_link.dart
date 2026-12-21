@@ -217,6 +217,7 @@ class DesktopLink extends ChangeNotifier {
   }
 
   bool get supportsQueueActions => connected && _active!.queueActions;
+  bool get supportsChatActions => connected && _active!.chatActions;
 
   /// Kept while reconnecting so an open question can keep its draft answers.
   bool get supportsQuestionAnswers => _active?.questionAnswers == true;
@@ -602,6 +603,7 @@ class DesktopLink extends ChangeNotifier {
       ..modelChoices = hello['modelChoices'] == true
       ..sessionChoices = hello['sessionChoices'] == true
       ..queueActions = hello['queueActions'] == true
+      ..chatActions = hello['chatActions'] == true
       ..questionAnswers = hello['questionAnswers'] == true
       ..filePreview = hello['filePreview'] == true
       ..projectFiles = hello['projectFiles'] == true
@@ -898,8 +900,15 @@ class DesktopLink extends ChangeNotifier {
     required bool suggestReplies,
     List<ImageAttachment> images = const [],
     List<String> mentions = const [],
+    List<int> stashes = const [],
   }) async {
     final peer = _sessionPeer(current);
+    if (stashes.isNotEmpty && !supportsChatActions) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'Stash references',
+      );
+    }
     if (images.isNotEmpty && !current.acceptsImages) {
       throw const LinkRemoteException(
         LinkErrors.unsupported,
@@ -916,8 +925,18 @@ class DesktopLink extends ChangeNotifier {
       'id': id,
       'suggest': suggestReplies,
       if (mentions.isNotEmpty && _active!.sessionControls) 'mentions': mentions,
+      if (stashes.isNotEmpty) 'stashes': stashes,
     });
   }
+
+  Future<Map<String, Object?>> chatMentions(DesktopSession current) async {
+    if (!supportsChatActions) return const {};
+    final reply = await _control(current, LinkMethods.chatMentions);
+    return reply as Map<String, Object?>;
+  }
+
+  Future<void> editQueued(DesktopSession current, String id, String text) =>
+      _control(current, LinkMethods.editQueued, {'id': id, 'text': text});
 
   Future<bool> cancelQueued(DesktopSession current, String id) async {
     final reply = await _queueAction(current, LinkMethods.cancelQueued, id);
@@ -1294,6 +1313,7 @@ class _DesktopConnection {
   bool modelChoices = false;
   bool sessionChoices = false;
   bool queueActions = false;
+  bool chatActions = false;
   bool questionAnswers = false;
   bool filePreview = false;
   bool projectFiles = false;
@@ -1406,6 +1426,57 @@ class DesktopSession extends ChangeNotifier
   String? get pendingReadToken =>
       ready && _readToken != _lastReadToken ? _readToken : null;
   Map<String, Object?>? interaction;
+  KernelGoal? goal;
+  Map<String, Object?>? _goalWire;
+
+  // A dismissed result stays hidden until the host's goal actually changes.
+  void _applyGoal(Map<String, Object?>? wire) {
+    if (mapEquals(wire, _goalWire)) return;
+    _goalWire = wire;
+    goal = null;
+    if (wire case {
+      'condition': final String condition,
+      'state': final String state,
+    }) {
+      final status = GoalState.values.asNameMap()[state];
+      if (status == null) return;
+      goal = KernelGoal(
+        condition,
+        state: status,
+        checks: wire['checks'] as int? ?? 0,
+        lastReason: wire['reason'] as String?,
+        setAt: wire['setAt'] is int
+            ? DateTime.fromMillisecondsSinceEpoch(wire['setAt'] as int)
+            : null,
+        duration: wire['duration'] is int
+            ? Duration(milliseconds: wire['duration'] as int)
+            : null,
+        tokens: wire['tokens'] as int?,
+      );
+    }
+  }
+
+  void dismissGoal() {
+    goal = null;
+    _link?._changed();
+  }
+
+  bool canRun(String command) =>
+      _controls &&
+      _link!.supportsChatActions &&
+      (!isStreaming || canQueue) &&
+      commands.any((c) => c.name == command);
+
+  void runCommand(String command, {String? condition}) {
+    if (!canRun(command)) return;
+    _ask((link) async {
+      await link._control(this, LinkMethods.chatCommand, {
+        'command': command,
+        'condition': ?condition,
+      });
+    });
+  }
+
   ContextUsage? _context;
   ContextUsage? get context => _context;
   Map<String, Object?>? _quota;
@@ -1461,6 +1532,7 @@ class DesktopSession extends ChangeNotifier
     _choices = update.choices;
     _applyTasks(update.tasks);
     _applyChanges(update.changes);
+    _applyGoal(update.goal);
     _context = _decodeContext(update.context);
     _quota = update.quota;
     _applyQueue(update.queued);
