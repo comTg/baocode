@@ -41,6 +41,42 @@ class _LinkedRow {
 
   bool keepBeforeMore(bool Function(_LinkedRow row) keep) =>
       withChildren.any(keep);
+
+  /// Whether its [children] are folded under it (see
+  /// [Workspace.linkedAsidesFolded]).
+  bool foldedIn(Workspace workspace) =>
+      children.isNotEmpty &&
+      workspace.linkedAsidesFolded(project.host.id, session.id);
+
+  /// The [children] listed under it: folded, none but the one [open].
+  Iterable<_LinkedRow> childrenListed(
+    Workspace workspace,
+    bool Function(_LinkedRow row) open,
+  ) => foldedIn(workspace) ? children.where(open) : children;
+
+  /// What it needs, its folded children's too: the most pressing (see
+  /// [ThreadStatus]'s order).
+  ThreadStatus statusIn(Workspace workspace) {
+    var status = this.status;
+    if (foldedIn(workspace)) {
+      for (final child in children) {
+        if (child.status.index < status.index) status = child.status;
+      }
+    }
+    return status;
+  }
+
+  /// Its row's fold toggle (see [_ThreadRow.asides]): none without children.
+  ({int count, bool folded, VoidCallback onToggle})? asidesIn(
+    Workspace workspace,
+  ) => children.isEmpty
+      ? null
+      : (
+          count: children.length,
+          folded: foldedIn(workspace),
+          onToggle: () =>
+              workspace.toggleLinkedAsidesFolded(project.host.id, session.id),
+        );
 }
 
 /// [host]'s [infos] with [sessions] under them, at most one level deep:
@@ -212,7 +248,8 @@ extension _MergedLinkedConversations on _SidebarState {
     session: row.session,
     aside: aside,
     selected: _isLinkedSelected(row),
-    status: row.status,
+    status: row.statusIn(_workspace),
+    asides: aside ? null : row.asidesIn(_workspace),
     projectLabel: showProject ? row.project.label : null,
     menu: () => _linkedSessionMenu(
       context,
@@ -381,8 +418,27 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
     setState(() => _query = query);
   }
 
+  // Its groups and their conversations fold in the workspace.
+  void _workspaceChanged() => setState(() {});
+
+  @override
+  void initState() {
+    super.initState();
+    widget.workspace.addListener(_workspaceChanged);
+  }
+
+  @override
+  void didUpdateWidget(_LinkedConversations old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.workspace, widget.workspace)) {
+      old.workspace.removeListener(_workspaceChanged);
+      widget.workspace.addListener(_workspaceChanged);
+    }
+  }
+
   @override
   void dispose() {
+    widget.workspace.removeListener(_workspaceChanged);
     _scroll.dispose();
     super.dispose();
   }
@@ -575,7 +631,14 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
     ) sync* {
       for (final root in roots) {
         yield (row: root, aside: false);
-        for (final child in root.children) {
+        // Searching, every match is listed, folded or not.
+        final children = filtering
+            ? root.children
+            : root.childrenListed(
+                _workspace,
+                (child) => child.session.id == selected,
+              );
+        for (final child in children) {
           yield (row: child, aside: true);
         }
       }
@@ -594,7 +657,8 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
               session: session,
               aside: aside,
               selected: session.id == selected,
-              status: row.status,
+              status: filtering ? row.status : row.statusIn(_workspace),
+              asides: aside || filtering ? null : row.asidesIn(_workspace),
               menu: () => _linkedSessionMenu(
                 context,
                 widget.link,
@@ -641,6 +705,7 @@ class _LinkedSessionRow extends StatelessWidget {
     required this.status,
     required this.onTap,
     this.aside = false,
+    this.asides,
     this.projectLabel,
     this.menu,
   });
@@ -650,6 +715,10 @@ class _LinkedSessionRow extends StatelessWidget {
   final ThreadStatus status;
   final VoidCallback onTap;
   final bool aside;
+
+  /// Given, it has [count] conversations listed under it: folded or
+  /// unfolded as a conversation of this computer's (see [_ThreadRow.asides]).
+  final ({int count, bool folded, VoidCallback onToggle})? asides;
   final String? projectLabel;
 
   /// Its right click's menu (see [_linkedSessionMenu]); none when empty.
@@ -693,6 +762,7 @@ class _LinkedSessionRow extends StatelessWidget {
             if (menu!().isNotEmpty) sidebarMenu.open(position);
           },
     builder: (context, hovered) {
+      final active = hovered || sidebarMenu.isOpen;
       final foreground = selected
           ? IdeListColors.activeSelectionForeground
           : hovered
@@ -708,10 +778,19 @@ class _LinkedSessionRow extends StatelessWidget {
                 child: SizedBox(
                   width: 14,
                   child: Center(
-                    child: Semantics(
-                      label: statusLabel,
-                      child: StatusIndicator(status),
-                    ),
+                    child: switch (asides) {
+                      final asides? when active => _AsidesArrow(
+                        folded: asides.folded,
+                        tooltip: asides.folded
+                            ? l10n.sidebarUnfoldAsides(asides.count)
+                            : l10n.sidebarFoldAsides,
+                        onTap: asides.onToggle,
+                      ),
+                      _ => Semantics(
+                        label: statusLabel,
+                        child: StatusIndicator(status),
+                      ),
+                    },
                   ),
                 ),
               ),
@@ -737,6 +816,29 @@ class _LinkedSessionRow extends StatelessWidget {
                 ),
               ),
             ),
+            // The last to give way: what is not listed under it.
+            if (asides case (:final count, folded: true, :final onToggle))
+              GiveWay(
+                priority: 4,
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: IdeHover(
+                    message: l10n.sidebarUnfoldAsides(count),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: onToggle,
+                        child: _TagPill(
+                          color: selected ? foreground : AppColors.textMuted,
+                          icon: Codicons.commentDiscussion,
+                          label: '$count',
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (projectLabel case final label?)
               GiveWay(
                 priority: 2,

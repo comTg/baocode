@@ -1,7 +1,9 @@
 import 'package:bao_link/bao_link.dart';
+import 'package:baocode/base/give_way_row.dart';
 import 'package:baocode/link/desktop_link.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -56,6 +58,11 @@ class _FakeDesktopLink extends DesktopLink {
   @override
   void openSession(String sessionId) {
     if (active case final host?) opened.add((host.id, sessionId));
+  }
+
+  void show(String sessionId) {
+    session = DesktopSession(sessionId);
+    notifyListeners();
   }
 }
 
@@ -429,5 +436,129 @@ void main() {
     expect(_top(tester, 'Root 7'), lessThan(_top(tester, 'Running Child')));
     expect(_left(tester, 'Running Child') - _left(tester, 'Root 7'), 16.0);
     expect(_inSidebar(find.text('Show more (1)')), findsOneWidget);
+  });
+
+  LinkState foldState(LinkedDesktop host) => LinkState(
+    device: host.device,
+    projects: const [
+      ProjectInfo(id: _projectPath, name: 'Alpha', path: _projectPath),
+    ],
+    sessions: [
+      _session(
+        'parent',
+        project: _projectPath,
+        title: 'Parent',
+        updatedAt: base,
+      ),
+      _session(
+        'kid-a',
+        project: _projectPath,
+        title: 'Kid A',
+        updatedAt: base.subtract(const Duration(minutes: 1)),
+        parentId: 'parent',
+        asideOrder: 0,
+        status: LinkSessionStatus.needsInput,
+      ),
+      _session(
+        'kid-b',
+        project: _projectPath,
+        title: 'Kid B',
+        updatedAt: base.subtract(const Duration(minutes: 2)),
+        parentId: 'parent',
+        asideOrder: 1,
+      ),
+    ],
+  );
+
+  ThreadStatus statusLeftOf(WidgetTester tester, String title) {
+    final row = find.ancestor(
+      of: _inSidebar(find.text(title)),
+      matching: find.byType(GiveWayRow),
+    );
+    return tester
+        .widget<StatusIndicator>(
+          find.descendant(
+            of: row.first,
+            matching: find.byType(StatusIndicator),
+          ),
+        )
+        .status;
+  }
+
+  testWidgets('merged view folds a linked conversation\'s children, keeping '
+      'the open one and telling their status on the parent', (tester) async {
+    final host = _host('host-a', 'Studio');
+    final link = _FakeDesktopLink(
+      hostList: [host],
+      active: host,
+      states: {host.id: foldState(host)},
+    );
+    final workspace = await _pump(tester, link);
+    expect(_inSidebar(find.text('Kid A')), findsOneWidget);
+    expect(_inSidebar(find.text('Kid B')), findsOneWidget);
+    expect(statusLeftOf(tester, 'Parent'), ThreadStatus.idle);
+
+    // Hovered, the parent's status gives way to the arrow that folds.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: tester.getCenter(find.text('Parent')));
+    await tester.pump();
+    final arrow = _inSidebar(find.byIcon(Icons.chevron_right_rounded));
+    expect(arrow, findsOneWidget);
+    await tester.tap(arrow);
+    await tester.pump();
+    await mouse.moveTo(Offset.zero);
+    await tester.pump();
+
+    expect(workspace.linkedAsidesFolded('host-a', 'parent'), isTrue);
+    expect(_inSidebar(find.text('Kid A')), findsNothing);
+    expect(_inSidebar(find.text('Kid B')), findsNothing);
+    expect(_inSidebar(find.text('2')), findsOneWidget);
+    expect(statusLeftOf(tester, 'Parent'), ThreadStatus.needsInput);
+
+    // The one open stays listed under it, folded.
+    link.show('kid-b');
+    await tester.pump();
+    expect(_inSidebar(find.text('Kid A')), findsNothing);
+    expect(_inSidebar(find.text('Kid B')), findsOneWidget);
+
+    // The tag unfolds them.
+    await tester.tap(_inSidebar(find.text('2')));
+    await tester.pump();
+    expect(workspace.linkedAsidesFolded('host-a', 'parent'), isFalse);
+    expect(_inSidebar(find.text('Kid A')), findsOneWidget);
+    expect(_inSidebar(find.text('2')), findsNothing);
+  });
+
+  testWidgets('host view folds a conversation\'s children; a search lists '
+      'every match', (tester) async {
+    final host = _host('host-a', 'Studio');
+    final link = _FakeDesktopLink(
+      hostList: [host],
+      filtered: host,
+      active: host,
+      states: {host.id: foldState(host)},
+    );
+    final workspace = await _pump(tester, link, allHosts: false);
+    expect(_inSidebar(find.text('Kid A')), findsOneWidget);
+
+    workspace.toggleLinkedAsidesFolded('host-a', 'parent');
+    await tester.pump();
+    expect(_inSidebar(find.text('Kid A')), findsNothing);
+    expect(_inSidebar(find.text('Kid B')), findsNothing);
+    expect(_inSidebar(find.text('2')), findsOneWidget);
+    expect(statusLeftOf(tester, 'Parent'), ThreadStatus.needsInput);
+    // Another host's conversation of the same id folds apart.
+    expect(workspace.linkedAsidesFolded('host-b', 'parent'), isFalse);
+
+    await tester.tap(_inSidebar(find.text('Search')));
+    await tester.pump();
+    // The project's name matches them all, nested as they are.
+    await tester.enterText(_inSidebar(find.byType(TextField)), 'Alp');
+    await tester.pump();
+    expect(_inSidebar(find.text('Kid A')), findsOneWidget);
+    expect(_inSidebar(find.text('Kid B')), findsOneWidget);
+    expect(_left(tester, 'Kid A') - _left(tester, 'Parent'), 16.0);
+    expect(_inSidebar(find.text('2')), findsNothing);
   });
 }

@@ -2098,7 +2098,7 @@ class _SidebarState extends State<Sidebar>
             linked: row,
           ),
         );
-        for (final child in row.children) {
+        for (final child in row.childrenListed(_workspace, _isLinkedSelected)) {
           rows.add(
             _ListRow(
               _ListRowKind.linked,

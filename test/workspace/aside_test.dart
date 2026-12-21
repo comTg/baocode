@@ -358,6 +358,8 @@ void main() {
     await tester.pumpAndSettle(const Duration(milliseconds: 50));
     expect(_inSidebar(find.text('Folded first')), findsOneWidget);
     expect(_inSidebar(find.text('Folded second')), findsNothing);
+    // A linked computer's conversation, folded here too.
+    workspace.toggleLinkedAsidesFolded('host-a', 'remote-parent');
     await _stopAll(tester, workspace);
 
     // The next run, unfolded by its tag.
@@ -368,6 +370,8 @@ void main() {
       (thread) => thread.id == kept.id,
     );
     expect(workspace.asidesFolded(again), isTrue);
+    expect(workspace.linkedAsidesFolded('host-a', 'remote-parent'), isTrue);
+    expect(workspace.linkedAsidesFolded('host-b', 'remote-parent'), isFalse);
     await tester.tap(_inSidebar(find.text('2')));
     await tester.pump();
     expect(workspace.asidesFolded(again), isFalse);
@@ -605,10 +609,7 @@ void main() {
     final childRow = tester.getTopLeft(childFinder);
     expect(childRow.dy, greaterThan(parentRow.dy));
     expect(childRow.dx, greaterThan(parentRow.dx));
-    expect(
-      _inSidebar(find.textContaining('mobile')),
-      findsAtLeastNWidgets(1),
-    );
+    expect(_inSidebar(find.textContaining('mobile')), findsAtLeastNWidgets(1));
 
     // Child row is draggable (can be dragged out onto chat panes to split).
     final dragSource = tester.widget<ChatDragSource>(
