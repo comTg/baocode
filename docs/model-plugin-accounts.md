@@ -12,7 +12,17 @@
 
 2026-12-21 复核：[国际版](https://docs.qoder.com/cli/sdk/authentication)和[国内版](https://docs.qoder.cn/cli/sdk/authentication) SDK 文档中的 `models.read chat.completions` 是服务账号换取 SAT 的示例，不是个人 PAT 的授权证明。[自定义模型](https://docs.qoder.cn/qoder/custom-models)由用户提供外部供应商的密钥，也不是将个人订阅开放给第三方。首次联调只需先落实一个站点、一种方式：确认第三方桌面应用可用的客户端或 PAT 权限、允许独立内核发起流式推理的接口及订阅计费规则。若仅获准运行官方 Agent，则仍走 ACP，不把这一结果记作社区上游验收。
 
-桌面适配器目前没有获准客户端配置或真实令牌交换实现。仅当站点确认授权后才接入受信操作，并依次执行用户确认、保险库自检、浏览器授权、结果校验和持久化。浏览器打开失败时不得把包含参数的链接写入应用事件日志。账号和凭据的实际验证范围见[进度记录](model-plugin-runtime.md)。
+国际版 PAT 已有受限 HTTP 传输实现，但尚无获准的线上配置，未接触真实服务。仅当站点确认授权后才接入受信操作，并依次执行用户确认、保险库自检、浏览器授权、结果校验和持久化。浏览器打开失败时不得把包含参数的链接写入应用事件日志。账号和凭据的实际验证范围见[进度记录](model-plugin-runtime.md)。
+
+## Magpie 实际调用链和本项目的差异
+
+2026-12-21 复核 Magpie `3804849b`。其 [Qoder 内置实现](https://github.com/yetone/magpie/blob/3804849ba491c50ffef20331e41c807e33241f9d/internal/provider/qoder.go#L3-L10)只保留旧账号迁移。模型请求不是拿个人 PAT 直接当 OpenAI API Key 使用，也不经过 Qoder CLI 的 Agent 循环。
+
+1. [authorize](https://github.com/yetone/magpie/blob/3804849ba491c50ffef20331e41c807e33241f9d/internal/plugin/host.js#L3722-L3743) 选择插件的登录方法，传入该方法声明的输入，保留一次性会话。[callback](https://github.com/yetone/magpie/blob/3804849ba491c50ffef20331e41c807e33241f9d/internal/plugin/host.js#L3776-L3796) 先移除会话，再收取成功结果，[转换为 OAuth 记录](https://github.com/yetone/magpie/blob/3804849ba491c50ffef20331e41c807e33241f9d/internal/plugin/host.js#L3657-L3663)。
+2. [账号目录](https://github.com/yetone/magpie/blob/3804849ba491c50ffef20331e41c807e33241f9d/internal/plugin/host.js#L2930-L2949)通过 `provider.models` 查询，显式识别回退；[loader](https://github.com/yetone/magpie/blob/3804849ba491c50ffef20331e41c807e33241f9d/internal/plugin/host.js#L4340-L4355) 按账号取得插件的请求函数。
+3. [Go 宿主](https://github.com/yetone/magpie/blob/3804849ba491c50ffef20331e41c807e33241f9d/internal/plugin/host.go#L2894)将请求交给 [JS fetch](https://github.com/yetone/magpie/blob/3804849ba491c50ffef20331e41c807e33241f9d/internal/plugin/host.js#L4815-L4855)，后者调用插件提供的 `fetch`，再把状态和流分片传回。插件实现不等于服务方准入证明。
+
+BaoCode 的国际版登录用隔离插件的 `authorize` / `callback` 驱动顺序，插件只拿本次事务的临时引用。父进程按固定顺序发出一次换票和一次身份查询，原始 PAT 仅在换票时由 Dart 提交给固定的认证服务，不写入文件，也不经由插件管道传递。只有换得的凭据可进系统保险库。子进程不得指定地址、请求头或请求体；返回的用户 ID、有效期与事务必须匹配。桌面登录仅有这两项权限，不授权模型目录或推理。此处使用的 HTTP 格式依据核准插件的公开钩子行为，不是已确认的官方个人推理 API。受限传输只在本地 HTTPS 测试服务器验证，未放开正式站点。
 
 ## 2026-12-21 决策：复用社区插件的两种登录方式
 
