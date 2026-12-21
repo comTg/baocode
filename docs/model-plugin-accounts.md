@@ -10,6 +10,8 @@
 - **官方 Cloud Agents 目录**：[国际站](https://docs.qoder.com/cloud-agents/api/models/list)和[国内站](https://docs.qoder.cn/cloud-agents/list-models-new)均说明 PAT 可用于查询账号启用的模型。仅当另行选择这一方案，才在桌面端按站点直连官方只读接口，不将 PAT 传给插件或放入聊天。401 与目录服务不可用要分开；即使成功，也只代表此凭据可读取 Cloud Agents 目录，不能据此发布为社区上游。当前未实现此路径。
 - **第三方浏览器授权及独立推理**：现有公开资料未确认第三方设备客户端注册方式，或个人订阅授权独立模型推理的契约。[SDK 认证](https://docs.qoder.com/cli/sdk/authentication)的服务账号 scope 不能替代个人客户端授权。[国际版使用规则](https://docs.qoder.com/qoder/model-selector)与[国内版使用规则](https://docs.qoder.cn/qoder/model-selector)均要求使用官方支持的方式，不得未经授权转接。不能复用 CLI 客户端标识当作第三方应用准入。
 
+2026-12-21 复核：[国际版](https://docs.qoder.com/cli/sdk/authentication)和[国内版](https://docs.qoder.cn/cli/sdk/authentication) SDK 文档中的 `models.read chat.completions` 是服务账号换取 SAT 的示例，不是个人 PAT 的授权证明。[自定义模型](https://docs.qoder.cn/qoder/custom-models)由用户提供外部供应商的密钥，也不是将个人订阅开放给第三方。首次联调只需先落实一个站点、一种方式：确认第三方桌面应用可用的客户端或 PAT 权限、允许独立内核发起流式推理的接口及订阅计费规则。若仅获准运行官方 Agent，则仍走 ACP，不把这一结果记作社区上游验收。
+
 桌面适配器目前没有获准客户端配置或真实令牌交换实现。仅当站点确认授权后才接入受信操作，并依次执行用户确认、保险库自检、浏览器授权、结果校验和持久化。浏览器打开失败时不得把包含参数的链接写入应用事件日志。账号和凭据的实际验证范围见[进度记录](model-plugin-runtime.md)。
 
 ## 2026-12-21 决策：复用社区插件的两种登录方式
