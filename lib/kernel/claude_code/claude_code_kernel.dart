@@ -17,6 +17,8 @@ import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
+import '../../models/plugins/community_models.dart';
+import '../../models/plugins/plugin_preview.dart';
 import '../../platform/app_platform.dart';
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
@@ -239,7 +241,7 @@ class ClaudeCodeKernel
       final model?,
       final window?,
     )) {
-      if (_providers.resolve(model) case (final provider, final info)
+      if (_resolveProviderModel(model) case (final provider, final info)
           when !provider.protocolOf(info).isAcp) {
         _pickedWindows[model] = window;
       }
@@ -821,6 +823,9 @@ class ClaudeCodeKernel
           );
         }
       }
+      if (custom != null && isPluginPreviewProviderId(custom.$1.id)) {
+        env = {...?env, ...pluginPreviewAgentEnvironment};
+      }
       final workspace = _workspace;
       _launchedProvider = target.provider;
       _launchedModel = custom != null ? _model : null;
@@ -860,7 +865,7 @@ class ClaudeCodeKernel
           env: env,
           // Antigravity's models on BaoCode's own core alone: the session's,
           // or those its roles pick (a subagent's).
-          builtinCore: custom != null && _providers.builtinCoreOnly(custom.$1),
+          builtinCore: custom != null && _builtinCoreOnly(custom.$1),
           agy: agy,
           qoder: qoder,
           grok: grok,
@@ -887,7 +892,7 @@ class ClaudeCodeKernel
                   env?[ClaudeModelVariables.baseUrl],
                   provider.id,
                 ) =>
-              _providers.proxyModelRefs,
+              _proxyModelRefs,
             _ => const [],
           },
         ),
@@ -2936,7 +2941,7 @@ class ClaudeCodeKernel
 
   /// Whether [model] is held to a limit known here: the plan's, or its
   /// ChatGPT accounts' quota; not another provider's.
-  bool _hasLimit(String? model) => switch (_providers.resolve(model)) {
+  bool _hasLimit(String? model) => switch (_resolveProviderModel(model)) {
     (final provider, _) => provider.protocol.usesAccounts,
     null => true,
   };
@@ -4092,6 +4097,88 @@ class ClaudeCodeKernel
 
   // --- Providers --------------------------------------------------------------------
 
+  /// A community preview provider from the attached session when its site is
+  /// approved and the catalog is published; never from persistent settings.
+  ModelProvider? _communityProvider(String id) {
+    final site = communityModelSiteOfProvider(id);
+    if (site == null || !communityModelSiteEnabled(site)) return null;
+    final session = CommunityModels.instance.current;
+    if (session == null) return null;
+    final selection = session.memorySelection();
+    try {
+      return selection.provider(id);
+    } finally {
+      selection.dispose();
+    }
+  }
+
+  ModelProvider? _providerById(String? id) {
+    if (id != null && isPluginPreviewProviderId(id)) {
+      return _communityProvider(id);
+    }
+    return _providers.provider(id);
+  }
+
+  (ModelProvider, ProviderModel)? _resolveProviderModel(String? ref) {
+    final parsed = parseModelRef(ref);
+    if (parsed == null) return null;
+    final provider = _providerById(parsed.provider);
+    if (provider == null) return null;
+    ProviderModel? chat(String id) => switch (provider.model(id)) {
+      final model? when !model.kind.generatesImages => model,
+      _ => null,
+    };
+    final model =
+        chat(parsed.model) ??
+        switch (provider.roles.main) {
+          final main? => chat(main),
+          null => null,
+        };
+    if (model == null) return null;
+    return (provider, model);
+  }
+
+  List<ModelProvider> _enabledProviderList() {
+    final providers = <ModelProvider>[
+      for (final provider in _providers.enabled)
+        if (!isPluginPreviewProviderId(provider.id)) provider,
+    ];
+    final session = CommunityModels.instance.current;
+    if (session == null) return providers;
+    final selection = session.memorySelection();
+    try {
+      for (final provider in selection.providers) {
+        final site = communityModelSiteOfProvider(provider.id);
+        if (site == null ||
+            !communityModelSiteEnabled(site) ||
+            !provider.enabled ||
+            provider.enabledModels.isEmpty) {
+          continue;
+        }
+        providers.add(provider);
+      }
+    } finally {
+      selection.dispose();
+    }
+    return providers;
+  }
+
+  List<String> get _proxyModelRefs => [
+    for (final provider in _enabledProviderList())
+      if (provider.protocol != ProviderProtocol.antigravity &&
+          !provider.protocol.isAcp)
+        for (final model in provider.enabledModels)
+          if (provider.connected || provider.endpointOf(model) != null)
+            modelRef(provider.id, model.id),
+  ];
+
+  String? _providerError(String id) =>
+      isPluginPreviewProviderId(id) ? null : _providers.error(id);
+
+  bool _builtinCoreOnly(ModelProvider provider) =>
+      isPluginPreviewProviderId(provider.id) ||
+      _providers.builtinCoreOnly(provider);
+
   /// Whether Claude Code as set up where this session runs (its login,
   /// models and settings) is available: on this machine, only on the CLI
   /// core; on an SSH host, whenever its core is not forced to BaoCode's own
@@ -4109,7 +4196,7 @@ class ClaudeCodeKernel
 
   /// The provider and model [ref] picks if offered in this session.
   (ModelProvider, ProviderModel)? _resolveCustom(String? ref) {
-    final resolved = _providers.resolve(ref);
+    final resolved = _resolveProviderModel(ref);
     if (resolved == null ||
         !_protocolAvailable(resolved.$1.protocolOf(resolved.$2))) {
       return null;
@@ -4126,7 +4213,7 @@ class ClaudeCodeKernel
 
   /// The first upstream model offered in this session; null without one.
   String? get _firstModel {
-    for (final provider in _providers.enabled) {
+    for (final provider in _enabledProviderList()) {
       for (final info in provider.enabledModels) {
         if (!_protocolAvailable(provider.protocolOf(info)) ||
             !_canPickProtocol(provider.protocolOf(info))) {
@@ -4169,7 +4256,7 @@ class ClaudeCodeKernel
       }
     }
     return QoderEdition.ofKernelId(_initialKernel) ??
-        _protocolOf(_providers.resolve(_pickedModel))?.qoderEdition;
+        _protocolOf(_resolveProviderModel(_pickedModel))?.qoderEdition;
   }
 
   bool _canPickProtocol(ProviderProtocol? protocol) =>
@@ -4204,7 +4291,7 @@ class ClaudeCodeKernel
   String _ownModel(String model) {
     if (parseModelRef(model) != null) return model;
     final id = _onProvider.split('|').first;
-    return switch (_providers.provider(id)) {
+    return switch (_providerById(id)) {
       final provider? when provider.model(model) != null => modelRef(
         provider.id,
         model,
@@ -4431,7 +4518,7 @@ class ClaudeCodeKernel
         );
 
   List<String> _effortLevelsOf(String model) {
-    if (_providers.resolve(model) case (_, final info)) {
+    if (_resolveProviderModel(model) case (_, final info)) {
       return info.effortLevels;
     }
     if (parseModelRef(model) != null) return const [];
@@ -4442,7 +4529,7 @@ class ClaudeCodeKernel
   late final KernelChoiceSource model = _Choice(
     options: () {
       final providers = [
-        for (final provider in _providers.enabled)
+        for (final provider in _enabledProviderList())
           if (_protocolAvailable(provider.protocol) &&
               _canPickProtocol(provider.protocol))
             provider,
@@ -4490,7 +4577,7 @@ class ClaudeCodeKernel
               group: KernelOptionGroup(
                 provider.id,
                 provider.name,
-                warning: _providers.error(provider.id),
+                warning: _providerError(provider.id),
                 iconBuilder: _providerIcon(provider.id),
               ),
               iconBuilder: _modelIcon(provider.id, info.id),
@@ -4528,7 +4615,7 @@ class ClaudeCodeKernel
       // A provider's model: what it offers, by the number of tokens.
       // Antigravity ACP manages its own context window and compaction, so it
       // offers no context size choice.
-      if (_providers.resolve(model) case (final provider, final info)) {
+      if (_resolveProviderModel(model) case (final provider, final info)) {
         if (provider.protocolOf(info).isAcp) return const [];
         return [
           for (final tokens in info.contextOptions)
@@ -4567,7 +4654,7 @@ class ClaudeCodeKernel
     },
     selectedFor: (model) {
       if (model == this.model.selected) return contextSize.selected;
-      if (_providers.resolve(model) case (final provider, final info)) {
+      if (_resolveProviderModel(model) case (final provider, final info)) {
         if (provider.protocolOf(info).isAcp) return null;
         final picked = _pickedWindows[model];
         return '${info.contextOptions.contains(picked) ? picked : info.initialContext}';
@@ -4575,13 +4662,13 @@ class ClaudeCodeKernel
       return _contextOption(_pickedWindows[model] ?? _window);
     },
     select: (model, id) {
-      if (_providers.resolve(model) case (final provider, final info)
+      if (_resolveProviderModel(model) case (final provider, final info)
           when provider.protocolOf(info).isAcp) {
         return;
       }
       final switching = model != this.model.selected;
       if (switching) _keepModelSettings();
-      if (_providers.resolve(model) != null) {
+      if (_resolveProviderModel(model) != null) {
         final tokens = parseTokens(id);
         if (tokens == null || tokens <= 0) return;
         _window = _pickedWindows[model] = tokens;
@@ -4998,7 +5085,7 @@ class ClaudeCodeKernel
     selectedFor: (model) {
       if (model == this.model.selected) return effort.selected;
       final level = _pickedEfforts[model] ?? _effort;
-      if (_providers.resolve(model) case (_, final info)) {
+      if (_resolveProviderModel(model) case (_, final info)) {
         return info.effortLevels.contains(level) ? level : info.initialEffort;
       }
       return _effortLevelsOf(model).contains(level) ? level : null;
@@ -5006,7 +5093,7 @@ class ClaudeCodeKernel
     select: (model, id) {
       if (model != this.model.selected) _keepModelSettings();
       _pickedEfforts[model] = id;
-      if (_providers.resolve(model) case (final provider, final info)) {
+      if (_resolveProviderModel(model) case (final provider, final info)) {
         _effort = _appliedEffort = id;
         if (model != _model || _providerKeyOf(model) != _launchedProvider) {
           _selectModel(model, keep: false);
@@ -5057,7 +5144,7 @@ class ClaudeCodeKernel
   @override
   late final ModelSetting fast = _ModelSetting(
     toggle: true,
-    optionsFor: (model) => switch (_providers.resolve(model)) {
+    optionsFor: (model) => switch (_resolveProviderModel(model)) {
       (final provider, final info)
           when provider.protocolOf(info) == ProviderProtocol.openaiResponses ||
               provider.protocolOf(info) == ProviderProtocol.codex =>
@@ -5070,7 +5157,7 @@ class ClaudeCodeKernel
       if (id != 'fast' || fast.optionsFor(model).isEmpty) return;
       if (model != this.model.selected) _keepModelSettings();
       _pickedFast[model] = _pickedFast[model] != true;
-      if (_providers.resolve(model) case (final provider, final info)) {
+      if (_resolveProviderModel(model) case (final provider, final info)) {
         if (model != _model || _providerKeyOf(model) != _launchedProvider) {
           _selectModel(model, keep: false);
         } else {

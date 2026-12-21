@@ -77,6 +77,7 @@ class ModelProxy {
     this._signatures,
     this._usage,
     this._pluginPreview,
+    this._pluginPreviewSource,
     WebSearch? webSearch,
     NativeSearchSupport? searchSupport,
     @visibleForTesting String? token,
@@ -112,6 +113,7 @@ class ModelProxy {
   /// Explicitly injected in-memory community plugin preview; absent in
   /// production.
   final PluginPreviewRegistry? _pluginPreview;
+  final PluginPreviewRegistry? Function()? _pluginPreviewSource;
 
   /// The HTTP proxy to reach the upstreams through, a connection each
   /// (the app's `NetworkProxy`); straight to them without one.
@@ -314,7 +316,9 @@ class ModelProxy {
         if (providerId != wanted || !isPluginPreviewProviderId(providerId)) {
           return await _fail(response, 404, pluginPreviewUnavailableMessage);
         }
-        preview = _pluginPreview?.bindingFor(found);
+        preview = (_pluginPreview ?? _pluginPreviewSource?.call())?.bindingFor(
+          found,
+        );
         if (preview == null) {
           return await _fail(response, 404, pluginPreviewUnavailableMessage);
         }

@@ -7,8 +7,9 @@ import 'package:bao_remote/client.dart' show SshCore;
 
 import '../../channel/channel_setup.dart';
 import '../../chat/chat_models.dart' show ImageAttachment;
-import '../../models/model_provider.dart' show ProviderProtocol;
+import '../../models/model_provider.dart' show ProviderProtocol, parseModelRef;
 import '../../models/model_providers.dart';
+import '../../models/plugins/plugin_preview.dart';
 import '../../models/model_runtime.dart';
 import '../../remote/remote_claude.dart';
 import '../../remote/remote_location.dart';
@@ -56,6 +57,9 @@ Future<String> askClaudeHaiku(
   ClaudeHaikuTools? tools,
   String? session,
 }) async {
+  if (isPluginPreviewProviderId(parseModelRef(model)?.provider)) {
+    throw const ClaudeHaikuException(pluginPreviewUnavailableMessage);
+  }
   final host = location == null ? null : RemoteLocation.hostOf(location);
   final providers = ModelProviders.current;
   final builtinAvailable = host != null
