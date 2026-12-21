@@ -26016,6 +26016,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Managed Node is prepared; check again.'**
   String get modelPluginNodePrepared;
+
+  /// No description provided for @qoderPatConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to Qoder International with a personal access token?'**
+  String get qoderPatConfirmTitle;
+
+  /// No description provided for @qoderPatConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Qoder International uses the unofficial community plugin (version {version}). The community plugin will have access to this token to complete authorization. The raw personal access token is not saved; system secure storage keeps only the credentials obtained by verifying it, and no conversation or inference is started automatically.'**
+  String qoderPatConfirmDetail(String version);
+
+  /// No description provided for @qoderPatPromptTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter Qoder International personal access token'**
+  String get qoderPatPromptTitle;
+
+  /// No description provided for @qoderPatPromptLead.
+  ///
+  /// In en, this message translates to:
+  /// **'For Qoder International only. The community plugin will have access to this token; the raw personal access token is not saved, and no conversation or inference is started automatically. The input is cleared as soon as you submit or cancel.'**
+  String get qoderPatPromptLead;
+
+  /// No description provided for @qoderPatPromptField.
+  ///
+  /// In en, this message translates to:
+  /// **'Personal access token'**
+  String get qoderPatPromptField;
+
+  /// No description provided for @qoderPatPromptPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'pt-…'**
+  String get qoderPatPromptPlaceholder;
+
+  /// No description provided for @qoderPatPromptInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'That doesn\'t look like a valid token. It should start with pt-, use printable ASCII characters without spaces, and be 4096 characters or fewer.'**
+  String get qoderPatPromptInvalid;
+
+  /// No description provided for @qoderPatSignInAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get qoderPatSignInAction;
 }
 
 class _AppLocalizationsDelegate

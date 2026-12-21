@@ -16088,4 +16088,34 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get modelPluginNodePrepared =>
       'Managed Node is prepared; check again.';
+
+  @override
+  String get qoderPatConfirmTitle =>
+      'Sign in to Qoder International with a personal access token?';
+
+  @override
+  String qoderPatConfirmDetail(String version) {
+    return 'Qoder International uses the unofficial community plugin (version $version). The community plugin will have access to this token to complete authorization. The raw personal access token is not saved; system secure storage keeps only the credentials obtained by verifying it, and no conversation or inference is started automatically.';
+  }
+
+  @override
+  String get qoderPatPromptTitle =>
+      'Enter Qoder International personal access token';
+
+  @override
+  String get qoderPatPromptLead =>
+      'For Qoder International only. The community plugin will have access to this token; the raw personal access token is not saved, and no conversation or inference is started automatically. The input is cleared as soon as you submit or cancel.';
+
+  @override
+  String get qoderPatPromptField => 'Personal access token';
+
+  @override
+  String get qoderPatPromptPlaceholder => 'pt-…';
+
+  @override
+  String get qoderPatPromptInvalid =>
+      'That doesn\'t look like a valid token. It should start with pt-, use printable ASCII characters without spaces, and be 4096 characters or fewer.';
+
+  @override
+  String get qoderPatSignInAction => 'Sign in';
 }
