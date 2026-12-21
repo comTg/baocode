@@ -23,7 +23,7 @@ const REAL_PINS = Object.freeze({
   }),
 });
 const FIXTURE_PINS = Object.freeze({
-  index: '763f99b4c10df2863925ea68570bf1e23ec6811d2751073d0e6dae4dd16da02f',
+  index: '8b0b9e4e97aee345d8d2473d829fb3108a6884fc885d1fb72de0af5cae1f2505',
   entry: 'd0a8235fcc40e7381d042b340c1be79d2b53b1bde97c1c7f2ea58c871793eafe',
 });
 const SUPPORTED_VERSIONS = new Set(['0.2.108', '0.2.109']);
@@ -50,6 +50,7 @@ const DEVICE_TOKEN = 'synthetic-device-token-1';
 const DEVICE_REFRESH = 'synthetic-device-refresh-1';
 const DEVICE_UID = 'synthetic-device-user';
 const CHAT_REFRESH = 'synthetic-chat-refresh-1';
+const FIXTURE_PAT = 'pt-fixture-offline-pat-1';
 const CATALOG_FIXTURE_URL = 'https://fixture.invalid/catalog';
 const FELL_BACK = Symbol.for('magpie.fellBack');
 
@@ -91,6 +92,7 @@ const BASE_KEYS = [
   'maxFrameBytes',
 ];
 const AUTH_KEYS = new Set([...BASE_KEYS, 'maxPolls', 'pollIntervalMillis']);
+const PAT_KEYS = new Set(BASE_KEYS);
 const CATALOG_KEYS = new Set(BASE_KEYS);
 const RESPONSE_KEYS = new Set(['type', 'id', 'seq', 'data']);
 const ERROR_KEYS = new Set(['type', 'id', 'code']);
@@ -324,7 +326,10 @@ async function loadPlugin() {
   if (!isObject(instance)) {
     throw new HostError('invalid_handshake');
   }
-  if (hello.purpose === 'simulated-auth') {
+  if (
+    hello.purpose === 'simulated-auth' ||
+    hello.purpose === 'simulated-pat'
+  ) {
     if (!isObject(instance.auth) || !Array.isArray(instance.auth.methods)) {
       throw new HostError('invalid_handshake');
     }
@@ -346,26 +351,70 @@ async function loadPlugin() {
   pluginConfig = config;
 }
 
-function selectAuthMethod(auth) {
+function selectAuthMethod(auth, matches) {
   const methods = auth?.methods;
   if (!Array.isArray(methods)) throw new HostError('unavailable');
-  for (const method of methods) {
-    if (!isObject(method) || method.type !== 'oauth') continue;
-    const prompts = method.prompts;
-    if (prompts !== undefined) {
-      if (!Array.isArray(prompts) || prompts.length > 0) continue;
-    }
+  const candidates = methods.filter((method) => {
     if (
+      !isObject(method) ||
+      method.type !== 'oauth' ||
       typeof method.authorize !== 'function' ||
       typeof method.label !== 'string' ||
       method.label.trim().length === 0 ||
       CONTROL_RE.test(method.label)
     ) {
-      continue;
+      return false;
     }
-    return method;
+    return matches(method.prompts);
+  });
+  if (candidates.length !== 1) throw new HostError('unavailable');
+  return candidates[0];
+}
+
+function selectBrowserMethod(auth) {
+  return selectAuthMethod(
+    auth,
+    (prompts) =>
+      prompts === undefined ||
+      (Array.isArray(prompts) && prompts.length === 0),
+  );
+}
+
+function selectPatMethod(auth) {
+  return selectAuthMethod(
+    auth,
+    (prompts) =>
+      Array.isArray(prompts) &&
+      prompts.length === 1 &&
+      isObject(prompts[0]) &&
+      prompts[0].type === 'password' &&
+      prompts[0].key === 'pat',
+  );
+}
+
+function validatePatAuthorizeUrl(value, site) {
+  const spec = SITES[site];
+  if (typeof value !== 'string' || value.length > 2048) {
+    throw new HostError('invalid_message');
   }
-  throw new HostError('unavailable');
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new HostError('invalid_message');
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.port !== '' ||
+    url.hash !== '' ||
+    url.search !== '' ||
+    url.hostname !== spec.webHost ||
+    url.pathname !== '/account/integrations'
+  ) {
+    throw new HostError('invalid_message');
+  }
 }
 
 function validateAuthorizeUrl(value, site) {
@@ -568,9 +617,36 @@ function validateCatalogData(data) {
   }
 }
 
-function createAuthFetch(site, helloFrame, state) {
+function createSiteFetch(site, routes) {
   const spec = SITES[site];
+  return async (input, init) => {
+    try {
+      let url;
+      if (input instanceof URL) {
+        url = input;
+      } else if (typeof input === 'string') {
+        url = new URL(input);
+      } else {
+        throw new HostError('invalid_message');
+      }
+      if (url.origin !== spec.openapi) {
+        throw new HostError('invalid_message');
+      }
+      const route = routes[url.pathname];
+      if (!route) throw new HostError('invalid_message');
+      return await route(url, parseInit(init));
+    } catch (error) {
+      const failure =
+        error instanceof HostError
+          ? error
+          : new HostError('invalid_message');
+      if (!stopping) fail(currentId(), failure.code);
+      throw failure;
+    }
+  };
+}
 
+function createAuthFetch(site, helloFrame, state) {
   const poll = async (url, req) => {
     if (state.stage !== 'polling') throw new HostError('invalid_message');
     checkOpenApiUrl(url, site, '/api/v1/deviceToken/poll');
@@ -713,39 +789,99 @@ function createAuthFetch(site, helloFrame, state) {
     );
   };
 
-  return async (input, init) => {
-    try {
-      let url;
-      if (input instanceof URL) {
-        url = input;
-      } else if (typeof input === 'string') {
-        url = new URL(input);
-      } else {
-        throw new HostError('invalid_message');
-      }
-      if (url.origin !== spec.openapi) {
-        throw new HostError('invalid_message');
-      }
-      const req = parseInit(init);
-      if (url.pathname === '/api/v1/deviceToken/poll') {
-        return await poll(url, req);
-      }
-      if (url.pathname === '/api/v1/me/jobToken') {
-        return await exchange(url, req);
-      }
-      if (url.pathname === '/api/v1/userinfo') {
-        return await identity(url, req);
-      }
+  return createSiteFetch(site, {
+    '/api/v1/deviceToken/poll': poll,
+    '/api/v1/me/jobToken': exchange,
+    '/api/v1/userinfo': identity,
+  });
+}
+
+function createPatFetch(site, state) {
+  const exchange = async (url, req) => {
+    if (state.stage !== 'patStart') throw new HostError('invalid_message');
+    checkOpenApiUrl(url, site, '/api/v1/jobToken/exchange');
+    checkSearch(url, []);
+    if (req.method !== 'POST' || typeof req.body !== 'string') {
       throw new HostError('invalid_message');
-    } catch (error) {
-      const failure =
-        error instanceof HostError
-          ? error
-          : new HostError('invalid_message');
-      if (!stopping) fail(currentId(), failure.code);
-      throw failure;
     }
+    const expectedHeaders = new Map([
+      ['accept', 'application/json'],
+      ['content-type', 'application/json'],
+    ]);
+    if (req.headers.has('authorization')) {
+      expectedHeaders.set('authorization', `Bearer ${FIXTURE_PAT}`);
+    }
+    checkHeaders(req.headers, expectedHeaders);
+    let body;
+    try {
+      body = JSON.parse(req.body);
+    } catch {
+      throw new HostError('invalid_message');
+    }
+    if (
+      !hasExactKeys(body, new Set(['personal_token'])) ||
+      body.personal_token !== FIXTURE_PAT
+    ) {
+      throw new HostError('invalid_message');
+    }
+    state.stage = 'patExchanging';
+    const data = await requestFrame('auth.exchange');
+    if (stopping) throw new HostError('unavailable');
+    validateExchangeData(data);
+    state.session = {
+      uid: data.uid,
+      expiresAtMillis: data.expiresAtMillis,
+      syntheticToken: data.syntheticToken,
+    };
+    state.stage = 'patExchanged';
+    return Response.json(
+      {
+        token: state.session.syntheticToken,
+        refresh_token: CHAT_REFRESH,
+        expires_at: state.session.expiresAtMillis,
+      },
+      { status: 200 },
+    );
   };
+
+  const identity = async (url, req) => {
+    if (state.stage !== 'patExchanged' || state.identity) {
+      throw new HostError('invalid_message');
+    }
+    checkOpenApiUrl(url, site, '/api/v1/userinfo');
+    checkSearch(url, []);
+    if (req.method !== 'GET' || req.body !== undefined) {
+      throw new HostError('invalid_message');
+    }
+    checkHeaders(
+      req.headers,
+      new Map([
+        ['accept', 'application/json'],
+        ['authorization', `Bearer ${state.session.syntheticToken}`],
+      ]),
+    );
+    state.stage = 'patIdentifying';
+    const data = await requestFrame('auth.identity');
+    if (stopping) throw new HostError('unavailable');
+    validateIdentityData(data, state.session);
+    state.identity = { uid: data.uid, label: data.label };
+    state.stage = 'patIdentity';
+    return Response.json(
+      {
+        id: state.identity.uid,
+        user_id: state.identity.uid,
+        uid: state.identity.uid,
+        name: state.identity.label,
+        email: '',
+      },
+      { status: 200 },
+    );
+  };
+
+  return createSiteFetch(site, {
+    '/api/v1/jobToken/exchange': exchange,
+    '/api/v1/userinfo': identity,
+  });
 }
 
 function validateAuthResult(value, state) {
@@ -772,7 +908,7 @@ function validateAuthResult(value, state) {
 }
 
 async function runAuth() {
-  const method = selectAuthMethod(hooks.auth);
+  const method = selectBrowserMethod(hooks.auth);
   let started;
   try {
     started = await method.authorize();
@@ -811,6 +947,65 @@ async function runAuth() {
   }
   if (stopping) return;
   validateAuthResult(result, state);
+  sendComplete({
+    uid: state.session.uid,
+    expiresAtMillis: state.session.expiresAtMillis,
+    syntheticToken: state.session.syntheticToken,
+    identity: { uid: state.identity.uid, label: state.identity.label },
+  });
+}
+
+function validatePatAuthResult(value, state) {
+  if (
+    !isObject(value) ||
+    state.stage !== 'patIdentity' ||
+    !state.session ||
+    !state.identity ||
+    value.type !== 'success' ||
+    value.access !== state.session.syntheticToken ||
+    value.refresh !== CHAT_REFRESH ||
+    value.expires !== state.session.expiresAtMillis ||
+    value.uid !== state.identity.uid ||
+    typeof value.machineId !== 'string' ||
+    !UUID_RE.test(value.machineId) ||
+    value.patAuth !== true ||
+    value.pat !== FIXTURE_PAT ||
+    value.deviceToken !== '' ||
+    value.deviceRefresh !== ''
+  ) {
+    throw new HostError('invalid_message');
+  }
+}
+
+async function runPat() {
+  const method = selectPatMethod(hooks.auth);
+  let started;
+  try {
+    started = await method.authorize({ pat: FIXTURE_PAT });
+  } catch (error) {
+    if (error instanceof HostError) throw error;
+    throw new HostError('unavailable');
+  }
+  if (
+    !isObject(started) ||
+    started.method !== 'auto' ||
+    typeof started.callback !== 'function'
+  ) {
+    throw new HostError('invalid_message');
+  }
+  validatePatAuthorizeUrl(started.url, siteArg);
+  const state = { stage: 'patStart', session: null, identity: null };
+  fetchHandler = createPatFetch(siteArg, state);
+  let result;
+  try {
+    result = await started.callback();
+  } catch (error) {
+    if (stopping) return;
+    if (error instanceof HostError) throw error;
+    throw new HostError('unavailable');
+  }
+  if (stopping) return;
+  validatePatAuthResult(result, state);
   sendComplete({
     uid: state.session.uid,
     expiresAtMillis: state.session.expiresAtMillis,
@@ -1014,9 +1209,11 @@ function onHello(message) {
   const keys =
     message.purpose === 'simulated-auth'
       ? AUTH_KEYS
-      : message.purpose === 'simulated-catalog'
-        ? CATALOG_KEYS
-        : null;
+      : message.purpose === 'simulated-pat'
+        ? PAT_KEYS
+        : message.purpose === 'simulated-catalog'
+          ? CATALOG_KEYS
+          : null;
   if (!keys || !hasExactKeys(message, keys)) {
     fail(id, 'invalid_handshake');
     return;
@@ -1091,7 +1288,11 @@ function onHello(message) {
       }
       process.stdin.resume();
       const runner =
-        hello.purpose === 'simulated-auth' ? runAuth : runCatalog;
+        hello.purpose === 'simulated-auth'
+          ? runAuth
+          : hello.purpose === 'simulated-pat'
+            ? runPat
+            : runCatalog;
       void runner().catch((error) => {
         if (!stopping) {
           fail(

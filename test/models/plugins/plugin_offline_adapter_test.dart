@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 const String _fixturePackage = '@baocode-fixture/offline-adapter-plugin';
 const String _fixtureVersion = '0.2.109';
 const String _fixtureDigest =
-    '763f99b4c10df2863925ea68570bf1e23ec6811d2751073d0e6dae4dd16da02f';
+    '8b0b9e4e97aee345d8d2473d829fb3108a6884fc885d1fb72de0af5cae1f2505';
 const String _fixtureEntryDigest =
     'd0a8235fcc40e7381d042b340c1be79d2b53b1bde97c1c7f2ea58c871793eafe';
 const String _fixtureId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -443,6 +443,51 @@ void main() {
     expect(adapter.stderr.toString(), isEmpty);
   }
 
+  Future<void> drivePatExchangeAndIdentity(
+    _Adapter adapter,
+    Map<String, Object?> handshake,
+  ) async {
+    await expectRequest(adapter, handshake, 1, 'auth.exchange');
+    await adapter.send(response(handshake, 1, _exchangeData));
+    await expectRequest(adapter, handshake, 2, 'auth.identity');
+    await adapter.send(response(handshake, 2, _identityData));
+  }
+
+  Future<void> runPatSuccess(
+    _Adapter adapter, {
+    String site = 'qoder',
+    String version = _fixtureVersion,
+  }) async {
+    final handshake = hello(
+      purpose: 'simulated-pat',
+      site: site,
+      version: version,
+    );
+    await adapter.send(handshake);
+    await expectReady(adapter, handshake);
+    await drivePatExchangeAndIdentity(adapter, handshake);
+    final complete = await adapter.nextFrame();
+    expect(complete, <String, Object?>{
+      'type': 'complete',
+      'id': handshake['id'],
+      'seq': 3,
+      'result': <String, Object?>{
+        'uid': _exchangeData['uid'],
+        'expiresAtMillis': _exchangeData['expiresAtMillis'],
+        'syntheticToken': _exchangeData['syntheticToken'],
+        'identity': _identityData,
+      },
+    });
+    await adapter.closeInput();
+    expect(await adapter.waitExit(), 0);
+    expect(adapter.stderr.toString(), isEmpty);
+  }
+
+  void expectNoPatLeak(_Adapter adapter) {
+    expect(adapter.received.toString(), isNot(contains('pt-fixture')));
+    expect(adapter.stderr.toString(), isNot(contains('pt-fixture')));
+  }
+
   Future<Map<String, Object?>> openCatalog(
     _Adapter adapter, {
     String site = 'qoder',
@@ -683,6 +728,158 @@ void main() {
         expect(
           adapter.stderr.toString(),
           isNot(contains('11111111-1111-4111-8111-111111111111')),
+        );
+      },
+      skip: testNode == null ? _skipNode : false,
+    );
+  });
+
+  group('offline v2 adapter simulated PAT', () {
+    test('maps exchange, identity and complete for both sites and versions '
+        'without exposing pat', () async {
+      final older = await copyFixturePackage(version: '0.2.108');
+      final cases = <({String site, String version, Directory? dir})>[
+        (site: 'qoder', version: '0.2.109', dir: null),
+        (site: 'qoder-cn', version: '0.2.109', dir: null),
+        (site: 'qoder', version: '0.2.108', dir: older),
+        (site: 'qoder-cn', version: '0.2.108', dir: older),
+      ];
+      for (final entry in cases) {
+        final adapter = await launch(
+          site: entry.site,
+          version: entry.version,
+          packageDir: entry.dir,
+        );
+        await runPatSuccess(adapter, site: entry.site, version: entry.version);
+        expectNoPatLeak(adapter);
+      }
+    }, skip: testNode == null ? _skipNode : false);
+
+    test('selects unique oauth hooks independent of order and label', () async {
+      final browser = await launch(mode: 'auth-reordered');
+      await runAuthSuccess(browser);
+      expectNoPatLeak(browser);
+
+      final pat = await launch(mode: 'auth-reordered');
+      await runPatSuccess(pat);
+      expectNoPatLeak(pat);
+    }, skip: testNode == null ? _skipNode : false);
+
+    test('rejects ambiguous or unavailable oauth hooks', () async {
+      for (final entry in <({String mode, String purpose})>[
+        (mode: 'pat-dup', purpose: 'simulated-pat'),
+        (mode: 'auth-dup-browser', purpose: 'simulated-auth'),
+      ]) {
+        final adapter = await launch(mode: entry.mode);
+        final handshake = hello(purpose: entry.purpose);
+        await adapter.send(handshake);
+        await expectReady(adapter, handshake);
+        await expectError(adapter, _fixtureId, 'unavailable');
+        expectNoPatLeak(adapter);
+      }
+    }, skip: testNode == null ? _skipNode : false);
+
+    test(
+      'rejects invalid pat authorize results and cross-site fetches',
+      () async {
+        for (final mode in <String>['pat-bad-url', 'pat-bad-method']) {
+          final adapter = await launch(mode: mode);
+          final handshake = hello(purpose: 'simulated-pat');
+          await adapter.send(handshake);
+          await expectReady(adapter, handshake);
+          await expectError(adapter, _fixtureId, 'invalid_message');
+          expect(adapter.received.toString(), isNot(contains('evil.invalid')));
+          expectNoPatLeak(adapter);
+        }
+        for (final site in <String>['qoder', 'qoder-cn']) {
+          final adapter = await launch(site: site, mode: 'pat-cross-site');
+          final handshake = hello(purpose: 'simulated-pat', site: site);
+          await adapter.send(handshake);
+          await expectReady(adapter, handshake);
+          await expectError(adapter, _fixtureId, 'invalid_message');
+          expectNoPatLeak(adapter);
+        }
+      },
+      skip: testNode == null ? _skipNode : false,
+    );
+
+    test(
+      'rejects callback failures, ordering violations and duplicates',
+      () async {
+        for (final entry in <({String mode, String code})>[
+          (mode: 'pat-callback-throw', code: 'unavailable'),
+          (mode: 'pat-userinfo-first', code: 'invalid_message'),
+        ]) {
+          final adapter = await launch(mode: entry.mode);
+          final handshake = hello(purpose: 'simulated-pat');
+          await adapter.send(handshake);
+          await expectReady(adapter, handshake);
+          await expectError(adapter, _fixtureId, entry.code);
+          expectNoPatLeak(adapter);
+        }
+
+        final duplicate = await launch(mode: 'pat-double-exchange');
+        final handshake = hello(purpose: 'simulated-pat');
+        await duplicate.send(handshake);
+        await expectReady(duplicate, handshake);
+        await expectRequest(duplicate, handshake, 1, 'auth.exchange');
+        await duplicate.send(response(handshake, 1, _exchangeData));
+        await expectError(duplicate, _fixtureId, 'invalid_message');
+        expectNoPatLeak(duplicate);
+      },
+      skip: testNode == null ? _skipNode : false,
+    );
+
+    test(
+      'rejects incomplete or altered pat callback results without leaking pat',
+      () async {
+        for (final mode in <String>[
+          'pat-bad-result',
+          'pat-missing-field',
+          'pat-missing-pat',
+          'pat-device-token',
+          'pat-bad-auth-flag',
+          'pat-bad-machine',
+        ]) {
+          final adapter = await launch(mode: mode);
+          final handshake = hello(purpose: 'simulated-pat');
+          await adapter.send(handshake);
+          await expectReady(adapter, handshake);
+          await drivePatExchangeAndIdentity(adapter, handshake);
+          await expectError(adapter, _fixtureId, 'invalid_message');
+          expectNoPatLeak(adapter);
+        }
+      },
+      skip: testNode == null ? _skipNode : false,
+    );
+
+    test(
+      'cancels pat callbacks cleanly and rejects poll-style handshakes',
+      () async {
+        for (final phase in <String>['exchange', 'identity']) {
+          final adapter = await launch();
+          final handshake = hello(purpose: 'simulated-pat');
+          await adapter.send(handshake);
+          await expectReady(adapter, handshake);
+          await expectRequest(adapter, handshake, 1, 'auth.exchange');
+          if (phase == 'identity') {
+            await adapter.send(response(handshake, 1, _exchangeData));
+            await expectRequest(adapter, handshake, 2, 'auth.identity');
+          }
+          await adapter.closeInput();
+          expect(await adapter.waitExit(), 0);
+          expect(adapter.stderr.toString(), isEmpty);
+          expect(
+            adapter.received.any((frame) => frame['type'] == 'complete'),
+            isFalse,
+          );
+          expectNoPatLeak(adapter);
+        }
+        await expectHandshakeFailure(
+          handshake: hello(purpose: 'simulated-pat')
+            ..['maxPolls'] = 3
+            ..['pollIntervalMillis'] = 10,
+          code: 'invalid_handshake',
         );
       },
       skip: testNode == null ? _skipNode : false,

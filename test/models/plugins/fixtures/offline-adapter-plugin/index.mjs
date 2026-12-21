@@ -145,6 +145,80 @@ function deviceSignIn(site) {
   }
 }
 
+function patSignIn(site, pat) {
+  const target =
+    MODE === "pat-cross-site"
+      ? SITES[site.id === "qoder" ? "qoder-cn" : "qoder"]
+      : site
+  const machineId =
+    MODE === "pat-bad-machine" ? "not-a-machine-id" : randomUUID()
+  return {
+    url:
+      MODE === "pat-bad-url"
+        ? "https://evil.invalid/account/integrations"
+        : `${site.web}/account/integrations`,
+    instructions: `Create a token at ${site.web}/account/integrations`,
+    method: MODE === "pat-bad-method" ? "manual" : "auto",
+    async callback() {
+      if (MODE === "pat-callback-throw") {
+        throw new Error(`fixture PAT callback failed for ${pat}`)
+      }
+      if (MODE === "pat-userinfo-first") {
+        await openapi(target, "/api/v1/userinfo", { token: pat })
+      }
+      const job = await openapi(target, "/api/v1/jobToken/exchange", {
+        method: "POST",
+        body: { personal_token: pat },
+      })
+      if (job.status !== 200) throw new Error("fixture PAT exchange failed")
+      const access = String(job.json?.token ?? "").trim()
+      if (!access) throw new Error("fixture PAT token was empty")
+      if (MODE === "pat-double-exchange") {
+        await openapi(target, "/api/v1/jobToken/exchange", {
+          method: "POST",
+          body: { personal_token: pat },
+        })
+      }
+      const userInfo = await openapi(target, "/api/v1/userinfo", {
+        token: access,
+      })
+      if (userInfo.status < 200 || userInfo.status >= 300) {
+        throw new Error("fixture PAT userinfo failed")
+      }
+      const uid = String(userInfo.json?.id ?? "").trim()
+      if (!uid) throw new Error("fixture PAT userinfo was empty")
+      const result = {
+        type: "success",
+        uid,
+        machineId,
+        access,
+        expires: expiresAt(job.json),
+        refresh: job.json?.refresh_token ?? "",
+        patAuth: true,
+        pat,
+        deviceToken: "",
+        deviceRefresh: "",
+      }
+      if (MODE === "pat-bad-result") {
+        return { ...result, pat: "pt-fixture-altered" }
+      }
+      if (MODE === "pat-missing-field") {
+        const { machineId: _omitted, ...rest } = result
+        return rest
+      }
+      if (MODE === "pat-missing-pat") {
+        const { pat: _omitted, ...rest } = result
+        return rest
+      }
+      if (MODE === "pat-device-token") {
+        return { ...result, deviceToken: "pt-fixture-device-token" }
+      }
+      if (MODE === "pat-bad-auth-flag") return { ...result, patAuth: false }
+      return result
+    },
+  }
+}
+
 function makePlugin(site) {
   console.log("offline adapter fixture stdout noise")
   process.stderr.write("offline adapter fixture stderr noise\n")
@@ -159,13 +233,13 @@ function makePlugin(site) {
       }
     },
     auth: {
-      methods: [
-        {
+      methods: (() => {
+        const browser = {
           type: "oauth",
           label: `Sign in with ${site.name}`,
           authorize: () => deviceSignIn(site),
-        },
-        {
+        }
+        const pat = {
           type: "oauth",
           label: `Sign in with ${site.name} PAT`,
           prompts: [
@@ -175,11 +249,31 @@ function makePlugin(site) {
               message: "fixture PAT",
             },
           ],
-          authorize: () => {
-            throw new Error("fixture PAT method must not be selected")
+          authorize: (input) => {
+            const token = input?.pat
+            if (
+              typeof token !== "string" ||
+              !token.startsWith("pt-fixture-")
+            ) {
+              throw new Error("fixture PAT input must be synthetic")
+            }
+            return patSignIn(site, token)
           },
-        },
-      ],
+        }
+        if (MODE === "auth-reordered") {
+          return [
+            { ...pat, label: "Option 1" },
+            { ...browser, label: "Option 2" },
+          ]
+        }
+        if (MODE === "auth-dup-browser") {
+          return [browser, pat, { ...browser, label: "Duplicate browser" }]
+        }
+        if (MODE === "pat-dup") {
+          return [browser, pat, { ...pat, label: "Duplicate PAT" }]
+        }
+        return [browser, pat]
+      })(),
     },
     provider: {
       id: site.id,
