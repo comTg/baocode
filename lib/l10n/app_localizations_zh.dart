@@ -15161,4 +15161,32 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelPluginNodePrepared => '托管 Node 已准备，可重新检测。';
+
+  @override
+  String get qoderPatConfirmTitle => '使用个人访问令牌登录 Qoder 国际版？';
+
+  @override
+  String qoderPatConfirmDetail(String version) {
+    return 'Qoder 国际版使用非官方社区插件（版本 $version）。社区插件将接触本次令牌以完成授权。原始个人访问令牌不会被保存，系统安全存储仅保存核验后换得的凭据，也不会自动发起对话或推理。';
+  }
+
+  @override
+  String get qoderPatPromptTitle => '输入 Qoder 国际版个人访问令牌';
+
+  @override
+  String get qoderPatPromptLead =>
+      '仅用于 Qoder 国际版。社区插件将接触本次令牌；原始个人访问令牌不会被保存，也不会自动发起对话或推理。提交或取消后会立即清空输入。';
+
+  @override
+  String get qoderPatPromptField => '个人访问令牌';
+
+  @override
+  String get qoderPatPromptPlaceholder => 'pt-…';
+
+  @override
+  String get qoderPatPromptInvalid =>
+      '令牌格式不对：应以 pt- 开头，只包含非空白的 ASCII 可打印字符，且不超过 4096 个字符。';
+
+  @override
+  String get qoderPatSignInAction => '登录';
 }
