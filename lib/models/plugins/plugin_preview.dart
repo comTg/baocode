@@ -11,6 +11,13 @@ const pluginPreviewQoderCnId = 'baocode-plugin-preview-qoder-cn';
 /// Bounded catalog size, matching the offline v2 channel.
 const pluginPreviewMaxCatalogModels = 64;
 
+/// Environment every preview agent is spawned with: gateway hints, and no
+/// client retries so a possibly delivered tool result is never sent again.
+const pluginPreviewAgentEnvironment = <String, String>{
+  'CLAUDE_CODE_GATEWAY_HINT_HEADERS': '1',
+  'CLAUDE_CODE_MAX_RETRIES': '0',
+};
+
 /// Fixed, sanitized messages for preview failures.
 const pluginPreviewUnavailableMessage =
     'The community plugin preview is not available';
