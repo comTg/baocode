@@ -3507,6 +3507,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (sidebar['foldedAsides'] case final List<Object?> folded) {
         _foldedAsides.addAll(folded.whereType<String>());
       }
+      if (sidebar['foldedLinkedAsides'] case final List<Object?> folded) {
+        _foldedLinkedAsides.addAll(folded.whereType<String>());
+      }
     }
     if (kept['workspaces'] case final List<Object?> workspaces) {
       final root = workspaceDirectories.root;
@@ -3647,6 +3650,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             id: {'parent': aside.parent, 'from': aside.from, 'at': ?aside.at},
         },
         'foldedAsides': [..._foldedAsides],
+        'foldedLinkedAsides': [..._foldedLinkedAsides],
       },
       'ide': {
         'folder': ?_ideFolder,
@@ -4662,6 +4666,27 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final id = thread.id;
     if (id == null) return;
     if (!_foldedAsides.remove(id)) _foldedAsides.add(id);
+    _save();
+    notifyListeners();
+  }
+
+  /// Whether the sidebar folds the conversations listed under [session], a
+  /// conversation of the linked computer [host]. Kept here, on the computer
+  /// looking at it, apart from [_foldedAsides]: those are forgotten with the
+  /// sessions gone from this computer's list, which these never are in.
+  bool linkedAsidesFolded(String host, String session) =>
+      _foldedLinkedAsides.contains(_linkedAsideKey(host, session));
+
+  /// The linked computers' conversations whose asides the sidebar folds, by
+  /// [_linkedAsideKey].
+  final Set<String> _foldedLinkedAsides = {};
+
+  static String _linkedAsideKey(String host, String session) =>
+      jsonEncode([host, session]);
+
+  void toggleLinkedAsidesFolded(String host, String session) {
+    final key = _linkedAsideKey(host, session);
+    if (!_foldedLinkedAsides.remove(key)) _foldedLinkedAsides.add(key);
     _save();
     notifyListeners();
   }
