@@ -1,5 +1,111 @@
 part of 'side_panel_view.dart';
 
+/// The tabs, quick entries and keyboard shortcuts must agree, including
+/// when the paired computer only offers file browsing.
+List<SidePanelSection> linkedPanelSections(LinkedSessionTools? tools) => [
+  SidePanelSection.files,
+  if (tools?.gitChanges == true) SidePanelSection.changes,
+  if (tools?.taskOutput == true) SidePanelSection.terminal,
+  if (tools?.sessionUsage == true) SidePanelSection.usage,
+];
+
+class LinkedSidePanelRail extends StatefulWidget {
+  const LinkedSidePanelRail({
+    super.key,
+    required this.session,
+    required this.tools,
+    required this.onSelect,
+  });
+
+  final DesktopSession session;
+  final LinkedSessionTools? tools;
+  final ValueChanged<SidePanelSection> onSelect;
+
+  @override
+  State<LinkedSidePanelRail> createState() => _LinkedSidePanelRailState();
+}
+
+class _LinkedSidePanelRailState extends State<LinkedSidePanelRail> {
+  Future<int>? _count;
+  String? _branch;
+  bool _running = false;
+  int _commands = 0;
+  int _pendingFiles = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.session.addListener(_changed);
+    _update(refresh: true);
+  }
+
+  @override
+  void didUpdateWidget(LinkedSidePanelRail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.session != widget.session) {
+      oldWidget.session.removeListener(_changed);
+      widget.session.addListener(_changed);
+    }
+    _update(
+      refresh:
+          oldWidget.tools != widget.tools ||
+          oldWidget.session != widget.session,
+    );
+  }
+
+  @override
+  void dispose() {
+    widget.session.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    final previous = _count;
+    final commands = _commands;
+    _update();
+    if (_count != previous || _commands != commands) setState(() {});
+  }
+
+  // Never run git for each streaming delta. Refresh on opening the rail,
+  // switching branches, or when a turn or background command ends.
+  void _update({bool refresh = false}) {
+    final session = widget.session;
+    final tools = widget.tools;
+    final commands = session.commandTasks
+        .where((t) => t.status == 'running')
+        .length;
+    if (!session.ready || tools == null || !tools.gitChanges) {
+      _count = null;
+    } else if (refresh ||
+        _count == null ||
+        _branch != session.branch ||
+        (_running && !session.isStreaming) ||
+        session.changes.length < _pendingFiles ||
+        commands < _commands) {
+      // A failed badge request must not interrupt chat, even if the rail
+      // goes away before the next build. The changes page can retry.
+      _count = tools.changeCount().catchError((Object _) => 0);
+    }
+    _commands = commands;
+    _pendingFiles = session.changes.length;
+    _running = session.isStreaming;
+    _branch = session.branch;
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<int>(
+    key: ObjectKey(widget.tools),
+    future: _count,
+    builder: (context, snapshot) => _SectionRail(
+      sections: linkedPanelSections(widget.tools),
+      onSelect: widget.onSelect,
+      terminalLabel: context.l10n.desktopLinkTaskOutput,
+      changes: snapshot.data ?? 0,
+      running: _commands,
+    ),
+  );
+}
+
 class _LinkedChangesPage extends StatefulWidget {
   const _LinkedChangesPage({
     super.key,

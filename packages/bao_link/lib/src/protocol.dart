@@ -22,6 +22,7 @@ abstract final class LinkMethods {
   /// phone's [files], [folder], [read], [image] and [download] (a project's
   /// files browsed in a side panel). `"gitChanges": true` and
   /// `"taskOutput": true` offer [gitStatus]/[gitDiff] and [desktopTaskOutput].
+  /// `"sessionUsage": true` offers [sessionUsage].
   /// `"qoderUsage": true` opts into the model catalog refresh variant of [quota].
   static const hello = 'hello';
 
@@ -208,8 +209,12 @@ abstract final class LinkMethods {
   /// `notFound`.
   static const filePreview = 'filePreview';
 
-  /// Desktop only, `{"session"}`: the followed session's repositories and
-  /// their staged, unstaged, untracked and conflicting changes.
+  /// Desktop only, `{"session", "offset"?}`: a page of the followed
+  /// conversation's usage statistics, without request or response content.
+  static const sessionUsage = 'sessionUsage';
+
+  /// Desktop only, `{"session", "countOnly"?}`: the followed session's
+  /// repositories and changes, or just their total for the rail.
   static const gitStatus = 'gitStatus';
 
   /// Desktop only, `{"session", "repository", "path", "group"}`: a listed
@@ -393,6 +398,7 @@ abstract final class LinkMethods {
     filePreview,
     gitStatus,
     gitDiff,
+    sessionUsage,
     desktopTaskOutput,
     image,
     download,

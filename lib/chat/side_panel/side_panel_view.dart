@@ -1525,11 +1525,7 @@ class LinkedSidePanelView extends StatelessWidget {
         conversation,
         initialSection: SidePanelSection.files,
       );
-      final sections = [
-        SidePanelSection.files,
-        if (tools?.gitChanges == true) SidePanelSection.changes,
-        if (tools?.taskOutput == true) SidePanelSection.terminal,
-      ];
+      final sections = linkedPanelSections(tools);
       if (!sections.contains(tabs.section)) {
         tabs.section = SidePanelSection.files;
       }
@@ -1570,9 +1566,15 @@ class LinkedSidePanelView extends StatelessWidget {
               tasks: remote!.commandTasks,
               selected: tabs.terminal,
             ),
-          SidePanelSection.changes || SidePanelSection.terminal => const Center(
-            child: CircularProgressIndicator(),
-          ),
+          SidePanelSection.usage when remote?.ready == true && tools != null =>
+            ConversationUsageView.linked(
+              key: ObjectKey(tools),
+              load: tools.usage,
+              running: remote!.isStreaming,
+            ),
+          SidePanelSection.changes ||
+          SidePanelSection.terminal ||
+          SidePanelSection.usage => const _LinkedPageLoading(),
           _ => _filesPage(context, tabs),
         },
       );
@@ -1881,80 +1883,101 @@ class SidePanelRail extends StatelessWidget {
   /// the pages' bar counts them.
   final List<IdeGitRepository> gits;
 
-  /// What [section]'s button counts: none for the files.
-  int _count(SidePanelSection section) => switch (section) {
-    SidePanelSection.changes => gits.fold(
-      0,
-      (sum, git) => sum + (git.state?.count ?? 0),
-    ),
-    SidePanelSection.terminal =>
-      session?.terminalTasks
+  static const width = _SectionRail.width;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([?session, ...gits, UsageLedger.current]),
+    builder: (context, _) => _SectionRail(
+      onSelect: onSelect,
+      sections: [
+        for (final section in alwaysShownSections)
+          if (section != SidePanelSection.usage || _usageOffered(session))
+            section,
+        if (_portsHost(session) != null) SidePanelSection.ports,
+      ],
+      changes: gits.fold(0, (sum, git) => sum + (git.state?.count ?? 0)),
+      running:
+          session?.terminalTasks
               .where((task) => task.status == CommandStatus.running)
               .length ??
           0,
-    SidePanelSection.files ||
-    SidePanelSection.usage ||
-    SidePanelSection.plan ||
-    SidePanelSection.ports => 0,
+    ),
+  );
+}
+
+class _SectionRail extends StatelessWidget {
+  const _SectionRail({
+    required this.sections,
+    required this.onSelect,
+    required this.changes,
+    required this.running,
+    this.terminalLabel,
+  });
+
+  final List<SidePanelSection> sections;
+  final ValueChanged<SidePanelSection> onSelect;
+  final int changes;
+  final int running;
+  final String? terminalLabel;
+
+  int _count(SidePanelSection section) => switch (section) {
+    SidePanelSection.changes => changes,
+    SidePanelSection.terminal => running,
+    _ => 0,
   };
 
   static const _button = 26.0;
   static const _padding = 4.0;
   static const _gap = 4.0;
-
-  /// Across, its border too.
   static const width = _button + 2 * _padding + 2;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([?session, ...gits, UsageLedger.current]),
-    builder: (context, _) => Container(
-      key: const ValueKey('side-panel-rail'),
-      width: width,
-      padding: const EdgeInsets.all(_padding),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        border: Border.all(color: AppColors.partBorder),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final (i, section) in [
-            for (final section in alwaysShownSections)
-              if (section != SidePanelSection.usage || _usageOffered(session))
-                section,
-            if (_portsHost(session) != null) SidePanelSection.ports,
-          ].indexed) ...[
-            if (i > 0) const SizedBox(height: _gap),
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                SidebarIconButton(
-                  icon: section.icon,
-                  tooltip: section.label(context),
-                  command: section.command,
-                  size: _button,
-                  onTap: () => onSelect(section),
-                ),
-                // At its top right corner, over the rail's edge, as an
-                // activity bar's badge; the button's hover stays its own.
-                if (_count(section) case final count when count > 0)
-                  Positioned(
-                    top: -5,
-                    right: -7,
-                    child: IgnorePointer(
-                      child: IdeTitleBadge(
-                        count,
-                        key: ValueKey(('rail', section)),
-                      ),
+  Widget build(BuildContext context) => Container(
+    key: const ValueKey('side-panel-rail'),
+    width: width,
+    padding: const EdgeInsets.all(_padding),
+    decoration: BoxDecoration(
+      color: AppColors.surface,
+      border: Border.all(color: AppColors.partBorder),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (i, section) in sections.indexed) ...[
+          if (i > 0) const SizedBox(height: _gap),
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              SidebarIconButton(
+                icon: section.icon,
+                tooltip:
+                    (section == SidePanelSection.terminal
+                        ? terminalLabel
+                        : null) ??
+                    section.label(context),
+                command: section.command,
+                size: _button,
+                onTap: () => onSelect(section),
+              ),
+              // At its top right corner, over the rail's edge, as an
+              // activity bar's badge; the button's hover stays its own.
+              if (_count(section) case final count when count > 0)
+                Positioned(
+                  top: -5,
+                  right: -7,
+                  child: IgnorePointer(
+                    child: IdeTitleBadge(
+                      count,
+                      key: ValueKey(('rail', section)),
                     ),
                   ),
-              ],
-            ),
-          ],
+                ),
+            ],
+          ),
         ],
-      ),
+      ],
     ),
   );
 }

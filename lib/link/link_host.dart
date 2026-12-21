@@ -1642,6 +1642,7 @@ class LinkHost extends ChangeNotifier {
     'projectFiles': true,
     'gitChanges': true,
     'taskOutput': true,
+    'sessionUsage': true,
     'sessionControls': true,
     if (quota != null) 'qoderUsage': true,
     'device': _deviceInfo().toJson(),
@@ -1678,6 +1679,7 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.markSeen:
       case LinkMethods.quota:
       case LinkMethods.filePreview:
+      case LinkMethods.sessionUsage:
       case LinkMethods.gitStatus:
       case LinkMethods.gitDiff:
       case LinkMethods.desktopTaskOutput:

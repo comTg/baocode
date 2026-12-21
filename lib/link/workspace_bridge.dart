@@ -31,6 +31,8 @@ import '../kernel/qoder/qoder_edition.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
+import '../usage/usage_ledger.dart';
+import '../usage/usage_record.dart';
 import '../workspace/agent_work_path.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
@@ -1005,7 +1007,8 @@ class WorkspaceBridge {
         );
       case LinkMethods.filePreview when desktop:
         return _filePreview(params);
-      case LinkMethods.gitStatus ||
+      case LinkMethods.sessionUsage ||
+              LinkMethods.gitStatus ||
               LinkMethods.gitDiff ||
               LinkMethods.desktopTaskOutput
           when desktop:
@@ -1765,10 +1768,21 @@ class WorkspaceBridge {
     }
 
     checkFollow();
-    await _reach(project);
-    checkFollow();
+    // Usage is stored on this desktop even for an offline SSH project.
+    if (method != LinkMethods.sessionUsage) {
+      await _reach(project);
+      checkFollow();
+    }
     final result = switch ((method, params)) {
-      (LinkMethods.gitStatus, _) => await linkedGitStatus(workspace, thread),
+      (LinkMethods.sessionUsage, _) => await _desktopUsage(
+        thread.session.sessionId,
+        params['offset'],
+      ),
+      (LinkMethods.gitStatus, _) => await linkedGitStatus(
+        workspace,
+        thread,
+        countOnly: params['countOnly'] == true,
+      ),
       (
         LinkMethods.gitDiff,
         {
@@ -1790,6 +1804,73 @@ class WorkspaceBridge {
     };
     checkFollow();
     return result;
+  }
+
+  /// The host resolves the ledger id from the followed session. Only send
+  /// statistics, never account details, prompts, errors or debug traces.
+  Future<Map<String, Object?>> _desktopUsage(String? id, Object? offset) async {
+    final ledger = UsageLedger.current;
+    final calls = id == null
+        ? const <UsageCall>[]
+        : ledger.shown(await ledger.ofSession(id));
+    final start = offset ?? 0;
+    if (start is! int || start < 0 || start > calls.length) {
+      throw const LinkRemoteException('bad', 'Invalid usage offset');
+    }
+    final rows = <Map<String, Object?>>[];
+    var left = LinkLimits.file;
+    for (final call in calls.skip(start)) {
+      final row = call.toJson()
+        ..removeWhere(
+          (key, _) => !const {
+            't',
+            'd',
+            'h',
+            'f',
+            'st',
+            'p',
+            'pr',
+            'm',
+            'um',
+            'ef',
+            'fa',
+            'tr',
+            'geo',
+            'sv',
+            's',
+            'c',
+            'aid',
+            'paid',
+            'at',
+            'pid',
+            'cp',
+            'i',
+            'o',
+            'cr',
+            'cw',
+            'cw1',
+            'rt',
+            'qc',
+            'ru',
+            'sr',
+            'cx',
+            'nm',
+            'nt',
+            'qb',
+            'ab',
+          }.contains(key),
+        );
+      if (call.error != null) row['er'] = '—';
+      if (row['cx'] case final Map<String, Object> context) {
+        context.remove('sh');
+        context.remove('rs');
+        context.remove('us');
+      }
+      left -= utf8.encode(jsonEncode(row)).length + 1;
+      if (left < 0) break;
+      rows.add(row);
+    }
+    return {'calls': rows, 'total': calls.length};
   }
 
   Future<Map<String, Object?>> _desktopTaskOutput(

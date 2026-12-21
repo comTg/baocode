@@ -60,6 +60,10 @@ import 'package:baocode/settings/app_settings.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/usage/ui/conversation_usage_view.dart';
+import 'package:baocode/usage/ui/usage_sections.dart';
+import 'package:baocode/usage/usage_ledger.dart';
+import 'package:baocode/usage/usage_record.dart';
 import 'package:baocode/workspace/window_header/window_header.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -1946,6 +1950,8 @@ void main() {
       matching: find.byType(SidePanelToggle),
     );
     final panel = find.byType(LinkedSidePanelView);
+    final rail = find.byKey(const ValueKey('side-panel-rail'));
+    expect(rail, findsNothing);
     expect(toggle, findsNothing);
     client.desktops.openSession(WorkspaceBridge.idOf(thread));
     await tester.pumpAndSettle();
@@ -1965,6 +1971,36 @@ void main() {
     await tester.pumpAndSettle();
     expect(panel, findsNothing);
     expect(tester.widget<SidePanelToggle>(toggle).shown, isFalse);
+    expect(rail, findsOneWidget);
+    for (final section in alwaysShownSections) {
+      final button = find.descendant(
+        of: rail,
+        matching: find.byWidgetPredicate(
+          (w) => w is SidebarIconButton && w.command == section.command,
+        ),
+      );
+      await tester.tap(button);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(rail, findsNothing);
+      final view = tester.widget<LinkedSidePanelView>(panel);
+      expect(view.panel.tabsOf(view.conversation).shown, section);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(rail, findsOneWidget);
+    }
+    tester.view.physicalSize = const Size(480, 900);
+    await tester.pumpAndSettle();
+    expect(rail, findsNothing);
+    expect(toggle, findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    final view = tester.widget<LinkedSidePanelView>(panel);
+    expect(view.panel.tabsOf(view.conversation).shown, SidePanelSection.terminal);
 
     await tester.pumpWidget(const SizedBox.shrink());
     client.desktops.selectHost(null);
@@ -2069,6 +2105,12 @@ void main() {
         home: Material(
           child: AgentSidePanelArea(
             panel: panel,
+            // A files-only host advertises no session tools.
+            rail: LinkedSidePanelRail(
+              session: link.session!,
+              tools: null,
+              onSelect: (section) => panel.showSection(conversation, section),
+            ),
             builder: (context) => LinkedSidePanelView(
               panel: panel,
               conversation: conversation,
@@ -2083,7 +2125,12 @@ void main() {
         ),
       ),
     );
-    panel.show();
+    final buttons = find.descendant(
+      of: find.byType(LinkedSidePanelRail),
+      matching: find.byType(SidebarIconButton),
+    );
+    expect(buttons, findsOneWidget);
+    await tester.tap(buttons);
     Finder row(String name) => find.descendant(
       of: find.byType(IdeExplorer),
       matching: find.text(name),
@@ -2093,6 +2140,7 @@ void main() {
     expect(row('app.apk'), findsOneWidget);
     expect(find.byKey(const ValueKey(SidePanelSection.changes)), findsNothing);
     expect(find.byKey(const ValueKey(SidePanelSection.terminal)), findsNothing);
+    expect(find.byKey(const ValueKey(SidePanelSection.usage)), findsNothing);
 
     await tester.tap(row('notes.txt'));
     final text = find.textContaining('Hosted notes', findRichText: true);
@@ -2126,6 +2174,68 @@ void main() {
     unawaited(host.setDesktopEnabled(false));
     await tester.pumpAndSettle();
   });
+
+  testWidgets(
+    'the linked usage rail reads only the followed session statistics',
+    (tester) async {
+      tester.view.physicalSize = const Size(1500, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final original = UsageLedger.current;
+      final ledger = UsageLedger.current = UsageLedger(MemoryUsageStorage());
+      addTearDown(() {
+        UsageLedger.current = original;
+        ledger.dispose();
+      });
+      await openLinkedDesktop(
+        tester,
+        beforePairing: () {
+          kernel.sessionId = 'host-usage';
+          for (final id in ['host-usage', 'another-session']) {
+            ledger.record(
+              UsageCall(
+                session: id,
+                at: DateTime.now(),
+                duration: const Duration(seconds: 2),
+                status: 200,
+                provider: 'fixture',
+                model: 'host-model',
+                input: 1234,
+                output: 56,
+                account: 'private',
+                traceId: 'private',
+                project: 'private',
+              ),
+            );
+          }
+        },
+      );
+      final rail = find.byType(LinkedSidePanelRail);
+      await tester.tap(
+        find.descendant(
+          of: rail,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is SidebarIconButton &&
+                w.command == SidePanelSection.usage.command,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ConversationUsageView), findsOneWidget);
+      final overview = tester.widget<UsageOverview>(find.byType(UsageOverview));
+      final call = overview.summary.calls.single;
+      expect(call.input, 1234);
+      expect(call.output, 56);
+      expect(call.account, isNull);
+      expect(call.traceId, isNull);
+      expect(call.project, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      client.desktops.selectHost(null);
+      unawaited(host.setDesktopEnabled(false));
+      await tester.pumpAndSettle();
+    },
+  );
 
   testWidgets('shows read-only Git diffs and live command logs on a link', (
     tester,
@@ -2211,6 +2321,11 @@ void main() {
         home: Material(
           child: AgentSidePanelArea(
             panel: panel,
+            rail: LinkedSidePanelRail(
+              session: remote,
+              tools: tools,
+              onSelect: (section) => panel.showSection(remote, section),
+            ),
             builder: (context) => LinkedSidePanelView(
               panel: panel,
               conversation: remote,
@@ -2226,6 +2341,21 @@ void main() {
           ),
         ),
       ),
+    );
+    final gitBadge = find.byKey(
+      const ValueKey(('rail', SidePanelSection.changes)),
+    );
+    final commandBadge = find.byKey(
+      const ValueKey(('rail', SidePanelSection.terminal)),
+    );
+    await waitForAsync(tester, () => gitBadge.evaluate().isNotEmpty);
+    expect(
+      find.descendant(of: gitBadge, matching: find.text('3')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: commandBadge, matching: find.text('1')),
+      findsOneWidget,
     );
     panel.show();
     await tester.pump();
@@ -2273,6 +2403,10 @@ void main() {
       () => output('All passed').evaluate().isNotEmpty,
     );
     expect(find.text('Completed'), findsOneWidget);
+    panel.hide();
+    await tester.pump();
+    expect(commandBadge, findsNothing);
+    await waitForAsync(tester, () => gitBadge.evaluate().isNotEmpty);
 
     await tester.pumpWidget(const SizedBox.shrink());
     link.selectHost(null);
@@ -3177,6 +3311,10 @@ void main() {
       );
       host.approveDesktopPairing();
       await desktop.call(LinkMethods.confirm);
+      await expectLater(
+        desktop.call(LinkMethods.sessionUsage, {'session': session}),
+        needsFollow,
+      );
       await expectLater(
         desktop.call(LinkMethods.gitStatus, {'session': session}),
         needsFollow,

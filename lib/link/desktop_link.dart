@@ -198,7 +198,7 @@ class DesktopLink extends ChangeNotifier {
         peer == null ||
         !connected ||
         session != current ||
-        (!link.gitChanges && !link.taskOutput)) {
+        (!link.gitChanges && !link.taskOutput && !link.sessionUsage)) {
       return null;
     }
     final kept = link.sessionTools;
@@ -212,6 +212,7 @@ class DesktopLink extends ChangeNotifier {
       current.id,
       gitChanges: link.gitChanges,
       taskOutput: link.taskOutput,
+      sessionUsage: link.sessionUsage,
     );
   }
 
@@ -606,6 +607,7 @@ class DesktopLink extends ChangeNotifier {
       ..projectFiles = hello['projectFiles'] == true
       ..gitChanges = hello['gitChanges'] == true
       ..taskOutput = hello['taskOutput'] == true
+      ..sessionUsage = hello['sessionUsage'] == true
       ..sessionControls = hello['sessionControls'] == true
       ..qoderUsage = hello['qoderUsage'] == true
       ..attempt = 0
@@ -1297,6 +1299,7 @@ class _DesktopConnection {
   bool projectFiles = false;
   bool gitChanges = false;
   bool taskOutput = false;
+  bool sessionUsage = false;
   bool sessionControls = false;
   LinkedSessionTools? sessionTools;
 

@@ -32,9 +32,11 @@ const _gitEnvironment = {'GIT_NO_LAZY_FETCH': '1'};
 /// object names in the response.
 Future<Map<String, Object?>> linkedGitStatus(
   Workspace workspace,
-  AgentThread thread,
-) async {
+  AgentThread thread, {
+  bool countOnly = false,
+}) async {
   final selection = _Selection(workspace, thread);
+  var count = 0;
   final repositories = <Map<String, Object?>>[];
   var rowsLeft = _maxRows;
   // Leave space for the bounded repository labels, branches and envelopes.
@@ -42,6 +44,10 @@ Future<Map<String, Object?>> linkedGitStatus(
   try {
     for (final repo in await selection.repositories()) {
       final snapshot = await repo.status();
+      if (countOnly) {
+        count += snapshot.changes.length;
+        continue;
+      }
       final changes = <Map<String, Object?>>[];
       var truncated = snapshot.truncated;
       for (final change in snapshot.changes) {
@@ -67,7 +73,7 @@ Future<Map<String, Object?>> linkedGitStatus(
     throw _unavailable;
   }
   selection.check();
-  return {'repositories': repositories};
+  return countOnly ? {'count': count} : {'repositories': repositories};
 }
 
 /// HEAD → index, index → working file, empty → untracked, or ours → working

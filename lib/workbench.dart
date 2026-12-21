@@ -1120,8 +1120,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       return {
         if (link.canCreateSession) ChatCommandIds.newChat: _newLinkedChat,
         'workbench.action.toggleSidebarVisibility': _toggle,
-        if (_linkedFiles(link) != null)
+        if (_linkedFiles(link) case final linked?) ...{
           ChatCommandIds.toggleSidePanel: _toggleSidePanel,
+          if (_sidePanel.hasFocus)
+            ChatCommandIds.sidePanelCloseTab: _closeSidePanelTab,
+          for (final section in linkedPanelSections(
+            link.toolsOf(linked.session),
+          ))
+            section.command!: () => _showSidePanelSection(section),
+        },
         openSettingsCommandId: () => unawaited(openSettings()),
         openKeybindingsCommandId: () =>
             unawaited(openSettings(SettingsSection.keyboard)),
@@ -4321,13 +4328,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (_desktopLink case final link? when link.host != null) {
       if (_linkedFiles(link) case final linked?) {
         final tools = link.toolsOf(linked.session);
-        final supported = switch (section) {
-          SidePanelSection.files => true,
-          SidePanelSection.changes => tools?.gitChanges == true,
-          SidePanelSection.terminal => tools?.taskOutput == true,
-          _ => false,
-        };
-        if (supported) _sidePanel.showSection(linked.conversation, section);
+        if (linkedPanelSections(tools).contains(section)) {
+          _sidePanel.showSection(linked.conversation, section);
+        }
       }
       return;
     }
@@ -4467,43 +4470,51 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   /// [child] and the linked conversation's read-only side panel.
-  Widget _withLinkedSidePanel(DesktopLink link, Widget child) =>
-      AgentSidePanelArea(
-        panel: _sidePanel,
-        bottom: Islands.belowHeight,
-        hidden:
-            _linkedFiles(link) == null || _sidePanelHidden || _replacingChat,
-        roomComing: _sidebarGivingWay,
-        builder: (context) {
-          final linked = _linkedFiles(link);
-          if (linked == null) return const SizedBox.shrink();
-          final files = linked.files;
-          final atWindowLeft =
-              _sidePanel.atLeft &&
-              !WindowControls.drawsHeader &&
-              (_narrow || !_sidebarDocked || _sidebarAtRight);
-          return LinkedSidePanelView(
-            panel: _sidePanel,
-            conversation: linked.conversation,
-            files: files,
-            session: linked.session,
-            tools: link.toolsOf(linked.session),
-            root: linked.project.path,
-            paths: files.paths,
-            title: linked.project.name,
-            explorerKey: 'link:${link.host?.id}:${linked.project.id}',
-            colorize: _colorizeCode,
-            // Downloaded here first, how far shown in the window's toasts.
-            onOpenInDefaultApp: canSaveDownloads
-                ? (path) => unawaited(
-                    downloadLinkedFile(context, files, path, open: true),
-                  )
-                : null,
-            titleBarInset: atWindowLeft ? AppMetrics.trafficLightsWidth : 0,
-          );
-        },
-        child: child,
-      );
+  Widget _withLinkedSidePanel(DesktopLink link, Widget child) {
+    final linked = _linkedFiles(link);
+    final tools = linked == null ? null : link.toolsOf(linked.session);
+    return AgentSidePanelArea(
+      panel: _sidePanel,
+      bottom: Islands.belowHeight,
+      hidden: linked == null || _sidePanelHidden || _replacingChat,
+      roomComing: _sidebarGivingWay,
+      rail: linked == null || _narrow || _replacingChat
+          ? null
+          : LinkedSidePanelRail(
+              session: linked.session,
+              tools: tools,
+              onSelect: _showSidePanelSection,
+            ),
+      builder: (context) {
+        if (linked == null) return const SizedBox.shrink();
+        final files = linked.files;
+        final atWindowLeft =
+            _sidePanel.atLeft &&
+            !WindowControls.drawsHeader &&
+            (_narrow || !_sidebarDocked || _sidebarAtRight);
+        return LinkedSidePanelView(
+          panel: _sidePanel,
+          conversation: linked.conversation,
+          files: files,
+          session: linked.session,
+          tools: tools,
+          root: linked.project.path,
+          paths: files.paths,
+          title: linked.project.name,
+          explorerKey: 'link:${link.host?.id}:${linked.project.id}',
+          colorize: _colorizeCode,
+          // Downloaded here first, how far shown in the window's toasts.
+          onOpenInDefaultApp: canSaveDownloads
+              ? (path) => unawaited(
+                  downloadLinkedFile(context, files, path, open: true),
+                )
+              : null,
+          titleBarInset: atWindowLeft ? AppMetrics.trafficLightsWidth : 0,
+        );
+      },
+      child: child,
+    );
+  }
 
   /// [_sidePanelRail] for [thread], where it has one: not in a narrow
   /// window, in place of the conversations, nor for an agent not begun.

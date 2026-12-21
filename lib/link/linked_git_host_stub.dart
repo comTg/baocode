@@ -6,8 +6,9 @@ const _unsupported = LinkRemoteException(LinkErrors.unsupported, 'Git changes');
 
 Future<Map<String, Object?>> linkedGitStatus(
   Workspace workspace,
-  AgentThread thread,
-) async => throw _unsupported;
+  AgentThread thread, {
+  bool countOnly = false,
+}) async => throw _unsupported;
 
 Future<Map<String, Object?>> linkedGitDiff(
   Workspace workspace,

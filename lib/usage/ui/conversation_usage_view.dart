@@ -28,12 +28,25 @@ import '../../theme/svg_icons.dart';
 class ConversationUsageView extends StatefulWidget {
   const ConversationUsageView({
     super.key,
-    required this.session,
+    required ChatSession this.session,
     this.ledger,
     @visibleForTesting this.sessionId,
-  });
+  }) : load = null,
+       running = false;
 
-  final ChatSession session;
+  /// A read-only snapshot of a paired computer's conversation. Its calls
+  /// are already filtered there and are never kept in the local ledger.
+  const ConversationUsageView.linked({
+    super.key,
+    required Future<List<UsageCall>> Function() this.load,
+    required this.running,
+  }) : session = null,
+       sessionId = null,
+       ledger = null;
+
+  final Future<List<UsageCall>> Function()? load;
+  final bool running;
+  final ChatSession? session;
 
   /// In place of [session]'s own (a preview's).
   final String? sessionId;
@@ -51,6 +64,8 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
   String? _sessionId;
   List<UsageCall> _calls = const [];
   bool _loading = true;
+  bool _loadFailed = false;
+  int _request = 0;
   int _loadedVersion = -1;
   Timer? _reload;
 
@@ -65,35 +80,49 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
   @override
   void initState() {
     super.initState();
-    _ledger.addListener(_ledgerChanged);
-    _settingsVersion = _ledger.settingsVersion;
-    _underwayVersion = _ledger.underwayVersion;
+    if (widget.load == null) {
+      _ledger.addListener(_ledgerChanged);
+      _settingsVersion = _ledger.settingsVersion;
+      _underwayVersion = _ledger.underwayVersion;
+    }
     UsagePrices.current.addListener(_repriced);
-    widget.session.addListener(_sessionChanged);
+    widget.session?.addListener(_sessionChanged);
     _sessionId = _idOf(widget);
     unawaited(_load());
   }
 
   static String? _idOf(ConversationUsageView view) =>
-      view.sessionId ?? view.session.sessionId;
+      view.sessionId ?? view.session?.sessionId;
 
   @override
   void didUpdateWidget(ConversationUsageView old) {
     super.didUpdateWidget(old);
-    if (old.session != widget.session) {
-      old.session.removeListener(_sessionChanged);
-      widget.session.addListener(_sessionChanged);
+    final sourceChanged =
+        old.load != widget.load || old.session != widget.session;
+    if (old.ledger != widget.ledger ||
+        (old.load == null) != (widget.load == null)) {
+      if (old.load == null) {
+        (old.ledger ?? UsageLedger.current).removeListener(_ledgerChanged);
+      }
+      if (widget.load == null) {
+        _ledger.addListener(_ledgerChanged);
+        _settingsVersion = _ledger.settingsVersion;
+        _underwayVersion = _ledger.underwayVersion;
+      }
+    }
+    if (sourceChanged) {
+      _reload?.cancel();
+      old.session?.removeListener(_sessionChanged);
+      widget.session?.addListener(_sessionChanged);
       _filter = const UsageFilter();
       _sessionId = _idOf(widget);
       _calls = const [];
+      _all = _summary = null;
       _loading = true;
-      unawaited(_load());
     }
-    if (old.ledger != widget.ledger) {
-      (old.ledger ?? UsageLedger.current).removeListener(_ledgerChanged);
-      _ledger.addListener(_ledgerChanged);
-      _settingsVersion = _ledger.settingsVersion;
-      _underwayVersion = _ledger.underwayVersion;
+    if (sourceChanged ||
+        old.ledger != widget.ledger ||
+        (old.running && !widget.running)) {
       unawaited(_load());
     }
   }
@@ -101,9 +130,9 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
   @override
   void dispose() {
     _reload?.cancel();
-    _ledger.removeListener(_ledgerChanged);
+    if (widget.load == null) _ledger.removeListener(_ledgerChanged);
     UsagePrices.current.removeListener(_repriced);
-    widget.session.removeListener(_sessionChanged);
+    widget.session?.removeListener(_sessionChanged);
     super.dispose();
   }
 
@@ -154,13 +183,30 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
 
   /// [force]: summed again though nothing changed (as of now).
   Future<void> _load({bool force = false}) async {
+    final request = ++_request;
+    if (widget.load case final load?) {
+      List<UsageCall>? calls;
+      try {
+        calls = await load();
+      } on Object {
+        // A disconnected host can be retried without touching local usage.
+      }
+      if (!mounted || request != _request) return;
+      setState(() {
+        _loading = false;
+        _loadFailed = calls == null;
+        _calls = calls ?? const [];
+        _summarize();
+      });
+      return;
+    }
     final id = _sessionId;
     final version = _ledger.version;
     _staleSince = null;
     final calls = id == null
         ? const <UsageCall>[]
         : await _ledger.ofSession(id);
-    if (!mounted || id != _sessionId) return;
+    if (!mounted || request != _request || id != _sessionId) return;
     // Another conversation's call: this one's page left as it is, but
     // for its calls under way (the calls' card reads them again, told
     // the version).
@@ -201,7 +247,7 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
 
   void _summarize() {
     final now = DateTime.now();
-    final calls = _ledger.shown(_calls);
+    final calls = widget.load == null ? _ledger.shown(_calls) : _calls;
     _all = UsageSummary.of(calls, const UsageFilter(), now: now);
     _summary = UsageSummary.of(calls, _filter, now: now);
   }
@@ -328,16 +374,37 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
     ];
   }
 
-  Widget _callsCard(List<UsageCall> calls) => _CallsCard(
-    sessionId: _sessionId,
-    calls: calls,
-    filter: _filter,
-    ledger: _ledger,
-    loadedVersion: _loadedVersion,
-  );
+  Widget _callsCard(List<UsageCall> calls) {
+    if (widget.load != null) {
+      return UsageCard(
+        title: context.l10n.ustatCallsTitle,
+        subtitle: context.l10n.ustatRecentCallsDetail(calls.length),
+        child: UsageCallsList(calls: calls, showSession: false),
+      );
+    }
+    return _CallsCard(
+      sessionId: _sessionId,
+      calls: calls,
+      filter: _filter,
+      ledger: _ledger,
+      loadedVersion: _loadedVersion,
+    );
+  }
 
   Widget _empty() {
     final l10n = context.l10n;
+    if (widget.load != null) {
+      return UsageEmpty(
+        icon: SvgIcons.usage,
+        title: _loadFailed
+            ? l10n.desktopLinkActionError
+            : l10n.ustatConversationEmpty,
+        action: IdeButton(
+          label: _loadFailed ? l10n.remoteRetry : l10n.ustatRefresh,
+          onPressed: () => unawaited(_load()),
+        ),
+      );
+    }
     if (!_ledger.enabled) {
       return UsageEmpty(
         icon: SvgIcons.usage,

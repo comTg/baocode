@@ -1,5 +1,7 @@
 import 'package:bao_link/bao_link.dart';
 
+import '../usage/usage_record.dart';
+
 /// Read-only tools of one followed conversation, over this connection only.
 class LinkedSessionTools {
   const LinkedSessionTools(
@@ -7,15 +9,63 @@ class LinkedSessionTools {
     this.session, {
     required this.gitChanges,
     required this.taskOutput,
+    this.sessionUsage = false,
   });
 
   final LinkPeer peer;
   final String session;
   final bool gitChanges;
   final bool taskOutput;
+  final bool sessionUsage;
+
+  Future<List<UsageCall>> usage() async {
+    final calls = <UsageCall>[];
+    // Stop at the initial page's total even if more calls arrive meanwhile.
+    int? expected;
+    while (true) {
+      final reply = await peer.call(LinkMethods.sessionUsage, {
+        'session': session,
+        'offset': calls.length,
+      });
+      if (reply case {
+        'calls': final List<Object?> rows,
+        'total': final int total,
+      }) {
+        expected ??= total;
+        if (total < expected || calls.length + rows.length > total) {
+          throw const FormatException('Usage changed during read');
+        }
+        for (final row in rows.take(expected - calls.length)) {
+          final call = UsageCall.fromJson(row);
+          if (call == null || call.traceId != null) {
+            throw const FormatException('Invalid usage call');
+          }
+          calls.add(call);
+        }
+        if (calls.length == expected) return calls;
+        if (rows.isNotEmpty) continue;
+      }
+      throw const FormatException('Invalid usage page');
+    }
+  }
+
+  Future<int> changeCount() async {
+    final reply = await peer.call(LinkMethods.gitStatus, {
+      'session': session,
+      'countOnly': true,
+    });
+    if (reply case {'count': final int count}) return count;
+    // Older hosts return the full status even for a count request.
+    return _repositories(reply)
+        .fold<int>(0, (n, repo) => n + repo.changes.length);
+  }
 
   Future<List<LinkedGitRepository>> status() async {
     final reply = await peer.call(LinkMethods.gitStatus, {'session': session});
+    return _repositories(reply);
+  }
+
+  List<LinkedGitRepository> _repositories(Object? reply) {
     if (reply case {'repositories': final List<Object?> repositories}) {
       return [
         for (final repo in repositories) ?LinkedGitRepository.fromJson(repo),
