@@ -23,6 +23,9 @@ import 'launch_environment.dart';
 import 'model_provider.dart';
 import 'model_providers.dart';
 import 'model_runtime.dart';
+import 'plugins/community_models.dart';
+import 'plugins/model_plugin_transport.dart' show ModelPluginSite;
+import 'plugins/plugin_preview.dart';
 import 'provider_accounts_io.dart';
 import 'proxy/model_proxy.dart';
 import 'upstream.dart';
@@ -50,11 +53,41 @@ final ProviderAccounts _accounts = ProviderAccounts(
 
 CodexService get codexService => _accounts;
 
+ModelProvider? _runtimeProvider(String id) {
+  if (!isPluginPreviewProviderId(id)) {
+    return ModelProviders.current.provider(id);
+  }
+  final site = communityModelSiteOfProvider(id);
+  if (site == null || !communityModelSiteEnabled(site)) return null;
+  final session = CommunityModels.instance.current;
+  if (session == null) return null;
+  final selection = session.memorySelection();
+  try {
+    return selection.provider(id);
+  } finally {
+    selection.dispose();
+  }
+}
+
+PluginPreviewRegistry? _communityPreviewRegistry() {
+  final session = CommunityModels.instance.current;
+  if (session == null) return null;
+  return ModelPluginSite.values.any(communityModelSiteEnabled)
+      ? session.registry
+      : null;
+}
+
 /// The app's proxy, over [ModelProviders.current].
 final ModelProxy _proxy = ModelProxy(
-  provider: (id) => ModelProviders.current.provider(id),
-  key: (id) => ModelProviders.current.key(id),
-  onError: (id, error) => ModelProviders.current.reportError(id, error),
+  provider: _runtimeProvider,
+  key: (id) {
+    if (isPluginPreviewProviderId(id)) return Future<String?>.value(null);
+    return ModelProviders.current.key(id);
+  },
+  onError: (id, error) {
+    if (isPluginPreviewProviderId(id)) return;
+    ModelProviders.current.reportError(id, error);
+  },
   findProxy: (url) => NetworkProxy.instance.findProxy(url),
   codex: _codex,
   antigravity: _antigravity,
@@ -67,6 +100,7 @@ final ModelProxy _proxy = ModelProxy(
         p.join(DataDirectory.current.path, 'cache', 'web-search-support.json'),
   ),
   usage: () => UsageLedger.current,
+  pluginPreviewSource: _communityPreviewRegistry,
 );
 
 /// The app's image generation, over [ModelProviders.current].
@@ -279,7 +313,9 @@ Future<Map<String, String>> providerLaunchEnvironment(
   if (provider.protocol.isAcp) {
     throw const UpstreamException('ACP agents do not have an HTTP endpoint.');
   }
-  final key = await ModelProviders.current.key(provider.id);
+  final key = isPluginPreviewProviderId(provider.id)
+      ? null
+      : await ModelProviders.current.key(provider.id);
   // Its calls kept (Settings → Usage): through the proxy, which keeps
   // them, whatever it speaks.
   final recordUsage = UsageLedger.current.enabled;
