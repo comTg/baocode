@@ -5,6 +5,7 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bao_link/bao_link.dart';
 import 'package:bao_markdown/bao_markdown.dart';
+import 'package:bao_remote/local.dart' show runGit;
 import 'package:baocode/chat/agent_view.dart' show SubagentHeader;
 import 'package:baocode/chat/chat_find.dart' show ChatFindBar;
 import 'package:baocode/chat/chat_history_view.dart';
@@ -98,6 +99,13 @@ Future<void> _enterDraft(
 }
 
 void main() {
+  // The linked rail can start a Git status request in any widget test.
+  // Complete shared process-isolate startup outside the first test's fake
+  // clock so later tests never wait on a discarded microtask queue.
+  setUpAll(() async {
+    await runGit(const ['--version'], workingDirectory: Directory.current.path);
+  });
+
   late MemoryLinkNetwork network;
   late _SharedPlatform clientPlatform;
   late _SharedPlatform hostPlatform;
@@ -630,9 +638,11 @@ void main() {
     final controller =
         tester.widget<MarkdownEditor>(composer).controller as ComposerController;
 
-    Future<void> sync() async {
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+    Future<void> publish(List<KernelCommand> commands) async {
+      final session = client.desktops.session!;
+      final previous = session.commands;
+      kernel.setCommands(commands);
+      await waitForAsync(tester, () => !identical(session.commands, previous));
       await tester.pumpAndSettle();
     }
 
@@ -647,8 +657,7 @@ void main() {
       Icons.auto_awesome_outlined,
       argumentHint: '[task]',
     );
-    kernel.setCommands(const [first]);
-    await sync();
+    await publish(const [first]);
     expect(client.desktops.session!.commands, hasLength(1));
     expect(find.byType(SuggestionMenu), findsOneWidget);
     expect(
@@ -673,8 +682,7 @@ void main() {
       Icons.auto_awesome_outlined,
       argumentHint: '<task>',
     );
-    kernel.setCommands(const [changed]);
-    await sync();
+    await publish(const [changed]);
     const newDetail = '<task>  Hand the task to a faster model';
     expect(find.text(oldDetail), findsNothing);
     expect(
@@ -685,8 +693,7 @@ void main() {
       findsOneWidget,
     );
 
-    kernel.setCommands(const []);
-    await sync();
+    await publish(const []);
     expect(client.desktops.session!.commands, isEmpty);
     expect(find.byType(SuggestionMenu), findsNothing);
     expect(controller.text, '/fla');
