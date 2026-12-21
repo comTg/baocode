@@ -86,6 +86,14 @@ let accountOpen = null;
 let injected = false;
 let accountHooks = null;
 let started = false;
+let relayTransport = false;
+let relayEnabled = false;
+let relayLoginFetch = null;
+let relayOperationId = null;
+let relaySeq = 0;
+let relayCatalogProof = 0;
+let pluginOption = null;
+const netRelays = new Map();
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -227,6 +235,333 @@ function sendChunk(state, seq, piece) {
       resolve(false);
     }
   });
+}
+
+function relayCatalogFresh() {
+  return !relayTransport || relayCatalogProof === 1;
+}
+
+function netRelayKey(id, seq) {
+  return `${id}\0${seq}`;
+}
+
+function installRelayFetch(loginFetch) {
+  relayTransport = true;
+  relayLoginFetch = loginFetch;
+  const combined = (input, init) => {
+    if (!relayEnabled) return relayLoginFetch(input, init);
+    return relayFetch(input, init);
+  };
+  Object.defineProperty(globalThis, 'fetch', {
+    value: combined,
+    writable: false,
+    configurable: false,
+  });
+}
+
+function currentRelayOperation() {
+  if (active) return { id: active.id, kind: 'chat' };
+  if (relayOperationId !== null) return { id: relayOperationId, kind: 'models' };
+  return null;
+}
+
+function relayFetch(input, init = {}) {
+  return (async () => {
+    const isRequest = typeof Request !== 'undefined' && input instanceof Request;
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : isRequest
+            ? input.url
+            : '';
+    if (!url) throw new TypeError('fetch failed');
+    const method = String(
+      init?.method ?? (isRequest ? input.method : 'GET'),
+    ).toUpperCase();
+    const headers = [];
+    const rawHeaders = init?.headers ?? (isRequest ? input.headers : undefined);
+    if (rawHeaders !== undefined && rawHeaders !== null) {
+      if (rawHeaders instanceof Headers) {
+        for (const [name, value] of rawHeaders) headers.push([name, value]);
+      } else if (Array.isArray(rawHeaders)) {
+        for (const pair of rawHeaders) {
+          if (!Array.isArray(pair) || pair.length !== 2) {
+            throw new TypeError('fetch failed');
+          }
+          headers.push([String(pair[0]), String(pair[1])]);
+        }
+      } else if (typeof rawHeaders === 'object') {
+        for (const [name, value] of Object.entries(rawHeaders)) {
+          if (value === undefined) continue;
+          headers.push([String(name), String(value)]);
+        }
+      } else {
+        throw new TypeError('fetch failed');
+      }
+    }
+    let bodyB64;
+    let hasBody = false;
+    const rawBody = init?.body;
+    if (rawBody !== undefined && rawBody !== null) {
+      let bytes;
+      if (typeof rawBody === 'string') bytes = Buffer.from(rawBody, 'utf8');
+      else if (Buffer.isBuffer(rawBody)) bytes = rawBody;
+      else if (rawBody instanceof Uint8Array) bytes = Buffer.from(rawBody);
+      else if (rawBody instanceof ArrayBuffer) {
+        bytes = Buffer.from(new Uint8Array(rawBody));
+      } else {
+        throw new TypeError('fetch failed');
+      }
+      hasBody = true;
+      bodyB64 = bytes.toString('base64');
+    } else if (isRequest && input.body !== null && input.body !== undefined) {
+      hasBody = true;
+      bodyB64 = Buffer.from(await input.arrayBuffer()).toString('base64');
+    }
+    const op = currentRelayOperation();
+    if (!op) throw new TypeError('fetch failed');
+    const signal = init?.signal ?? (isRequest ? input.signal : undefined);
+    if (signal?.aborted) {
+      throw (
+        signal.reason ??
+        new DOMException('The operation was aborted', 'AbortError')
+      );
+    }
+    const id = op.id;
+    const seq = ++relaySeq;
+    const key = netRelayKey(id, seq);
+    return await new Promise((resolve, reject) => {
+      let fetchSettled = false;
+      let streamClosed = false;
+      let streamCtrl = null;
+      let demand = 0;
+      let expectedN = 1;
+      let aborted = false;
+      const pending = [];
+      const relay = { id, seq, headReceived: false };
+      const cleanup = () => {
+        netRelays.delete(key);
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+      const sendAck = (n) => {
+        try {
+          writeFrame({ type: 'net-ack', id, seq, n });
+        } catch {
+          // The parent is gone.
+        }
+      };
+      const drain = () => {
+        if (!streamCtrl) return;
+        while (demand > 0 && pending.length > 0) {
+          const item = pending.shift();
+          if (item.kind === 'end') {
+            streamClosed = true;
+            demand = 0;
+            try {
+              streamCtrl.close();
+            } catch {
+              // Already closed.
+            }
+            return;
+          }
+          if (item.kind === 'error') {
+            streamClosed = true;
+            demand = 0;
+            try {
+              streamCtrl.error(item.error);
+            } catch {
+              // Already closed.
+            }
+            return;
+          }
+          demand--;
+          try {
+            streamCtrl.enqueue(item.bytes);
+          } catch {
+            streamClosed = true;
+            demand = 0;
+            return;
+          }
+          sendAck(item.n);
+        }
+      };
+      const onAbort = () => {
+        if (aborted) return;
+        aborted = true;
+        pending.length = 0;
+        cleanup();
+        const reason =
+          signal?.reason ??
+          new DOMException('The operation was aborted', 'AbortError');
+        if (!fetchSettled) {
+          fetchSettled = true;
+          reject(reason);
+        } else if (!streamClosed) {
+          streamClosed = true;
+          try {
+            streamCtrl?.error(reason);
+          } catch {
+            // Already closed.
+          }
+        }
+        try {
+          writeFrame({ type: 'net-cancel', id, seq });
+        } catch {
+          // The parent is gone.
+        }
+      };
+      const body = new ReadableStream({
+        start(controller) {
+          streamCtrl = controller;
+        },
+        pull() {
+          demand++;
+          drain();
+        },
+        cancel() {
+          if (aborted) return;
+          aborted = true;
+          pending.length = 0;
+          cleanup();
+          try {
+            writeFrame({ type: 'net-cancel', id, seq });
+          } catch {
+            // The parent is gone.
+          }
+        },
+      });
+      relay.resolveHead = (status, contentType) => {
+        if (fetchSettled || aborted) return;
+        fetchSettled = true;
+        if (op.kind === 'models' && status === 200) relayCatalogProof++;
+        const responseHeaders = {};
+        if (
+          typeof contentType === 'string' &&
+          contentType.length > 0 &&
+          contentType.length <= 4096
+        ) {
+          responseHeaders['content-type'] = contentType;
+        }
+        const nullBody = status === 204 || status === 205 || status === 304;
+        try {
+          resolve(
+            new Response(nullBody ? null : body, {
+              status,
+              headers: responseHeaders,
+            }),
+          );
+        } catch {
+          cleanup();
+          reject(new TypeError('fetch failed'));
+        }
+      };
+      relay.pushChunk = (n, bytes) => {
+        if (streamClosed || aborted) return;
+        if (n !== expectedN) {
+          failFrame(id, 'invalid_message');
+          return;
+        }
+        expectedN++;
+        pending.push({ kind: 'chunk', n, bytes });
+        drain();
+      };
+      relay.end = () => {
+        cleanup();
+        if (streamClosed || aborted) return;
+        pending.push({ kind: 'end' });
+        drain();
+      };
+      relay.fail = (error) => {
+        if (aborted) return;
+        cleanup();
+        if (!fetchSettled) {
+          fetchSettled = true;
+          reject(error);
+          return;
+        }
+        if (streamClosed) return;
+        pending.push({ kind: 'error', error });
+        drain();
+      };
+      netRelays.set(key, relay);
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      const frame = { type: 'net', id, seq, method, url, headers };
+      if (hasBody) frame.body = bodyB64;
+      try {
+        writeFrame(frame);
+      } catch {
+        cleanup();
+        fetchSettled = true;
+        reject(new TypeError('fetch failed'));
+      }
+    });
+  })();
+}
+
+function handleNetResponse(message) {
+  const id = message.id;
+  const seq = message.seq;
+  if (typeof id !== 'string' || !Number.isInteger(seq) || seq <= 0) {
+    failFrame(undefined, 'invalid_message');
+    return;
+  }
+  const relay = netRelays.get(netRelayKey(id, seq));
+  if (!relay) return;
+  switch (message.type) {
+    case 'net-head': {
+      if (
+        relay.headReceived ||
+        !Number.isInteger(message.status) ||
+        message.status < 200 ||
+        message.status > 599
+      ) {
+        failFrame(id, 'invalid_message');
+        return;
+      }
+      const contentType = message.contentType;
+      if (
+        contentType !== undefined &&
+        contentType !== null &&
+        typeof contentType !== 'string'
+      ) {
+        failFrame(id, 'invalid_message');
+        return;
+      }
+      relay.headReceived = true;
+      relay.resolveHead(message.status, contentType ?? null);
+      return;
+    }
+    case 'net-chunk': {
+      if (
+        !relay.headReceived ||
+        !Number.isInteger(message.n) ||
+        typeof message.data !== 'string'
+      ) {
+        failFrame(id, 'invalid_message');
+        return;
+      }
+      const bytes = Buffer.from(message.data, 'base64');
+      if (bytes.length > 16 * 1024) {
+        failFrame(id, 'invalid_message');
+        return;
+      }
+      relay.pushChunk(message.n, bytes);
+      return;
+    }
+    case 'net-end':
+      relay.end();
+      return;
+    case 'net-error': {
+      const code =
+        typeof message.code === 'string' && message.code.length <= 64
+          ? message.code
+          : 'failed';
+      relay.fail(Object.assign(new Error('network request failed'), { code }));
+      return;
+    }
+  }
 }
 
 async function resolveFetch() {
@@ -390,6 +725,8 @@ function handleChat(frame) {
   }
   const state = createChatState(id, frame.body);
   active = state;
+  relayOperationId = null;
+  relaySeq = 0;
   void runChat(state);
 }
 
@@ -418,6 +755,9 @@ function handleModels(frame) {
       : {};
   const invoke = async () =>
     modelsFn.call(providerHook, providerConfig, { auth: null });
+  relayOperationId = id;
+  relaySeq = 0;
+  relayCatalogProof = 0;
   const scheduled = accountHooks
     ? invoke()
     : Promise.resolve().then(invoke);
@@ -443,6 +783,9 @@ function handleModels(frame) {
       if (stopping) return;
       const raw = error instanceof HostError ? error.code : 'upstream_error';
       writeFrameSafe(errorFrame(id, ERROR_CODES.has(raw) ? raw : 'upstream_error'));
+    })
+    .finally(() => {
+      if (relayOperationId === id) relayOperationId = null;
     });
 }
 
@@ -565,6 +908,12 @@ function handleMessage(message) {
       break;
     case 'shutdown':
       handleShutdown();
+      break;
+    case 'net-head':
+    case 'net-chunk':
+    case 'net-end':
+    case 'net-error':
+      handleNetResponse(message);
       break;
     default:
       failFrame(typeof message.id === 'string' ? message.id : undefined, 'invalid_message');
@@ -731,7 +1080,7 @@ export function createAccountPluginHooks(sourceHooks, siteName, account) {
       try {
         value = await provider.models(input, { auth: snapshot });
       } finally {
-        if (live()) fresh = catalogConfirmed() === true;
+        if (live()) fresh = catalogConfirmed() === true && relayCatalogFresh();
       }
       if (!live()) pluginError('not_logged_in');
       if (!fresh || value === empty || value === input || !isPlainObject(value) ||
@@ -832,7 +1181,15 @@ async function instantiatePlugin() {
   if (typeof factory !== 'function') throw new HostError('invalid_plugin');
   let instance;
   try {
-    instance = await factory({});
+    const input =
+      typeof pluginOption === 'function'
+        ? {
+            magpie: {
+              option: (providerId, key) => pluginOption(providerId, key),
+            },
+          }
+        : {};
+    instance = await factory(input);
   } catch {
     throw new HostError('invalid_plugin');
   }
@@ -864,6 +1221,7 @@ async function loadPlugin() {
         version: versionArg,
         hooks: instance,
       });
+      if (relayTransport) relayEnabled = true;
     } catch {
       throw new HostError('invalid_plugin');
     }
@@ -964,13 +1322,28 @@ export async function startQoderPatLogin() {
   }
 }
 
-export function startModelPluginHost({ openAccount } = {}) {
+// pluginOption is only for test wrapper modules; product entry points never pass it.
+export function startModelPluginHost({
+  openAccount,
+  loginFetch,
+  pluginOption: option,
+} = {}) {
   if (openAccount !== undefined && typeof openAccount !== 'function') {
     throw new Error('invalid_open_account');
+  }
+  if (loginFetch !== undefined && typeof loginFetch !== 'function') {
+    throw new Error('invalid_login_fetch');
+  }
+  if (loginFetch !== undefined && openAccount === undefined) {
+    throw new Error('invalid_login_fetch');
+  }
+  if (option !== undefined && typeof option !== 'function') {
+    throw new Error('invalid_plugin_option');
   }
   ownProcess();
   injected = typeof openAccount === 'function';
   accountOpen = injected ? openAccount : null;
+  pluginOption = option ?? null;
   rawArgs = process.argv.slice(2);
   if (rawArgs.length !== 3) {
     failFrame(undefined, 'invalid_arguments');
@@ -989,6 +1362,7 @@ export function startModelPluginHost({ openAccount } = {}) {
     failFrame(undefined, 'invalid_package');
     return;
   }
+  if (typeof loginFetch === 'function') installRelayFetch(loginFetch);
   process.stdin.on('data', onData);
   process.stdin.on('end', () => finish(0));
   process.stdin.on('close', () => finish(0));

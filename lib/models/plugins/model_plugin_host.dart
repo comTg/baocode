@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import 'model_plugin_transport.dart';
+import 'plugin_network_gate.dart';
 
 export 'model_plugin_transport.dart';
 
@@ -28,6 +29,7 @@ class ModelPluginHost {
     this.closeGrace = modelPluginDefaultCloseGrace,
     this.maxFrameBytes = modelPluginDefaultMaxFrameBytes,
     this.maxBacklog = 1,
+    this.network,
   }) {
     _validate();
   }
@@ -48,6 +50,7 @@ class ModelPluginHost {
   final Duration closeGrace;
   final int maxFrameBytes;
   final int maxBacklog;
+  final PluginNetworkGate? network;
 
   _HostProcess? _slot;
   Future<_HostProcess>? _startingFuture;
@@ -213,7 +216,10 @@ class ModelPluginHost {
   /// interpreted or executed here. Cancelling the subscription aborts the
   /// upstream request; timeouts and crashes fail all pending requests and
   /// never retry.
-  Stream<List<int>> chat(Map<String, Object?> body) {
+  Stream<List<int>> chat(
+    Map<String, Object?> body, {
+    PluginNetworkGrant? grant,
+  }) {
     late final _HostRequest request;
     final controller = StreamController<List<int>>(
       onListen: () => _submit(request),
@@ -228,15 +234,18 @@ class ModelPluginHost {
       id: 'r${++_nextId}',
       body: body,
       controller: controller,
+      grant: grant,
     );
     return controller.stream;
   }
 
   /// Lists models through the plugin's public `provider.models` hook.
-  Future<Object?> listModels() {
+  Future<Object?> listModels({PluginNetworkGrant? grant}) {
     if (_closed) return Future.error(_closedException);
     final completer = Completer<Object?>();
-    _submit(_HostRequest.models(id: 'r${++_nextId}', result: completer));
+    _submit(
+      _HostRequest.models(id: 'r${++_nextId}', result: completer, grant: grant),
+    );
     return completer.future;
   }
 
@@ -268,6 +277,11 @@ class ModelPluginHost {
       _finishRequest(request, error: _closedException);
       return;
     }
+    final grantError = _grantError(request);
+    if (grantError != null) {
+      _finishRequest(request, error: grantError);
+      return;
+    }
     if (_active == null && _queue.isEmpty) {
       _active = request;
       _cancelIdleTimer();
@@ -279,6 +293,42 @@ class ModelPluginHost {
       return;
     }
     _queue.add(request);
+  }
+
+  ModelPluginException? _grantError(_HostRequest request) {
+    final gate = network;
+    final grant = request.grant;
+    if (gate == null) {
+      return grant == null
+          ? null
+          : const ModelPluginException(
+              ModelPluginFailure.invalidConfiguration,
+              'A plugin network grant is not expected.',
+            );
+    }
+    if (grant == null) {
+      return const ModelPluginException(
+        ModelPluginFailure.invalidConfiguration,
+        'A plugin network grant is required.',
+      );
+    }
+    final expected = request.kind == _RequestKind.chat
+        ? PluginNetworkOperation.chat
+        : PluginNetworkOperation.catalog;
+    if (grant.site != site || grant.operation != expected) {
+      return const ModelPluginException(
+        ModelPluginFailure.invalidConfiguration,
+        'The plugin network grant does not match this request.',
+      );
+    }
+    if (request.kind == _RequestKind.chat &&
+        (grant.model == null || request.body?['model'] != grant.model)) {
+      return const ModelPluginException(
+        ModelPluginFailure.invalidConfiguration,
+        'The plugin network grant does not match this request.',
+      );
+    }
+    return null;
   }
 
   void _schedulePump() {
@@ -653,6 +703,10 @@ class ModelPluginHost {
       _handleHandshake(slot, frame, type);
       return;
     }
+    if (_isNetFrame(type)) {
+      _handleNetFrame(slot, frame, type);
+      return;
+    }
     final id = frame['id'];
     if (id is! String) {
       _failSlot(slot, _protocolException);
@@ -737,6 +791,235 @@ class ModelPluginHost {
     );
   }
 
+  static bool _isNetFrame(String type) =>
+      type == 'net' || type.startsWith('net-');
+
+  void _handleNetFrame(
+    _HostProcess slot,
+    Map<String, Object?> frame,
+    String type,
+  ) {
+    final gate = network;
+    final request = _active;
+    if (gate == null ||
+        request == null ||
+        request.terminal ||
+        request.grant == null ||
+        frame['id'] != request.id) {
+      _failSlot(slot, _protocolException);
+      return;
+    }
+    final seq = frame['seq'];
+    if (seq is! int || seq <= 0) {
+      _failSlot(slot, _protocolException);
+      return;
+    }
+    switch (type) {
+      case 'net':
+        _onNet(slot, request, frame, gate, seq);
+      case 'net-ack':
+        final n = frame['n'];
+        if (n is! int || n <= 0) {
+          _failSlot(slot, _protocolException);
+          return;
+        }
+        final relay = request.netRelays[seq];
+        if (relay == null) return;
+        final ack = relay.acks.remove(n);
+        if (ack == null || ack.isCompleted) {
+          _failSlot(slot, _protocolException);
+          return;
+        }
+        ack.complete();
+      case 'net-cancel':
+        final relay = request.netRelays[seq];
+        if (relay != null) _cancelRelay(slot, request, relay);
+      default:
+        _failSlot(slot, _protocolException);
+    }
+  }
+
+  void _onNet(
+    _HostProcess slot,
+    _HostRequest request,
+    Map<String, Object?> frame,
+    PluginNetworkGate gate,
+    int seq,
+  ) {
+    final grant = request.grant!;
+    final method = frame['method'];
+    final url = frame['url'];
+    final rawHeaders = frame['headers'];
+    if (request.netRelays.containsKey(seq) ||
+        method is! String ||
+        url is! String ||
+        rawHeaders is! List) {
+      _failSlot(slot, _protocolException);
+      return;
+    }
+    final headers = <(String, String)>[];
+    for (final entry in rawHeaders) {
+      if (entry is! List ||
+          entry.length != 2 ||
+          entry[0] is! String ||
+          entry[1] is! String) {
+        _failSlot(slot, _protocolException);
+        return;
+      }
+      headers.add((entry[0] as String, entry[1] as String));
+    }
+    List<int>? body;
+    final rawBody = frame['body'];
+    if (rawBody != null) {
+      if (rawBody is! String) {
+        _failSlot(slot, _protocolException);
+        return;
+      }
+      try {
+        body = base64.decode(rawBody);
+      } on FormatException {
+        _failSlot(slot, _protocolException);
+        return;
+      }
+    }
+    final relay = _NetRelay(seq);
+    request.netRelays[seq] = relay;
+    unawaited(
+      _performNet(
+        slot,
+        request,
+        relay,
+        PluginNetworkRequest(
+          method: method,
+          url: url,
+          headers: headers,
+          body: body,
+        ),
+        gate,
+        grant,
+      ),
+    );
+  }
+
+  Future<void> _performNet(
+    _HostProcess slot,
+    _HostRequest request,
+    _NetRelay relay,
+    PluginNetworkRequest netRequest,
+    PluginNetworkGate gate,
+    PluginNetworkGrant grant,
+  ) async {
+    const cancelled = ModelPluginException(
+      ModelPluginFailure.cancelled,
+      'Plugin network request was cancelled.',
+    );
+    try {
+      await gate.perform(
+        grant,
+        netRequest,
+        cancelled: relay.abort.future,
+        onHead: (head) async {
+          if (relay.aborted || request.terminal) throw cancelled;
+          await _sendTo(slot, {
+            'type': 'net-head',
+            'id': request.id,
+            'seq': relay.seq,
+            'status': head.statusCode,
+            if (head.contentType != null) 'contentType': head.contentType,
+          });
+        },
+        onChunk: (index, chunk) async {
+          if (relay.aborted || request.terminal) throw cancelled;
+          final ack = Completer<void>();
+          relay.acks[index] = ack;
+          try {
+            await _sendTo(slot, {
+              'type': 'net-chunk',
+              'id': request.id,
+              'seq': relay.seq,
+              'n': index,
+              'data': base64Encode(chunk),
+            });
+            if (relay.aborted) throw cancelled;
+            await Future.any<void>([ack.future, relay.abort.future]);
+            if (relay.aborted) throw cancelled;
+          } finally {
+            if (identical(relay.acks[index], ack)) {
+              relay.acks.remove(index);
+            }
+          }
+        },
+      );
+      if (!relay.aborted && !request.terminal) {
+        await _sendTo(slot, {
+          'type': 'net-end',
+          'id': request.id,
+          'seq': relay.seq,
+        });
+      }
+    } on ModelPluginException catch (error) {
+      final code = switch (error.failure) {
+        ModelPluginFailure.invalidConfiguration => 'not_allowed',
+        ModelPluginFailure.cancelled => 'cancelled',
+        ModelPluginFailure.timeout => 'timeout',
+        _ => 'failed',
+      };
+      await _sendNetError(slot, request, relay, code);
+    } on Object {
+      await _sendNetError(slot, request, relay, 'failed');
+    } finally {
+      if (!relay.abort.isCompleted) relay.abort.complete();
+      for (final ack in relay.acks.values) {
+        if (!ack.isCompleted) ack.complete();
+      }
+      relay.acks.clear();
+      if (identical(request.netRelays[relay.seq], relay)) {
+        request.netRelays.remove(relay.seq);
+      }
+    }
+  }
+
+  Future<void> _sendNetError(
+    _HostProcess slot,
+    _HostRequest request,
+    _NetRelay relay,
+    String code,
+  ) async {
+    if (relay.failureSent) return;
+    relay.failureSent = true;
+    await _sendTo(slot, {
+      'type': 'net-error',
+      'id': request.id,
+      'seq': relay.seq,
+      'code': code,
+    }, ignoreErrors: true);
+  }
+
+  void _cancelRelay(
+    _HostProcess slot,
+    _HostRequest request,
+    _NetRelay relay, {
+    String code = 'cancelled',
+  }) {
+    if (!relay.abort.isCompleted) relay.abort.complete();
+    _ignoreFuture(_sendNetError(slot, request, relay, code));
+  }
+
+  void _cancelNets(_HostRequest request, {String code = 'cancelled'}) {
+    if (request.netRelays.isEmpty) return;
+    final relays = request.netRelays.values.toList();
+    request.netRelays.clear();
+    final slot = _slot;
+    for (final relay in relays) {
+      if (!relay.abort.isCompleted) relay.abort.complete();
+      if (slot != null) {
+        _ignoreFuture(_sendNetError(slot, request, relay, code));
+      } else {
+        relay.failureSent = true;
+      }
+    }
+  }
+
   void _onChunk(
     _HostProcess slot,
     _HostRequest request,
@@ -819,6 +1102,7 @@ class ModelPluginHost {
     } else {
       _queue.remove(request);
     }
+    _cancelNets(request);
     if (request.kind == _RequestKind.chat) {
       final controller = request.controller!;
       if (!controller.isClosed) {
@@ -935,12 +1219,14 @@ class _HostRequest {
     required this.id,
     required this.body,
     required this.controller,
+    required this.grant,
   }) : kind = _RequestKind.chat,
        result = null;
 
   _HostRequest.models({
     required this.id,
     required Completer<Object?> this.result,
+    required this.grant,
   }) : kind = _RequestKind.models,
        body = null,
        controller = null;
@@ -950,9 +1236,22 @@ class _HostRequest {
   final Map<String, Object?>? body;
   final StreamController<List<int>>? controller;
   final Completer<Object?>? result;
+  final PluginNetworkGrant? grant;
+  final Map<int, _NetRelay> netRelays = <int, _NetRelay>{};
   bool terminal = false;
   bool sent = false;
   bool paused = false;
   int nextSeq = 1;
   int? pendingAck;
+}
+
+class _NetRelay {
+  _NetRelay(this.seq);
+
+  final int seq;
+  final Completer<void> abort = Completer<void>();
+  final Map<int, Completer<void>> acks = <int, Completer<void>>{};
+  bool failureSent = false;
+
+  bool get aborted => abort.isCompleted;
 }
