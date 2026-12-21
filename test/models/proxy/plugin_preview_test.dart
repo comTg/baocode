@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_agent/bao_agent.dart'
+    show AnthropicClient, ApiConfig, ApiError, ModelRequest, RetryInfo;
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/plugins/model_plugin_transport.dart'
@@ -1268,6 +1270,106 @@ void main() {
     expect(responder.calls, 2);
     expect(logs.join('\n'), isNot(contains('secret')));
     expect(logs.join('\n'), isNot(contains('项目机密')));
+  });
+
+  test('回归：真实 AnthropicClient 非零重试在首段前/后预览失败均不重试不重发', () async {
+    final endpoint = await proxy.endpoint(pluginPreviewQoderId);
+    final client = AnthropicClient(
+      ApiConfig(
+        baseUrl: endpoint.baseUrl,
+        authToken: endpoint.token,
+        maxRetries: 1,
+      ),
+    );
+    Future<
+      ({
+        ApiError? error,
+        List<Map<String, Object?>> events,
+        List<RetryInfo> retries,
+      })
+    >
+    ask() async {
+      final events = <Map<String, Object?>>[];
+      final retries = <RetryInfo>[];
+      ApiError? error;
+      try {
+        await for (final event in client.stream(
+          ModelRequest(
+            request(model: '@$pluginPreviewQoderId/qoder-preview-chat'),
+            headers: const {'x-claude-code-request-class': 'main'},
+          ),
+          onRetry: retries.add,
+        )) {
+          events.add(event);
+        }
+      } on ApiError catch (caught) {
+        error = caught;
+      }
+      return (error: error, events: events, retries: retries);
+    }
+
+    const secretBefore =
+        'PREVIEW_RETRY_SECRET_BEFORE https://secret.example/?token=sk-before';
+    responder.on(ModelPluginSite.qoder, (_) => throw StateError(secretBefore));
+    final before = await ask();
+    expect(before.error, isA<ApiError>());
+    expect(before.error!.retryable, isFalse);
+    expect(before.error!.status, 502);
+    expect(before.error!.type, 'api_error');
+    expect(before.error!.message, pluginPreviewFailedMessage);
+    expect(before.error.toString(), isNot(contains('PREVIEW_RETRY_SECRET')));
+    expect(before.error.toString(), isNot(contains('secret.example')));
+    expect(before.error.toString(), isNot(contains('sk-before')));
+    expect(before.events, isEmpty);
+    expect(before.retries, isEmpty);
+    expect(responder.calls, 1);
+
+    const secretAfter =
+        'PREVIEW_RETRY_SECRET_AFTER https://secret.example/?token=sk-after';
+    responder.on(ModelPluginSite.qoder, (_) async* {
+      yield utf8.encode(
+        _sse(
+          _chunk(
+            model: 'qoder-preview-chat',
+            delta: {'role': 'assistant', 'content': '首段'},
+          ),
+        ),
+      );
+      throw StateError(secretAfter);
+    });
+    final after = await ask();
+    expect(after.error, isA<ApiError>());
+    expect(after.error!.retryable, isFalse);
+    expect(after.error!.type, 'plugin_preview_error');
+    expect(after.error!.status, isNull);
+    expect(after.error!.message, pluginPreviewFailedMessage);
+    expect(after.error.toString(), isNot(contains('PREVIEW_RETRY_SECRET')));
+    expect(after.error.toString(), isNot(contains('secret.example')));
+    expect(after.error.toString(), isNot(contains('sk-after')));
+    expect(
+      after.events.any((event) => event['type'] == 'stream_restart'),
+      isFalse,
+    );
+    expect(
+      after.events.any((event) => event['type'] == 'message_stop'),
+      isFalse,
+    );
+    expect(
+      after.events.any((event) => event['type'] == 'message_start'),
+      isTrue,
+    );
+    expect(after.retries, isEmpty);
+    expect(responder.calls, 2);
+
+    ledger.flush();
+    final calls = await ledger.ofSession(session);
+    expect(calls, hasLength(2));
+    expect(calls.first.status, 502);
+    expect(calls.first.failed, isTrue);
+    expect(calls.first.error, pluginPreviewFailedMessage);
+    expect(calls.last.status, 200);
+    expect(calls.last.failed, isTrue);
+    expect(calls.last.error, pluginPreviewFailedMessage);
   });
 
   test('严格流式终止：空流、仅 [DONE]、截断、畸形 UTF-8/JSON 与异常帧都脱敏失败', () async {

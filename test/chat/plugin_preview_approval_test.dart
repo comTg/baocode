@@ -218,6 +218,22 @@ Stream<List<int>> _text(PluginPreviewRequest request, String text) async* {
   yield utf8.encode('data: [DONE]\n\n');
 }
 
+class _ProviderLookupHook {
+  void Function(ModelProvider? provider)? _once;
+
+  void arm(void Function(ModelProvider? provider) hook) {
+    if (_once != null) throw StateError('Provider lookup hook already armed');
+    _once = hook;
+  }
+
+  void run(ModelProvider? provider) {
+    final hook = _once;
+    if (hook == null) return;
+    _once = null;
+    hook(provider);
+  }
+}
+
 class _Rig {
   _Rig._({
     required this.site,
@@ -232,6 +248,7 @@ class _Rig {
     required this.session,
     required this.providers,
     required this.proxy,
+    required this.providerHook,
     required this.agent,
     required this.binding,
     required this.subscription,
@@ -255,6 +272,7 @@ class _Rig {
   final PluginPreviewSession session;
   final ModelProviders providers;
   final ModelProxy proxy;
+  final _ProviderLookupHook providerHook;
   final AgentIsolate agent;
   final PluginPreviewAgentBinding binding;
   final StreamSubscription<Map<String, Object?>> subscription;
@@ -268,7 +286,13 @@ class _Rig {
 
   void track(FutureOr<void> Function() cleanup) => _cleanups.add(cleanup);
 
-  static Future<_Rig> start(ModelPluginSite site) async {
+  void armProviderHook(void Function(ModelProvider? provider) hook) =>
+      providerHook.arm(hook);
+
+  static Future<_Rig> start(
+    ModelPluginSite site, {
+    HttpServer? transport,
+  }) async {
     final rootDir = Directory(
       Directory.systemTemp
           .createTempSync('preview-approval-')
@@ -309,13 +333,23 @@ class _Rig {
         throw StateError('Preview provider was not published');
       }
       final ref = selection.proxyModelRefs.single;
+      final providerHook = _ProviderLookupHook();
       proxy = ModelProxy(
-        provider: selection.provider,
+        provider: (id) {
+          final provider = selection.provider(id);
+          providerHook.run(provider);
+          return provider;
+        },
         key: (_) async => throw StateError('No upstream key'),
         findProxy: (_) => 'DIRECT',
         pluginPreview: session.registry,
       );
-      final endpoint = await proxy.endpoint(pluginPreviewProviderId(site));
+      final endpoint = transport == null
+          ? await proxy.endpoint(pluginPreviewProviderId(site))
+          : (
+              baseUrl: 'http://127.0.0.1:${transport.port}',
+              token: 'synthetic-key',
+            );
       final messages = <Map<String, Object?>>[];
       final forwarded = <Map<String, Object?>>[];
       final controlRequests = <Map<String, Object?>>[];
@@ -336,7 +370,7 @@ class _Rig {
             'HOME': rootDir.path,
             'ANTHROPIC_BASE_URL': endpoint.baseUrl,
             'ANTHROPIC_API_KEY': endpoint.token,
-            'CLAUDE_CODE_GATEWAY_HINT_HEADERS': '1',
+            ...pluginPreviewAgentEnvironment,
           },
         ),
       );
@@ -379,6 +413,7 @@ class _Rig {
         session: session,
         providers: selection,
         proxy: proxy,
+        providerHook: providerHook,
         agent: agent,
         binding: binding,
         subscription: subscription,
@@ -644,6 +679,113 @@ _signedInPreview(ModelPluginSite site, {DateTime Function()? now}) async {
   );
 }
 
+class _RawPreviewError implements Exception {
+  const _RawPreviewError(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'raw-preview-error:$message';
+}
+
+const _unexpectedRetryReply = 'unexpected retry reply';
+
+bool _hasLocalToolResult(_Rig rig, Map<String, Object?> message) {
+  if (message['type'] != 'user') return false;
+  final body = message['message'];
+  if (body is! Map) return false;
+  final content = body['content'];
+  if (content is! List) return false;
+  return content.any(
+    (block) =>
+        block is Map &&
+        block['type'] == 'tool_result' &&
+        block['tool_use_id'] == rig.callId,
+  );
+}
+
+void _expectMarkerAndSingleLocalToolResult(_Rig rig) {
+  expect(File(rig.markerPath).existsSync(), isTrue);
+  expect(File(rig.markerPath).readAsStringSync(), rig.markerContent);
+  expect(
+    [for (final entry in rig.work.listSync()) p.basename(entry.path)],
+    [p.basename(rig.markerPath)],
+  );
+  final results = rig.toolResults();
+  expect(results, hasLength(1));
+  expect(results.single['tool_use_id'], rig.callId);
+  expect(results.single['is_error'], isNot(true));
+  expect('${results.single['content']}', contains(rig.markerPath));
+}
+
+void _expectNoRetry(_Rig rig, {String? raw}) {
+  final retries = [
+    for (final message in rig.messages)
+      if (message['type'] == 'system' && message['subtype'] == 'api_retry')
+        message,
+  ];
+  expect(retries, isEmpty);
+  final transcript = jsonEncode(rig.messages);
+  if (raw != null) expect(transcript, isNot(contains(raw)));
+  expect(transcript, isNot(contains(_unexpectedRetryReply)));
+  expect(rig.agent.errors, isEmpty);
+}
+
+Future<
+  ({
+    _Rig rig,
+    Future<Map<String, Object?>> result,
+    ({String requestId, Map<String, Object?> input}) permission,
+    Completer<PluginPreviewRequest> secondRequest,
+  })
+>
+_startWriteApproval(ModelPluginSite site, _Turn secondTurn) async {
+  final rig = await _Rig.start(site);
+  addTearDown(rig.dispose);
+  final secondRequest = Completer<PluginPreviewRequest>();
+  rig.responder.turns.addAll([
+    (request) => _proposal(
+      request,
+      callId: rig.callId,
+      filePath: rig.markerPath,
+      content: rig.markerContent,
+    ),
+    (request) {
+      if (!secondRequest.isCompleted) secondRequest.complete(request);
+      return secondTurn(request);
+    },
+    (request) => _text(request, _unexpectedRetryReply),
+  ]);
+  await rig.nameSession();
+  final result = rig.waitFor((m) => m['type'] == 'result', 'result');
+  rig.sendUser('write the synthetic marker');
+  final permission = await _awaitWritePermission(rig);
+  return (
+    rig: rig,
+    result: result,
+    permission: permission,
+    secondRequest: secondRequest,
+  );
+}
+
+Future<({_Rig rig, Future<Map<String, Object?>> result})>
+_approveAndAwaitSecondRound(ModelPluginSite site, _Turn secondTurn) async {
+  final started = await _startWriteApproval(site, secondTurn);
+  final rig = started.rig;
+  rig.answer(started.permission.requestId, {
+    'behavior': 'allow',
+    'updatedInput': started.permission.input,
+  });
+  await started.secondRequest.future.timeout(_limit);
+  await rig
+      .waitFor((m) => _hasLocalToolResult(rig, m), 'local tool_result')
+      .timeout(_limit);
+  _expectMarkerAndSingleLocalToolResult(rig);
+  _secondRoundChecks(rig, rig.markerPath);
+  expect(rig.controlRequests, hasLength(1));
+  return (rig: rig, result: started.result);
+}
+
 void main() {
   for (final site in ModelPluginSite.values) {
     test('${site.wireName}: allow writes the exact marker after approval '
@@ -706,6 +848,252 @@ void main() {
       expect(rig.responder.requests, hasLength(2));
       expect(rig.resultCount(), 1);
       expect(rig.agent.errors, isEmpty);
+    });
+
+    test('${site.wireName}: second-round failure before any reply keeps the '
+        'marker and tool_result and never retries', () async {
+      final raw = 'RAW_SECOND_ROUND_START_${site.wireName}';
+      final approved = await _approveAndAwaitSecondRound(
+        site,
+        (request) => Stream<List<int>>.error(_RawPreviewError(raw)),
+      );
+      final rig = approved.rig;
+
+      final ended = await approved.result.timeout(_limit);
+      expect(ended['is_error'], isTrue);
+      expect('${ended['result']}', contains(pluginPreviewFailedMessage));
+      expect('${ended['result']}', isNot(contains(raw)));
+      expect('${ended['result']}', isNot(contains(_unexpectedRetryReply)));
+
+      _expectMarkerAndSingleLocalToolResult(rig);
+      _secondRoundChecks(rig, rig.markerPath);
+      _expectNoRetry(rig, raw: raw);
+      expect(rig.controlRequests, hasLength(1));
+      expect(rig.resultCount(), 1);
+      expect(rig.responder.requests, hasLength(2));
+    });
+
+    test('${site.wireName}: second-round cutoff after the first segment fails '
+        'sanitized without resending the tool_result', () async {
+      final raw = 'RAW_SECOND_ROUND_CUT_${site.wireName}';
+      const firstSegment = '模拟首段';
+      final segmentSeen = Completer<void>();
+      try {
+        final approved = await _approveAndAwaitSecondRound(site, (
+          request,
+        ) async* {
+          yield utf8.encode(
+            _sse(
+              _chunk(
+                request.model,
+                delta: {'role': 'assistant', 'content': firstSegment},
+              ),
+            ),
+          );
+          await segmentSeen.future.timeout(_limit);
+          throw _RawPreviewError(raw);
+        });
+        final rig = approved.rig;
+
+        await rig
+            .waitFor(
+              (message) =>
+                  message['type'] == 'stream_event' &&
+                  jsonEncode(message['event']).contains(firstSegment),
+              'first second-round segment',
+            )
+            .timeout(_limit);
+        expect(rig.resultCount(), 0);
+        _expectMarkerAndSingleLocalToolResult(rig);
+        _secondRoundChecks(rig, rig.markerPath);
+
+        segmentSeen.complete();
+        final ended = await approved.result.timeout(_limit);
+        expect(ended['is_error'], isTrue);
+        expect('${ended['result']}', contains(pluginPreviewFailedMessage));
+        expect('${ended['result']}', isNot(contains(raw)));
+        expect('${ended['result']}', isNot(contains(_unexpectedRetryReply)));
+        expect(rig.resultCount(), 1);
+
+        _expectMarkerAndSingleLocalToolResult(rig);
+        _secondRoundChecks(rig, rig.markerPath);
+        _expectNoRetry(rig, raw: raw);
+        expect(rig.controlRequests, hasLength(1));
+        expect(rig.responder.requests, hasLength(2));
+      } finally {
+        if (!segmentSeen.isCompleted) segmentSeen.complete();
+      }
+    });
+
+    test(
+      '${site.wireName}: disconnect while the second round hangs keeps the '
+      'marker and cancels the source after another uid republishes',
+      () async {
+        final late = StreamController<List<int>>.broadcast();
+        final sourceCancelled = Completer<void>();
+        late.onCancel = () {
+          if (!sourceCancelled.isCompleted) sourceCancelled.complete();
+        };
+        try {
+          final approved = await _approveAndAwaitSecondRound(
+            site,
+            (request) => late.stream,
+          );
+          final rig = approved.rig;
+          expect(rig.interruptMessages(), isEmpty);
+
+          final disconnecting = rig.session.disconnect(site);
+          expect(rig.binding.active, isFalse);
+          final interrupts = rig.interruptMessages();
+          expect(interrupts, hasLength(1));
+          expect((interrupts.single['request'] as Map)['subtype'], 'interrupt');
+
+          final ended = await approved.result.timeout(_limit);
+          expect(
+            ended['subtype'] == 'error_during_execution' ||
+                ended['is_error'] == true,
+            isTrue,
+          );
+          if (ended['is_error'] == true) {
+            expect('${ended['result']}', contains(pluginPreviewFailedMessage));
+          } else {
+            expect(ended['subtype'], 'error_during_execution');
+          }
+
+          final disconnected = await disconnecting;
+          expect(disconnected.status, PluginAccountStatus.disconnected);
+          expect(disconnected.modelsSynced, isFalse);
+          _expectMarkerAndSingleLocalToolResult(rig);
+          _secondRoundChecks(rig, rig.markerPath);
+          expect(rig.responder.requests, hasLength(2));
+
+          await rig.reloginAndSync(site, 'other-user-late-${site.wireName}');
+          final fresh = rig.session.memorySelection();
+          rig.track(fresh.dispose);
+          final freshProvider = fresh.provider(pluginPreviewProviderId(site));
+          expect(freshProvider, isNotNull);
+          expect(freshProvider!.enabledModels.map((model) => model.id), [
+            rig.model,
+          ]);
+          expect(rig.session.snapshot(site).modelsSynced, isTrue);
+          expect(rig.binding.active, isFalse);
+
+          await sourceCancelled.future.timeout(_limit);
+          expect(late.hasListener, isFalse);
+          expect(rig.responder.requests, hasLength(2));
+          expect(rig.resultCount(), 1);
+          expect(rig.controlRequests, hasLength(1));
+          expect(rig.interruptMessages(), hasLength(1));
+          _expectNoRetry(rig);
+          _expectMarkerAndSingleLocalToolResult(rig);
+          _secondRoundChecks(rig, rig.markerPath);
+        } finally {
+          if (!late.isClosed) await late.close();
+        }
+      },
+    );
+
+    test('${site.wireName}: invalidation before the second round reaches the '
+        'responder rejects the completed tool_result', () async {
+      final hookFired = Completer<ModelProvider?>();
+      var hookCalls = 0;
+      var fileExistedAtLookup = false;
+      String? contentAtLookup;
+      var workEntriesAtLookup = -1;
+      Future<PluginAccountSnapshot>? disconnecting;
+
+      final started = await _startWriteApproval(
+        site,
+        (request) => _text(request, _unexpectedRetryReply),
+      );
+      final rig = started.rig;
+      expect(rig.interruptMessages(), isEmpty);
+      expect(File(rig.markerPath).existsSync(), isFalse);
+
+      rig.armProviderHook((provider) {
+        hookCalls++;
+        fileExistedAtLookup = File(rig.markerPath).existsSync();
+        contentAtLookup = fileExistedAtLookup
+            ? File(rig.markerPath).readAsStringSync()
+            : null;
+        workEntriesAtLookup = rig.work.listSync().length;
+        disconnecting = rig.session.disconnect(site);
+        if (!hookFired.isCompleted) hookFired.complete(provider);
+      });
+
+      rig.answer(started.permission.requestId, {
+        'behavior': 'allow',
+        'updatedInput': started.permission.input,
+      });
+
+      final resolved = await hookFired.future.timeout(_limit);
+      expect(hookCalls, 1);
+      expect(resolved, isNotNull);
+      expect(
+        identical(
+          resolved,
+          rig.providers.provider(pluginPreviewProviderId(site)),
+        ),
+        isTrue,
+      );
+      expect(fileExistedAtLookup, isTrue);
+      expect(contentAtLookup, rig.markerContent);
+      expect(workEntriesAtLookup, 1);
+      expect(rig.binding.active, isFalse);
+      expect(rig.interruptMessages(), hasLength(1));
+
+      await rig
+          .waitFor((m) => _hasLocalToolResult(rig, m), 'local tool_result')
+          .timeout(_limit);
+      final ended = await started.result.timeout(_limit);
+      expect(
+        ended['subtype'] == 'error_during_execution' ||
+            ended['is_error'] == true,
+        isTrue,
+      );
+      if (ended['is_error'] == true) {
+        expect('${ended['result']}', contains(pluginPreviewUnavailableMessage));
+      } else {
+        expect(ended['subtype'], 'error_during_execution');
+      }
+      expect('${ended['result']}', isNot(contains(_unexpectedRetryReply)));
+
+      final disconnected = await disconnecting!.timeout(_limit);
+      expect(disconnected.status, PluginAccountStatus.disconnected);
+      expect(disconnected.modelsSynced, isFalse);
+      expect(rig.responder.requests, hasLength(1));
+      final firstMessages =
+          (rig.responder.requests.single.body['messages'] as List).cast<Map>();
+      expect(
+        firstMessages.where((message) => message['role'] == 'tool'),
+        isEmpty,
+      );
+      expect(rig.controlRequests, hasLength(1));
+      expect(rig.resultCount(), 1);
+      _expectMarkerAndSingleLocalToolResult(rig);
+
+      await rig.reloginAndSync(
+        site,
+        'other-user-pre-responder-${site.wireName}',
+      );
+      final fresh = rig.session.memorySelection();
+      rig.track(fresh.dispose);
+      final freshProvider = fresh.provider(pluginPreviewProviderId(site));
+      expect(freshProvider, isNotNull);
+      expect(identical(freshProvider, resolved), isFalse);
+      expect(freshProvider!.enabledModels.map((model) => model.id), [
+        rig.model,
+      ]);
+      expect(rig.session.snapshot(site).modelsSynced, isTrue);
+      expect(rig.binding.active, isFalse);
+
+      expect(rig.responder.requests, hasLength(1));
+      expect(rig.controlRequests, hasLength(1));
+      expect(rig.resultCount(), 1);
+      expect(rig.interruptMessages(), hasLength(1));
+      expect(jsonEncode(rig.messages), isNot(contains(_unexpectedRetryReply)));
+      _expectNoRetry(rig);
+      _expectMarkerAndSingleLocalToolResult(rig);
     });
 
     test(
@@ -1153,4 +1541,32 @@ void main() {
       expect(sends, isEmpty);
     });
   }
+
+  test('preview agent does not retry a dropped transport', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final classes = <String?>[];
+    server.listen((request) async {
+      await request.drain<void>();
+      classes.add(request.headers.value('x-claude-code-request-class'));
+      if (classes.length == 1) {
+        // No HTTP or SSE error can reach the client to tell it not to retry.
+        final socket = await request.response.detachSocket(writeHeaders: false);
+        socket.destroy();
+        return;
+      }
+      request.response
+        ..statusCode = 422
+        ..write(_unexpectedRetryReply);
+      await request.response.close();
+    });
+    final rig = await _Rig.start(ModelPluginSite.qoder, transport: server);
+    addTearDown(rig.dispose);
+    await rig.nameSession();
+    rig.sendUser('test dropped transport');
+    final ended = await rig.waitFor((m) => m['type'] == 'result', 'result');
+    expect(ended['is_error'], isTrue);
+    expect(classes, ['main']);
+    _expectNoRetry(rig);
+  });
 }

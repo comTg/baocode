@@ -553,8 +553,7 @@ class ModelProxy {
         );
       } on Object {
         if (preview == null) rethrow;
-        meter?.fail(pluginPreviewFailedMessage);
-        return _fail(response, 502, pluginPreviewFailedMessage);
+        return _previewFailure(response, meter, started: false);
       }
       outgoing = converted;
       if (thinking) {
@@ -949,6 +948,8 @@ class ModelProxy {
   static bool _isMessageStopFrame(String frame) =>
       frame.startsWith('event: message_stop\n');
 
+  static const _previewErrorType = 'plugin_preview_error';
+
   Future<void> _previewFailure(
     HttpResponse response,
     UsageMeter? meter, {
@@ -956,8 +957,15 @@ class ModelProxy {
   }) async {
     const message = pluginPreviewFailedMessage;
     meter?.fail(message);
-    if (!started) return _fail(response, 502, message);
-    final frame = sseFrames([anthropicError(502, message)]);
+    if (!started) {
+      return _fail(response, 502, message, allowRetry: false);
+    }
+    final frame = sseFrames([
+      {
+        'type': 'error',
+        'error': {'type': _previewErrorType, 'message': message},
+      },
+    ]);
     try {
       response.write(frame);
       meter?.events(frame);
@@ -1977,9 +1985,11 @@ class ModelProxy {
   static Future<void> _fail(
     HttpResponse response,
     int status,
-    String message,
-  ) async {
+    String message, {
+    bool allowRetry = true,
+  }) async {
     try {
+      if (!allowRetry) response.headers.set('x-should-retry', 'false');
       await _json(response, status, anthropicError(status, message));
     } on Object {
       // Already answered, or the client gone.

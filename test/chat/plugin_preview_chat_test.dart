@@ -188,7 +188,7 @@ Future<void> _turn(
             'HOME': root.path,
             'ANTHROPIC_BASE_URL': endpoint.baseUrl,
             'ANTHROPIC_API_KEY': endpoint.token,
-            'CLAUDE_CODE_GATEWAY_HINT_HEADERS': '1',
+            ...pluginPreviewAgentEnvironment,
           },
         ),
       );
