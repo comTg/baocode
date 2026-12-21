@@ -197,6 +197,13 @@ class ModelProxy {
     return difference == 0;
   }
 
+  /// A missing or ambiguous hint must not turn an auxiliary query into a
+  /// preview inference. Authentication and provider binding are separate.
+  static bool _mainRequest(HttpRequest request) {
+    final classes = request.headers[UsageHeaders.requestClass];
+    return classes != null && classes.length == 1 && classes.single == 'main';
+  }
+
   /// The request being answered: its trace, where it is followed whole
   /// (what [_json] answers goes in it too), and whether Claude Code is
   /// still there.
@@ -337,6 +344,9 @@ class ModelProxy {
       }
       final modelName = requested.modelName.trim();
       if (preview != null) {
+        if (!countTokens && !_mainRequest(request)) {
+          return await _fail(response, 422, pluginPreviewMainOnlyMessage);
+        }
         if (!preview.allowsModel(modelName)) {
           return await _fail(response, 400, pluginPreviewModelMessage);
         }
@@ -2018,6 +2028,10 @@ int estimateInputTokens(Map<String, Object?> request) =>
 /// The header Claude Code names its session in on every request: what
 /// [sessionId] falls back on.
 const sessionHeaderName = 'x-claude-code-session-id';
+
+/// Refusal for a plugin preview request not uniquely classified as main.
+const pluginPreviewMainOnlyMessage =
+    'The community plugin preview serves only main requests';
 
 /// Claude Code's session id in [request]: the `session_id` of its
 /// `metadata.user_id` (as JSON, or the older `…_session_<id>`), else its

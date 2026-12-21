@@ -356,6 +356,7 @@ Future<({int status, String text, List<Map<String, Object?>> data})> _post(
     request.followRedirects = false;
     request.headers
       ..set('authorization', 'Bearer tok')
+      ..set('x-claude-code-request-class', 'main')
       ..contentType = ContentType.json;
     request.write(jsonEncode(body));
     final response = await request.close();

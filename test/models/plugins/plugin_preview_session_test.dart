@@ -249,6 +249,7 @@ Future<_ProxyAnswer> _post(Uri url, Map<String, Object?> body) async {
     final request = await _loopbackPost(client, url);
     request.headers
       ..set('authorization', 'Bearer tok')
+      ..set('x-claude-code-request-class', 'main')
       ..contentType = ContentType.json;
     request.write(jsonEncode(body));
     final response = await request.close();
@@ -1018,6 +1019,7 @@ void main() {
     );
     asked.headers
       ..set('authorization', 'Bearer tok')
+      ..set('x-claude-code-request-class', 'main')
       ..contentType = ContentType.json;
     asked.write(
       jsonEncode(_request('@$pluginPreviewQoderId/qoder-preview-chat')),
