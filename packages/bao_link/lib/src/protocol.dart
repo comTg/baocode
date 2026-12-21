@@ -1110,6 +1110,43 @@ class LinkOption {
   };
 }
 
+/// A slash command of an agent: its name, description and argument hint,
+/// for a desktop to complete what is typed.
+class LinkCommand {
+  const LinkCommand({
+    required this.name,
+    this.description = '',
+    this.argumentHint = '',
+  });
+
+  factory LinkCommand.fromJson(Map<String, Object?> json) => LinkCommand(
+    name: json['name'] as String? ?? '',
+    description: json['description'] as String? ?? '',
+    argumentHint: json['argumentHint'] as String? ?? '',
+  );
+
+  final String name;
+  final String description;
+  final String argumentHint;
+
+  Map<String, Object?> toJson() => {
+    'name': name,
+    if (description.isNotEmpty) 'description': description,
+    if (argumentHint.isNotEmpty) 'argumentHint': argumentHint,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LinkCommand &&
+          other.name == name &&
+          other.description == description &&
+          other.argumentHint == argumentHint;
+
+  @override
+  int get hashCode => Object.hash(name, description, argumentHint);
+}
+
 /// What changed in a session followed: its items from [start] on (those
 /// before are as sent already), and where it stands.
 ///
@@ -1134,6 +1171,7 @@ class LinkSessionUpdate {
     this.readToken,
     this.acceptsImages,
     this.branch,
+    this.commands,
   });
 
   factory LinkSessionUpdate.fromJson(Map<String, Object?> json) =>
@@ -1179,6 +1217,12 @@ class LinkSessionUpdate {
         readToken: json['readToken'] as String?,
         acceptsImages: json['acceptsImages'] as bool?,
         branch: json['branch'] as String?,
+        commands: switch (json['commands']) {
+          final List<Object?> list => [
+            for (final command in list) LinkCommand.fromJson(_map(command)),
+          ],
+          _ => null,
+        },
       );
 
   final String session;
@@ -1247,6 +1291,10 @@ class LinkSessionUpdate {
   /// The host's checkout label for this conversation, if known.
   final String? branch;
 
+  /// The session agent's slash commands, for a desktop to complete; null
+  /// when not advertised (a phone, or an older host).
+  final List<LinkCommand>? commands;
+
   Map<String, Object?> toJson() => {
     'session': session,
     'start': start,
@@ -1265,6 +1313,8 @@ class LinkSessionUpdate {
     'readToken': ?readToken,
     'acceptsImages': ?acceptsImages,
     'branch': ?branch,
+    if (commands case final commands?)
+      'commands': [for (final command in commands) command.toJson()],
   };
 }
 

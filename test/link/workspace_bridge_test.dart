@@ -497,6 +497,75 @@ void main() {
     });
   });
 
+  test(
+    'commands go to a desktop only, and unchanged ones are not resent',
+    () async {
+      await settle();
+      final thread = workspace.threads.firstWhere(
+        (thread) => WorkspaceBridge.idOf(thread) == id,
+      );
+      thread.session.send(const ComposerMessage(text: 'start the agent'));
+      await settle();
+      final commands = thread.session.commands;
+      expect(commands, isNotEmpty);
+      cli.push({'type': 'result', 'is_error': false});
+      await settle();
+      final expected = [
+        for (final command in commands)
+          if (command.name.isNotEmpty)
+            LinkCommand(
+              name: command.name,
+              description: command.description,
+              argumentHint: command.argumentHint,
+            ),
+      ];
+
+      // The phone is told none.
+      final phoneOpen = await open();
+      expect(phoneOpen.commands, isNull);
+      await settle();
+      expect(
+        updates.where((update) => update.session == id).map((u) => u.commands),
+        everyElement(isNull),
+      );
+
+      // The desktop is told them all, with only what a command shows.
+      final (viewer, host) = await peers();
+      final desktopBridge = WorkspaceBridge(
+        workspace: workspace,
+        peer: host,
+        device: bridge.device,
+        desktop: true,
+        throttle: const Duration(milliseconds: 10),
+      )..start();
+      addTearDown(desktopBridge.dispose);
+      addTearDown(viewer.close);
+      host.onRequest = desktopBridge.handle;
+      final desktopUpdates = <LinkSessionUpdate>[];
+      final sub = viewer.events
+          .where((e) => e.name == LinkEvents.session)
+          .listen(
+            (e) => desktopUpdates.add(
+              LinkSessionUpdate.fromJson(e.data! as Map<String, Object?>),
+            ),
+          );
+      addTearDown(sub.cancel);
+      final desktopOpen = LinkSessionUpdate.fromJson(
+        (await viewer.call(LinkMethods.open, {'session': id}))!
+            as Map<String, Object?>,
+      );
+      expect(desktopOpen.commands, expected);
+
+      // The same commands on a later update are left out of the slim wire.
+      thread.session.send(const ComposerMessage(text: 'work after open'));
+      await settle();
+      expect(desktopUpdates, isNotEmpty);
+      expect(desktopUpdates.last.session, id);
+      expect(desktopUpdates.last.items, isNotEmpty);
+      expect(desktopUpdates.last.commands, isNull);
+    },
+  );
+
   test('a new agent keeps its id here, its session\'s as its alias', () async {
     late final KernelDescriptor descriptor;
     late FakeCli fake;

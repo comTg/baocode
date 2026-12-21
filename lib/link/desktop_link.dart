@@ -1332,6 +1332,7 @@ class DesktopSession extends ChangeNotifier
 
   // Older hosts omit this capability and discard send's images field.
   bool acceptsImages = false;
+  List<LinkCommand> commands = const [];
   String? branch;
   String? _readToken;
   String? _lastReadToken;
@@ -1398,6 +1399,7 @@ class DesktopSession extends ChangeNotifier
     _applyQueue(update.queued);
     _readToken = update.readToken;
     acceptsImages = update.acceptsImages == true;
+    _applyCommands(update.commands);
     branch = update.branch;
     hasEarlier = update.earlier == true;
     ready = true;
@@ -1464,6 +1466,14 @@ class DesktopSession extends ChangeNotifier
           summary: task.summary,
         ),
     ]);
+  }
+
+  void _applyCommands(List<LinkCommand>? wire) {
+    // Null is an older host or one with nothing to complete. Every update
+    // rebuilds the list, so equal commands keep the one already held.
+    final commands = wire ?? const [];
+    if (listEquals(commands, this.commands)) return;
+    this.commands = List.unmodifiable(commands);
   }
 
   void _applyChanges(List<Map<String, Object?>> wire) {

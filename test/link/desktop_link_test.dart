@@ -15,6 +15,7 @@ import 'package:baocode/chat/composer/composer_controller.dart';
 import 'package:baocode/chat/composer/composer_embeds.dart'
     show ComposerImageChip;
 import 'package:baocode/chat/composer/composer_surface.dart';
+import 'package:baocode/chat/composer/suggestion_menu.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/chat/panels/interaction_panel.dart';
 import 'package:baocode/chat/panels/queue_panel.dart';
@@ -43,6 +44,7 @@ import 'package:baocode/kernel/qoder/qoder_edition.dart';
 import 'package:baocode/kernel/qoder/qoder_rounds.dart';
 import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/link/desktop_file_links.dart';
+import 'package:baocode/link/desktop_link.dart' show DesktopSession;
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/link_platform_io.dart';
 import 'package:baocode/link/link_quota.dart';
@@ -139,6 +141,39 @@ void main() {
       if (disposeClientWorkspace) clientWorkspace.dispose();
       workspace.dispose();
     });
+  }
+
+  Future<Finder> openLinkedDesktop(
+    WidgetTester tester, {
+    VoidCallback? beforePairing,
+  }) async {
+    await setUpLinks(disposeClientWorkspace: false);
+    await tester.pump();
+    beforePairing?.call();
+    await tester.pump();
+    final offer = (await host.beginDesktopPairing())!;
+    final pairing = await client.desktops.beginPairing(offer.uri);
+    host.approveDesktopPairing();
+    await client.desktops.confirmPairing(pairing);
+    final locale = AppLocale();
+    addTearDown(locale.dispose);
+    await tester.pumpWidget(
+      BaoCodeApp(
+        workspace: clientWorkspace,
+        settings: AppSettings(locale: locale, link: client),
+      ),
+    );
+    await tester.pumpAndSettle();
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await tester.pumpAndSettle();
+    return _linkedComposer();
+  }
+
+  Future<void> closeLinkedDesktop(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    client.desktops.selectHost(null);
+    unawaited(host.setDesktopEnabled(false));
+    await tester.pumpAndSettle();
   }
 
   Future<void> pick(WidgetTester tester, String from, String to) async {
@@ -348,6 +383,231 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('completes and sends the host commands as plain text', (
+    tester,
+  ) async {
+    final composer = await openLinkedDesktop(tester);
+    final controller =
+        tester.widget<MarkdownEditor>(composer).controller as ComposerController;
+    Finder inMenu(Finder finder) =>
+        find.descendant(of: find.byType(SuggestionMenu), matching: finder);
+    const detail = '[task]  Delegate this task to a faster model';
+    expect(client.desktops.session!.commands, hasLength(2));
+
+    await _enterDraft(tester, composer, '/');
+    expect(find.byType(SuggestionMenu), findsOneWidget);
+    expect(inMenu(find.text('Commands')), findsOneWidget);
+    expect(inMenu(find.text('/flash-delegate')), findsOneWidget);
+    expect(inMenu(find.text('/review')), findsOneWidget);
+    expect(inMenu(find.text(detail)), findsOneWidget);
+
+    // Filtering keeps the text around it; a mouse pick swaps only the query
+    // and sends nothing.
+    await _enterDraft(tester, composer, '看看 /fla');
+    expect(inMenu(find.text('/flash-delegate')), findsOneWidget);
+    expect(inMenu(find.text('/review')), findsNothing);
+    expect(inMenu(find.text(detail)), findsOneWidget);
+    await tester.tap(inMenu(find.text('/flash-delegate')));
+    await tester.pump();
+    expect(controller.text, '看看 /flash-delegate ');
+    expect(find.byType(SuggestionMenu), findsNothing);
+    expect(kernel.sent, hasLength(1));
+
+    // Enter accepts a command typed from the start; its arguments go as
+    // plain text.
+    await _enterDraft(tester, composer, '/fla');
+    expect(inMenu(find.text('/flash-delegate')), findsOneWidget);
+    expect(inMenu(find.text('/review')), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(controller.text, '/flash-delegate ');
+    expect(find.byType(SuggestionMenu), findsNothing);
+    expect(kernel.sent, hasLength(1));
+
+    await _enterDraft(tester, composer, '${controller.text}帮我把这个任务做完');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(kernel.sent, hasLength(2));
+    expect(kernel.sent.last.text, '/flash-delegate 帮我把这个任务做完');
+    expect(kernel.sent.last.mentions, isEmpty);
+    expect(controller.text, isEmpty);
+
+    await closeLinkedDesktop(tester);
+  });
+
+  testWidgets('commands that arrive late show, update and clear while typed', (
+    tester,
+  ) async {
+    final composer = await openLinkedDesktop(
+      tester,
+      beforePairing: () => kernel.setCommands(const []),
+    );
+    final controller =
+        tester.widget<MarkdownEditor>(composer).controller as ComposerController;
+
+    Future<void> sync() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+    }
+
+    await _enterDraft(tester, composer, '/fla');
+    expect(controller.text, '/fla');
+    expect(find.byType(SuggestionMenu), findsNothing);
+    expect(client.desktops.session!.commands, isEmpty);
+
+    const first = KernelCommand(
+      'flash-delegate',
+      'Delegate this task to a faster model',
+      Icons.auto_awesome_outlined,
+      argumentHint: '[task]',
+    );
+    kernel.setCommands(const [first]);
+    await sync();
+    expect(client.desktops.session!.commands, hasLength(1));
+    expect(find.byType(SuggestionMenu), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SuggestionMenu),
+        matching: find.text('/flash-delegate'),
+      ),
+      findsOneWidget,
+    );
+    const oldDetail = '[task]  Delegate this task to a faster model';
+    expect(
+      find.descendant(
+        of: find.byType(SuggestionMenu),
+        matching: find.text(oldDetail),
+      ),
+      findsOneWidget,
+    );
+
+    const changed = KernelCommand(
+      'flash-delegate',
+      'Hand the task to a faster model',
+      Icons.auto_awesome_outlined,
+      argumentHint: '<task>',
+    );
+    kernel.setCommands(const [changed]);
+    await sync();
+    const newDetail = '<task>  Hand the task to a faster model';
+    expect(find.text(oldDetail), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(SuggestionMenu),
+        matching: find.text(newDetail),
+      ),
+      findsOneWidget,
+    );
+
+    kernel.setCommands(const []);
+    await sync();
+    expect(client.desktops.session!.commands, isEmpty);
+    expect(find.byType(SuggestionMenu), findsNothing);
+    expect(controller.text, '/fla');
+
+    await closeLinkedDesktop(tester);
+  });
+
+  testWidgets('slash paths and dismissed menus leave no commands showing', (
+    tester,
+  ) async {
+    final composer = await openLinkedDesktop(tester);
+    await _enterDraft(tester, composer, '/usr/bin');
+    expect(find.byType(SuggestionMenu), findsNothing);
+    await _enterDraft(tester, composer, 'path/fla');
+    expect(find.byType(SuggestionMenu), findsNothing);
+
+    await _enterDraft(tester, composer, '/fla');
+    expect(find.byType(SuggestionMenu), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.byType(SuggestionMenu), findsNothing);
+    // Typing on within the same trigger keeps it dismissed.
+    tester.testTextInput.enterText('/flash');
+    await tester.pump();
+    expect(find.byType(SuggestionMenu), findsNothing);
+    // Moving the caret away and back to a new trigger shows it again.
+    await _enterDraft(tester, composer, ' /fla');
+    expect(find.byType(SuggestionMenu), findsOneWidget);
+
+    // IME composition does not open the menu.
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '/fla',
+        selection: TextSelection.collapsed(offset: 4),
+        composing: TextRange(start: 0, end: 4),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(SuggestionMenu), findsNothing);
+
+    await closeLinkedDesktop(tester);
+  });
+
+  test('a host without commands leaves none, and updates replace or clear', () {
+    const flash = LinkCommand(
+      name: 'flash-delegate',
+      description: 'Delegate this task to a faster model',
+      argumentHint: '[task]',
+    );
+    final session = DesktopSession('s');
+    addTearDown(session.dispose);
+    void applyJson(Map<String, Object?> extra) {
+      session.apply(
+        LinkSessionUpdate.fromJson({
+          'session': 's',
+          'start': 0,
+          'count': 0,
+          'items': const <Object?>[],
+          ...extra,
+        }),
+      );
+    }
+
+    // An older host omits the field: nothing to complete.
+    applyJson(const {});
+    expect(session.commands, isEmpty);
+
+    applyJson(const {
+      'commands': [
+        {
+          'name': 'flash-delegate',
+          'description': 'Delegate this task to a faster model',
+          'argumentHint': '[task]',
+        },
+      ],
+    });
+    expect(session.commands, [flash]);
+    final kept = session.commands;
+    // The same commands again keep the same list, as streaming updates do.
+    applyJson(const {
+      'commands': [
+        {
+          'name': 'flash-delegate',
+          'description': 'Delegate this task to a faster model',
+          'argumentHint': '[task]',
+        },
+      ],
+    });
+    expect(identical(session.commands, kept), isTrue);
+
+    applyJson(const {'commands': <Object?>[]});
+    expect(session.commands, isEmpty);
+    applyJson(const {
+      'commands': [
+        {'name': 'review'},
+      ],
+    });
+    expect(session.commands, [const LinkCommand(name: 'review')]);
+
+    // A whole update from an older host has no field: the commands are gone.
+    applyJson(const {});
+    expect(session.commands, isEmpty);
+  });
 
   testWidgets('answers and skips agent questions from a linked desktop', (
     tester,
@@ -2995,11 +3255,34 @@ class _ApprovalKernel
         SelectsMode,
         SelectsPermission,
         ReportsContext,
-        ReportsQoderRounds {
+        ReportsQoderRounds,
+        ProvidesCommands {
   _ApprovalKernel(this.descriptor);
 
   @override
   final KernelDescriptor descriptor;
+
+  List<KernelCommand> _commands = const [
+    KernelCommand(
+      'flash-delegate',
+      'Delegate this task to a faster model',
+      Icons.auto_awesome_outlined,
+      argumentHint: '[task]',
+    ),
+    KernelCommand(
+      'review',
+      'Review the changes',
+      Icons.rate_review_outlined,
+    ),
+  ];
+
+  @override
+  List<KernelCommand> get commands => _commands;
+
+  void setCommands(List<KernelCommand> commands) {
+    _commands = List.unmodifiable(commands);
+    _infoChanged();
+  }
 
   final sent = <KernelTurn>[];
   final sentChoices =

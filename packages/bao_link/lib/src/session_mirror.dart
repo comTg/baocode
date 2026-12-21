@@ -7,7 +7,8 @@ import 'protocol.dart';
 ///
 /// - `"partial": true`: of `live`, `interaction`, `choices`, `changes`,
 ///   `tasks`, `earlier`, `goal`, `context`, `quota`, `queued`, `readToken`,
-///   `acceptsImages`, `branch`, only those that changed are there (null: gone);
+///   `acceptsImages`, `branch`, `commands`, only those that changed are
+///   there (null: gone);
 /// - `"append": {"index", "path", "text"}`: the item at `index` (the one
 ///   before `start`) is as before but for `text` added at the end of the
 ///   string at `path` in it (keys and list indices); the items from `start`
@@ -30,6 +31,7 @@ abstract final class LinkSessionWire {
     'readToken',
     'acceptsImages',
     'branch',
+    'commands',
   ];
 }
 

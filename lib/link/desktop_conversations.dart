@@ -358,12 +358,21 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   /// The files the draft names (`@path`), by the paths the host takes.
   final Set<String> _mentions = {};
 
-  /// The `@` being typed: where it is in the draft, and what follows it.
-  ({int start, String query})? _trigger;
+  /// The `@` or `/` being typed: where it is in the draft, what follows it,
+  /// and which it is.
+  ({int start, String query, SuggestionKind kind})? _trigger;
   List<SuggestionMatch> _matches = const [];
   int _highlighted = 0;
   int _ranking = 0;
   Timer? _rankLater;
+
+  /// A command trigger dismissed with Escape: its anchor, until the trigger
+  /// moves to another one or goes.
+  ({int start, SuggestionKind kind})? _dismissed;
+
+  /// The session's commands as suggestions, kept while its list is the same.
+  List<LinkCommand>? _commandSource;
+  List<Suggestion> _commandSuggestions = const [];
 
   bool get _ready => widget.link.connected && widget.session.ready;
   bool get _controls => _ready && widget.link.supportsControls;
@@ -623,6 +632,22 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     }
   }
 
+  /// Puts [inserted] in place of [range], closing the menu and keeping the
+  /// focus in the draft.
+  void _replaceDraft(TextRange range, String inserted) {
+    _rankLater?.cancel();
+    _ranking++;
+    _trigger = null;
+    _dismissed = null;
+    _matches = const [];
+    _draft
+      ..breakUndo()
+      ..replace(range.start, range.end, inserted)
+      ..breakUndo();
+    _inputFocus.requestFocus();
+    setState(() {});
+  }
+
   /// Names [path] in the draft (`@path`), in place of [replace] or of what
   /// is selected.
   void _insertMention(String path, {TextRange? replace}) {
@@ -634,42 +659,89 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final gap = before.isEmpty || before.endsWith(' ') || before.endsWith('\n')
         ? ''
         : ' ';
-    final inserted = '$gap${fileReferenceText(path)} ';
     _mentions.add(path);
-    _rankLater?.cancel();
-    _ranking++;
-    _trigger = null;
-    _matches = const [];
-    _draft
-      ..breakUndo()
-      ..replace(range.start, range.end, inserted)
-      ..breakUndo();
-    _inputFocus.requestFocus();
-    setState(() {});
+    _replaceDraft(range, '$gap${fileReferenceText(path)} ');
+  }
+
+  /// Puts `/command ` in the draft in place of [replace], as plain text:
+  /// not a file mention, and not sent.
+  void _insertCommand(String command, TextRange replace) {
+    _replaceDraft(replace, '/$command ');
   }
 
   static final _mentionTrigger = RegExp(r'(?:^|\s)@([^\s@"]*)$');
+  static final _commandTrigger = RegExp(r'(?:^|\s)/([^\s/]*)$');
 
-  /// An `@` typed just before the caret opens the files to name; what
-  /// follows it picks among them.
+  /// A space, a line's end, or a tag's either end: where a query starts or
+  /// ends.
+  static bool _isBoundary(String char) =>
+      char.trim().isEmpty || char == MdAtoms.open || char == MdAtoms.close;
+
+  /// The session's slash commands as suggestions, kept while its list is
+  /// the same.
+  List<Suggestion> _commandSuggestionsOf() {
+    final commands = widget.session.commands;
+    if (!identical(commands, _commandSource)) {
+      _commandSource = commands;
+      _commandSuggestions = [
+        for (final command in commands)
+          if (command.name.isNotEmpty)
+            Suggestion(
+              kind: SuggestionKind.command,
+              label: command.name,
+              detail: command.argumentHint.isEmpty
+                  ? command.description
+                  : '${command.argumentHint}  ${command.description}',
+              icon: Icons.auto_awesome_outlined,
+            ),
+      ];
+    }
+    return _commandSuggestions;
+  }
+
+  /// An `@` or `/` typed just before the caret opens the files to name or
+  /// the session's commands; what follows it picks among them.
   void _draftChanged() {
     final count = _images.length;
     if (count < _imageCount) _error = null;
     _imageCount = count;
     final selection = _draft.selection;
-    ({int start, String query})? trigger;
+    ({int start, String query, SuggestionKind kind})? trigger;
     if (_controls &&
         !_draft.isComposing &&
         selection.isValid &&
-        selection.isCollapsed &&
-        widget.link.projectOf(widget.session) != null) {
+        selection.isCollapsed) {
       final before = _draft.substring(0, selection.baseOffset);
-      if (_mentionTrigger.firstMatch(before) case final match?) {
+      if (_mentionTrigger.firstMatch(before) case final match?
+          when widget.link.projectOf(widget.session) != null) {
         final query = match.group(1)!;
-        trigger = (start: before.length - query.length - 1, query: query);
+        trigger = (
+          start: before.length - query.length - 1,
+          query: query,
+          kind: SuggestionKind.file,
+        );
+      } else if (_commandTrigger.firstMatch(before) case final match?) {
+        final text = _draft.text;
+        final caret = selection.baseOffset;
+        if (caret >= text.length || _isBoundary(text[caret])) {
+          final query = match.group(1)!;
+          trigger = (
+            start: before.length - query.length - 1,
+            query: query,
+            kind: SuggestionKind.command,
+          );
+        }
       }
     }
+    if (trigger == null ||
+        _dismissed == null ||
+        _dismissed!.start != trigger.start ||
+        _dismissed!.kind != trigger.kind) {
+      _dismissed = null;
+    }
+    final dismissed = _dismissed != null;
     if (trigger == _trigger) return;
+    final previous = _trigger;
     _rankLater?.cancel();
     _ranking++;
     if (trigger == null) {
@@ -680,6 +752,21 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       return;
     }
     final typed = _trigger = trigger;
+    if (dismissed) {
+      _matches = const [];
+      return;
+    }
+    if (typed.kind == SuggestionKind.command) {
+      setState(() {
+        _matches = rankSuggestions(_commandSuggestionsOf(), typed.query);
+        _highlighted = 0;
+      });
+      return;
+    }
+    if (_matches.isNotEmpty &&
+        (previous == null || previous.kind != SuggestionKind.file)) {
+      setState(() => _matches = const []);
+    }
     _rankLater = Timer(
       const Duration(milliseconds: 60),
       () => unawaited(_rank(typed)),
@@ -688,7 +775,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
 
   /// The project's files matching [trigger]'s query, the best first; the
   /// conversation's changed files first for none.
-  Future<void> _rank(({int start, String query}) trigger) async {
+  Future<void> _rank(
+    ({int start, String query, SuggestionKind kind}) trigger,
+  ) async {
     final project = widget.link.projectOf(widget.session);
     if (project == null) return;
     final seq = ++_ranking;
@@ -753,15 +842,22 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final caret = _draft.selection.isValid
         ? _draft.selection.baseOffset
         : _draft.text.length;
-    _insertMention(
-      _matches[index].suggestion.value,
-      replace: TextRange(start: trigger.start, end: caret),
-    );
+    final suggestion = _matches[index].suggestion;
+    final replace = TextRange(start: trigger.start, end: caret);
+    if (trigger.kind == SuggestionKind.command) {
+      _insertCommand(suggestion.value, replace);
+    } else {
+      _insertMention(suggestion.value, replace: replace);
+    }
   }
 
   void _closeMenu() {
     _rankLater?.cancel();
     _ranking++;
+    if (_trigger case final trigger?
+        when trigger.kind == SuggestionKind.command) {
+      _dismissed = (start: trigger.start, kind: trigger.kind);
+    }
     setState(() => _matches = const []);
   }
 
@@ -1008,6 +1104,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   void didUpdateWidget(covariant _DesktopSessionView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_answered != widget.session.interaction?['id']) _answered = null;
+    final trigger = _trigger;
+    if (trigger?.kind == SuggestionKind.command &&
+        !identical(widget.session.commands, _commandSource)) {
+      final commands = _commandSuggestionsOf();
+      _matches = _dismissed == null
+          ? rankSuggestions(commands, trigger!.query)
+          : const [];
+      _highlighted = _highlighted.clamp(0, math.max(0, _matches.length - 1));
+    }
   }
 
   void _markVisibleSeen(DesktopSession current) {
@@ -1256,7 +1361,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                   child: Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: SuggestionMenu(
-                      title: l10n.composerMentions,
+                      title: _trigger?.kind == SuggestionKind.command
+                          ? l10n.composerCommands
+                          : l10n.composerMentions,
                       matches: _matches,
                       highlighted: _highlighted,
                       onHighlight: (index) =>

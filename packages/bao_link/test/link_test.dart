@@ -81,6 +81,75 @@ void main() {
     expect(LinkSessionUpdate.fromJson(update.toJson()).context, context);
   });
 
+  test('commands go whole, change slim, clear, and stay absent from an old host', () {
+    const commands = [
+      LinkCommand(
+        name: 'flash-delegate',
+        description: 'Delegate this task',
+        argumentHint: '[task]',
+      ),
+    ];
+    final plain = LinkSessionUpdate(
+      session: 's',
+      start: 0,
+      items: const [],
+      count: 0,
+    );
+    expect(plain.toJson().containsKey('commands'), isFalse);
+    final old = LinkSessionUpdate.fromJson(plain.toJson());
+    expect(old.commands, isNull);
+
+    final empty = LinkSessionUpdate(
+      session: 's',
+      start: 0,
+      items: const [],
+      count: 0,
+      commands: const [],
+    );
+    expect(empty.toJson()['commands'], isEmpty);
+    expect(LinkSessionUpdate.fromJson(empty.toJson()).commands, isEmpty);
+
+    final slimmer = LinkSessionSlimmer();
+    final mirror = LinkSessionMirror();
+    LinkSessionUpdate update(List<LinkCommand>? commands) => LinkSessionUpdate(
+      session: 's',
+      start: 0,
+      items: const [],
+      count: 0,
+      commands: commands,
+    );
+    final full = slimmer.encode(update(commands), full: true);
+    expect(full['commands'], [
+      {
+        'name': 'flash-delegate',
+        'description': 'Delegate this task',
+        'argumentHint': '[task]',
+      },
+    ]);
+    expect(mirror.opened(full), isNotNull);
+
+    // Unchanged: left out of the slim update, kept whole on the other end.
+    final same = slimmer.encode(update(commands));
+    expect(same['partial'], isTrue);
+    expect(same.containsKey('commands'), isFalse);
+    expect(LinkSessionUpdate.fromJson(mirror.apply(same)!).commands, commands);
+
+    const changed = [LinkCommand(name: 'review', description: 'Review it')];
+    final delta = slimmer.encode(update(changed));
+    expect(delta['commands'], [
+      {'name': 'review', 'description': 'Review it'},
+    ]);
+    expect(
+      LinkSessionUpdate.fromJson(mirror.apply(delta)!).commands,
+      changed,
+    );
+
+    final cleared = slimmer.encode(update(const []));
+    expect(cleared['commands'], isEmpty);
+    final after = LinkSessionUpdate.fromJson(mirror.apply(cleared)!);
+    expect(after.commands, isEmpty);
+  });
+
   test('a bot\'s picture is told from an emoji by its file\'s name', () {
     expect(isAvatarImage('avatar-0a1b2c3d4e5f.jpg'), isTrue);
     expect(isAvatarImage('avatar-0a1b2c3d4e5f.PNG'), isFalse);

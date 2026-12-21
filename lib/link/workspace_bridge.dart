@@ -2126,6 +2126,8 @@ class _Follow {
   /// and supply [_before] without `jsonDecode`.
   List<Map<String, Object?>> _sentEncoded = const [];
   List<Object?>? _restSent;
+  List<KernelCommand>? _commandSource;
+  List<LinkCommand> _commands = const [];
   Timer? _timer;
   int _seq = 0;
   int _acked = 0;
@@ -2633,6 +2635,7 @@ class _Follow {
         : null;
     final token = readToken;
     final acceptsImages = desktop ? session.acceptsImages : null;
+    final commands = _sessionCommands();
     final rest = <Object?>[
       earlier,
       goal,
@@ -2647,6 +2650,7 @@ class _Follow {
       token,
       acceptsImages,
       _branch,
+      commands,
     ];
     if (!full &&
         start == count &&
@@ -2683,7 +2687,28 @@ class _Follow {
       readToken: token,
       acceptsImages: acceptsImages,
       branch: _branch,
+      commands: commands,
     );
+  }
+
+  /// The session agent's slash commands, for a desktop to complete; null
+  /// for a phone. Only their names, descriptions and argument hints go.
+  List<LinkCommand>? _sessionCommands() {
+    if (!desktop) return null;
+    final source = session.commands;
+    if (!identical(source, _commandSource)) {
+      _commandSource = source;
+      _commands = List.unmodifiable([
+        for (final command in source)
+          if (command.name.isNotEmpty)
+            LinkCommand(
+              name: command.name,
+              description: command.description,
+              argumentHint: command.argumentHint,
+            ),
+      ]);
+    }
+    return _commands;
   }
 
   /// [usage] as the phone reads it (see [LinkSessionUpdate.context]).
