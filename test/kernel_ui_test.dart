@@ -973,6 +973,10 @@ void main() {
       ),
       findsOneWidget,
     );
+
+    // Finish the follow-up turn and let the usage notification run.
+    cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await runWhile(tester, () => session.isStreaming);
   });
 
   testWidgets(
@@ -1898,9 +1902,9 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await settle();
-    // Its own window is 200K: no more to pick, nor to show.
-    expect(picker('Sonnet 5 · Low'), findsOneWidget);
-    expect(session.context?.window, 200000);
+    // Sonnet inherits the chosen window when only the effort changes.
+    expect(picker('Sonnet 5 · 1M · Low'), findsOneWidget);
+    expect(session.context?.window, 1000000);
   });
 
   testWidgets('a model\'s settings open to the left when the right has no '
