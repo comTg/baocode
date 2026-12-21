@@ -4545,7 +4545,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                   top: 0,
                   left: _gutter,
                   right: _gutter,
-                  child: _inset > 0 ? _OverRail(child: _findBar()) : _findBar(),
+                  child: _inset > 0
+                      ? ListenableBuilder(
+                          listenable: _find,
+                          builder: (context, _) => _find.visible
+                              ? _OverRail(child: _findBar())
+                              : const SizedBox.shrink(),
+                        )
+                      : _findBar(),
                 ),
               ],
             ),
@@ -4566,6 +4573,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
 /// [child] where it would be laid out, but in the overlay: over what floats
 /// over the chat (the side panel's rail, which is outside it).
+///
+/// Built only while there is something to show (as FloatingLayer's
+/// entry): shown with the conversation it is in (an aside opened in place
+/// of its parent), its overlay child's semantics node was sent under the
+/// overlay, then moved under the anchor, and the desktop engines reject a
+/// node moved between parents (see test/semantics_tree.dart).
 class _OverRail extends StatefulWidget {
   const _OverRail({required this.child});
 
