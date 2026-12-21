@@ -3,6 +3,7 @@
 // forwards chat completions through the plugin's public OpenCode 1.x hooks.
 // It never starts a server, spawns a shell or evaluates incoming code.
 
+import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -35,16 +36,30 @@ const ERROR_CODES = new Set([
   'cancelled',
   'too_large',
 ]);
-
-// Keep the protocol stream private to this host; plugin output must not corrupt
-// the JSONL channel or reach the user.
-const protocolStdout = process.stdout.write.bind(process.stdout);
-process.stdout.write = () => true;
-for (const level of ['log', 'info', 'debug', 'warn', 'error', 'trace']) {
-  console[level] = () => {};
-}
-process.on('uncaughtException', () => process.exit(1));
-process.on('unhandledRejection', () => process.exit(1));
+const REAL_PINS = Object.freeze({
+  '0.2.108': Object.freeze([
+    'a000a320dcc6e44514590f2e4864685fc7f177989935c2f6b02cdd3d33bb3fc7',
+    '07cbd95565d6286d24c1472971c00bb67609a4aa9a8b46b5f3ecd40f15eb5aed',
+    '56b757ca6f603867172f1270a3e21f180b5530c56438f522e13400c70b5310cd',
+  ]),
+  '0.2.109': Object.freeze([
+    'a7080678f5c9089c9f16a9a1800deea859aa54a9dc4d8402b236a4fcbad1ac9b',
+    '759d92627e66cd3d2af368e2f238a8d563f536453099a421c9ca9a3e236e6164',
+    '56b757ca6f603867172f1270a3e21f180b5530c56438f522e13400c70b5310cd',
+  ]),
+});
+const FELL_BACK = Symbol.for('magpie.fellBack');
+const MAX_MODELS = 64;
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const CONTROL_RE = /[\x00-\x1f\x7f]/;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_EPOCH = 8640000000000000;
+const MAX_PINNED_ENTRY_BYTES = 64 * 1024;
+const MAX_PINNED_INDEX_BYTES = 4 * 1024 * 1024;
+const MAX_TOKEN_BYTES = 32 * 1024;
+const MAX_IDENTIFIER_CHARS = 1024;
+const MAX_IDENTIFIER_BYTES = 4096;
 
 class HostError extends Error {
   constructor(code) {
@@ -53,7 +68,8 @@ class HostError extends Error {
   }
 }
 
-const rawArgs = process.argv.slice(2);
+let protocolStdout = null;
+let rawArgs = [];
 let site = '';
 let versionArg = '';
 let packageDirArg = '';
@@ -66,6 +82,10 @@ let hooks = null;
 let pluginConfig = null;
 let active = null;
 let partial = Buffer.alloc(0);
+let accountOpen = null;
+let injected = false;
+let accountHooks = null;
+let started = false;
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -234,8 +254,16 @@ async function runChat(state) {
   const signal = controller.signal;
   let reader = null;
   try {
+    if (accountHooks) {
+      const code = accountHooks.chatError(body.model, body.stream);
+      if (code) throw new HostError(code);
+    }
     const fetchFn = await Promise.race([resolveFetch(), state.cancelPromise]);
     if (fetchFn === CANCELLED || signal.aborted || state.cancelled) return;
+    if (accountHooks) {
+      const code = accountHooks.chatError(body.model, body.stream);
+      if (code) throw new HostError(code);
+    }
     const fetchPromise = Promise.resolve()
       .then(() =>
         fetchFn(CHAT_COMPLETIONS_URL, {
@@ -388,8 +416,12 @@ function handleModels(frame) {
     pluginConfig && isPlainObject(pluginConfig.provider) && isPlainObject(pluginConfig.provider[site])
       ? pluginConfig.provider[site]
       : {};
-  Promise.resolve()
-    .then(() => modelsFn.call(providerHook, providerConfig, { auth: null }))
+  const invoke = async () =>
+    modelsFn.call(providerHook, providerConfig, { auth: null });
+  const scheduled = accountHooks
+    ? invoke()
+    : Promise.resolve().then(invoke);
+  scheduled
     .then((value) => {
       if (stopping) return;
       let text;
@@ -401,6 +433,8 @@ function handleModels(frame) {
       if (typeof text !== 'string') throw new HostError('upstream_error');
       const frameText = `{"type":"result","id":${JSON.stringify(id)},"value":${text}}\n`;
       if (Buffer.byteLength(frameText, 'utf8') > inboundMax) {
+        // A catalog the parent could not receive cannot authorize a chat.
+        accountHooks?.clearCatalog();
         throw new HostError('too_large');
       }
       protocolStdout(Buffer.from(frameText, 'utf8'));
@@ -592,14 +626,182 @@ function onData(chunk) {
   }
 }
 
+function pluginError(code) {
+  throw new HostError(code);
+}
+
+function validToken(value, optional = false) {
+  if (value === undefined || value === '') return optional ? '' : null;
+  const ok = typeof value === 'string' && Buffer.byteLength(value, 'utf8') <= MAX_TOKEN_BYTES &&
+    !CONTROL_RE.test(value) && value.trim().length > 0 && !value.trim().startsWith('pt-');
+  return ok ? value : null;
+}
+
+function validText(value, chars, bytes) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= chars &&
+    !CONTROL_RE.test(value) && Buffer.byteLength(value, 'utf8') <= bytes;
+}
+
+function verifyPinnedPackage(dirReal, manifestBytes) {
+  const pin = Object.hasOwn(REAL_PINS, versionArg) ? REAL_PINS[versionArg] : null;
+  if (!pin) pluginError('invalid_package');
+  const prefix = dirReal.endsWith(sep) ? dirReal : dirReal + sep;
+  const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+  const verify = ([name, want, max]) => {
+    const file = join(dirReal, name);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > max) return false;
+    return resolvePath(file).startsWith(prefix) && hash(readFileSync(file)) === want;
+  };
+  try {
+    const pairs = [[ENTRY, pin[2], MAX_PINNED_ENTRY_BYTES], ['index.mjs', pin[1], MAX_PINNED_INDEX_BYTES]];
+    if (hash(manifestBytes) !== pin[0] || !pairs.every(verify)) pluginError('invalid_package');
+  } catch {
+    pluginError('invalid_package');
+  }
+}
+
+function accountAuth(siteName, account) {
+  const r = isPlainObject(account) ? account.result : null;
+  const ok = isPlainObject(account) && Object.hasOwn(FACTORIES, siteName) &&
+    account.site === siteName && typeof account.catalogConfirmed === 'function' &&
+    isPlainObject(r) && r.type === 'success' &&
+    validText(account.uid, MAX_IDENTIFIER_CHARS, MAX_IDENTIFIER_BYTES) && r.uid === account.uid;
+  if (!ok) pluginError('invalid_plugin');
+  const access = validToken(r.access);
+  const refresh = validToken(r.refresh, true);
+  const patAuth = r.patAuth === true;
+  const deviceChat = r.deviceChat === true;
+  const deviceToken = validToken(r.deviceToken, patAuth);
+  const deviceRefresh = validToken(r.deviceRefresh, true);
+  const expires = r.expires;
+  const pat = typeof r.pat === 'string' && r.pat.length > 0 ? r.pat : null;
+  const bad =
+    [access, refresh, deviceToken, deviceRefresh].includes(null) ||
+    !Number.isInteger(expires) || expires <= Date.now() || expires > MAX_EPOCH ||
+    typeof r.machineId !== 'string' || !UUID_RE.test(r.machineId) ||
+    (r.patAuth !== undefined && typeof r.patAuth !== 'boolean') ||
+    (r.deviceChat !== undefined && typeof r.deviceChat !== 'boolean') ||
+    (patAuth && (deviceToken !== '' || deviceRefresh !== '')) ||
+    (pat !== null && (access === pat || refresh === pat)) ||
+    (deviceChat && (patAuth || siteName !== 'qoder-cn' ||
+      access !== deviceToken || refresh !== deviceRefresh));
+  if (bad) pluginError('invalid_plugin');
+  return {
+    snapshot: Object.freeze({
+      type: 'oauth', access, refresh, expires, uid: account.uid, machineId: r.machineId,
+      deviceToken, deviceRefresh,
+      ...(patAuth ? { patAuth: true } : {}), ...(deviceChat ? { deviceChat: true } : {}),
+    }),
+    expires,
+    catalogConfirmed: account.catalogConfirmed,
+  };
+}
+
+export function createAccountPluginHooks(sourceHooks, siteName, account) {
+  let provider;
+  let auth;
+  let authData;
+  try {
+    provider = sourceHooks.provider;
+    auth = sourceHooks.auth;
+    if (!isPlainObject(provider) || typeof provider.models !== 'function' ||
+        !isPlainObject(auth) || typeof auth.loader !== 'function')
+      pluginError('invalid_plugin');
+    authData = accountAuth(siteName, account);
+  } catch (error) {
+    if (error instanceof HostError) throw error;
+    pluginError('invalid_plugin');
+  }
+  const { snapshot, expires, catalogConfirmed } = authData;
+  let busy = false;
+  let confirmedModels = null;
+  const live = () => Date.now() < expires;
+
+  async function refreshCatalog(providerConfig) {
+    try {
+      if (!live()) pluginError('not_logged_in');
+      const empty = {};
+      const input = { ...providerConfig, models: empty };
+      // The trusted transport supplies a one-shot proof. Consume it even if
+      // the plugin throws or returns an unusable catalog: a later cache hit
+      // must never inherit proof from this request.
+      let value;
+      let fresh = false;
+      try {
+        value = await provider.models(input, { auth: snapshot });
+      } finally {
+        if (live()) fresh = catalogConfirmed() === true;
+      }
+      if (!live()) pluginError('not_logged_in');
+      if (!fresh || value === empty || value === input || !isPlainObject(value) ||
+          Object.hasOwn(value, FELL_BACK)) {
+        pluginError('upstream_error');
+      }
+      const models = [];
+      const seen = new Set();
+      for (const [key, item] of Object.entries(value)) {
+        const ok = isPlainObject(item) && item.id === key && typeof item.id === 'string' &&
+          typeof item.name === 'string' && MODEL_ID_RE.test(item.id) &&
+          validText(item.name, 128, 512) && !seen.has(item.id);
+        if (!ok) pluginError('upstream_error');
+        seen.add(item.id);
+        models.push({ id: item.id, name: item.name });
+      }
+      if (models.length === 0 || models.length > MAX_MODELS) pluginError('upstream_error');
+      if (!live()) pluginError('not_logged_in');
+      confirmedModels = seen;
+      return models;
+    } catch (error) {
+      if (!(error instanceof HostError)) pluginError('upstream_error');
+      throw error;
+    } finally {
+      busy = false;
+    }
+  }
+
+  return {
+    provider: {
+      models(providerConfig) {
+        if (busy) return Promise.reject(new HostError('busy'));
+        busy = true;
+        confirmedModels = null;
+        return refreshCatalog(providerConfig);
+      },
+    },
+    auth: {
+      async loader() {
+        if (!live()) pluginError('not_logged_in');
+        try { return await auth.loader.call(auth, async () => snapshot); }
+        catch { pluginError('not_logged_in'); }
+      },
+    },
+    clearCatalog() {
+      confirmedModels = null;
+    },
+    chatError(model, stream) {
+      if (!live()) return 'not_logged_in';
+      const ok = stream === true && typeof model === 'string' &&
+        confirmedModels !== null && confirmedModels.has(model);
+      return ok ? null : 'invalid_request';
+    },
+  };
+}
+
 async function loadPlugin() {
   let entryPath;
+  let dirReal;
+  let manifestBytes;
   try {
-    const dirReal = resolvePath(packageDirArg);
+    dirReal = resolvePath(packageDirArg);
     if (!statSync(dirReal).isDirectory()) throw new HostError('invalid_package');
     const packagePath = join(dirReal, 'package.json');
-    if (!lstatSync(packagePath).isFile()) throw new HostError('invalid_package');
-    const manifest = JSON.parse(readFileSync(packagePath, 'utf8'));
+    const manifestStat = lstatSync(packagePath);
+    if (!manifestStat.isFile() || (injected && manifestStat.size > 64 * 1024)) {
+      throw new HostError('invalid_package');
+    }
+    manifestBytes = readFileSync(packagePath);
+    const manifest = JSON.parse(manifestBytes.toString('utf8'));
     if (!isPlainObject(manifest)) throw new HostError('invalid_package');
     if (
       manifest.name !== PACKAGE_NAME ||
@@ -617,6 +819,8 @@ async function loadPlugin() {
     if (error instanceof HostError) throw error;
     throw new HostError('invalid_package');
   }
+
+  if (injected) verifyPinnedPackage(dirReal, manifestBytes);
 
   let module;
   try {
@@ -644,11 +848,47 @@ async function loadPlugin() {
       throw new HostError('invalid_plugin');
     }
   }
-  hooks = instance;
+  let activeHooks = instance;
+  if (injected) {
+    const opener = accountOpen;
+    accountOpen = null;
+    let account;
+    try {
+      account = await opener({
+        site,
+        version: versionArg,
+        hooks: instance,
+      });
+    } catch {
+      throw new HostError('invalid_plugin');
+    }
+    try {
+      activeHooks = createAccountPluginHooks(instance, site, account);
+    } finally {
+      account = null;
+    }
+    accountHooks = activeHooks;
+  }
+  hooks = activeHooks;
   pluginConfig = config;
 }
 
-function main() {
+export function startModelPluginHost({ openAccount } = {}) {
+  if (started) throw new Error('model_plugin_host_already_started');
+  if (openAccount !== undefined && typeof openAccount !== 'function') {
+    throw new Error('invalid_open_account');
+  }
+  started = true;
+  protocolStdout = process.stdout.write.bind(process.stdout);
+  process.stdout.write = () => true;
+  for (const level of ['log', 'info', 'debug', 'warn', 'error', 'trace']) {
+    console[level] = () => {};
+  }
+  process.on('uncaughtException', () => process.exit(1));
+  process.on('unhandledRejection', () => process.exit(1));
+  injected = typeof openAccount === 'function';
+  accountOpen = injected ? openAccount : null;
+  rawArgs = process.argv.slice(2);
   if (rawArgs.length !== 3) {
     failFrame(undefined, 'invalid_arguments');
     return;
@@ -673,4 +913,6 @@ function main() {
   process.stdout.on('error', () => process.exit(0));
 }
 
-main();
+if (import.meta.main !== false) {
+  startModelPluginHost();
+}

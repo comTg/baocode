@@ -13,8 +13,10 @@ import 'package:baocode/models/plugins/model_plugin_host.dart';
 import 'package:baocode/models/plugins/node_runtime.dart';
 import 'package:baocode/models/plugins/plugin_preview.dart';
 import 'package:baocode/models/plugins/plugin_preview_host.dart';
+import 'package:baocode/models/plugins/plugin_packages.dart';
 import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -22,9 +24,10 @@ import 'package:path/path.dart' as p;
 const _first = '模拟首段';
 const _full = '模拟首段，模拟结束。';
 const _limit = Duration(seconds: 15);
+const _firstTurnVersions = ['0.2.108', '0.2.109'];
+const _hostPlaceholder = '__BUNDLED_HOST__';
 
-// The sandbox still verifies the pinned Node executable and only maps the
-// bundled host and the three files of our synthetic plugin, not the project.
+// Only the host and the plugin's three runtime files are visible, not the project.
 class _Launcher implements ModelPluginLauncher {
   Process? child;
 
@@ -59,9 +62,20 @@ class _Gate implements PluginPreviewResponder {
   Stream<List<int>> respond(PluginPreviewRequest request) async* {
     calls.add(request);
     final source = host?.respond(request) ?? _synthetic(request.model);
+    // The real loader may send a role-only event before any text. Accumulate
+    // only complete lines for inspection; pass the original bytes through.
+    final prefix = <int>[];
     await for (final bytes in source) {
       yield bytes;
-      if (bytes.contains(10) && !resume.isCompleted) await resume.future;
+      if (resume.isCompleted) continue;
+      prefix.addAll(bytes);
+      if (prefix.length > 64 * 1024) throw StateError('Missing first text');
+      if (!bytes.contains(10)) continue;
+      final text = utf8.decode(prefix, allowMalformed: true);
+      if (text.contains(_full.substring(_first.length))) {
+        throw StateError('The first segment and tail arrived together.');
+      }
+      if (text.contains(_first)) await resume.future;
     }
   }
 
@@ -87,8 +101,11 @@ class _Gate implements PluginPreviewResponder {
 Future<void> _turn(
   WidgetTester tester,
   ModelPluginSite site,
-  String? node,
-) async {
+  String? node, {
+  String? hostScriptPath,
+  String? packageDirectory,
+  String? packageVersion,
+}) async {
   late Completer<void> ready;
   final transcript = Transcript();
   final visibleText = ValueNotifier('');
@@ -119,20 +136,19 @@ Future<void> _turn(
       if (!ready.isCompleted && visibleText.value == _first) ready.complete();
     },
   );
-  final model = site == ModelPluginSite.qoder
-      ? 'fixture-chat'
-      : 'fixture-cn-chat';
+  late String model;
   final root = Directory.systemTemp.createTempSync('preview-turn-');
   final launcher = _Launcher();
   final host = node == null
       ? null
       : ModelPluginHost(
           nodeExecutable: node,
-          hostScriptPath: p.absolute('assets/model_plugins/host.mjs'),
-          packageDirectory: p.absolute(
-            'test/models/plugins/fixtures/preview-chat-plugin',
-          ),
-          packageVersion: '0.0.1',
+          hostScriptPath:
+              hostScriptPath ?? p.absolute('assets/model_plugins/host.mjs'),
+          packageDirectory:
+              packageDirectory ??
+              p.absolute('test/models/plugins/fixtures/preview-chat-plugin'),
+          packageVersion: packageVersion ?? '0.0.1',
           site: site,
           launcher: launcher,
         );
@@ -147,15 +163,31 @@ Future<void> _turn(
     final started = await tester.runAsync(() async {
       ready = Completer<void>();
       gate = _Gate(bridge);
-      final models = host == null
-          ? [PluginPreviewModel(id: model, label: 'Fixture')]
-          : [
-              for (final entry in (await host.listModels() as List).cast<Map>())
-                PluginPreviewModel(
-                  id: entry['id'] as String,
-                  label: entry['configName'] as String,
-                ),
-            ];
+      late final List<PluginPreviewModel> models;
+      if (host == null) {
+        model = site == ModelPluginSite.qoder
+            ? 'fixture-chat'
+            : 'fixture-cn-chat';
+        models = [PluginPreviewModel(id: model, label: 'Fixture')];
+      } else {
+        final entries = (await host.listModels() as List).cast<Map>();
+        if (packageVersion != null) {
+          expect(entries, [
+            {
+              'id': 'first-turn-${site.wireName}-model',
+              'name': 'First Turn Fixture',
+            },
+          ]);
+        }
+        models = [
+          for (final entry in entries)
+            PluginPreviewModel(
+              id: entry['id'] as String,
+              label: (entry['name'] ?? entry['configName']) as String,
+            ),
+        ];
+        model = models.single.id;
+      }
       final registry = PluginPreviewRegistry(
         responder: gate,
         catalogs: {site: PluginPreviewCatalog(synced: true, models: models)},
@@ -231,6 +263,20 @@ Future<void> _turn(
     expect(gate.calls.single.site, site);
     expect(gate.calls.single.model, model);
     expect(engine!.errors, isEmpty);
+    if (packageVersion != null) {
+      // The fixture refuses a second listing. The plugin can return its
+      // previous catalog on failure; it must not authorize another chat.
+      await tester.runAsync(() async {
+        await expectLater(
+          host!.listModels(),
+          throwsA(_hostError('upstream_error')),
+        );
+        await expectLater(
+          host.chat({'model': model, 'stream': true}).drain<void>(),
+          throwsA(_hostError('invalid_request')),
+        );
+      });
+    }
   } finally {
     await tester.runAsync(() async {
       if (engine != null) {
@@ -253,8 +299,74 @@ extension on Directory {
   }
 }
 
+Matcher _hostError(String code) => isA<ModelPluginException>()
+    .having((e) => e.failure, 'failure', ModelPluginFailure.requestFailed)
+    .having((e) => e.code, 'code', code);
+
+String? _firstTurnSkip(String? node, String? packagesRoot) {
+  if (!Platform.isLinux) return 'Requires Linux with bubblewrap.';
+  if (node == null || node.isEmpty) {
+    return 'Set BAOCODE_TEST_NODE to a verified Node executable.';
+  }
+  if (!File('/usr/bin/bwrap').existsSync()) {
+    return 'Requires bubblewrap at /usr/bin/bwrap.';
+  }
+  if (packagesRoot == null || packagesRoot.isEmpty) {
+    return 'Set BAOCODE_TEST_QODER_PACKAGES to the approved package root.';
+  }
+  return null;
+}
+
+void _verifyApprovedPackage(String packagesRoot, String version) {
+  final release = PluginPackageCatalog.builtIn.release(version);
+  if (release == null) {
+    fail('Approved package release $version is missing from the catalog.');
+  }
+  final packageDirectory = p.join(p.absolute(packagesRoot), version);
+  final directoryType = FileSystemEntity.typeSync(
+    packageDirectory,
+    followLinks: false,
+  );
+  if (directoryType != FileSystemEntityType.directory) {
+    fail('Approved package directory is missing: $packageDirectory');
+  }
+  for (final name in pluginPackageFileNames) {
+    final filePath = p.join(packageDirectory, name);
+    final fileType = FileSystemEntity.typeSync(filePath, followLinks: false);
+    if (fileType != FileSystemEntityType.file) {
+      fail('Approved package file is missing: $version/$name');
+    }
+    final file = File(filePath);
+    if (file.lengthSync() > maxPluginPackageFileBytes) {
+      fail('Approved package file is too large: $version/$name');
+    }
+    final digest = sha256.convert(file.readAsBytesSync()).toString();
+    final expected = release.sha256For(name);
+    if (expected == null || digest != expected) {
+      fail('Approved package file digest mismatch: $version/$name');
+    }
+  }
+}
+
+File _writeFirstTurnHost() {
+  final hostBytes = File(p.absolute('assets/model_plugins/host.mjs'))
+      .readAsBytesSync();
+  final template = File(
+    p.absolute('test/models/plugins/fixtures/first-turn.mjs'),
+  ).readAsStringSync();
+  if (_hostPlaceholder.allMatches(template).length != 1) {
+    fail('The first-turn fixture must contain one $_hostPlaceholder.');
+  }
+  final hostUrl = 'data:text/javascript;base64,${base64Encode(hostBytes)}';
+  final directory = Directory.systemTemp.createTempSync('first-turn-host-');
+  final file = File(p.join(directory.path, 'host.mjs'));
+  file.writeAsStringSync(template.replaceFirst(_hostPlaceholder, hostUrl));
+  return file;
+}
+
 void main() {
   final node = Platform.environment['BAOCODE_TEST_NODE'];
+  final packagesRoot = Platform.environment['BAOCODE_TEST_QODER_PACKAGES'];
   for (final site in ModelPluginSite.values) {
     testWidgets(
       '${site.wireName}: built-in agent streams preview into chat',
@@ -268,5 +380,65 @@ void main() {
           node == null ||
           !File('/usr/bin/bwrap').existsSync(),
     );
+  }
+  final skip = _firstTurnSkip(node, packagesRoot);
+  test(
+    'direct host startup does not authenticate even with a named account',
+    () async {
+      const version = '0.2.109';
+      _verifyApprovedPackage(packagesRoot!, version);
+      final host = ModelPluginHost(
+        nodeExecutable: node!,
+        hostScriptPath: p.absolute('assets/model_plugins/host.mjs'),
+        packageDirectory: p.join(p.absolute(packagesRoot), version),
+        packageVersion: version,
+        site: ModelPluginSite.qoder,
+        accountId: 'synthetic-account',
+        launcher: _Launcher(),
+      );
+      addTearDown(host.close);
+      await expectLater(
+        host.chat({
+          'model': 'first-turn-qoder-model',
+          'stream': true,
+        }).drain<void>(),
+        throwsA(_hostError('not_logged_in')),
+      );
+    },
+    skip: skip ?? false,
+  );
+  for (final version in _firstTurnVersions) {
+    for (final site in ModelPluginSite.values) {
+      testWidgets(
+        '${site.wireName} $version: approved plugin PAT signs in, syncs and '
+        'streams the first turn',
+        (tester) async {
+          final root = packagesRoot;
+          if (root == null || root.isEmpty) {
+            fail('BAOCODE_TEST_QODER_PACKAGES is required.');
+          }
+          _verifyApprovedPackage(root, version);
+          final hostFile = _writeFirstTurnHost();
+          addTearDown(() async {
+            final directory = hostFile.parent;
+            if (!directory.existsSync()) return;
+            try {
+              await directory.delete(recursive: true);
+            } on FileSystemException {
+              // Best effort cleanup.
+            }
+          });
+          await _turn(
+            tester,
+            site,
+            node,
+            hostScriptPath: hostFile.path,
+            packageDirectory: p.join(p.absolute(root), version),
+            packageVersion: version,
+          );
+        },
+        skip: skip != null,
+      );
+    }
   }
 }
