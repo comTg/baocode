@@ -35,6 +35,80 @@ typedef PluginPreviewChannelFactory = FutureOr<PluginPreviewChannel> Function(
   PluginOfflinePurpose purpose,
 );
 
+/// Synchronous message sink shaped like `AgentIsolate.write`.
+typedef PluginPreviewAgentSend = void Function(Map<String, Object?> message);
+
+/// Session-validated binding of one published preview model to an agent's
+/// synchronous message sink.
+///
+/// Every forwarded message synchronously revalidates the exact published
+/// provider object, model, catalog generation and account. When the binding's
+/// publication, account or provider is invalidated, it becomes permanently
+/// invalid and sends exactly one interrupt control request to withdraw pending
+/// approvals. Messages offered after that are dropped.
+final class PluginPreviewAgentBinding {
+  PluginPreviewAgentBinding._(
+    this._session,
+    this._send, {
+    required this.site,
+    required this.provider,
+    required this.model,
+  });
+
+  final ModelPluginSite site;
+  final ModelProvider provider;
+  final String model;
+  PluginPreviewSession? _session;
+  PluginPreviewAgentSend? _send;
+  bool _active = true;
+
+  bool get active => _active;
+
+  /// Forwards [message] only while the captured publication remains valid.
+  /// The first rejected message retires this binding; a rejected message is
+  /// never forwarded.
+  void write(Map<String, Object?> message) {
+    if (!_active) return;
+    final session = _session;
+    if (session == null || !session._canForwardAgent(this)) {
+      _invalidate();
+      return;
+    }
+    final send = _send;
+    if (send != null) send(message);
+  }
+
+  /// Unbinds this agent and releases its sink without sending anything.
+  void dispose() {
+    if (!_active && _session == null && _send == null) return;
+    _active = false;
+    final session = _session;
+    _session = null;
+    _send = null;
+    session?._forgetAgent(this);
+  }
+
+  void _invalidate() {
+    if (!_active) return;
+    _active = false;
+    final session = _session;
+    _session = null;
+    final send = _send;
+    _send = null;
+    session?._forgetAgent(this);
+    if (send == null) return;
+    try {
+      send(<String, Object?>{
+        'type': 'control_request',
+        'request_id': 'interrupt',
+        'request': <String, Object?>{'subtype': 'interrupt'},
+      });
+    } on Object {
+      // A failing sink cannot revive the binding or leak past revocation.
+    }
+  }
+}
+
 /// Explicit simulated login mode for [PluginPreviewSession.login].
 enum PluginPreviewLoginMethod {
   browser(PluginOfflinePurpose.simulatedAuth),
@@ -136,6 +210,31 @@ class PluginPreviewSession {
   ModelProvider? providerFor(ModelPluginSite site) {
     _recheckSite(site);
     return _registry.providerFor(site);
+  }
+
+  /// Binds the exact published [provider] object's [model] to a synchronous
+  /// agent [send] callback. Returns null unless the current publication,
+  /// account, provider identity and model are all valid. The returned binding
+  /// is revoked with one interrupt as soon as its site's publication or
+  /// account is invalidated.
+  PluginPreviewAgentBinding? bindAgent({
+    required ModelProvider provider,
+    required String model,
+    required PluginPreviewAgentSend send,
+  }) {
+    final registryBinding = _registry.bindingFor(provider);
+    if (registryBinding == null) return null;
+    final site = registryBinding.site;
+    if (!_canServeAgentSite(site, provider, model)) return null;
+    final binding = PluginPreviewAgentBinding._(
+      this,
+      send,
+      site: site,
+      provider: provider,
+      model: model,
+    );
+    _sites[site]!.agents.add(binding);
+    return binding;
   }
 
   /// Starts a simulated login using [method]. Concurrent calls with the same
@@ -394,7 +493,8 @@ class PluginPreviewSession {
       if (state.identity != null ||
           state.published != null ||
           state.sync != null ||
-          state.runs.isNotEmpty) {
+          state.runs.isNotEmpty ||
+          state.agents.isNotEmpty) {
         _invalidateAccount(site, bumpGeneration: true);
       }
       return;
@@ -436,6 +536,20 @@ class PluginPreviewSession {
     state.expiryTimer = null;
     _registry.unbind(site);
     _cancelRuns(state);
+    _revokeAgents(state);
+  }
+
+  void _revokeAgents(_SiteState state) {
+    if (state.agents.isEmpty) return;
+    final agents = List<PluginPreviewAgentBinding>.of(state.agents);
+    state.agents.clear();
+    for (final agent in agents) {
+      agent._invalidate();
+    }
+  }
+
+  void _forgetAgent(PluginPreviewAgentBinding agent) {
+    _sites[agent.site]?.agents.remove(agent);
   }
 
   void _cancelSync(_SiteState state) {
@@ -524,6 +638,30 @@ class PluginPreviewSession {
         identity.expiresAtMillis > _nowMillis &&
         _accountValid(site);
   }
+
+  bool _canServeAgentSite(
+    ModelPluginSite site,
+    ModelProvider provider,
+    String model,
+  ) {
+    if (_closed) return false;
+    _recheckSite(site);
+    if (_closed) return false;
+    final state = _sites[site]!;
+    final published = state.published;
+    final identity = state.identity;
+    if (published == null || identity == null) return false;
+    if (!_publicationValid(site, published.generation, identity)) return false;
+    final binding = _registry.bindingFor(provider);
+    if (binding == null || binding.site != site) return false;
+    if (!binding.allowsModel(model)) return false;
+    return published.catalog.models.any(
+      (entry) => entry.id == model && entry.available,
+    );
+  }
+
+  bool _canForwardAgent(PluginPreviewAgentBinding agent) =>
+      _canServeAgentSite(agent.site, agent.provider, agent.model);
 
   Stream<List<int>> _respond(PluginPreviewRequest request) {
     final site = request.site;
@@ -767,6 +905,7 @@ class _SiteState {
   _SyncOperation? sync;
   Timer? expiryTimer;
   final Set<_GateRun> runs = {};
+  final Set<PluginPreviewAgentBinding> agents = {};
 }
 
 class _GatedPreviewResponder implements PluginPreviewResponder {

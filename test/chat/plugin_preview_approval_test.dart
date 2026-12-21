@@ -5,14 +5,22 @@ import 'dart:io';
 import 'package:bao_agent/bao_agent.dart';
 import 'package:baocode/models/plugins/model_plugin_transport.dart'
     show ModelPluginSite;
+import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/models/plugins/plugin_accounts.dart';
+import 'package:baocode/models/plugins/plugin_offline_channel.dart';
 import 'package:baocode/models/plugins/plugin_preview.dart';
+import 'package:baocode/models/plugins/plugin_preview_session.dart';
 import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 const _limit = Duration(seconds: 20);
 const _settle = Duration(milliseconds: 250);
+const _previewModels = <ModelPluginSite, String>{
+  ModelPluginSite.qoder: 'fixture-approval-chat',
+  ModelPluginSite.qoderCn: 'fixture-cn-approval-chat',
+};
 
 typedef _Turn = Stream<List<int>> Function(PluginPreviewRequest request);
 
@@ -25,6 +33,69 @@ class _Responder implements PluginPreviewResponder {
     requests.add(request);
     if (turns.isEmpty) throw StateError('Unexpected preview request');
     return turns.removeAt(0)(request);
+  }
+}
+
+class _ImmediateChannel implements PluginPreviewChannel {
+  _ImmediateChannel(this.result);
+
+  final PluginOfflineResult result;
+
+  @override
+  Future<PluginOfflineResult> run() async => result;
+
+  @override
+  void cancel() {}
+}
+
+class _SessionChannels {
+  _SessionChannels(this.models, {DateTime Function()? now})
+    : _now = now ?? DateTime.now {
+    for (final site in ModelPluginSite.values) {
+      uids[site] = 'user-${site.wireName}';
+    }
+  }
+
+  final Map<ModelPluginSite, String> models;
+  final DateTime Function() _now;
+  final Map<ModelPluginSite, String> uids = {};
+
+  PluginPreviewChannel call(
+    ModelPluginSite site,
+    PluginOfflinePurpose purpose,
+  ) {
+    if (purpose == PluginOfflinePurpose.simulatedCatalog) {
+      return _ImmediateChannel(
+        PluginOfflineCatalogResult(
+          site: site,
+          models: [
+            PluginOfflineCatalogModel(
+              id: models[site]!,
+              name: 'Fixture ${site.wireName}',
+            ),
+          ],
+        ),
+      );
+    }
+    if (purpose == PluginOfflinePurpose.simulatedAuth ||
+        purpose == PluginOfflinePurpose.simulatedPat) {
+      final uid = uids[site]!;
+      return _ImmediateChannel(
+        PluginOfflineAuthResult(
+          site: site,
+          uid: uid,
+          expiresAtMillis:
+              _now().millisecondsSinceEpoch +
+              const Duration(hours: 1).inMilliseconds,
+          syntheticToken: 'synthetic-approval-${site.wireName}',
+          identity: PluginOfflineIdentity(
+            uid: uid,
+            label: 'Fixture ${site.wireName}',
+          ),
+        ),
+      );
+    }
+    throw StateError('Unexpected preview purpose: ${purpose.wireName}');
   }
 }
 
@@ -157,12 +228,16 @@ class _Rig {
     required this.markerPath,
     required this.markerContent,
     required this.responder,
+    required this.channels,
+    required this.session,
     required this.providers,
     required this.proxy,
     required this.agent,
+    required this.binding,
     required this.subscription,
     required this.events,
     required this.messages,
+    required this.forwarded,
     required this.controlRequests,
     required this.cancelRequests,
     required this.permission,
@@ -176,12 +251,16 @@ class _Rig {
   final String markerPath;
   final String markerContent;
   final _Responder responder;
+  final _SessionChannels channels;
+  final PluginPreviewSession session;
   final ModelProviders providers;
   final ModelProxy proxy;
   final AgentIsolate agent;
+  final PluginPreviewAgentBinding binding;
   final StreamSubscription<Map<String, Object?>> subscription;
   final StreamController<Map<String, Object?>> events;
   final List<Map<String, Object?>> messages;
+  final List<Map<String, Object?>> forwarded;
   final List<Map<String, Object?>> controlRequests;
   final List<String> cancelRequests;
   final Completer<Map<String, Object?>> permission;
@@ -197,38 +276,48 @@ class _Rig {
     );
     final work = Directory(p.join(rootDir.path, 'work'))..createSync();
     final config = Directory(p.join(rootDir.path, 'config'))..createSync();
-    final model = site == ModelPluginSite.qoder
-        ? 'fixture-approval-chat'
-        : 'fixture-cn-approval-chat';
+    final models = _previewModels;
+    final model = models[site]!;
     final callId = site == ModelPluginSite.qoder
         ? 'call_approval_qoder'
         : 'call_approval_qoder_cn';
     final markerPath = p.join(work.path, 'marker-$callId.txt');
     final markerContent = 'Synthetic approval marker for $callId 0123456789';
     final responder = _Responder();
-    final registry = PluginPreviewRegistry(
+    final channels = _SessionChannels(models);
+    final session = PluginPreviewSession(
       responder: responder,
-      catalogs: {
-        site: PluginPreviewCatalog(
-          synced: true,
-          models: [PluginPreviewModel(id: model, label: 'Fixture')],
-        ),
-      },
-    );
-    final providers = registry.memorySelection();
-    final ref = providers.proxyModelRefs.single;
-    final proxy = ModelProxy(
-      provider: providers.provider,
-      key: (_) async => throw StateError('No upstream key'),
-      findProxy: (_) => 'DIRECT',
-      pluginPreview: registry,
+      channelFactory: (target, purpose) => channels.call(target, purpose),
     );
     final events = StreamController<Map<String, Object?>>.broadcast();
     AgentIsolate? agent;
     StreamSubscription<Map<String, Object?>>? subscription;
+    PluginPreviewAgentBinding? binding;
+    ModelProviders? providers;
+    ModelProxy? proxy;
     try {
+      final login = await session.login(site);
+      if (login.status != PluginAccountStatus.connected) {
+        throw StateError('Preview login failed: ${login.failure}');
+      }
+      if (!await session.syncCatalog(site)) {
+        throw StateError('Preview catalog sync failed');
+      }
+      final selection = providers = session.memorySelection();
+      final provider = selection.provider(pluginPreviewProviderId(site));
+      if (provider == null) {
+        throw StateError('Preview provider was not published');
+      }
+      final ref = selection.proxyModelRefs.single;
+      proxy = ModelProxy(
+        provider: selection.provider,
+        key: (_) async => throw StateError('No upstream key'),
+        findProxy: (_) => 'DIRECT',
+        pluginPreview: session.registry,
+      );
       final endpoint = await proxy.endpoint(pluginPreviewProviderId(site));
       final messages = <Map<String, Object?>>[];
+      final forwarded = <Map<String, Object?>>[];
       final controlRequests = <Map<String, Object?>>[];
       final cancelRequests = <String>[];
       final permission = Completer<Map<String, Object?>>();
@@ -247,9 +336,22 @@ class _Rig {
             'HOME': rootDir.path,
             'ANTHROPIC_BASE_URL': endpoint.baseUrl,
             'ANTHROPIC_API_KEY': endpoint.token,
+            'CLAUDE_CODE_GATEWAY_HINT_HEADERS': '1',
           },
         ),
       );
+      final spawned = agent;
+      binding = session.bindAgent(
+        provider: provider,
+        model: model,
+        send: (message) {
+          forwarded.add(message);
+          spawned.write(message);
+        },
+      );
+      if (binding == null) {
+        throw StateError('Preview agent binding was rejected');
+      }
       subscription = agent.messages.listen((message) {
         messages.add(message);
         if (!events.isClosed) events.add(message);
@@ -273,21 +375,27 @@ class _Rig {
         markerPath: markerPath,
         markerContent: markerContent,
         responder: responder,
-        providers: providers,
+        channels: channels,
+        session: session,
+        providers: selection,
         proxy: proxy,
         agent: agent,
+        binding: binding,
         subscription: subscription,
         events: events,
         messages: messages,
+        forwarded: forwarded,
         controlRequests: controlRequests,
         cancelRequests: cancelRequests,
         permission: permission,
       );
     } catch (_) {
+      binding?.dispose();
       await subscription?.cancel();
       agent?.close();
-      await proxy.close();
-      providers.dispose();
+      await proxy?.close();
+      providers?.dispose();
+      await session.close();
       await events.close();
       try {
         rootDir.deleteSync(recursive: true);
@@ -335,7 +443,7 @@ class _Rig {
           (m['response'] as Map)['request_id'] == 'title',
       'rename_session',
     );
-    agent.write({
+    binding.write({
       'type': 'control_request',
       'request_id': 'title',
       'request': {'subtype': 'rename_session', 'title': 'Approval'},
@@ -346,7 +454,7 @@ class _Rig {
   }
 
   void sendUser(String text) {
-    agent.write({
+    binding.write({
       'type': 'user',
       'uuid': 'test-turn',
       'message': {
@@ -361,7 +469,7 @@ class _Rig {
   }
 
   void answer(String requestId, Map<String, Object?> response) {
-    agent.write({
+    binding.write({
       'type': 'control_response',
       'response': {
         'subtype': 'success',
@@ -372,11 +480,34 @@ class _Rig {
   }
 
   void interrupt() {
-    agent.write({
+    binding.write({
       'type': 'control_request',
       'request_id': 'interrupt',
       'request': {'subtype': 'interrupt'},
     });
+  }
+
+  List<Map<String, Object?>> interruptMessages() => [
+    for (final message in forwarded)
+      if (message['type'] == 'control_request' &&
+          message['request'] is Map &&
+          (message['request'] as Map)['subtype'] == 'interrupt')
+        message,
+  ];
+
+  bool forwardedResponse(String requestId) => forwarded.any(
+    (message) =>
+        message['type'] == 'control_response' &&
+        message['response'] is Map &&
+        (message['response'] as Map)['request_id'] == requestId,
+  );
+
+  Future<void> reloginAndSync(ModelPluginSite target, String uid) async {
+    channels.uids[target] = uid;
+    final loggedIn = await session.login(target);
+    expect(loggedIn.status, PluginAccountStatus.connected);
+    expect(loggedIn.failure, isNull);
+    expect(await session.syncCatalog(target), isTrue);
   }
 
   List<Map<String, Object?>> toolResults() => [
@@ -401,6 +532,7 @@ class _Rig {
         // Best effort on teardown.
       }
     }
+    binding.dispose();
     await subscription.cancel();
     agent.close();
     try {
@@ -408,6 +540,7 @@ class _Rig {
     } on TimeoutException {
       // The isolate watcher ends it.
     }
+    await session.close();
     await proxy.close();
     providers.dispose();
     await events.close();
@@ -460,6 +593,52 @@ bool _streamToolUse(Map<String, Object?> message, String callId) {
       block['type'] == 'tool_use' &&
       block['id'] == callId &&
       block['name'] == 'Write';
+}
+
+Future<({String requestId, Map<String, Object?> input})>
+_awaitWritePermission(_Rig rig) async {
+  final permissionMessage = await rig.permission.future.timeout(_limit);
+  final requestId = permissionMessage['request_id'] as String;
+  final permission = (permissionMessage['request'] as Map)
+      .cast<String, Object?>();
+  expect(permission['subtype'], 'can_use_tool');
+  expect(permission['tool_name'], 'Write');
+  expect(permission['tool_use_id'], rig.callId);
+  final input = (permission['input'] as Map).cast<String, Object?>();
+  expect(input['file_path'], rig.markerPath);
+  expect(input['content'], rig.markerContent);
+  expect(File(rig.markerPath).existsSync(), isFalse);
+  expect(rig.work.listSync(), isEmpty);
+  expect(rig.responder.requests, hasLength(1));
+  return (requestId: requestId, input: input);
+}
+
+Future<({
+  PluginPreviewSession session,
+  _SessionChannels channels,
+  ModelProviders selection,
+  ModelProvider provider,
+  String model,
+})>
+_signedInPreview(ModelPluginSite site, {DateTime Function()? now}) async {
+  final channels = _SessionChannels(_previewModels, now: now);
+  final session = PluginPreviewSession(
+    responder: _Responder(),
+    channelFactory: (target, purpose) => channels.call(target, purpose),
+    now: now,
+  );
+  expect((await session.login(site)).status, PluginAccountStatus.connected);
+  expect(await session.syncCatalog(site), isTrue);
+  final selection = session.memorySelection();
+  final provider = selection.provider(pluginPreviewProviderId(site));
+  expect(provider, isNotNull);
+  return (
+    session: session,
+    channels: channels,
+    selection: selection,
+    provider: provider!,
+    model: _previewModels[site]!,
+  );
 }
 
 void main() {
@@ -717,5 +896,270 @@ void main() {
       expect(File(rig.markerPath).existsSync(), isFalse);
       expect(rig.agent.errors, isEmpty);
     });
+
+    test(
+      '${site.wireName}: disconnect while awaiting approval interrupts once '
+      'and old approvals stay invalid after another uid republishes',
+      () async {
+        final rig = await _Rig.start(site);
+        addTearDown(rig.dispose);
+        rig.responder.turns.add(
+          (request) => _proposal(
+            request,
+            callId: rig.callId,
+            filePath: rig.markerPath,
+            content: rig.markerContent,
+          ),
+        );
+        await rig.nameSession();
+        final result = rig.waitFor((m) => m['type'] == 'result', 'result');
+        rig.sendUser('write the synthetic marker');
+
+        final permission = await _awaitWritePermission(rig);
+        expect(rig.interruptMessages(), isEmpty);
+
+        final disconnecting = rig.session.disconnect(site);
+        expect(rig.binding.active, isFalse);
+        final interrupts = rig.interruptMessages();
+        expect(interrupts, hasLength(1));
+        expect(interrupts.single['type'], 'control_request');
+        expect(
+          (interrupts.single['request'] as Map)['subtype'],
+          'interrupt',
+        );
+
+        // An allow sent immediately after the invalidation trigger is dropped.
+        rig.answer(permission.requestId, {
+          'behavior': 'allow',
+          'updatedInput': permission.input,
+        });
+        expect(rig.forwardedResponse(permission.requestId), isFalse);
+
+        final disconnected = await disconnecting;
+        expect(disconnected.status, PluginAccountStatus.disconnected);
+        expect(disconnected.modelsSynced, isFalse);
+        final ended = await result.timeout(_limit);
+        expect(ended['subtype'], 'error_during_execution');
+        expect(rig.cancelRequests, contains(permission.requestId));
+        expect(File(rig.markerPath).existsSync(), isFalse);
+        expect(rig.work.listSync(), isEmpty);
+        expect(rig.responder.requests, hasLength(1));
+        expect(rig.interruptMessages(), hasLength(1));
+
+        await rig.reloginAndSync(site, 'other-user-${site.wireName}');
+        final fresh = rig.session.memorySelection();
+        rig.track(fresh.dispose);
+        final freshProvider = fresh.provider(pluginPreviewProviderId(site));
+        expect(freshProvider, isNotNull);
+        expect(freshProvider!.enabledModels.map((model) => model.id), [
+          rig.model,
+        ]);
+        expect(rig.session.snapshot(site).modelsSynced, isTrue);
+        expect(rig.binding.active, isFalse);
+
+        // A late allow and user message after the switch cannot reach the agent.
+        rig.answer(permission.requestId, {
+          'behavior': 'allow',
+          'updatedInput': permission.input,
+        });
+        rig.sendUser('late user message after the account switch');
+        await Future<void>.delayed(_settle);
+        expect(rig.forwardedResponse(permission.requestId), isFalse);
+        expect(rig.interruptMessages(), hasLength(1));
+        expect(rig.cancelRequests, contains(permission.requestId));
+        expect(File(rig.markerPath).existsSync(), isFalse);
+        expect(rig.work.listSync(), isEmpty);
+        expect(rig.responder.requests, hasLength(1));
+        expect(rig.controlRequests, hasLength(1));
+        expect(rig.resultCount(), 1);
+        expect(rig.toolResults(), isEmpty);
+        expect(rig.agent.errors, isEmpty);
+      },
+    );
+
+    test(
+      '${site.wireName}: changes on the other site keep this approval valid',
+      () async {
+        final rig = await _Rig.start(site);
+        addTearDown(rig.dispose);
+        rig.responder.turns.addAll([
+          (request) => _proposal(
+            request,
+            callId: rig.callId,
+            filePath: rig.markerPath,
+            content: rig.markerContent,
+          ),
+          (request) => _text(request, 'synthetic done'),
+        ]);
+        await rig.nameSession();
+        final result = rig.waitFor((m) => m['type'] == 'result', 'result');
+        rig.sendUser('write the synthetic marker');
+
+        final permission = await _awaitWritePermission(rig);
+        final other = site == ModelPluginSite.qoder
+            ? ModelPluginSite.qoderCn
+            : ModelPluginSite.qoder;
+        await rig.reloginAndSync(other, 'other-user-${other.wireName}');
+        final both = rig.session.memorySelection();
+        rig.track(both.dispose);
+        expect(both.provider(pluginPreviewProviderId(other)), isNotNull);
+        expect(
+          (await rig.session.disconnect(other)).status,
+          PluginAccountStatus.disconnected,
+        );
+        await Future<void>.delayed(_settle);
+        expect(rig.binding.active, isTrue);
+        expect(rig.interruptMessages(), isEmpty);
+        expect(File(rig.markerPath).existsSync(), isFalse);
+        expect(rig.work.listSync(), isEmpty);
+        expect(rig.responder.requests, hasLength(1));
+
+        rig.answer(permission.requestId, {
+          'behavior': 'allow',
+          'updatedInput': permission.input,
+        });
+        final ended = await result.timeout(_limit);
+        expect(ended['subtype'], 'success');
+        expect(ended['is_error'], isFalse);
+        expect(ended['result'], 'synthetic done');
+        expect(File(rig.markerPath).readAsStringSync(), rig.markerContent);
+        expect(
+          [for (final entry in rig.work.listSync()) p.basename(entry.path)],
+          [p.basename(rig.markerPath)],
+        );
+        final results = rig.toolResults();
+        expect(results, hasLength(1));
+        expect(results.single['tool_use_id'], rig.callId);
+        expect(results.single['is_error'], isNot(true));
+        expect(rig.interruptMessages(), isEmpty);
+        _secondRoundChecks(rig, rig.markerPath);
+        await Future<void>.delayed(_settle);
+        expect(rig.responder.requests, hasLength(2));
+        expect(rig.resultCount(), 1);
+        expect(rig.agent.errors, isEmpty);
+      },
+    );
+
+    test(
+      '${site.wireName}: old provider cannot rebind after account switch and '
+      'invalid models are rejected',
+      () async {
+        final bound = await _signedInPreview(site);
+        addTearDown(bound.session.close);
+        addTearDown(bound.selection.dispose);
+        final sends = <Map<String, Object?>>[];
+        expect(
+          bound.session.bindAgent(
+            provider: bound.provider,
+            model: 'not-offered',
+            send: sends.add,
+          ),
+          isNull,
+        );
+        final original = bound.session.bindAgent(
+          provider: bound.provider,
+          model: bound.model,
+          send: sends.add,
+        );
+        expect(original, isNotNull);
+        original!.dispose();
+        expect(
+          (await bound.session.disconnect(site)).status,
+          PluginAccountStatus.disconnected,
+        );
+
+        bound.channels.uids[site] = 'other-user-${site.wireName}';
+        final switched = await bound.session.login(site);
+        expect(switched.status, PluginAccountStatus.connected);
+        expect(switched.failure, isNull);
+        expect(await bound.session.syncCatalog(site), isTrue);
+        final next = bound.session.memorySelection();
+        addTearDown(next.dispose);
+        final nextProvider = next.provider(pluginPreviewProviderId(site));
+        expect(nextProvider, isNotNull);
+        expect(identical(nextProvider, bound.provider), isFalse);
+        final fresh = bound.session.bindAgent(
+          provider: nextProvider!,
+          model: bound.model,
+          send: sends.add,
+        );
+        expect(fresh, isNotNull);
+        fresh!.dispose();
+        expect(
+          bound.session.bindAgent(
+            provider: bound.provider,
+            model: bound.model,
+            send: sends.add,
+          ),
+          isNull,
+        );
+        expect(sends, isEmpty);
+      },
+    );
+
+    test(
+      '${site.wireName}: forwarding past expiresAt interrupts once without '
+      'waiting for the timer and close does not repeat',
+      () async {
+        var now = DateTime.utc(2026, 1, 1);
+        final bound = await _signedInPreview(site, now: () => now);
+        addTearDown(bound.session.close);
+        addTearDown(bound.selection.dispose);
+        final sends = <Map<String, Object?>>[];
+        final binding = bound.session.bindAgent(
+          provider: bound.provider,
+          model: bound.model,
+          send: sends.add,
+        )!;
+        expect(binding.active, isTrue);
+
+        now = now.add(const Duration(hours: 2));
+        binding.write(const <String, Object?>{
+          'type': 'control_response',
+          'response': {
+            'subtype': 'success',
+            'request_id': 'approval',
+            'response': {'behavior': 'allow'},
+          },
+        });
+        expect(binding.active, isFalse);
+        expect(sends, hasLength(1));
+        expect(sends.single['type'], 'control_request');
+        expect((sends.single['request'] as Map)['subtype'], 'interrupt');
+        expect(
+          sends.where((message) => message['type'] == 'control_response'),
+          isEmpty,
+        );
+
+        await bound.session.close();
+        expect(sends, hasLength(1));
+      },
+    );
+
+    test(
+      '${site.wireName}: dispose releases the sink without leaving an '
+      'interrupt',
+      () async {
+        final bound = await _signedInPreview(site);
+        addTearDown(bound.session.close);
+        addTearDown(bound.selection.dispose);
+        final sends = <Map<String, Object?>>[];
+        final binding = bound.session.bindAgent(
+          provider: bound.provider,
+          model: bound.model,
+          send: sends.add,
+        )!;
+        binding.dispose();
+        binding.dispose();
+        binding.write(const <String, Object?>{'type': 'user'});
+        expect(binding.active, isFalse);
+        expect(
+          (await bound.session.disconnect(site)).status,
+          PluginAccountStatus.disconnected,
+        );
+        await bound.session.close();
+        expect(sends, isEmpty);
+      },
+    );
   }
 }
