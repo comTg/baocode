@@ -9,6 +9,7 @@ import 'plugin_account_coordination.dart';
 export 'plugin_account_coordination.dart';
 
 const pluginAccountRecordVersion = 1;
+const pluginAccountPatRecordVersion = 2;
 const pluginAccountMaxRecordBytes = 64 * 1024;
 const pluginAccountDefaultLoginTimeout = Duration(minutes: 15);
 const pluginAccountDefaultRefreshTimeout = Duration(seconds: 30);
@@ -82,6 +83,7 @@ class PluginLoginCredential {
     required this.chatToken,
     required this.chatRefresh,
     required this.deviceChat,
+    this.patAuth = false,
   });
 
   final ModelPluginSite site;
@@ -93,6 +95,9 @@ class PluginLoginCredential {
   final String chatToken;
   final String? chatRefresh;
   final bool deviceChat;
+
+  /// True only for the PAT-based community plugin login mode.
+  final bool patAuth;
 
   @override
   String toString() => 'PluginLoginCredential(redacted)';
@@ -137,6 +142,7 @@ class PluginAccountRefreshRequest {
     required this.chatToken,
     required this.chatRefresh,
     required this.deviceChat,
+    this.patAuth = false,
   });
 
   final ModelPluginSite site;
@@ -148,6 +154,9 @@ class PluginAccountRefreshRequest {
   final String chatToken;
   final String? chatRefresh;
   final bool deviceChat;
+
+  /// True only for the PAT-based community plugin login mode.
+  final bool patAuth;
 
   @override
   String toString() => 'PluginAccountRefreshRequest(redacted)';
@@ -667,6 +676,7 @@ class PluginAccountManager {
     chatToken: credential.chatToken,
     chatRefresh: credential.chatRefresh,
     deviceChat: credential.deviceChat,
+    patAuth: credential.patAuth,
   );
 
   String? _encodeRecord(_AccountRecord record) {
@@ -1215,6 +1225,7 @@ class PluginAccountManager {
             chatToken: stored.chatToken,
             chatRefresh: stored.chatRefresh,
             deviceChat: stored.deviceChat,
+            patAuth: stored.patAuth,
           );
         });
       });
@@ -1433,6 +1444,11 @@ class PluginAccountManager {
         );
         if (validation != null) {
           _markRotationPending(state, validation);
+          _completeRefresh(state, op);
+          return;
+        }
+        if (credential.patAuth != stored.patAuth) {
+          _markRotationPending(state, PluginAccountFailure.invalidCredential);
           _completeRefresh(state, op);
           return;
         }
@@ -1684,29 +1700,20 @@ class PluginAccountManager {
     if (credential.site != site) {
       return PluginAccountFailure.siteMismatch;
     }
-    if (!_validIdentifier(credential.uid) ||
-        !_validIdentifier(credential.machineId) ||
-        !_validToken(credential.deviceToken) ||
-        !_validToken(credential.chatToken)) {
-      return PluginAccountFailure.invalidCredential;
-    }
-    final deviceRefresh = credential.deviceRefresh;
-    final chatRefresh = credential.chatRefresh;
-    if ((deviceRefresh != null && !_validToken(deviceRefresh)) ||
-        (chatRefresh != null && !_validToken(chatRefresh))) {
-      return PluginAccountFailure.invalidCredential;
-    }
-    if (credential.deviceChat) {
-      if (site != ModelPluginSite.qoderCn) {
-        return PluginAccountFailure.invalidCredential;
-      }
-      if (credential.chatToken != credential.deviceToken ||
-          chatRefresh != deviceRefresh) {
-        return PluginAccountFailure.invalidCredential;
-      }
-    }
-    if (credential.expiresAtMillis > _maxEpochMillis) {
-      return PluginAccountFailure.invalidCredential;
+    final fieldsFailure = _validateCredentialFields(
+      site: site,
+      uid: credential.uid,
+      machineId: credential.machineId,
+      expiresAtMillis: credential.expiresAtMillis,
+      deviceToken: credential.deviceToken,
+      deviceRefresh: credential.deviceRefresh,
+      chatToken: credential.chatToken,
+      chatRefresh: credential.chatRefresh,
+      deviceChat: credential.deviceChat,
+      patAuth: credential.patAuth,
+    );
+    if (fieldsFailure != null) {
+      return fieldsFailure;
     }
     if (credential.expiresAtMillis <= nowMillis) {
       return PluginAccountFailure.sessionExpired;
@@ -1821,7 +1828,8 @@ class _RecordVersion {
       deviceRefresh = record.deviceRefresh,
       chatToken = record.chatToken,
       chatRefresh = record.chatRefresh,
-      deviceChat = record.deviceChat;
+      deviceChat = record.deviceChat,
+      patAuth = record.patAuth;
 
   final String machineId;
   final int expiresAtMillis;
@@ -1830,6 +1838,7 @@ class _RecordVersion {
   final String chatToken;
   final String? chatRefresh;
   final bool deviceChat;
+  final bool patAuth;
 
   bool matches(_AccountRecord record) =>
       machineId == record.machineId &&
@@ -1838,7 +1847,8 @@ class _RecordVersion {
       deviceRefresh == record.deviceRefresh &&
       chatToken == record.chatToken &&
       chatRefresh == record.chatRefresh &&
-      deviceChat == record.deviceChat;
+      deviceChat == record.deviceChat &&
+      patAuth == record.patAuth;
 }
 
 class _SecretRead {
@@ -1860,6 +1870,7 @@ class _AccountRecord {
     required this.chatToken,
     required this.chatRefresh,
     required this.deviceChat,
+    required this.patAuth,
   });
 
   final ModelPluginSite site;
@@ -1872,9 +1883,12 @@ class _AccountRecord {
   final String chatToken;
   final String? chatRefresh;
   final bool deviceChat;
+  final bool patAuth;
 
   String encode() => jsonEncode(<String, Object?>{
-    'version': pluginAccountRecordVersion,
+    'version': patAuth
+        ? pluginAccountPatRecordVersion
+        : pluginAccountRecordVersion,
     'localId': localId,
     'uid': uid,
     'site': site.wireName,
@@ -1885,6 +1899,7 @@ class _AccountRecord {
     'chatToken': chatToken,
     'chatRefresh': chatRefresh,
     'deviceChat': deviceChat,
+    if (patAuth) 'patAuth': true,
   });
 
   static _AccountRecord? decode(String raw, ModelPluginSite expectedSite) {
@@ -1896,11 +1911,20 @@ class _AccountRecord {
       if (decoded is! Map<String, dynamic>) {
         return null;
       }
-      if (decoded.length != _recordKeys.length ||
-          !_recordKeys.every(decoded.containsKey)) {
+      final version = decoded['version'];
+      if (version is! int ||
+          (version != pluginAccountRecordVersion &&
+              version != pluginAccountPatRecordVersion)) {
         return null;
       }
-      final version = decoded['version'];
+      final patAuth = version == pluginAccountPatRecordVersion;
+      final keys = patAuth ? _patRecordKeys : _recordKeys;
+      if (decoded.length != keys.length || !keys.every(decoded.containsKey)) {
+        return null;
+      }
+      if (patAuth && decoded['patAuth'] != true) {
+        return null;
+      }
       final localId = decoded['localId'];
       final uid = decoded['uid'];
       final site = decoded['site'];
@@ -1911,54 +1935,49 @@ class _AccountRecord {
       final chatToken = decoded['chatToken'];
       final rawChatRefresh = decoded['chatRefresh'];
       final deviceChat = decoded['deviceChat'];
-      if (version is! int || version != pluginAccountRecordVersion) {
-        return null;
-      }
       if (site is! String || site != expectedSite.wireName) {
         return null;
       }
       if (localId is! String || !_validLocalId(localId)) {
         return null;
       }
-      if (uid is! String || !_validIdentifier(uid)) {
-        return null;
-      }
-      if (machineId is! String || !_validIdentifier(machineId)) {
+      if (uid is! String || machineId is! String) {
         return null;
       }
       if (expiresAt is! int || expiresAt <= 0 || expiresAt > _maxEpochMillis) {
         return null;
       }
-      if (deviceToken is! String || !_validToken(deviceToken)) {
+      if (deviceToken is! String) {
         return null;
       }
-      String? deviceRefresh;
-      if (rawDeviceRefresh != null) {
-        if (rawDeviceRefresh is! String || !_validToken(rawDeviceRefresh)) {
-          return null;
-        }
-        deviceRefresh = rawDeviceRefresh;
-      }
-      if (chatToken is! String || !_validToken(chatToken)) {
+      if (rawDeviceRefresh != null && rawDeviceRefresh is! String) {
         return null;
       }
-      String? chatRefresh;
-      if (rawChatRefresh != null) {
-        if (rawChatRefresh is! String || !_validToken(rawChatRefresh)) {
-          return null;
-        }
-        chatRefresh = rawChatRefresh;
+      final deviceRefresh = rawDeviceRefresh as String?;
+      if (chatToken is! String) {
+        return null;
       }
+      if (rawChatRefresh != null && rawChatRefresh is! String) {
+        return null;
+      }
+      final chatRefresh = rawChatRefresh as String?;
       if (deviceChat is! bool) {
         return null;
       }
-      if (deviceChat) {
-        if (expectedSite != ModelPluginSite.qoderCn) {
-          return null;
-        }
-        if (chatToken != deviceToken || chatRefresh != deviceRefresh) {
-          return null;
-        }
+      if (_validateCredentialFields(
+            site: expectedSite,
+            uid: uid,
+            machineId: machineId,
+            expiresAtMillis: expiresAt,
+            deviceToken: deviceToken,
+            deviceRefresh: deviceRefresh,
+            chatToken: chatToken,
+            chatRefresh: chatRefresh,
+            deviceChat: deviceChat,
+            patAuth: patAuth,
+          ) !=
+          null) {
+        return null;
       }
       return _AccountRecord(
         site: expectedSite,
@@ -1971,6 +1990,7 @@ class _AccountRecord {
         chatToken: chatToken,
         chatRefresh: chatRefresh,
         deviceChat: deviceChat,
+        patAuth: patAuth,
       );
     } on Object {
       return null;
@@ -1991,6 +2011,61 @@ const _recordKeys = <String>{
   'chatRefresh',
   'deviceChat',
 };
+
+const _patRecordKeys = <String>{..._recordKeys, 'patAuth'};
+
+PluginAccountFailure? _validateCredentialFields({
+  required ModelPluginSite site,
+  required String uid,
+  required String machineId,
+  required int expiresAtMillis,
+  required String deviceToken,
+  required String? deviceRefresh,
+  required String chatToken,
+  required String? chatRefresh,
+  required bool deviceChat,
+  required bool patAuth,
+}) {
+  if (!_validIdentifier(uid) || !_validIdentifier(machineId)) {
+    return PluginAccountFailure.invalidCredential;
+  }
+  if (!_validToken(chatToken)) {
+    return PluginAccountFailure.invalidCredential;
+  }
+  if (chatRefresh != null && !_validToken(chatRefresh)) {
+    return PluginAccountFailure.invalidCredential;
+  }
+  if (expiresAtMillis > _maxEpochMillis) {
+    return PluginAccountFailure.invalidCredential;
+  }
+  if (patAuth) {
+    if (deviceToken != '' || deviceRefresh != null || deviceChat) {
+      return PluginAccountFailure.invalidCredential;
+    }
+    if (_isRawPatValue(chatToken) ||
+        (chatRefresh != null && _isRawPatValue(chatRefresh))) {
+      return PluginAccountFailure.invalidCredential;
+    }
+    return null;
+  }
+  if (!_validToken(deviceToken)) {
+    return PluginAccountFailure.invalidCredential;
+  }
+  if (deviceRefresh != null && !_validToken(deviceRefresh)) {
+    return PluginAccountFailure.invalidCredential;
+  }
+  if (deviceChat) {
+    if (site != ModelPluginSite.qoderCn) {
+      return PluginAccountFailure.invalidCredential;
+    }
+    if (chatToken != deviceToken || chatRefresh != deviceRefresh) {
+      return PluginAccountFailure.invalidCredential;
+    }
+  }
+  return null;
+}
+
+bool _isRawPatValue(String token) => token.trim().startsWith('pt-');
 
 const _maxEpochMillis = 8640000000000000;
 
