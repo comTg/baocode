@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:bao_link/bao_link.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show TextSelection;
 
 import '../chat/chat_feed.dart';
 import '../chat/chat_models.dart';
@@ -25,6 +26,48 @@ class LinkedDesktop {
   String get name => device.name.isEmpty ? id.substring(0, 8) : device.name;
 
   Map<String, Object?> toJson() => {'id': id, 'device': device.toJson()};
+}
+
+/// The draft belongs to the host conversation, not the view that happens
+/// to be open when a send is acknowledged. Never written to disk.
+class LinkedDraft extends ChangeNotifier {
+  String text = '';
+  TextSelection selection = const TextSelection.collapsed(offset: 0);
+  List<ImageAttachment> images = const [];
+  int lastImageNumber = 0;
+  final mentions = <String>{};
+  bool sending = false;
+  String? _sendId;
+
+  int get _bytes =>
+      text.length * 2 +
+      images.fold<int>(0, (sum, image) => sum + image.bytes.length);
+
+  void edit(String content, List<ImageAttachment> attachments) {
+    if (text == content && listEquals(images, attachments)) return;
+    text = content;
+    images = attachments;
+    _sendId = null;
+    if (text.isEmpty) mentions.clear();
+  }
+
+  /// Keep the id on failure for a retry, including after switching away.
+  /// Edits during the send invalidate the id, leaving the new draft alone.
+  Future<void> send(Future<void> Function(String id) submit) async {
+    if (sending) return;
+    final id = _sendId ??= encodeKey(randomBytes(16));
+    sending = true;
+    try {
+      await submit(id);
+      if (_sendId == id) {
+        edit('', const []);
+        selection = const TextSelection.collapsed(offset: 0);
+      }
+    } finally {
+      sending = false;
+      notifyListeners();
+    }
+  }
 }
 
 class DesktopPairing {
@@ -55,6 +98,9 @@ class DesktopLink extends ChangeNotifier {
   final Set<String> _dials = {};
   final Set<LinkPeer> _pairingPeers = {};
   final Map<String, LinkPeer> _confirming = {};
+  final Map<(String, String), LinkedDraft> _drafts = {};
+  static const _maxDrafts = 50;
+  static const _maxDraftBytes = 32 * 1024 * 1024;
 
   List<LinkedDesktop> get hosts => List.unmodifiable(_hosts.values);
   LinkedDesktop? get host => _hosts[_activeId];
@@ -80,6 +126,19 @@ class DesktopLink extends ChangeNotifier {
 
   /// A snapshot from this host's current, authenticated connection only.
   LinkState? stateOf(String id) => _connections[id]?.liveState;
+
+  /// Keep recent inactive drafts within an attachment budget. The open
+  /// draft is always kept, even when its content alone exceeds the budget.
+  LinkedDraft draftFor(String hostId, String sessionId) {
+    final key = (hostId, sessionId);
+    final current = _drafts.remove(key) ?? LinkedDraft();
+    _drafts.removeWhere((_, draft) => draft.text.isEmpty && !draft.sending);
+    var bytes = _drafts.values.fold<int>(0, (sum, draft) => sum + draft._bytes);
+    while (_drafts.length >= _maxDrafts || bytes > _maxDraftBytes) {
+      bytes -= _drafts.remove(_drafts.keys.first)!._bytes;
+    }
+    return _drafts[key] = current;
+  }
 
   bool get canCreateSession => switch (_activeId) {
     final id? => canCreateSessionOn(id),
@@ -446,6 +505,7 @@ class DesktopLink extends ChangeNotifier {
 
   void _removeHost(String id) {
     if (_hosts.remove(id) == null) return;
+    _drafts.removeWhere((key, _) => key.$1 == id);
     if (_activeId == id) _activate(null);
     if (_filteredId == id) _filteredId = null;
     _connections.remove(id)?.detach();
@@ -618,6 +678,7 @@ class DesktopLink extends ChangeNotifier {
         current.draftProject = null;
       } else if (current.draftProject == null ||
           !snapshot.projects.any((p) => p.id == current.draftProject)) {
+        _drafts.remove((link.id, current.id));
         _unfollow(current);
         _clearSession();
       }
@@ -1128,8 +1189,10 @@ class DesktopLink extends ChangeNotifier {
       _sessionAction(hostId, LinkMethods.archive, {'session': session});
 
   /// Deletes it on the host, with its conversation.
-  Future<void> deleteSession(String hostId, String session) =>
-      _sessionAction(hostId, LinkMethods.delete, {'session': session});
+  Future<void> deleteSession(String hostId, String session) async {
+    await _sessionAction(hostId, LinkMethods.delete, {'session': session});
+    _drafts.remove((hostId, session));
+  }
 
   Future<void> _sessionAction(
     String hostId,
@@ -1200,6 +1263,7 @@ class DesktopLink extends ChangeNotifier {
       link.detach();
     }
     _connections.clear();
+    _drafts.clear();
     _clearSession();
     super.dispose();
   }

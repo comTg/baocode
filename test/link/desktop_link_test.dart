@@ -5,6 +5,7 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bao_link/bao_link.dart';
 import 'package:bao_markdown/bao_markdown.dart';
+import 'package:baocode/chat/chat_find.dart' show ChatFindBar;
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart'
@@ -13,7 +14,7 @@ import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/composer/composer.dart' show ComposerSendButton;
 import 'package:baocode/chat/composer/composer_controller.dart';
 import 'package:baocode/chat/composer/composer_embeds.dart'
-    show ComposerImageChip;
+    show ComposerImageChip, ComposerPastedTextChip, ComposerTokenChip;
 import 'package:baocode/chat/composer/composer_surface.dart';
 import 'package:baocode/chat/composer/suggestion_menu.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
@@ -389,7 +390,8 @@ void main() {
   ) async {
     final composer = await openLinkedDesktop(tester);
     final controller =
-        tester.widget<MarkdownEditor>(composer).controller as ComposerController;
+        tester.widget<MarkdownEditor>(composer).controller
+            as ComposerController;
     Finder inMenu(Finder finder) =>
         find.descendant(of: find.byType(SuggestionMenu), matching: finder);
     const detail = '[task]  Delegate this task to a faster model';
@@ -410,7 +412,8 @@ void main() {
     expect(inMenu(find.text(detail)), findsOneWidget);
     await tester.tap(inMenu(find.text('/flash-delegate')));
     await tester.pump();
-    expect(controller.text, '看看 /flash-delegate ');
+    expect(controller.plainText, '看看 /flash-delegate ');
+    expect(find.byType(ComposerTokenChip), findsOneWidget);
     expect(find.byType(SuggestionMenu), findsNothing);
     expect(kernel.sent, hasLength(1));
 
@@ -421,11 +424,14 @@ void main() {
     expect(inMenu(find.text('/review')), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
-    expect(controller.text, '/flash-delegate ');
+    expect(controller.plainText, '/flash-delegate ');
+    expect(find.byType(ComposerTokenChip), findsOneWidget);
     expect(find.byType(SuggestionMenu), findsNothing);
     expect(kernel.sent, hasLength(1));
 
-    await _enterDraft(tester, composer, '${controller.text}帮我把这个任务做完');
+    controller.replace(controller.length, controller.length, '帮我把这个任务做完');
+    await tester.pump();
+    expect(find.byType(ComposerTokenChip), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
@@ -437,6 +443,174 @@ void main() {
 
     await closeLinkedDesktop(tester);
   });
+
+  testWidgets('linked drafts and quotes stay with their conversation', (
+    tester,
+  ) async {
+    late AgentThread other;
+    late _ApprovalKernel first;
+    final composer = await openLinkedDesktop(
+      tester,
+      beforePairing: () {
+        first = kernel;
+        other = workspace.startAgent(workspace.projects.first);
+        other.session.attach();
+        other.session.send(const ComposerMessage(text: 'Another conversation'));
+      },
+    );
+    ComposerController draft() =>
+        tester.widget<MarkdownEditor>(composer).controller
+            as ComposerController;
+    Future<void> open(AgentThread target) async {
+      client.desktops.openSession(WorkspaceBridge.idOf(target));
+      await tester.pumpAndSettle();
+    }
+
+    await _enterDraft(tester, composer, '解释一下');
+    tester.widget<ChatHistoryView>(find.byType(ChatHistoryView)).onQuote!(
+      'Already worked here.',
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ComposerPastedTextChip), findsOneWidget);
+    expect(draft().plainText.trim(), '解释一下 [Quote #1]');
+    expect(first.sent, hasLength(1));
+    await open(other);
+    expect(draft().text, isEmpty);
+    await _enterDraft(tester, composer, 'other draft');
+    await open(thread);
+    expect(draft().plainText.trim(), '解释一下 [Quote #1]');
+    expect(find.byType(ComposerPastedTextChip), findsOneWidget);
+    await tester.tap(composer);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(first.sent.last.text, startsWith('解释一下 [Quote #1]'));
+    expect(first.sent.last.text, contains('Already worked here.'));
+    await open(other);
+    expect(draft().text, 'other draft');
+    await open(thread);
+    expect(draft().text, isEmpty);
+    await closeLinkedDesktop(tester);
+  });
+
+  test(
+    'late send confirmation clears only the matching linked draft',
+    () async {
+      await setUpLinks();
+      final link = client.desktops;
+      final draft = link.draftFor('one', 's')..edit('original', const []);
+      final ack = Completer<void>();
+      final sent = draft.send((_) => ack.future);
+      final other = link.draftFor('two', 's')..edit('another host', const []);
+      expect(link.draftFor('one', 's').sending, isTrue);
+      ack.complete();
+      await sent;
+      expect(link.draftFor('one', 's').text, isEmpty);
+      expect(other.text, 'another host');
+      final next = Completer<void>();
+      final second = other.send((_) => next.future);
+      other.edit('changed', const []);
+      next.complete();
+      await second;
+      expect(other.text, 'changed');
+      late String failedId;
+      await expectLater(
+        other.send((id) async {
+          failedId = id;
+          throw StateError('offline');
+        }),
+        throwsStateError,
+      );
+      expect(other.text, 'changed');
+      await other.send((id) async => expect(id, failedId));
+      expect(other.text, isEmpty);
+    },
+  );
+
+  Future<void> control(
+    WidgetTester tester,
+    LogicalKeyboardKey key, {
+    bool alt = false,
+  }) async {
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    if (alt) await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(key);
+    if (alt) await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('find searches linked history and returns focus to the draft', (
+    tester,
+  ) async {
+    final composer = await openLinkedDesktop(tester);
+    await _enterDraft(tester, composer, 'keep me');
+    await control(tester, LogicalKeyboardKey.keyF);
+    final bar = find.byType(ChatFindBar);
+    expect(bar, findsOneWidget);
+    final search = tester.widget<ChatFindBar>(bar).find;
+    expect(search.visible, isTrue);
+    expect(search.focusNode.hasFocus, isTrue);
+    search.text.text = 'Already worked here';
+    await tester.pumpAndSettle();
+    expect(search.matches, isNotEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(search.visible, isFalse);
+    final editor = tester.widget<MarkdownEditor>(composer);
+    expect(editor.focusNode!.hasFocus, isTrue);
+    expect(editor.controller.text, 'keep me');
+    await closeLinkedDesktop(tester);
+  });
+
+  testWidgets(
+    'linked approval keys allow once or deny without sending the draft',
+    (tester) async {
+      final composer = await openLinkedDesktop(tester);
+      await _enterDraft(tester, composer, 'not sent');
+      for (final deny in [false, true]) {
+        kernel.ask(
+          ApprovalRequest(
+            id: 'request-$deny',
+            title: 'Allow?',
+            toolName: 'Shell',
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pumpAndSettle();
+        expect(client.desktops.session!.interaction?['id'], 'request-$deny');
+        if (!deny) {
+          tester.testTextInput.updateEditingValue(
+            const TextEditingValue(
+              text: 'not sent',
+              selection: TextSelection.collapsed(offset: 8),
+              composing: TextRange(start: 4, end: 8),
+            ),
+          );
+          await tester.pump();
+          await control(tester, LogicalKeyboardKey.enter);
+          expect(kernel.decisions, isEmpty);
+          await _enterDraft(tester, composer, 'not sent');
+        }
+        await control(tester, LogicalKeyboardKey.enter, alt: deny);
+        expect(
+          kernel.decisions.last,
+          deny ? ApprovalDecision.deny : ApprovalDecision.allowOnce,
+        );
+        await tester.pump(const Duration(milliseconds: 200));
+      }
+      expect(kernel.decisions, [
+        ApprovalDecision.allowOnce,
+        ApprovalDecision.deny,
+      ]);
+      expect(kernel.sent, hasLength(1));
+      expect(
+        tester.widget<MarkdownEditor>(composer).controller.text,
+        'not sent',
+      );
+      await closeLinkedDesktop(tester);
+    },
+  );
 
   testWidgets('commands that arrive late show, update and clear while typed', (
     tester,
@@ -1037,10 +1211,27 @@ void main() {
     );
     expect(kernel.sent, hasLength(3));
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    client.desktops.selectHost(null);
-    unawaited(host.setDesktopEnabled(false));
+    // Switch away and reopen with fresh editor state. Retain the actual
+    // picture data, not just the placeholders and their positions.
+    final before = controller.plainText;
+    final other = workspace.startAgent(workspace.projects.first);
+    other.session.attach();
+    other.session.send(const ComposerMessage(text: 'Another conversation'));
+    await tester.pump(const Duration(milliseconds: 200));
+    client.desktops.openSession(WorkspaceBridge.idOf(other));
     await tester.pumpAndSettle();
+    expect(draftImage('big-1.png'), findsNothing);
+    client.desktops.openSession(WorkspaceBridge.idOf(thread));
+    await tester.pumpAndSettle();
+    final restored =
+        tester.widget<MarkdownEditor>(composer).controller
+            as ComposerController;
+    expect(restored, isNot(same(controller)));
+    expect(restored.plainText, before);
+    expect(draftImage('big-1.png'), findsOneWidget);
+    expect(draftImage('big-2.png'), findsOneWidget);
+
+    await closeLinkedDesktop(tester);
   }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 
   test('linked host renumbers in-place image references and appends unplaced images', () async {

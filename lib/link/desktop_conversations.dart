@@ -3,7 +3,7 @@ import 'dart:math' as math;
 
 import 'package:bao_link/bao_link.dart';
 import 'package:bao_markdown/bao_markdown.dart';
-import 'package:flutter/foundation.dart' show compute, listEquals;
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show KeyUpEvent, PlatformException;
 import 'package:path/path.dart' as p;
@@ -26,7 +26,7 @@ import '../chat/composer/composer_context_menu.dart';
 import '../chat/composer/composer_controller.dart';
 import '../chat/composer/composer_embeds.dart';
 import '../chat/composer/composer_files.dart'
-    show ComposerFile, fileReferenceText;
+    show ComposerFile, PastedText, codeAppendix, fileReferenceText;
 import '../chat/composer/composer_images.dart';
 import '../chat/composer/composer_mock_data.dart'
     show Suggestion, SuggestionKind;
@@ -334,16 +334,21 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     with ChatKeyTarget<_DesktopSessionView> {
   final _draft = _LinkedDraft();
   final _inputFocus = FocusNode();
+  final _historyKey = GlobalKey();
+  final _keyScope = FocusNode(
+    debugLabel: 'Linked chat',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
   late final AppLifecycleListener _lifecycle;
+  late final LinkedDraft _saved;
   List<ImageAttachment> get _images => _draft.images;
   int _imageCount = 0;
   bool _pasting = false;
-  bool _sending = false;
+  bool get _sending => _saved.sending;
   bool _choosing = false;
   bool _changingQueue = false;
   bool _contextPanelOpen = false;
-  String? _sendId;
-  (String, List<ImageAttachment>)? _pendingDraft;
   List<String> _pickedReplies = const [];
   AssistantTextItem? _sentSuggestionReply;
   String? _answering;
@@ -356,7 +361,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   late final _drop = _UploadDrop(this);
 
   /// The files the draft names (`@path`), by the paths the host takes.
-  final Set<String> _mentions = {};
+  Set<String> get _mentions => _saved.mentions;
 
   /// The `@` or `/` being typed: where it is in the draft, what follows it,
   /// and which it is.
@@ -416,10 +421,17 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   @override
   bool get chatComposing => _draft.isComposing;
 
+  String? get _approvalId => switch (widget.session.interaction) {
+    {'t': 'approval', 'id': final String request} => request,
+    _ => null,
+  };
+
   @override
   Object? chatContextKey(String key) => switch (key) {
-    ChatContextKeys.inChat ||
+    ChatContextKeys.inChat => _keyScope.hasFocus,
     ChatContextKeys.inChatInput => _inputFocus.hasFocus,
+    // Don't let Ctrl+Enter submit while an approval is being acknowledged.
+    ChatContextKeys.hasToolConfirmation => _approvalId != null,
     ChatContextKeys.inputHasText => _hasDraft,
     ChatContextKeys.requestInProgress => _canStop,
     ChatContextKeys.suggestWidgetVisible => _menuShown,
@@ -427,20 +439,47 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   };
 
   @override
-  Map<String, VoidCallback> get chatCommands => {
-    if (_inputFocus.hasFocus) ChatCommandIds.submit: () => unawaited(_send()),
-    if (widget.session.context != null)
-      ChatCommandIds.toggleContextPanel: _toggleContextPanel,
-    if (_canStop) ChatCommandIds.cancel: () => unawaited(_stop()),
-    if (_canUpload && WindowControls.canPickFiles)
-      ChatCommandIds.attachContext: () => unawaited(_attach()),
-    if (_menuShown) ...{
-      ChatCommandIds.selectNextSuggestion: () => _moveHighlight(1),
-      ChatCommandIds.selectPrevSuggestion: () => _moveHighlight(-1),
-      ChatCommandIds.acceptSelectedSuggestion: () => _acceptMatch(_highlighted),
-      ChatCommandIds.hideSuggestWidget: _closeMenu,
-    },
-  };
+  Map<String, VoidCallback> get chatCommands {
+    final approval = _approvalId;
+    return {
+      ChatCommandIds.find: () => ChatHistoryView.find(_historyKey),
+      if (approval != null &&
+          _ready &&
+          _answering == null &&
+          _answered != approval) ...{
+        ChatCommandIds.acceptTool: () => unawaited(
+          _answer(approval, const ApprovalAnswer(ApprovalDecision.allowOnce)),
+        ),
+        ChatCommandIds.skipTool: () => unawaited(
+          _answer(approval, const ApprovalAnswer(ApprovalDecision.deny)),
+        ),
+      },
+      if (_inputFocus.hasFocus) ChatCommandIds.submit: () => unawaited(_send()),
+      if (widget.session.context != null)
+        ChatCommandIds.toggleContextPanel: _toggleContextPanel,
+      if (_canStop) ChatCommandIds.cancel: () => unawaited(_stop()),
+      if (_canUpload && WindowControls.canPickFiles)
+        ChatCommandIds.attachContext: () => unawaited(_attach()),
+      if (_menuShown) ...{
+        ChatCommandIds.selectNextSuggestion: () => _moveHighlight(1),
+        ChatCommandIds.selectPrevSuggestion: () => _moveHighlight(-1),
+        ChatCommandIds.acceptSelectedSuggestion: () =>
+            _acceptMatch(_highlighted),
+        ChatCommandIds.hideSuggestWidget: _closeMenu,
+      },
+    };
+  }
+
+  void _quote(String text) {
+    if (text.trim().isEmpty) return;
+    _draft.insertTags([
+      ComposerPastedTextEmbed.of(
+        PastedText(number: _draft.nextQuoteNumber, text: text, quoted: true),
+      ),
+    ], at: _draft.length);
+    _inputFocus.requestFocus();
+    setState(() {});
+  }
 
   void _toggleContextPanel() {
     setState(() => _contextPanelOpen = !_contextPanelOpen);
@@ -470,46 +509,28 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
 
   Future<void> _send() async {
     if (!_hasDraft || !_canSend || _imagesRefused) return;
-    final content = _draft.text;
     final text = _draft.plainText.trim();
     final images = _images;
     final reply = widget.session.suggestedReply?.item;
-    final pending = _pendingDraft;
-    // A retry of the same draft keeps its id, even after a caret move.
-    if (pending == null ||
-        pending.$1 != text ||
-        !listEquals(pending.$2, images)) {
-      _sendId = encodeKey(randomBytes(16));
-      _pendingDraft = (text, images);
-    }
     setState(() {
-      _sending = true;
       _error = null;
-      // What went wrong before is no longer what the user is at.
       widget.session.failure = null;
     });
     try {
-      await widget.link.send(
-        widget.session,
-        text,
-        _sendId!,
-        suggestReplies: PromptSuggestions.current(),
-        images: images,
-        mentions: [
-          for (final path in _mentions)
-            if (text.contains(fileReferenceText(path))) path,
-        ],
+      await _saved.send(
+        (id) => widget.link.send(
+          widget.session,
+          text + codeAppendix(_draft.quotes),
+          id,
+          suggestReplies: PromptSuggestions.current(),
+          images: images,
+          mentions: [
+            for (final path in _mentions)
+              if (text.contains(fileReferenceText(path))) path,
+          ],
+        ),
       );
-      if (!mounted) return;
-      // The send can be confirmed before the next history update arrives.
-      if (reply != null) _sentSuggestionReply = reply;
-      if (_draft.text == content) {
-        _pickedReplies = const [];
-        _mentions.clear();
-        _draft.clear();
-      }
-      _pendingDraft = null;
-      _sendId = null;
+      if (mounted && reply != null) _sentSuggestionReply = reply;
     } on Object catch (error) {
       if (mounted) {
         setState(
@@ -522,9 +543,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
               : context.l10n.desktopLinkSendError,
         );
       }
-    } finally {
-      if (mounted) setState(() => _sending = false);
     }
+  }
+
+  void _sendFinished() {
+    if (_saved.text.isEmpty) {
+      _pickedReplies = const [];
+      _draft.clear();
+    }
+    setState(() {});
   }
 
   /// Stops the host's turn, once asked when tasks run in the background:
@@ -663,10 +690,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     _replaceDraft(range, '$gap${fileReferenceText(path)} ');
   }
 
-  /// Puts `/command ` in the draft in place of [replace], as plain text:
-  /// not a file mention, and not sent.
-  void _insertCommand(String command, TextRange replace) {
-    _replaceDraft(replace, '/$command ');
+  /// Puts [suggestion] in the draft in place of [replace], as its tag.
+  void _insertCommand(Suggestion suggestion, TextRange replace) {
+    final token = ComposerTokenEmbed.fromSuggestion(suggestion);
+    _replaceDraft(replace, '${token.atom} ');
   }
 
   static final _mentionTrigger = RegExp(r'(?:^|\s)@([^\s@"]*)$');
@@ -702,6 +729,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   /// An `@` or `/` typed just before the caret opens the files to name or
   /// the session's commands; what follows it picks among them.
   void _draftChanged() {
+    _saved
+      ..selection = _draft.selection
+      ..lastImageNumber = _draft.lastImageNumber
+      ..edit(_draft.text, _images);
     final count = _images.length;
     if (count < _imageCount) _error = null;
     _imageCount = count;
@@ -845,7 +876,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final suggestion = _matches[index].suggestion;
     final replace = TextRange(start: trigger.start, end: caret);
     if (trigger.kind == SuggestionKind.command) {
-      _insertCommand(suggestion.value, replace);
+      _insertCommand(suggestion, replace);
     } else {
       _insertMention(suggestion.value, replace: replace);
     }
@@ -1097,6 +1128,10 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onResume: () => setState(() {}));
+    _saved = widget.link.draftFor(widget.host.id, widget.session.id);
+    _draft.restore(_saved);
+    _imageCount = _draft.images.length;
+    _saved.addListener(_sendFinished);
     _draft.addListener(_draftChanged);
   }
 
@@ -1132,7 +1167,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   @override
   void dispose() {
     _rankLater?.cancel();
+    _saved.removeListener(_sendFinished);
     _lifecycle.dispose();
+    _keyScope.dispose();
     _draft.dispose();
     _inputFocus.dispose();
     super.dispose();
@@ -1141,7 +1178,14 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([ChatWidth.current, ChatMinimap.enabled]),
-    builder: (context, _) => _buildSession(context),
+    builder: (context, _) => Focus(
+      focusNode: _keyScope,
+      // Never focused itself: no semantics of its own.
+      includeSemantics: false,
+      onKeyEvent: (node, event) =>
+          ChatKeys.dispatch(event) ?? KeyEventResult.ignored,
+      child: _buildSession(context),
+    ),
   );
 
   Widget _buildSession(BuildContext context) {
@@ -1177,11 +1221,16 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final history = PlanStartScope(
       session: current,
       child: ChatHistoryView(
+        key: _historyKey,
         feed: current,
         underTitle: true,
         maxContentWidth: width,
         minimap: ChatMinimap.enabled.value,
         messageEditor: controls ? _messageEditor : null,
+        onFindClosed: () {
+          if (mounted) _inputFocus.requestFocus();
+        },
+        onQuote: _quote,
       ),
     );
     return Column(
@@ -1598,6 +1647,29 @@ class _LinkedDraft extends ComposerController {
   int _imagesVersion = -1;
   List<ImageAttachment> _images = const [];
 
+  int get lastImageNumber => _lastNumber;
+
+  void restore(LinkedDraft saved) {
+    _pool = {for (final image in saved.images) image.number!: image};
+    _lastNumber = saved.lastImageNumber;
+    text = saved.text;
+    selection = saved.selection.isValid && saved.selection.end <= length
+        ? saved.selection
+        : TextSelection.collapsed(offset: length);
+  }
+
+  Iterable<PastedText> get quotes sync* {
+    for (final entry in embeds) {
+      if (entry.embed.type == ComposerPastedTextEmbed.type) {
+        final pasted = ComposerPastedTextEmbed.decode(entry.embed.data);
+        if (pasted.quoted) yield pasted;
+      }
+    }
+  }
+
+  int get nextQuoteNumber =>
+      quotes.fold<int>(0, (n, quote) => math.max(n, quote.number)) + 1;
+
   List<ImageAttachment> get images {
     if (_imagesVersion == textVersion) return _images;
     _imagesVersion = textVersion;
@@ -1665,7 +1737,7 @@ class _LinkedDraft extends ComposerController {
       currentImageCount: images.length,
       maxImages: maxComposerImages,
       nextPastedNumber: 1,
-      nextQuoteNumber: 1,
+      nextQuoteNumber: nextQuoteNumber,
     );
     final used = {for (final image in images) image.number!};
     final added = <int, ImageAttachment>{};
