@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
@@ -146,6 +147,29 @@ class PluginDesktopLoginResult {
   String toString() => 'PluginDesktopLoginResult(redacted)';
 }
 
+/// Trusted one-time handoff that exchanges a validated PAT for reviewed
+/// credentials. Callers inject the only implementation; this file contains no
+/// network exchange.
+typedef QoderPatExchange = Future<PluginDesktopLoginResult> Function({
+  required String pat,
+  required String transactionId,
+  required Future<void> cancelled,
+});
+
+/// Trusted local confirmation for the Qoder PAT handoff. [cancelled] completes
+/// when the operation is cancelled or times out so the prompt can close.
+typedef QoderPatConfirmUser = Future<bool> Function(
+  ModelPluginSite site,
+  Future<void> cancelled,
+);
+
+typedef _DesktopLoginOperationFactory =
+    FutureOr<PluginDesktopLoginOperation> Function(
+      ModelPluginSite site,
+      PluginLoginCancellation cancellation,
+      bool Function() isStopped,
+    );
+
 /// Browser handoff boundary for [PluginAccountLoginAdapter].
 ///
 /// Produces no network requests or tokens itself: an approved site's injected
@@ -164,7 +188,7 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
     approvedClients: pluginDesktopLoginApprovedClients,
     approvedPatSites: const <ModelPluginSite>{},
     operationFactory: null,
-    confirmUser: confirmUser,
+    confirmUser: (site, _) => confirmUser(site),
     isSecureStorageAvailable: isSecureStorageAvailable,
     openInBrowser: _openSystemBrowser,
     now: now,
@@ -183,7 +207,68 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
     approvedClients: const <ModelPluginSite, PluginDesktopLoginClient>{},
     approvedPatSites: pluginPatLoginApprovedSites,
     operationFactory: null,
+    confirmUser: (site, _) => confirmPatUser(site),
+    isSecureStorageAvailable: isSecureStorageAvailable,
+    openInBrowser: null,
+    now: now,
+    timeout: timeout,
+  );
+
+  /// Production Qoder international PAT adapter. Fails closed unless
+  /// [pluginPatLoginApprovedSites] approves [ModelPluginSite.qoder]; the
+  /// domestic site is never enabled and callbacks alone cannot enable login.
+  factory PluginDesktopLoginAdapter.qoderPat({
+    required QoderPatConfirmUser confirmPatUser,
+    required Future<bool> Function() isSecureStorageAvailable,
+    required Future<String?> Function(Future<void> cancelled) prompt,
+    required QoderPatExchange exchange,
+    DateTime Function()? now,
+    Duration timeout = pluginDesktopLoginDefaultTimeout,
+  }) => PluginDesktopLoginAdapter._(
+    method: PluginDesktopLoginMethod.pat,
+    approvedClients: const <ModelPluginSite, PluginDesktopLoginClient>{},
+    approvedPatSites:
+        pluginPatLoginApprovedSites.contains(ModelPluginSite.qoder)
+        ? const <ModelPluginSite>{ModelPluginSite.qoder}
+        : const <ModelPluginSite>{},
+    operationFactory: (site, cancellation, isStopped) => _newQoderPatOperation(
+      site,
+      prompt: prompt,
+      exchange: exchange,
+      cancellation: cancellation,
+      isStopped: isStopped,
+    ),
     confirmUser: confirmPatUser,
+    isQoderPat: true,
+    isSecureStorageAvailable: isSecureStorageAvailable,
+    openInBrowser: null,
+    now: now,
+    timeout: timeout,
+  );
+
+  /// Testing variant of [PluginDesktopLoginAdapter.qoderPat] that simulates
+  /// approval for [ModelPluginSite.qoder] only.
+  @visibleForTesting
+  factory PluginDesktopLoginAdapter.qoderPatForTesting({
+    required QoderPatConfirmUser confirmPatUser,
+    required Future<bool> Function() isSecureStorageAvailable,
+    required Future<String?> Function(Future<void> cancelled) prompt,
+    required QoderPatExchange exchange,
+    DateTime Function()? now,
+    Duration timeout = pluginDesktopLoginDefaultTimeout,
+  }) => PluginDesktopLoginAdapter._(
+    method: PluginDesktopLoginMethod.pat,
+    approvedClients: const <ModelPluginSite, PluginDesktopLoginClient>{},
+    approvedPatSites: const <ModelPluginSite>{ModelPluginSite.qoder},
+    operationFactory: (site, cancellation, isStopped) => _newQoderPatOperation(
+      site,
+      prompt: prompt,
+      exchange: exchange,
+      cancellation: cancellation,
+      isStopped: isStopped,
+    ),
+    confirmUser: confirmPatUser,
+    isQoderPat: true,
     isSecureStorageAvailable: isSecureStorageAvailable,
     openInBrowser: null,
     now: now,
@@ -203,8 +288,8 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
     method: PluginDesktopLoginMethod.browser,
     approvedClients: approvedClients,
     approvedPatSites: const <ModelPluginSite>{},
-    operationFactory: operationFactory,
-    confirmUser: confirmUser,
+    operationFactory: (site, _, _) => operationFactory(site),
+    confirmUser: (site, _) => confirmUser(site),
     isSecureStorageAvailable: isSecureStorageAvailable,
     openInBrowser: openInBrowser,
     now: now,
@@ -224,8 +309,8 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
     method: PluginDesktopLoginMethod.pat,
     approvedClients: const <ModelPluginSite, PluginDesktopLoginClient>{},
     approvedPatSites: approvedSites,
-    operationFactory: operationFactory,
-    confirmUser: confirmPatUser,
+    operationFactory: (site, _, _) => operationFactory(site),
+    confirmUser: (site, _) => confirmPatUser(site),
     isSecureStorageAvailable: isSecureStorageAvailable,
     openInBrowser: openInBrowserProbe,
     now: now,
@@ -242,6 +327,7 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
     required this._openInBrowser,
     required DateTime Function()? now,
     required Duration timeout,
+    this._isQoderPat = false,
   }) : _approvedClients = Map.unmodifiable(approvedClients),
        _approvedPatSites = Set.unmodifiable(approvedPatSites),
        _now = now ?? DateTime.now,
@@ -254,8 +340,9 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
   final PluginDesktopLoginMethod method;
   final Map<ModelPluginSite, PluginDesktopLoginClient> _approvedClients;
   final Set<ModelPluginSite> _approvedPatSites;
-  final PluginDesktopLoginOperationFactory? _operationFactory;
-  final Future<bool> Function(ModelPluginSite site) _confirmUser;
+  final _DesktopLoginOperationFactory? _operationFactory;
+  final QoderPatConfirmUser _confirmUser;
+  final bool _isQoderPat;
   final Future<bool> Function() _isSecureStorageAvailable;
   final Future<bool> Function(String url)? _openInBrowser;
   final DateTime Function() _now;
@@ -267,9 +354,11 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
     required PluginLoginCancellation cancellation,
   }) async {
     final isPat = method == PluginDesktopLoginMethod.pat;
+    final isQoderPat = _isQoderPat;
     final String? browserClientId;
     if (isPat) {
-      if (!_approvedPatSites.contains(site)) {
+      if (!_approvedPatSites.contains(site) ||
+          (isQoderPat && site != ModelPluginSite.qoder)) {
         throw const PluginDesktopLoginException(
           PluginDesktopLoginFailure.notApproved,
         );
@@ -301,12 +390,36 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
       );
     }
     final stop = _StopRace(cancellation, _timeout);
+    final confirmCancelled = isQoderPat ? Completer<void>() : null;
+    void signalConfirmCancelled() {
+      final completer = confirmCancelled;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete();
+      }
+    }
+
+    if (isQoderPat) {
+      unawaited(stop.future.then<void>((_) => signalConfirmCancelled()));
+      unawaited(
+        cancellation.whenCancelled.then<void>((_) => signalConfirmCancelled()),
+      );
+      if (stop.failure != null || cancellation.isCancelled) {
+        signalConfirmCancelled();
+      }
+    }
     PluginDesktopLoginOperation? operation;
     try {
       final confirmed = await _race<bool>(
         stop,
-        Future<bool>.sync(() => _confirmUser(site)),
+        Future<bool>.sync(
+          () => isQoderPat
+              ? _confirmUser(site, confirmCancelled!.future)
+              : _confirmUser(site, cancellation.whenCancelled),
+        ),
       );
+      if (isQoderPat) {
+        _throwIfStoppedOrCancelled(stop, cancellation);
+      }
       _requireOutcomeBool(
         confirmed,
         error: PluginDesktopLoginFailure.confirmationFailed,
@@ -325,7 +438,11 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
       _throwIfStopped(stop);
 
       final factoryFuture = Future<PluginDesktopLoginOperation>.sync(
-        () => factory(site),
+        () => factory(
+          site,
+          cancellation,
+          () => stop.failure != null || cancellation.isCancelled,
+        ),
       );
       final created = await _race<PluginDesktopLoginOperation>(
         stop,
@@ -343,6 +460,12 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
         error: PluginDesktopLoginFailure.operationFailed,
       );
       operation = current;
+      if (current is _QoderPatOperation) {
+        unawaited(stop.future.then<void>((_) => current.cancel()));
+        if (stop.failure != null || cancellation.isCancelled) {
+          current.cancel();
+        }
+      }
       _throwIfStopped(stop);
 
       final String transactionId;
@@ -402,6 +525,165 @@ class PluginDesktopLoginAdapter implements PluginAccountLoginAdapter {
       }
     }
   }
+}
+
+final Random _qoderPatRandom = Random.secure();
+
+PluginDesktopLoginOperation _newQoderPatOperation(
+  ModelPluginSite site, {
+  required Future<String?> Function(Future<void> cancelled) prompt,
+  required QoderPatExchange exchange,
+  required PluginLoginCancellation cancellation,
+  required bool Function() isStopped,
+}) {
+  if (site != ModelPluginSite.qoder) {
+    throw const PluginDesktopLoginException(
+      PluginDesktopLoginFailure.notApproved,
+    );
+  }
+  final bytes = List<int>.generate(16, (_) => _qoderPatRandom.nextInt(256));
+  final transactionId = bytes
+      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+      .join();
+  return _QoderPatOperation._(
+    transactionId: transactionId,
+    prompt: prompt,
+    exchange: exchange,
+    cancellation: cancellation,
+    isStopped: isStopped,
+  );
+}
+
+class _QoderPatOperation implements PluginDesktopLoginOperation {
+  _QoderPatOperation._({
+    required this.transactionId,
+    required this._prompt,
+    required this._exchange,
+    required this._cancellation,
+    required this._isStopped,
+  }) {
+    unawaited(_cancellation.whenCancelled.then<void>((_) => cancel()));
+    if (_stopped) cancel();
+  }
+
+  @override
+  final String transactionId;
+
+  @override
+  String get authorizationUrl => _patIntegrationLinks[ModelPluginSite.qoder]!;
+
+  final Future<String?> Function(Future<void> cancelled) _prompt;
+  final QoderPatExchange _exchange;
+  final PluginLoginCancellation _cancellation;
+  final bool Function() _isStopped;
+  final Completer<void> _cancelled = Completer<void>();
+
+  @override
+  late final Future<PluginDesktopLoginResult> completion = _run();
+
+  Future<void> get cancelled => _cancelled.future;
+
+  bool get _stopped => _cancellation.isCancelled || _isStopped();
+
+  void _throwIfStopped() {
+    if (_stopped) throw const _QoderPatCancelled();
+  }
+
+  Future<PluginDesktopLoginResult> _run() async {
+    _throwIfStopped();
+    final String? rawPat;
+    try {
+      rawPat = await _prompt(cancelled);
+    } on Object {
+      _throwIfStopped();
+      throw const _QoderPatFailure(PluginDesktopLoginFailure.operationFailed);
+    }
+    _throwIfStopped();
+    if (rawPat == null) {
+      cancel();
+      throw const _QoderPatCancelled();
+    }
+    if (!_validPatInput(rawPat)) {
+      throw const _QoderPatFailure(PluginDesktopLoginFailure.invalidCredential);
+    }
+    _throwIfStopped();
+    final PluginDesktopLoginResult result;
+    try {
+      result = await _exchange(
+        pat: rawPat,
+        transactionId: transactionId,
+        cancelled: cancelled,
+      );
+    } on Object {
+      _throwIfStopped();
+      throw const _QoderPatFailure(PluginDesktopLoginFailure.operationFailed);
+    }
+    _throwIfStopped();
+    if (_credentialContainsPat(result.credential, rawPat)) {
+      throw const _QoderPatFailure(PluginDesktopLoginFailure.invalidCredential);
+    }
+    return result;
+  }
+
+  @override
+  void cancel() {
+    if (!_cancelled.isCompleted) _cancelled.complete();
+  }
+}
+
+class _QoderPatFailure extends PluginDesktopLoginException {
+  const _QoderPatFailure(super.failure);
+}
+
+class _QoderPatCancelled extends _QoderPatFailure
+    implements PluginAccountLoginCancelled {
+  const _QoderPatCancelled() : super(PluginDesktopLoginFailure.cancelled);
+}
+
+void _throwIfStoppedOrCancelled(
+  _StopRace stop,
+  PluginLoginCancellation cancellation,
+) {
+  final failure = stop.failure;
+  if (failure != null) {
+    throw PluginDesktopLoginException(failure);
+  }
+  if (cancellation.isCancelled) {
+    throw const PluginDesktopLoginException(
+      PluginDesktopLoginFailure.cancelled,
+    );
+  }
+}
+
+const _maxPatLength = 4096;
+
+bool _validPatInput(String value) {
+  if (value.length > _maxPatLength || !value.startsWith('pt-')) {
+    return false;
+  }
+  if (value.length == 3) {
+    return false;
+  }
+  for (final unit in value.codeUnits) {
+    if (unit < 0x21 || unit > 0x7e) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _credentialContainsPat(PluginLoginCredential credential, String rawPat) {
+  for (final value in <String?>[
+    credential.uid,
+    credential.machineId,
+    credential.deviceToken,
+    credential.deviceRefresh,
+    credential.chatToken,
+    credential.chatRefresh,
+  ]) {
+    if (value != null && value.contains(rawPat)) return true;
+  }
+  return false;
 }
 
 Future<bool> _openSystemBrowser(String url) => _openSensitiveUrl(url);
@@ -489,7 +771,11 @@ T _requireOutcomeValue<T>(
 }) {
   final stopped = outcome.failure;
   if (stopped != null) throw PluginDesktopLoginException(stopped);
-  if (!outcome.isValue) throw PluginDesktopLoginException(error);
+  if (!outcome.isValue) {
+    final internalError = outcome.error;
+    if (internalError != null) throw internalError;
+    throw PluginDesktopLoginException(error);
+  }
   final value = outcome.value;
   if (value == null) {
     throw const PluginDesktopLoginException(
@@ -521,11 +807,15 @@ Future<_Outcome<T>> _race<T>(_StopRace stop, Future<T> work) {
             : _Outcome<T>.value(value),
       );
     },
-    onError: (Object _, StackTrace _) {
+    onError: (Object error, StackTrace _) {
       final failure = stop.failure;
-      finish(
-        failure != null ? _Outcome<T>.stopped(failure) : _Outcome<T>.failed(),
-      );
+      if (failure != null) {
+        finish(_Outcome<T>.stopped(failure));
+      } else if (error is _QoderPatFailure) {
+        finish(_Outcome<T>.failed(error));
+      } else {
+        finish(_Outcome<T>.failed());
+      }
     },
   );
   stop.future.then<void>((failure) => finish(_Outcome<T>.stopped(failure)));
@@ -569,12 +859,13 @@ class _StopRace {
 }
 
 class _Outcome<T> {
-  _Outcome.value(this.value) : failure = null, isValue = true;
-  _Outcome.failed() : value = null, failure = null, isValue = false;
-  _Outcome.stopped(this.failure) : value = null, isValue = false;
+  _Outcome.value(this.value) : failure = null, error = null, isValue = true;
+  _Outcome.failed([this.error]) : value = null, failure = null, isValue = false;
+  _Outcome.stopped(this.failure) : value = null, error = null, isValue = false;
 
   final T? value;
   final PluginDesktopLoginFailure? failure;
+  final PluginDesktopLoginException? error;
   final bool isValue;
 }
 

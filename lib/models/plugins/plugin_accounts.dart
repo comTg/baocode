@@ -129,6 +129,11 @@ abstract interface class PluginAccountLoginAdapter {
   });
 }
 
+/// Marker for a login adapter error meaning the local user explicitly
+/// cancelled the login, so the manager reports [PluginAccountFailure.cancelled]
+/// instead of [PluginAccountFailure.authFailed].
+abstract interface class PluginAccountLoginCancelled implements Exception {}
+
 /// Sanitized input for an injected refresh adapter. It never appears in
 /// snapshots or coordination metadata.
 class PluginAccountRefreshRequest {
@@ -762,13 +767,16 @@ class PluginAccountManager {
           }),
         );
       },
-      onError: (Object _, StackTrace _) {
+      onError: (Object error, StackTrace _) {
         if (!_isActive(state, attempt)) {
           return;
         }
+        final failure = error is PluginAccountLoginCancelled
+            ? PluginAccountFailure.cancelled
+            : PluginAccountFailure.authFailed;
         unawaited(
           _serialize<void>(state, () async {
-            _failAttempt(state, attempt, PluginAccountFailure.authFailed);
+            _failAttempt(state, attempt, failure);
           }),
         );
       },
