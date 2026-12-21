@@ -327,9 +327,51 @@ List<PromptCommand> _commands(String folder, String source, Plugin? plugin) {
   return out;
 }
 
+/// The skill [skillDir] is, by its `SKILL.md`; null when it has none (that
+/// can be read).
+PromptCommand? _readSkillDir(
+  Directory skillDir,
+  String source,
+  Plugin? plugin,
+) {
+  final file = File(p.join(skillDir.path, 'SKILL.md'));
+  if (!file.existsSync()) return null;
+  final String text;
+  try {
+    text = file.readAsStringSync();
+  } on FileSystemException {
+    return null;
+  }
+  final front = Frontmatter.parse(text);
+  final base = front.string('name') ?? p.basename(skillDir.path);
+  final name = plugin == null ? base : '${plugin.name}:$base';
+  return PromptCommand(
+    name: name,
+    description: front.string('description') ?? _firstLine(front.body) ?? name,
+    body: front.body,
+    path: file.path,
+    source: source,
+    isSkill: true,
+    origin: plugin?.name ?? source,
+    argumentHint: front.string('argument-hint'),
+    allowedTools: front.list('allowed-tools') ?? const [],
+    model: front.string('model'),
+    modelInvocable: !(front.flag('disable-model-invocation') ?? false),
+    userInvocable: front.flag('user-invocable') ?? true,
+    whenToUse: front.string('when_to_use') ?? front.string('when-to-use'),
+    plugin: plugin,
+  );
+}
+
 List<PromptCommand> _skills(String folder, String source, Plugin? plugin) {
   final dir = Directory(folder);
   if (!dir.existsSync()) return const [];
+  // A plugin may name a skill's own folder rather than one of skills. Not
+  // so the user's and the project's: a stray `SKILL.md` in theirs must not
+  // hide the skills beside it.
+  if (plugin != null) {
+    if (_readSkillDir(dir, source, plugin) case final direct?) return [direct];
+  }
   final out = <PromptCommand>[];
   final entries = [
     for (final entry in dir.listSync(followLinks: true))
@@ -341,36 +383,9 @@ List<PromptCommand> _skills(String folder, String source, Plugin? plugin) {
         Directory(entry.path),
   ]..sort((a, b) => a.path.compareTo(b.path));
   for (final skillDir in entries) {
-    final file = File(p.join(skillDir.path, 'SKILL.md'));
-    if (!file.existsSync()) continue;
-    final String text;
-    try {
-      text = file.readAsStringSync();
-    } on FileSystemException {
-      continue;
+    if (_readSkillDir(skillDir, source, plugin) case final skill?) {
+      out.add(skill);
     }
-    final front = Frontmatter.parse(text);
-    final base = front.string('name') ?? p.basename(skillDir.path);
-    final name = plugin == null ? base : '${plugin.name}:$base';
-    out.add(
-      PromptCommand(
-        name: name,
-        description:
-            front.string('description') ?? _firstLine(front.body) ?? name,
-        body: front.body,
-        path: file.path,
-        source: source,
-        isSkill: true,
-        origin: plugin?.name ?? source,
-        argumentHint: front.string('argument-hint'),
-        allowedTools: front.list('allowed-tools') ?? const [],
-        model: front.string('model'),
-        modelInvocable: !(front.flag('disable-model-invocation') ?? false),
-        userInvocable: front.flag('user-invocable') ?? true,
-        whenToUse: front.string('when_to_use') ?? front.string('when-to-use'),
-        plugin: plugin,
-      ),
-    );
   }
   return out;
 }
