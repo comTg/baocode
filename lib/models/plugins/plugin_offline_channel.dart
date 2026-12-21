@@ -90,6 +90,7 @@ const Map<String, PluginOfflineFailure> _operationErrorFailures = {
 /// channel or process operation.
 enum PluginOfflinePurpose {
   simulatedAuth('simulated-auth'),
+  simulatedPat('simulated-pat'),
   simulatedCatalog('simulated-catalog');
 
   const PluginOfflinePurpose(this.wireName);
@@ -258,6 +259,7 @@ enum _Stage {
   handshake,
   polling,
   pollApproved,
+  awaitingPatExchange,
   exchanged,
   identityDone,
   awaitingCatalog,
@@ -530,9 +532,11 @@ class PluginOfflineChannel {
       _fail(PluginOfflineFailure.handshakeFailed);
       return;
     }
-    _stage = purpose == PluginOfflinePurpose.simulatedAuth
-        ? _Stage.polling
-        : _Stage.awaitingCatalog;
+    _stage = switch (purpose) {
+      PluginOfflinePurpose.simulatedAuth => _Stage.polling,
+      PluginOfflinePurpose.simulatedPat => _Stage.awaitingPatExchange,
+      PluginOfflinePurpose.simulatedCatalog => _Stage.awaitingCatalog,
+    };
   }
 
   void _onOperationFrame(Map<String, dynamic> frame) {
@@ -631,13 +635,17 @@ class PluginOfflineChannel {
         _pollCount++;
         return true;
       case 'auth.exchange':
-        if (purpose != PluginOfflinePurpose.simulatedAuth ||
-            _stage != _Stage.pollApproved) {
-          return _protocolFailure();
+        if (purpose == PluginOfflinePurpose.simulatedAuth &&
+            _stage == _Stage.pollApproved) {
+          return true;
         }
-        return true;
+        if (purpose == PluginOfflinePurpose.simulatedPat &&
+            _stage == _Stage.awaitingPatExchange) {
+          return true;
+        }
+        return _protocolFailure();
       case 'auth.identity':
-        if (purpose != PluginOfflinePurpose.simulatedAuth ||
+        if (purpose == PluginOfflinePurpose.simulatedCatalog ||
             _stage != _Stage.exchanged) {
           return _protocolFailure();
         }
@@ -777,16 +785,18 @@ class PluginOfflineChannel {
       return;
     }
     _lastSeq = seq;
-    if (purpose == PluginOfflinePurpose.simulatedAuth) {
-      _completeAuth(result);
-    } else {
+    if (purpose == PluginOfflinePurpose.simulatedCatalog) {
       _completeCatalog(result);
+    } else {
+      _completeAuth(result);
     }
   }
 
   void _completeAuth(Map<String, dynamic> result) {
     final hasIdentity = _stage == _Stage.identityDone;
-    if (_stage != _Stage.exchanged && !hasIdentity) {
+    if (!hasIdentity &&
+        (purpose == PluginOfflinePurpose.simulatedPat ||
+            _stage != _Stage.exchanged)) {
       _fail(PluginOfflineFailure.protocolFailed);
       return;
     }

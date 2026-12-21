@@ -35,6 +35,16 @@ typedef PluginPreviewChannelFactory = FutureOr<PluginPreviewChannel> Function(
   PluginOfflinePurpose purpose,
 );
 
+/// Explicit simulated login mode for [PluginPreviewSession.login].
+enum PluginPreviewLoginMethod {
+  browser(PluginOfflinePurpose.simulatedAuth),
+  pat(PluginOfflinePurpose.simulatedPat);
+
+  const PluginPreviewLoginMethod(this.purpose);
+
+  final PluginOfflinePurpose purpose;
+}
+
 /// Fixed, sanitized error raised by the preview session's gated responder.
 class PluginPreviewSessionException implements Exception {
   const PluginPreviewSessionException(this.message);
@@ -128,19 +138,28 @@ class PluginPreviewSession {
     return _registry.providerFor(site);
   }
 
-  /// Starts a simulated login. Concurrent calls for the same site join the
-  /// in-flight attempt. A successful login never publishes models.
-  Future<PluginAccountSnapshot> login(ModelPluginSite site) {
+  /// Starts a simulated login using [method]. Concurrent calls with the same
+  /// method join the in-flight attempt; a different method while any login is
+  /// in flight returns `busy` without side effects. A successful login never
+  /// publishes models.
+  Future<PluginAccountSnapshot> login(
+    ModelPluginSite site, {
+    PluginPreviewLoginMethod method = PluginPreviewLoginMethod.browser,
+  }) {
     if (_closed) {
       return Future.value(_failureSnapshot(site, PluginAccountFailure.closed));
     }
     final state = _sites[site]!;
     final existing = state.loginFuture;
-    if (existing != null) return existing;
+    if (existing != null) {
+      if (state.loginMethod == method) return existing;
+      return Future.value(_failureSnapshot(site, PluginAccountFailure.busy));
+    }
     _invalidateAccount(site, bumpGeneration: true);
     final generation = state.generation;
-    final capture = _LoginCapture(generation);
+    final capture = _LoginCapture(generation, method);
     state.loginCapture = capture;
+    state.loginMethod = method;
     final future = _runLogin(site, state, capture);
     state.loginFuture = future;
     return future;
@@ -170,6 +189,7 @@ class PluginPreviewSession {
     } finally {
       if (state.loginCapture == capture) state.loginCapture = null;
       state.loginFuture = null;
+      state.loginMethod = null;
     }
   }
 
@@ -673,9 +693,10 @@ class _LoginIdentity {
 }
 
 class _LoginCapture {
-  _LoginCapture(this.generation);
+  _LoginCapture(this.generation, this.method);
 
   final int generation;
+  final PluginPreviewLoginMethod method;
   _LoginIdentity? identity;
 }
 
@@ -742,6 +763,7 @@ class _SiteState {
   _PublishedCatalog? published;
   _LoginCapture? loginCapture;
   Future<PluginAccountSnapshot>? loginFuture;
+  PluginPreviewLoginMethod? loginMethod;
   _SyncOperation? sync;
   Timer? expiryTimer;
   final Set<_GateRun> runs = {};
@@ -781,10 +803,7 @@ class _SessionLoginAdapter implements PluginAccountLoginAdapter {
       if (current != null) _cancelPreviewChannel(current);
       return cancelledOpen;
     });
-    final openFuture = _session._openChannel(
-      site,
-      PluginOfflinePurpose.simulatedAuth,
-    );
+    final openFuture = _session._openChannel(site, capture.method.purpose);
     final first = await Future.any<Object?>([openFuture, cancelFuture]);
     if (cancelled || identical(first, cancelledOpen)) {
       unawaited(
@@ -832,7 +851,14 @@ class _SessionLoginAdapter implements PluginAccountLoginAdapter {
       throw _failedException;
     }
     final identity = result.identity;
-    if (identity != null && identity.uid != result.uid) {
+    final isPat = capture.method == PluginPreviewLoginMethod.pat;
+    if (isPat) {
+      if (identity == null ||
+          identity.uid != result.uid ||
+          !_validPreviewLabel(identity.label)) {
+        throw _failedException;
+      }
+    } else if (identity != null && identity.uid != result.uid) {
       throw _failedException;
     }
     capture.identity = _LoginIdentity(
@@ -844,11 +870,12 @@ class _SessionLoginAdapter implements PluginAccountLoginAdapter {
       uid: result.uid,
       machineId: 'synthetic-machine-${site.wireName}',
       expiresAtMillis: result.expiresAtMillis,
-      deviceToken: result.syntheticToken,
+      deviceToken: isPat ? '' : result.syntheticToken,
       deviceRefresh: null,
       chatToken: result.syntheticToken,
       chatRefresh: null,
       deviceChat: false,
+      patAuth: isPat,
     );
   }
 }

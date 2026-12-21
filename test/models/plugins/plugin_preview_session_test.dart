@@ -16,6 +16,7 @@ import 'package:path/path.dart' as p;
 const _qoder = ModelPluginSite.qoder;
 const _cn = ModelPluginSite.qoderCn;
 const _authPurpose = PluginOfflinePurpose.simulatedAuth;
+const _patPurpose = PluginOfflinePurpose.simulatedPat;
 const _catalogPurpose = PluginOfflinePurpose.simulatedCatalog;
 
 final PluginOfflinePackage _fixturePackage = PluginOfflinePackage(
@@ -114,6 +115,8 @@ PluginOfflineAuthResult _authResult(
   String? uid,
   Duration ttl = const Duration(hours: 1),
   String? token,
+  String? identityUid,
+  bool withIdentity = true,
 }) {
   final id = uid ?? 'fixture-${site.wireName}';
   return PluginOfflineAuthResult(
@@ -121,7 +124,12 @@ PluginOfflineAuthResult _authResult(
     uid: id,
     expiresAtMillis: clock.millis + ttl.inMilliseconds,
     syntheticToken: token ?? 'synthetic-token-${site.wireName}',
-    identity: PluginOfflineIdentity(uid: id, label: 'Fixture ${site.wireName}'),
+    identity: withIdentity
+        ? PluginOfflineIdentity(
+            uid: identityUid ?? id,
+            label: 'Fixture ${site.wireName}',
+          )
+        : null,
   );
 }
 
@@ -295,6 +303,11 @@ void _expectEmptySelection(PluginPreviewSession session) {
   expect(selection.proxyModelRefs, isEmpty);
   selection.dispose();
 }
+
+Future<PluginAccountSnapshot> _loginPat(
+  PluginPreviewSession session,
+  ModelPluginSite site,
+) => session.login(site, method: PluginPreviewLoginMethod.pat);
 
 Future<void> _eventually(bool Function() condition) async {
   final deadline = DateTime.now().add(const Duration(seconds: 5));
@@ -2099,6 +2112,175 @@ void main() {
     expect(retained.bindingFor(retainedThirdProvider), isNull);
     expect(retained.bindingFor(retainedFourthProvider), isNotNull);
     expect(responder.requests, isEmpty);
+  });
+
+  test('PAT 仅接受同站 synthetic 与有效身份，未同步不可选，同步后代理可用', () async {
+    final clock = _Clock(DateTime.utc(2026, 1, 1));
+    final script = _ChannelScript();
+    final responder = _ScriptedResponder();
+    final session = PluginPreviewSession(
+      responder: responder,
+      channelFactory: (site, purpose) => script.call(site, purpose),
+      now: clock.call,
+    );
+    addTearDown(session.close);
+
+    for (final result in [
+      _authResult(_qoder, clock, token: 'pt-raw-pat-value'),
+      _authResult(_qoder, clock, withIdentity: false),
+      _authResult(
+        _qoder,
+        clock,
+        uid: 'pat-user-qoder',
+        identityUid: 'other-user',
+      ),
+    ]) {
+      script.enqueue(_qoder, _patPurpose, _FakeChannel(result: result));
+      final rejected = await _loginPat(session, _qoder);
+      expect(rejected.status, isNot(PluginAccountStatus.connected));
+      expect(rejected.failure, PluginAccountFailure.authFailed);
+    }
+    expect(script.count(_qoder, _authPurpose), 0);
+    expect(script.count(_qoder, _patPurpose), 3);
+    _expectEmptySelection(session);
+
+    script.enqueue(
+      _qoder,
+      _patPurpose,
+      _FakeChannel(result: _authResult(_qoder, clock, uid: 'pat-user-qoder')),
+    );
+    script.enqueue(
+      _cn,
+      _patPurpose,
+      _FakeChannel(result: _authResult(_cn, clock, uid: 'pat-user-cn')),
+    );
+    final qoderAccount = await _loginPat(session, _qoder);
+    final cnAccount = await _loginPat(session, _cn);
+    expect(qoderAccount.status, PluginAccountStatus.connected);
+    expect(cnAccount.status, PluginAccountStatus.connected);
+    expect(qoderAccount.modelsSynced, isFalse);
+    expect(session.providerFor(_qoder), isNull);
+    expect(session.providerFor(_cn), isNull);
+    _expectEmptySelection(session);
+    expect(script.count(_qoder, _authPurpose), 0);
+    expect(script.count(_cn, _authPurpose), 0);
+
+    script.enqueue(
+      _qoder,
+      _catalogPurpose,
+      _FakeChannel(
+        result: _catalogResult(_qoder, [_model('qoder-preview-chat')]),
+      ),
+    );
+    script.enqueue(
+      _cn,
+      _catalogPurpose,
+      _FakeChannel(
+        result: _catalogResult(_cn, [_model('qoder-cn-preview-chat')]),
+      ),
+    );
+    expect(await session.syncCatalog(_qoder), isTrue);
+    expect(await session.syncCatalog(_cn), isTrue);
+    final selection = session.memorySelection();
+    expect(selection.provider(pluginPreviewQoderId), isNotNull);
+    expect(selection.provider(pluginPreviewQoderCnId), isNotNull);
+    final proxy = await _openProxy(selection, session.registry);
+    responder.on(_qoder, (_) => _textTurn('qoder-preview-chat', 'PAT 代理应答'));
+    final answer = await _post(
+      await _messagesUrl(proxy, pluginPreviewQoderId),
+      _request('@$pluginPreviewQoderId/qoder-preview-chat'),
+    );
+    expect(answer.status, 200);
+    expect(answer.text, contains('PAT 代理应答'));
+    expect(responder.requests.single.site, _qoder);
+  });
+
+  test('PAT 登录跨方式互斥且无副作用，可取消，重登作废旧会话与代理', () async {
+    final clock = _Clock(DateTime.utc(2026, 1, 1));
+    final script = _ChannelScript();
+    final responder = _ScriptedResponder();
+    final session = PluginPreviewSession(
+      responder: responder,
+      channelFactory: (site, purpose) => script.call(site, purpose),
+      now: clock.call,
+    );
+    addTearDown(session.close);
+
+    final pendingPat = _FakeChannel();
+    script.enqueue(_qoder, _patPurpose, pendingPat);
+    final patLogin = _loginPat(session, _qoder);
+    await pendingPat.started.future.timeout(const Duration(seconds: 5));
+    final browserConflict = await session.login(_qoder);
+    expect(browserConflict.status, PluginAccountStatus.disconnected);
+    expect(browserConflict.failure, PluginAccountFailure.busy);
+    expect(browserConflict.modelsSynced, isFalse);
+    expect(script.count(_qoder, _authPurpose), 0);
+    expect(script.count(_qoder, _patPurpose), 1);
+    expect(pendingPat.cancelCalls, 0);
+    expect(identical(patLogin, _loginPat(session, _qoder)), isTrue);
+    expect(script.count(_qoder, _patPurpose), 1);
+
+    expect(
+      (await session.cancel(_qoder)).failure,
+      PluginAccountFailure.cancelled,
+    );
+    await _eventually(() => pendingPat.cancelCalls > 0);
+    final cancelledLogin = await patLogin;
+    expect(cancelledLogin.status, isNot(PluginAccountStatus.connected));
+    expect(cancelledLogin.failure, PluginAccountFailure.cancelled);
+    pendingPat.complete(_authResult(_qoder, clock, uid: 'pat-user-qoder'));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    _expectEmptySelection(session);
+    expect(await session.syncCatalog(_qoder), isFalse);
+    expect(script.count(_qoder, _catalogPurpose), 0);
+
+    script.enqueue(
+      _qoder,
+      _patPurpose,
+      _FakeChannel(result: _authResult(_qoder, clock, uid: 'pat-user-qoder')),
+    );
+    script.enqueue(
+      _qoder,
+      _catalogPurpose,
+      _FakeChannel(
+        result: _catalogResult(_qoder, [
+          _model('qoder-preview-chat', 'PAT 目录'),
+        ]),
+      ),
+    );
+    expect(
+      (await _loginPat(session, _qoder)).status,
+      PluginAccountStatus.connected,
+    );
+    expect(await session.syncCatalog(_qoder), isTrue);
+    final selection = session.memorySelection();
+    final proxy = await _openProxy(selection, session.registry);
+    responder.on(_qoder, (_) => _textTurn('qoder-preview-chat', 'PAT 首次'));
+    final first = await _post(
+      await _messagesUrl(proxy, pluginPreviewQoderId),
+      _request('@$pluginPreviewQoderId/qoder-preview-chat'),
+    );
+    expect(first.status, 200);
+    expect(first.text, contains('PAT 首次'));
+
+    script.enqueue(
+      _qoder,
+      _authPurpose,
+      _FakeChannel(result: _authResult(_qoder, clock, uid: 'pat-user-qoder')),
+    );
+    final relogin = await session.login(_qoder);
+    expect(relogin.status, PluginAccountStatus.connected);
+    expect(relogin.failure, isNull);
+    expect(script.count(_qoder, _authPurpose), 1);
+    expect(session.providerFor(_qoder), isNull);
+    _expectEmptySelection(session);
+    final stale = await _post(
+      await _messagesUrl(proxy, pluginPreviewQoderId),
+      _request('@$pluginPreviewQoderId/qoder-preview-chat'),
+    );
+    expect(stale.status, 404);
+    expect(stale.text, contains(pluginPreviewUnavailableMessage));
+    expect(responder.requests, hasLength(1));
   });
 
   test(

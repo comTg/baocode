@@ -62,6 +62,20 @@ const Set<String> _catalogHelloKeys = {
   'maxFrameBytes',
 };
 
+const Set<String> _patHelloKeys = {
+  'type',
+  'id',
+  'protocol',
+  'protocolVersion',
+  'site',
+  'package',
+  'packageVersion',
+  'packageDigest',
+  'purpose',
+  'generation',
+  'maxFrameBytes',
+};
+
 Map<String, Object?> _sessionData([
   PluginOfflineSyntheticSession session = _defaultSession,
 ]) => <String, Object?>{
@@ -458,6 +472,24 @@ _openAuthIdentity(_FakeProcess process, PluginOfflineChannel channel) async {
   final opened = await _openAuthExchanged(process, channel);
   _sendRequest(process, opened.hello, 3, 'auth.identity');
   final response = await _waitFrame(process, 4);
+  expect(response['data'], _identityData());
+  return opened;
+}
+
+Future<({Map<String, Object?> hello, Future<PluginOfflineResult> future})>
+_openPatExchanged(_FakeProcess process, PluginOfflineChannel channel) async {
+  final opened = await _open(process, channel);
+  _sendRequest(process, opened.hello, 1, 'auth.exchange');
+  final response = await _waitFrame(process, 2);
+  expect(response['data'], _sessionData());
+  return opened;
+}
+
+Future<({Map<String, Object?> hello, Future<PluginOfflineResult> future})>
+_openPatIdentity(_FakeProcess process, PluginOfflineChannel channel) async {
+  final opened = await _openPatExchanged(process, channel);
+  _sendRequest(process, opened.hello, 2, 'auth.identity');
+  final response = await _waitFrame(process, 3);
   expect(response['data'], _identityData());
   return opened;
 }
@@ -1457,6 +1489,365 @@ void main() {
       for (final result in identityCases) {
         await expectAuthCompleteFailure(result, withIdentity: true);
       }
+    });
+  });
+
+  group('simulated pat', () {
+    test('runs exchange, identity and complete for both sites', () async {
+      for (final site in ModelPluginSite.values) {
+        final process = _fake();
+        final responder = _FakeResponder();
+        final channel = _channel(
+          process,
+          responder,
+          site: site,
+          purpose: PluginOfflinePurpose.simulatedPat,
+        );
+        final future = channel.run();
+        final hello = await _waitHello(process);
+        expect(hello.keys.toSet(), _patHelloKeys);
+        expect(hello['purpose'], 'simulated-pat');
+        expect(hello.containsKey('maxPolls'), isFalse);
+        expect(hello.containsKey('pollIntervalMillis'), isFalse);
+        _sendReady(process, hello);
+
+        _sendRequest(process, hello, 1, 'auth.exchange');
+        var response = await _waitFrame(process, 2);
+        expect(response, <String, Object?>{
+          'type': 'response',
+          'id': hello['id'],
+          'seq': 1,
+          'data': _sessionData(),
+        });
+        _sendRequest(process, hello, 2, 'auth.identity');
+        response = await _waitFrame(process, 3);
+        expect(response['seq'], 2);
+        expect(response['data'], _identityData());
+        _sendComplete(process, hello, 3, <String, Object?>{
+          ..._sessionData(),
+          'identity': _identityData(),
+        });
+        final result = await future as PluginOfflineAuthResult;
+        expect(result.site, site);
+        expect(result.uid, _defaultSession.uid);
+        expect(result.expiresAtMillis, _defaultSession.expiresAtMillis);
+        expect(result.syntheticToken, _defaultSession.syntheticToken);
+        expect(result.identity?.uid, _defaultIdentity.uid);
+        expect(result.identity?.label, _defaultIdentity.label);
+        expect(responder.calls, <String>['exchange', 'identity']);
+        expect(responder.sites, everyElement(site));
+        expect(responder.operationIds.toSet(), <String>{hello['id'] as String});
+        expect(responder.generations.toSet(), <String>{
+          hello['generation'] as String,
+        });
+        expect(process.frames, hasLength(3));
+        expect(process.killCalled, isTrue);
+        expect(process.inputClosed, isTrue);
+        final wire = jsonEncode(process.frames);
+        expect(wire, isNot(contains('"pat"')));
+        expect(wire, isNot(contains('pt-fixture')));
+      }
+    });
+
+    test(
+      'rejects poll, catalog, skipped identity, duplicates and reordering',
+      () async {
+        Future<void> expectPatFailure(
+          Future<void> Function(
+            _FakeProcess process,
+            Map<String, Object?> hello,
+          )
+          drive, {
+          required int frames,
+          required List<String> calls,
+        }) async {
+          final process = _fake();
+          final responder = _FakeResponder();
+          final channel = _channel(
+            process,
+            responder,
+            purpose: PluginOfflinePurpose.simulatedPat,
+          );
+          final opened = await _open(process, channel);
+          await drive(process, opened.hello);
+          await _expectProtocolFailure(opened.future, process, frames: frames);
+          expect(responder.calls, calls);
+        }
+
+        await expectPatFailure(
+          (process, hello) {
+            _sendRequest(process, hello, 1, 'auth.poll');
+            return Future<void>.value();
+          },
+          frames: 1,
+          calls: const <String>[],
+        );
+
+        await expectPatFailure(
+          (process, hello) {
+            _sendRequest(process, hello, 1, 'catalog');
+            return Future<void>.value();
+          },
+          frames: 1,
+          calls: const <String>[],
+        );
+
+        await expectPatFailure(
+          (process, hello) {
+            _sendRequest(process, hello, 1, 'auth.identity');
+            return Future<void>.value();
+          },
+          frames: 1,
+          calls: const <String>[],
+        );
+
+        await expectPatFailure(
+          (process, hello) async {
+            _sendRequest(process, hello, 1, 'auth.exchange');
+            await _waitFrame(process, 2);
+            _sendComplete(process, hello, 2, _sessionData());
+          },
+          frames: 2,
+          calls: const <String>['exchange'],
+        );
+
+        await expectPatFailure(
+          (process, hello) async {
+            _sendRequest(process, hello, 1, 'auth.exchange');
+            await _waitFrame(process, 2);
+            _sendComplete(process, hello, 2, <String, Object?>{
+              ..._sessionData(),
+              'identity': _identityData(),
+            });
+          },
+          frames: 2,
+          calls: const <String>['exchange'],
+        );
+
+        await expectPatFailure(
+          (process, hello) async {
+            _sendRequest(process, hello, 1, 'auth.exchange');
+            await _waitFrame(process, 2);
+            _sendRequest(process, hello, 2, 'auth.exchange');
+          },
+          frames: 2,
+          calls: const <String>['exchange'],
+        );
+
+        await expectPatFailure(
+          (process, hello) async {
+            _sendRequest(process, hello, 1, 'auth.exchange');
+            await _waitFrame(process, 2);
+            _sendRequest(process, hello, 2, 'auth.identity');
+            await _waitFrame(process, 3);
+            _sendRequest(process, hello, 3, 'auth.identity');
+          },
+          frames: 3,
+          calls: const <String>['exchange', 'identity'],
+        );
+      },
+    );
+
+    test(
+      'rejects raw pat fields, missing identity and forged completion',
+      () async {
+        const secretPat = 'pt-fixture-secret-1';
+
+        final requestProcess = _fake();
+        final requestResponder = _FakeResponder();
+        final requestChannel = _channel(
+          requestProcess,
+          requestResponder,
+          purpose: PluginOfflinePurpose.simulatedPat,
+        );
+        final requestOpened = await _open(requestProcess, requestChannel);
+        _sendRequest(
+          requestProcess,
+          requestOpened.hello,
+          1,
+          'auth.exchange',
+          extra: const <String, Object?>{'pat': secretPat},
+        );
+        await _expectProtocolFailure(
+          requestOpened.future,
+          requestProcess,
+          frames: 1,
+        );
+        expect(requestResponder.calls, isEmpty);
+
+        final completeProcess = _fake();
+        final completeChannel = _channel(
+          completeProcess,
+          _FakeResponder(),
+          purpose: PluginOfflinePurpose.simulatedPat,
+        );
+        final completeOpened = await _openPatIdentity(
+          completeProcess,
+          completeChannel,
+        );
+        _sendComplete(
+          completeProcess,
+          completeOpened.hello,
+          3,
+          <String, Object?>{
+            ..._sessionData(),
+            'identity': _identityData(),
+            'pat': secretPat,
+          },
+        );
+        final completeError = await _expectFailure(
+          completeOpened.future,
+          PluginOfflineFailure.protocolFailed,
+        );
+        expect(completeError.toString(), isNot(contains(secretPat)));
+        expect(completeProcess.frames, hasLength(3));
+        expect(completeProcess.killCalled, isTrue);
+        expect(completeProcess.inputClosed, isTrue);
+
+        final missingProcess = _fake();
+        final missingChannel = _channel(
+          missingProcess,
+          _FakeResponder(),
+          purpose: PluginOfflinePurpose.simulatedPat,
+        );
+        final missingOpened = await _openPatIdentity(
+          missingProcess,
+          missingChannel,
+        );
+        _sendComplete(missingProcess, missingOpened.hello, 3, _sessionData());
+        await _expectProtocolFailure(
+          missingOpened.future,
+          missingProcess,
+          frames: 3,
+        );
+
+        final readyProcess = _fake();
+        final readyChannel = _channel(
+          readyProcess,
+          _FakeResponder(),
+          purpose: PluginOfflinePurpose.simulatedPat,
+        );
+        final readyFuture = readyChannel.run();
+        final readyHello = await _waitHello(readyProcess);
+        readyProcess.send(<String, Object?>{
+          ..._readyFromHello(readyHello),
+          'pat': secretPat,
+        });
+        final readyError = await _expectFailure(
+          readyFuture,
+          PluginOfflineFailure.handshakeFailed,
+        );
+        expect(readyError.toString(), isNot(contains(secretPat)));
+        expect(readyProcess.frames, hasLength(1));
+        expect(readyProcess.killCalled, isTrue);
+      },
+    );
+
+    test(
+      'sanitizes pat responder failures and invalid synthetic data',
+      () async {
+        final exchangeProcess = _fake();
+        final exchangeChannel = _channel(
+          exchangeProcess,
+          _FakeResponder(
+            exchange: () => throw StateError('secret-pat-exchange'),
+          ),
+          purpose: PluginOfflinePurpose.simulatedPat,
+        );
+        final exchangeOpened = await _open(exchangeProcess, exchangeChannel);
+        _sendRequest(exchangeProcess, exchangeOpened.hello, 1, 'auth.exchange');
+        var error = await _expectFailure(
+          exchangeOpened.future,
+          PluginOfflineFailure.responderFailed,
+        );
+        expect(error.message, 'The simulated offline responder failed.');
+        expect(error.toString(), isNot(contains('secret')));
+        expect(exchangeProcess.frames, hasLength(1));
+        expect(exchangeProcess.killCalled, isTrue);
+
+        final tokenProcess = _fake();
+        final tokenChannel = _channel(
+          tokenProcess,
+          _FakeResponder(
+            exchange: () => const PluginOfflineSyntheticSession(
+              uid: 'fixture-user-1',
+              expiresAtMillis: 123,
+              syntheticToken: 'pt-fixture-token-1',
+            ),
+          ),
+          purpose: PluginOfflinePurpose.simulatedPat,
+        );
+        final tokenOpened = await _open(tokenProcess, tokenChannel);
+        _sendRequest(tokenProcess, tokenOpened.hello, 1, 'auth.exchange');
+        error = await _expectFailure(
+          tokenOpened.future,
+          PluginOfflineFailure.responderFailed,
+        );
+        expect(error.toString(), isNot(contains('pt-fixture')));
+        expect(tokenProcess.frames, hasLength(1));
+        expect(tokenProcess.killCalled, isTrue);
+
+        for (final identity in <PluginOfflineIdentity Function()>[
+          () => throw StateError('secret-pat-identity'),
+          () => const PluginOfflineIdentity(
+            uid: 'other-user',
+            label: 'Fixture 用户',
+          ),
+        ]) {
+          final process = _fake();
+          final channel = _channel(
+            process,
+            _FakeResponder(identity: identity),
+            purpose: PluginOfflinePurpose.simulatedPat,
+          );
+          final opened = await _openPatExchanged(process, channel);
+          _sendRequest(process, opened.hello, 2, 'auth.identity');
+          error = await _expectFailure(
+            opened.future,
+            PluginOfflineFailure.responderFailed,
+          );
+          expect(error.toString(), isNot(contains('secret')));
+          expect(process.frames, hasLength(2));
+          expect(process.killCalled, isTrue);
+        }
+      },
+    );
+
+    test('cancels an active pat operation and drops late frames', () async {
+      final process = _fake();
+      final gate = Completer<PluginOfflineSyntheticSession>();
+      final started = Completer<void>();
+      final responder = _FakeResponder(
+        exchange: () {
+          if (!started.isCompleted) started.complete();
+          return gate.future;
+        },
+      );
+      final channel = _channel(
+        process,
+        responder,
+        purpose: PluginOfflinePurpose.simulatedPat,
+      );
+      final opened = await _open(process, channel);
+      _sendRequest(process, opened.hello, 1, 'auth.exchange');
+      await started.future.timeout(const Duration(seconds: 1));
+      channel.cancel();
+      final error = await _expectFailure(
+        opened.future,
+        PluginOfflineFailure.cancelled,
+      );
+      expect(error.message, 'The offline plugin operation was cancelled.');
+      expect(process.frames, hasLength(1));
+      expect(process.killCalled, isTrue);
+      expect(process.inputClosed, isTrue);
+      gate.complete(_defaultSession);
+      _sendRequest(process, opened.hello, 2, 'auth.identity');
+      _sendComplete(process, opened.hello, 3, <String, Object?>{
+        ..._sessionData(),
+        'identity': _identityData(),
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(process.frames, hasLength(1));
     });
   });
 
