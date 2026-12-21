@@ -1,5 +1,7 @@
 # Qoder 社区插件：独立离线验证
 
+> 归档说明（2026-12-21）：原目录 `baocode-qoder-plugin-poc` 中只保留了本文件和 `poc/` 脚本。`artifacts/`（Node 和两版插件包，可从下文的地址重新下载）和 `results/`（运行报告）已删除。脚本里的路径按原来的目录结构编写，复跑前要先重建 `artifacts/`。
+
 基线：BaoCode `2cbb75dc`，WSL Linux x64，Node 24.16.0。独立于产品和 Magpie 应用；不是可连接账号的网关。
 
 运行环境：当前工作区与 `baocode` 放在同一个父目录，使用 WSL 内的 Dart SDK。在 WSL root 下从本目录运行（需要权限创建临时网络命名空间并切换根目录，不要以 root 直接运行插件）：
