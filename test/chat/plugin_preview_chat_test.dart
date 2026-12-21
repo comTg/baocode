@@ -188,23 +188,11 @@ Future<void> _turn(
             'HOME': root.path,
             'ANTHROPIC_BASE_URL': endpoint.baseUrl,
             'ANTHROPIC_API_KEY': endpoint.token,
+            'CLAUDE_CODE_GATEWAY_HINT_HEADERS': '1',
           },
         ),
       );
       agent.messages.listen(translator.translate);
-      // Pre-name the session so the core does not issue a separate title query.
-      final renamed = agent.messages.firstWhere(
-        (m) => m['type'] == 'control_response',
-      );
-      agent.write({
-        'type': 'control_request',
-        'request_id': 'title',
-        'request': {'subtype': 'rename_session', 'title': 'Preview'},
-      });
-      expect(
-        (await renamed.timeout(_limit))['response'],
-        containsPair('subtype', 'success'),
-      );
       result = agent.messages.firstWhere((m) => m['type'] == 'result');
       agent.write({
         'type': 'user',
@@ -231,6 +219,11 @@ Future<void> _turn(
     await tester.runAsync(() async {
       gate.resume.complete();
       expect((await result.timeout(_limit))['result'], _full);
+      // Stop the untitled session before counting calls, including any
+      // automatic title query that might have reached the responder.
+      engine!.close();
+      await engine!.exited.timeout(_limit);
+      expect(gate.calls, hasLength(1));
     });
     await tester.pump();
     expect(find.text(_full, findRichText: true), findsOneWidget);

@@ -195,11 +195,15 @@ Future<_ProxyAnswer> _post(
   Uri url,
   Map<String, Object?> body, {
   Map<String, String> headers = const {'authorization': 'Bearer tok'},
+  List<String> requestClasses = const ['main'],
 }) async {
   final client = HttpClient();
   try {
     final request = await client.postUrl(url);
     headers.forEach(request.headers.set);
+    for (final requestClass in requestClasses) {
+      request.headers.add('x-claude-code-request-class', requestClass);
+    }
     request.headers.contentType = ContentType.json;
     request.write(jsonEncode(body));
     final response = await request.close();
@@ -670,6 +674,96 @@ void main() {
     expect(upstream.requests, hasLength(1));
   });
 
+  test('预览仅准入唯一 main 请求类，其余在转发、用量和回退前以固定 422 拒绝', () async {
+    const ref = '@$pluginPreviewQoderId/qoder-preview-chat';
+    final url = await _messagesUrl(proxy, pluginPreviewQoderId);
+    final rejected = <(String, List<String>)>[
+      ('missing', const []),
+      ('auxiliary', const ['auxiliary']),
+      ('subagent', const ['subagent']),
+      ('compaction', const ['compaction']),
+      ('unknown', const ['unknown-request-class-XYZ']),
+      ('multi', const ['main', 'auxiliary']),
+      ('duplicate', const ['main', 'main']),
+    ];
+    for (final (label, classes) in rejected) {
+      final answer = await _post(
+        url,
+        request(model: ref),
+        requestClasses: classes,
+      );
+      expect(answer.status, 422, reason: label);
+      expect(
+        answer.text,
+        contains(pluginPreviewMainOnlyMessage),
+        reason: label,
+      );
+      expect(answer.data, isEmpty, reason: label);
+      for (final value in classes) {
+        if (value == 'main') continue;
+        expect(answer.text, isNot(contains(value)), reason: label);
+      }
+    }
+    final auxiliaryOtherModel = await _post(
+      url,
+      request(model: 'claude-haiku-4-5'),
+      requestClasses: const ['auxiliary'],
+    );
+    expect(auxiliaryOtherModel.status, 422);
+    expect(auxiliaryOtherModel.text, contains(pluginPreviewMainOnlyMessage));
+    expect(responder.calls, 0);
+    ledger.flush();
+    expect(await ledger.ofSession(session), isEmpty);
+
+    // count_tokens stays a local estimate without the classification header.
+    final counted = await _post(
+      Uri.parse('$url/count_tokens'),
+      request(model: ref, stream: false),
+      requestClasses: const [],
+    );
+    expect(counted.status, 200);
+    expect(_asMap(jsonDecode(counted.text)), contains('input_tokens'));
+    expect(responder.calls, 0);
+    ledger.flush();
+    expect(await ledger.ofSession(session), isEmpty);
+
+    responder.on(ModelPluginSite.qoder, (_) async* {
+      yield utf8.encode(
+        _sse(
+          _chunk(
+            model: 'qoder-preview-chat',
+            delta: {'role': 'assistant', 'content': '主请求正常'},
+          ),
+        ),
+      );
+      yield utf8.encode(
+        _sse(
+          _chunk(model: 'qoder-preview-chat', delta: {}, finishReason: 'stop'),
+        ),
+      );
+      yield utf8.encode(
+        _sse(
+          _chunk(
+            model: 'qoder-preview-chat',
+            choices: const [],
+            usage: {'prompt_tokens': 5, 'completion_tokens': 3},
+          ),
+        ),
+      );
+      yield utf8.encode('data: [DONE]\n\n');
+    });
+    final ok = await _post(url, request(model: ref));
+    expect(ok.status, 200);
+    expect(ok.text, contains('主请求正常'));
+    expect(responder.calls, 1);
+    ledger.flush();
+    final calls = await ledger.ofSession(session);
+    expect(calls, hasLength(1));
+    expect(calls.single.input, 5);
+    expect(calls.single.output, 3);
+    expect(calls.single.status, 200);
+  });
+
   test('qoder 端到端：首段先于尾段、中文 UTF-8 分片、工具多段参数、真实用量与第二轮 tool_result', () async {
     final qoder = providers.provider(pluginPreviewQoderId)!;
     final cn = providers.provider(pluginPreviewQoderCnId)!;
@@ -760,6 +854,7 @@ void main() {
     final asked = await client.postUrl(url);
     asked.headers
       ..set('authorization', 'Bearer tok')
+      ..set('x-claude-code-request-class', 'main')
       ..contentType = ContentType.json;
     asked.write(jsonEncode(request(model: '@${qoder.id}/qoder-preview-chat')));
     final answer = await asked.close();
@@ -1690,6 +1785,7 @@ void main() {
     );
     asked.headers
       ..set('authorization', 'Bearer tok')
+      ..set('x-claude-code-request-class', 'main')
       ..contentType = ContentType.json;
     asked.write(
       jsonEncode(request(model: '@$pluginPreviewQoderId/qoder-preview-chat')),
