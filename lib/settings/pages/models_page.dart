@@ -33,7 +33,6 @@ import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
-import '../../models/plugins/plugin_settings.dart';
 import '../../models/upstream.dart';
 import '../../platform/app_platform.dart';
 import '../../theme/app_theme.dart';
@@ -48,7 +47,6 @@ import 'claude_settings_guard_dialog.dart';
 import 'codex_import_dialog.dart';
 import 'featured_upstreams_strip.dart';
 import 'model_dialogs.dart';
-import 'model_plugin_settings.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
 import '../../ide/ide_back_button.dart';
@@ -95,15 +93,11 @@ class ModelsSettingsPage extends StatefulWidget {
     this.magpie,
     this.claudeResets,
     this.claudeSettingsGuard,
-    this.pluginSettings,
   });
 
   final ModelProviders providers;
   final ModelLister listModels;
   final ModelTester testModel;
-
-  /// The community model plugin settings' service; the app's when null.
-  final PluginSettingsService? pluginSettings;
 
   /// The limit resets of Claude Code's sign-in here; the app's when null.
   final ClaudeResetsService? claudeResets;
@@ -166,9 +160,6 @@ class ModelsSettingsPage extends StatefulWidget {
 class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
   /// The upstream whose page shows; the list when null.
   String? _open;
-
-  /// Whether the desktop community model plugin settings are unfolded.
-  bool _pluginsOpen = false;
 
   ModelProviders get _providers => widget.providers;
 
@@ -587,17 +578,6 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
             ),
           ],
         ),
-        if (AppPlatform.isDesktop)
-          ModelPluginSettingsSection(
-            open: _pluginsOpen,
-            onToggle: () => setState(() => _pluginsOpen = !_pluginsOpen),
-            service: widget.pluginSettings,
-            projectDirectories: [
-              for (final project
-                  in widget.workspace?.projects ?? const <Project>[])
-                if (project.host == null) project.root,
-            ],
-          ),
       ],
     );
   }

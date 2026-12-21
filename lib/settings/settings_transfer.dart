@@ -3,7 +3,6 @@ import 'dart:convert';
 import '../kernel/claude_code/claude_path_setting.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
-import '../models/plugins/node_settings.dart';
 import 'jsonc.dart';
 import 'jsonc_file.dart';
 import 'user_settings.dart';
@@ -21,11 +20,7 @@ abstract final class SettingsTransfer {
   static const fileName = 'baocode-settings.json';
 
   /// Settings of this computer's alone: not carried.
-  static const machineKeys = {
-    ClaudePathSetting.settingKey,
-    NodeRuntimeSettings.modeKey,
-    NodeRuntimeSettings.pathKey,
-  };
+  static const machineKeys = {ClaudePathSetting.settingKey};
 
   /// The file's text: [settings]' values, [keybindings]' entries and, with
   /// [keys], each upstream's key that [providers] has.

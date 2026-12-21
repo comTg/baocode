@@ -19,7 +19,6 @@ import '../codex/codex_api.dart';
 import '../codex/codex_service.dart';
 import '../launch_environment.dart';
 import '../model_provider.dart';
-import '../plugins/plugin_preview.dart';
 import '../upstream.dart';
 import 'prompt_cache_key.dart';
 import 'translate/antigravity_request.dart';
@@ -76,7 +75,6 @@ class ModelProxy {
     this._antigravity,
     this._signatures,
     this._usage,
-    this._pluginPreview,
     WebSearch? webSearch,
     NativeSearchSupport? searchSupport,
     @visibleForTesting String? token,
@@ -108,10 +106,6 @@ class ModelProxy {
   /// Where each request to an upstream is kept (see [UsageLedger]); none
   /// kept without it.
   final UsageLedger Function()? _usage;
-
-  /// Explicitly injected in-memory community plugin preview; absent in
-  /// production.
-  final PluginPreviewRegistry? _pluginPreview;
 
   /// The HTTP proxy to reach the upstreams through, a connection each
   /// (the app's `NetworkProxy`); straight to them without one.
@@ -195,13 +189,6 @@ class ModelProxy {
       difference |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
     }
     return difference == 0;
-  }
-
-  /// A missing or ambiguous hint must not turn an auxiliary query into a
-  /// preview inference. Authentication and provider binding are separate.
-  static bool _mainRequest(HttpRequest request) {
-    final classes = request.headers[UsageHeaders.requestClass];
-    return classes != null && classes.length == 1 && classes.single == 'main';
   }
 
   /// The request being answered: its trace, where it is followed whole
@@ -303,22 +290,6 @@ class ModelProxy {
       if (found == null) {
         return await _fail(response, 404, 'No such provider: $wanted');
       }
-      // Reserved preview ids never fall through to HTTP, accounts, CLI or
-      // web search; only the injected registry's own provider object
-      // answers them.
-      final previewRequested =
-          isPluginPreviewProviderId(providerId) ||
-          isPluginPreviewProviderId(ref?.provider);
-      PluginPreviewBinding? preview;
-      if (previewRequested) {
-        if (providerId != wanted || !isPluginPreviewProviderId(providerId)) {
-          return await _fail(response, 404, pluginPreviewUnavailableMessage);
-        }
-        preview = _pluginPreview?.bindingFor(found);
-        if (preview == null) {
-          return await _fail(response, 404, pluginPreviewUnavailableMessage);
-        }
-      }
       // A model of an endpoint of its own (a relay's Claude at its Messages
       // API): spoken to there, its effort after its name as ever.
       final requested = parseSuffix(ref?.model ?? '${body['model'] ?? ''}');
@@ -343,22 +314,9 @@ class ModelProxy {
         };
       }
       final modelName = requested.modelName.trim();
-      if (preview != null) {
-        if (!countTokens && !_mainRequest(request)) {
-          return await _fail(response, 422, pluginPreviewMainOnlyMessage);
-        }
-        if (!preview.allowsModel(modelName)) {
-          return await _fail(response, 400, pluginPreviewModelMessage);
-        }
-        if (!countTokens && body['stream'] != true) {
-          return await _fail(response, 400, pluginPreviewStreamOnlyMessage);
-        }
-      }
       // A web search tool's own request: answered here when the model
       // does not run the tool itself, not as a call to it.
-      final search = countTokens || preview != null
-          ? null
-          : onlyWebSearchTool(body);
+      final search = countTokens ? null : onlyWebSearchTool(body);
       final native = search == null
           ? null
           : _runsWebSearch(provider, modelName);
@@ -380,7 +338,7 @@ class ModelProxy {
             ledger.detailed,
           );
           ledger.begin(followed, () => followed.progress);
-          if (ledger.trace && preview == null) {
+          if (ledger.trace) {
             final trace = UsageTrace(UsageTrace.newId(DateTime.now()))
               ..asked(
                 method: request.method,
@@ -418,7 +376,6 @@ class ModelProxy {
         meter: meter,
         search: search,
         probe: probe,
-        preview: preview,
       );
     } on FormatException catch (error) {
       meter?.fail('The request is not JSON: ${error.message}');
@@ -487,7 +444,6 @@ class ModelProxy {
     UsageMeter? meter,
     Map<String, Object?>? search,
     _Probe? probe,
-    PluginPreviewBinding? preview,
   }) async {
     // Claude Code's session id, for the custom headers' variables
     // ({{CLAUDE_SESSION_ID}}): the same its `metadata.user_id` carries.
@@ -505,16 +461,6 @@ class ModelProxy {
             .trim();
     final thinking = effort.isNotEmpty && effort != ThinkingLevel.none;
     final stream = body['stream'] == true;
-    if (preview != null) {
-      if (!stream) {
-        return _fail(response, 400, pluginPreviewStreamOnlyMessage);
-      }
-      if (!preview.enabled ||
-          provider.protocol != ProviderProtocol.openaiChat ||
-          !preview.allowsModel(modelId)) {
-        return _fail(response, 404, pluginPreviewUnavailableMessage);
-      }
-    }
     if (provider.protocol == ProviderProtocol.antigravity) {
       return _forwardAntigravity(
         provider,
@@ -543,19 +489,12 @@ class ModelProxy {
     }
     final Map<String, Object?> outgoing;
     if (provider.protocol == ProviderProtocol.openaiChat) {
-      final Map<String, Object?> converted;
-      try {
-        converted = convertClaudeRequestToOpenAI(
-          modelId,
-          body,
-          stream,
-          preserveThinking: provider.preserveThinking,
-        );
-      } on Object {
-        if (preview == null) rethrow;
-        return _previewFailure(response, meter, started: false);
-      }
-      outgoing = converted;
+      outgoing = convertClaudeRequestToOpenAI(
+        modelId,
+        body,
+        stream,
+        preserveThinking: provider.preserveThinking,
+      );
       if (thinking) {
         outgoing['reasoning_effort'] = effort;
       } else {
@@ -583,16 +522,6 @@ class ModelProxy {
       if (promptCacheKey(body, header: sessionHeader) case final key?) {
         outgoing['prompt_cache_key'] = key;
       }
-    }
-    if (preview != null) {
-      return _forwardPreview(
-        preview,
-        body,
-        outgoing,
-        response,
-        modelId: modelId,
-        meter: meter,
-      );
     }
 
     final HttpClientResponse? upstream;
@@ -762,217 +691,6 @@ class ModelProxy {
       await response.flush();
     }
     return response.close();
-  }
-
-  /// Answers a preview request from its simulated channel: raw OpenAI Chat
-  /// SSE bytes translated and metered like the HTTP upstream's. A stream is
-  /// complete only once it ends with `[DONE]`; `message_stop` is held until
-  /// then, and any short, malformed or failed stream ends in a sanitized
-  /// error. Never retries and never exposes a raw channel error.
-  Future<void> _forwardPreview(
-    PluginPreviewBinding preview,
-    Map<String, Object?> body,
-    Map<String, Object?> outgoing,
-    HttpResponse response, {
-    required String modelId,
-    UsageMeter? meter,
-  }) async {
-    final Stream<List<int>> chunks;
-    try {
-      chunks = preview.respond(modelId: modelId, body: outgoing);
-    } on Object {
-      return _previewFailure(response, meter, started: false);
-    }
-    final lines = _whileClient(chunks)
-        .transform(const Utf8Decoder(allowMalformed: false))
-        .transform(const LineSplitter());
-    final translator = OpenAIChatResponseTranslator(body);
-    final iterator = StreamIterator<String>(lines);
-    var started = false;
-    var sawData = false;
-    var cancelled = false;
-    final heldStop = <String>[];
-
-    Future<void> cancel() async {
-      if (cancelled) return;
-      cancelled = true;
-      try {
-        await iterator.cancel();
-      } on Object {
-        // Cancelling the simulated channel must not leak an error either.
-      }
-    }
-
-    Future<void> fail() async {
-      heldStop.clear();
-      await cancel();
-      await _previewFailure(response, meter, started: started);
-    }
-
-    Future<bool> writeLive(List<String> frames) async {
-      try {
-        for (final frame in frames) {
-          response.write(frame);
-          meter?.events(frame);
-        }
-        await response.flush();
-        return true;
-      } on Object catch (error, stack) {
-        if (error is _ClientGone || (_slot?.left ?? false)) {
-          Error.throwWithStackTrace(error, stack);
-        }
-        heldStop.clear();
-        await cancel();
-        await response.close().catchError((_) {});
-        meter?.fail(pluginPreviewFailedMessage);
-        return false;
-      }
-    }
-
-    Future<bool> emitFrames(List<String> frames, {required bool data}) async {
-      final live = <String>[];
-      for (final frame in frames) {
-        if (_isMessageStopFrame(frame)) {
-          heldStop.add(frame);
-        } else {
-          live.add(frame);
-        }
-      }
-      if (live.isEmpty) return true;
-      if (data) sawData = true;
-      if (!started) {
-        _startEvents(response);
-        started = true;
-        meter?.answered();
-      }
-      return writeLive(live);
-    }
-
-    try {
-      while (true) {
-        final bool hasNext;
-        try {
-          hasNext = await iterator.moveNext();
-        } on Object catch (error, stack) {
-          if (error is _ClientGone || (_slot?.left ?? false)) {
-            Error.throwWithStackTrace(error, stack);
-          }
-          return await fail();
-        }
-        if (!hasNext) return await fail();
-        final line = iterator.current;
-        if (line.trim().isEmpty) continue;
-        if (!line.startsWith('data:')) return await fail();
-        final payload = line.substring(5).trim();
-        if (payload.isEmpty) return await fail();
-        if (payload == '[DONE]') {
-          if (!sawData) return await fail();
-          final List<String> frames;
-          try {
-            frames = translator.convert(line);
-          } on Object {
-            return await fail();
-          }
-          // [DONE] ends the exchange: stop reading before flushing the end.
-          await cancel();
-          if (!await emitFrames(frames, data: false)) return;
-          if (heldStop.isEmpty) return await fail();
-          if (!started) {
-            _startEvents(response);
-            started = true;
-            meter?.answered();
-          }
-          if (!await writeLive(heldStop)) return;
-          try {
-            return await response.close();
-          } on Object catch (error, stack) {
-            if (error is _ClientGone || (_slot?.left ?? false)) {
-              Error.throwWithStackTrace(error, stack);
-            }
-            meter?.fail(pluginPreviewFailedMessage);
-            await response.close().catchError((_) {});
-            return;
-          }
-        }
-        if (!_validPreviewFrame(payload)) return await fail();
-        meter?.upstreamLine(line);
-        final List<String> frames;
-        try {
-          frames = translator.convert(line);
-        } on Object {
-          return await fail();
-        }
-        if (!await emitFrames(frames, data: true)) return;
-      }
-    } finally {
-      await cancel();
-    }
-  }
-
-  /// Whether [payload], one `data:` frame of a previewed OpenAI Chat stream,
-  /// is structurally usable: a chunk with choices or a usage-only chunk.
-  /// Error frames and malformed shapes are refused before translation.
-  static bool _validPreviewFrame(String payload) {
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(payload);
-    } on FormatException {
-      return false;
-    }
-    if (decoded is! Map<String, Object?>) return false;
-    if (decoded.containsKey('error')) return false;
-    final usage = decoded['usage'];
-    if (usage != null && usage is! Map) return false;
-    if (!decoded.containsKey('choices')) return usage is Map;
-    final choices = decoded['choices'];
-    if (choices is! List) return false;
-    if (choices.isEmpty) return usage is Map;
-    for (final choice in choices) {
-      if (choice is! Map) return false;
-      if (choice.containsKey('index') &&
-          choice['index'] != null &&
-          choice['index'] is! int) {
-        return false;
-      }
-      final delta = choice['delta'];
-      if (choice.containsKey('delta') && delta is! Map) return false;
-      final finish = choice['finish_reason'];
-      if (finish != null && (finish is! String || finish.isEmpty)) {
-        return false;
-      }
-      if (delta is! Map && finish is! String) return false;
-    }
-    return true;
-  }
-
-  static bool _isMessageStopFrame(String frame) =>
-      frame.startsWith('event: message_stop\n');
-
-  static const _previewErrorType = 'plugin_preview_error';
-
-  Future<void> _previewFailure(
-    HttpResponse response,
-    UsageMeter? meter, {
-    required bool started,
-  }) async {
-    const message = pluginPreviewFailedMessage;
-    meter?.fail(message);
-    if (!started) {
-      return _fail(response, 502, message, allowRetry: false);
-    }
-    final frame = sseFrames([
-      {
-        'type': 'error',
-        'error': {'type': _previewErrorType, 'message': message},
-      },
-    ]);
-    try {
-      response.write(frame);
-      meter?.events(frame);
-      await response.close();
-    } on Object {
-      await response.close().catchError((_) {});
-    }
   }
 
   // --- Web search ----------------------------------------------------------
@@ -1985,11 +1703,9 @@ class ModelProxy {
   static Future<void> _fail(
     HttpResponse response,
     int status,
-    String message, {
-    bool allowRetry = true,
-  }) async {
+    String message,
+  ) async {
     try {
-      if (!allowRetry) response.headers.set('x-should-retry', 'false');
       await _json(response, status, anthropicError(status, message));
     } on Object {
       // Already answered, or the client gone.
@@ -2038,10 +1754,6 @@ int estimateInputTokens(Map<String, Object?> request) =>
 /// The header Claude Code names its session in on every request: what
 /// [sessionId] falls back on.
 const sessionHeaderName = 'x-claude-code-session-id';
-
-/// Refusal for a plugin preview request not uniquely classified as main.
-const pluginPreviewMainOnlyMessage =
-    'The community plugin preview serves only main requests';
 
 /// Claude Code's session id in [request]: the `session_id` of its
 /// `metadata.user_id` (as JSON, or the older `…_session_<id>`), else its

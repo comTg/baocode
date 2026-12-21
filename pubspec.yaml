@@ -144,8 +144,6 @@ flutter:
     - assets/network/
     # The demo conversation new users first see (tool/welcome_demo/export_test.dart).
     - assets/welcome/
-    # The bundled Node plugin host (lib/models/plugins/model_plugin_host.dart).
-    - assets/model_plugins/host.mjs
     # VS Code TextMate grammars and color themes (tool/generate_textmate_assets.mjs).
 
   # VS Code's icon font (tool/generate_codicons.mjs; lib/theme/codicons.dart).
