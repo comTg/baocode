@@ -10027,7 +10027,7 @@
   "modelPluginConfirmPrepareNodeAction": "Download",
   "modelPluginNodePrepared": "Managed Node is prepared; check again.",
   "qoderPatConfirmTitle": "Sign in to Qoder International with a personal access token?",
-  "qoderPatConfirmDetail": "Qoder International uses the unofficial community plugin (version {version}). The community plugin will have access to this token to complete authorization. The raw personal access token is not saved; system secure storage keeps only the credentials obtained by verifying it, and no conversation or inference is started automatically.",
+  "qoderPatConfirmDetail": "Qoder International uses the unofficial community plugin (version {version}). BaoCode sends the token directly to Qoder. The community plugin receives a temporary reference, not the token. The raw personal access token is not saved; system secure storage keeps only the credentials obtained by verifying it, and no conversation or inference is started automatically.",
   "@qoderPatConfirmDetail": {
     "placeholders": {
       "version": {
@@ -10036,7 +10036,7 @@
     }
   },
   "qoderPatPromptTitle": "Enter Qoder International personal access token",
-  "qoderPatPromptLead": "For Qoder International only. The community plugin will have access to this token; the raw personal access token is not saved, and no conversation or inference is started automatically. The input is cleared as soon as you submit or cancel.",
+  "qoderPatPromptLead": "For Qoder International only. BaoCode sends the token directly to Qoder; the raw personal access token is not saved, and no conversation or inference is started automatically. The input is cleared as soon as you submit or cancel.",
   "qoderPatPromptField": "Personal access token",
   "qoderPatPromptPlaceholder": "pt-…",
   "qoderPatPromptInvalid": "That doesn't look like a valid token. It should start with pt-, use printable ASCII characters without spaces, and be 4096 characters or fewer.",

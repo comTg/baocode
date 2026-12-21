@@ -153,7 +153,7 @@ void main() {
       expect(find.textContaining(_version), findsOneWidget);
       expect(find.textContaining('single personal access token'), findsNothing);
       expect(
-        find.textContaining('community plugin will have access to this token'),
+        find.textContaining('BaoCode sends the token directly to Qoder'),
         findsOneWidget,
       );
       expect(
@@ -232,7 +232,7 @@ void main() {
     expect(find.text(_promptTitle), findsOneWidget);
     expect(find.textContaining('Qoder International'), findsWidgets);
     expect(
-      find.textContaining('community plugin will have access to this token'),
+      find.textContaining('BaoCode sends the token directly to Qoder'),
       findsOneWidget,
     );
     expect(
@@ -576,7 +576,7 @@ void main() {
     expect(find.text('使用个人访问令牌登录 Qoder 国际版？'), findsOneWidget);
     expect(find.textContaining('非官方社区插件'), findsOneWidget);
     expect(find.textContaining(_version), findsOneWidget);
-    expect(find.textContaining('社区插件将接触本次令牌'), findsOneWidget);
+    expect(find.textContaining('BaoCode 将令牌直接发送给 Qoder'), findsOneWidget);
     expect(find.textContaining('原始个人访问令牌不会被保存'), findsOneWidget);
     expect(find.textContaining('系统安全存储仅保存核验后换得的凭据'), findsOneWidget);
     expect(find.textContaining('不会自动发起对话或推理'), findsOneWidget);
@@ -592,7 +592,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('输入 Qoder 国际版个人访问令牌'), findsOneWidget);
     expect(find.textContaining('Qoder 国际版'), findsWidgets);
-    expect(find.textContaining('社区插件将接触本次令牌'), findsOneWidget);
+    expect(find.textContaining('BaoCode 将令牌直接发送给 Qoder'), findsOneWidget);
     expect(find.textContaining('原始个人访问令牌不会被保存'), findsOneWidget);
     expect(find.textContaining('不会自动发起对话或推理'), findsOneWidget);
     expect(find.textContaining('只使用一次'), findsNothing);

@@ -15167,7 +15167,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String qoderPatConfirmDetail(String version) {
-    return 'Qoder 国际版使用非官方社区插件（版本 $version）。社区插件将接触本次令牌以完成授权。原始个人访问令牌不会被保存，系统安全存储仅保存核验后换得的凭据，也不会自动发起对话或推理。';
+    return 'Qoder 国际版使用非官方社区插件（版本 $version）。BaoCode 将令牌直接发送给 Qoder，插件只收到临时引用。原始个人访问令牌不会被保存，系统安全存储仅保存核验后换得的凭据，也不会自动发起对话或推理。';
   }
 
   @override
@@ -15175,7 +15175,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get qoderPatPromptLead =>
-      '仅用于 Qoder 国际版。社区插件将接触本次令牌；原始个人访问令牌不会被保存，也不会自动发起对话或推理。提交或取消后会立即清空输入。';
+      '仅用于 Qoder 国际版。BaoCode 将令牌直接发送给 Qoder；原始个人访问令牌不会被保存，也不会自动发起对话或推理。提交或取消后会立即清空输入。';
 
   @override
   String get qoderPatPromptField => '个人访问令牌';

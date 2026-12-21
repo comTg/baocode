@@ -788,7 +788,7 @@ export function createAccountPluginHooks(sourceHooks, siteName, account) {
   };
 }
 
-async function loadPlugin() {
+async function instantiatePlugin() {
   let entryPath;
   let dirReal;
   let manifestBytes;
@@ -848,6 +848,11 @@ async function loadPlugin() {
       throw new HostError('invalid_plugin');
     }
   }
+  return { instance, config };
+}
+
+async function loadPlugin() {
+  const { instance, config } = await instantiatePlugin();
   let activeHooks = instance;
   if (injected) {
     const opener = accountOpen;
@@ -873,11 +878,8 @@ async function loadPlugin() {
   pluginConfig = config;
 }
 
-export function startModelPluginHost({ openAccount } = {}) {
+function ownProcess() {
   if (started) throw new Error('model_plugin_host_already_started');
-  if (openAccount !== undefined && typeof openAccount !== 'function') {
-    throw new Error('invalid_open_account');
-  }
   started = true;
   protocolStdout = process.stdout.write.bind(process.stdout);
   process.stdout.write = () => true;
@@ -886,6 +888,87 @@ export function startModelPluginHost({ openAccount } = {}) {
   }
   process.on('uncaughtException', () => process.exit(1));
   process.on('unhandledRejection', () => process.exit(1));
+}
+
+// A separate one-shot entry point, never an operation of the v1 host. The
+// parent owns both HTTP requests. Only opaque references, expiry and the
+// confirmed identity cross the pipe, not the PAT or the exchanged tokens.
+export async function startQoderPatLogin() {
+  ownProcess();
+  injected = true;
+  try {
+    const args = process.argv.slice(2);
+    [packageDirArg, versionArg, site] = args;
+    const check = (ok) => { if (!ok) pluginError('invalid_plugin'); };
+    check(args.length === 3 && site === 'qoder' && isAbsolute(packageDirArg));
+    const { createInterface } = await import('node:readline');
+    const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    const iterator = lines[Symbol.asyncIterator]();
+    const read = async () => {
+      const { value, done } = await iterator.next();
+      check(!done && value.length <= 8192);
+      return JSON.parse(value);
+    };
+    const { id, version } = await read();
+    check(typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) && version === versionArg);
+    const pat = `pt-ref-${id}`;
+    const token = `session-ref-${id}`;
+    const ask = async (op) => {
+      writeFrame({ id, op });
+      const response = await read();
+      check(response.id === id && response.op === op);
+      return response;
+    };
+    let phase = 'loading';
+    let uid, expires;
+    const request = async (input, init) => {
+      const url = input instanceof URL ? input.href : input;
+      if (phase === 'exchange' && url === 'https://openapi.qoder.sh/api/v1/jobToken/exchange' &&
+          init.method === 'POST' && init.body === JSON.stringify({ personal_token: pat })) {
+        phase = 'exchanging';
+        ({ expires } = await ask('exchange'));
+        check(phase === 'exchanging' && Number.isSafeInteger(expires) && expires > Date.now());
+        phase = 'identity';
+        return Response.json({ token, expires_at: expires });
+      }
+      if (phase === 'identity' && url === 'https://openapi.qoder.sh/api/v1/userinfo' &&
+          init.method === 'GET' && init.body === undefined &&
+          new Headers(init.headers).get('authorization') === `Bearer ${token}`) {
+        phase = 'identifying';
+        ({ uid } = await ask('identity'));
+        check(phase === 'identifying' && validText(uid, MAX_IDENTIFIER_CHARS, MAX_IDENTIFIER_BYTES));
+        phase = 'complete';
+        return Response.json({ id: uid });
+      }
+      phase = 'invalid';
+      pluginError('invalid_request');
+    };
+    Object.defineProperty(globalThis, 'fetch', { value: request, writable: false, configurable: false });
+    const { instance } = await instantiatePlugin();
+    const methods = instance.auth.methods.filter((m) => m?.type === 'oauth' &&
+      Array.isArray(m.prompts) && m.prompts.length === 1 &&
+      m.prompts[0]?.key === 'pat' && m.prompts[0]?.type === 'password');
+    check(phase === 'loading' && methods.length === 1);
+    const login = await methods[0].authorize({ pat });
+    check(phase === 'loading' && login.method === 'auto' &&
+      login.url === 'https://qoder.com/account/integrations');
+    phase = 'exchange';
+    const result = await login.callback();
+    check(phase === 'complete' && result.type === 'success' && result.patAuth === true &&
+      result.uid === uid && result.access === token && result.expires === expires &&
+      !result.deviceToken && !result.deviceRefresh && UUID_RE.test(result.machineId));
+    protocolStdout(JSON.stringify({ id, op: 'complete', uid, expires, machineId: result.machineId }) + '\n',
+      () => process.exit(0));
+  } catch {
+    process.exit(1);
+  }
+}
+
+export function startModelPluginHost({ openAccount } = {}) {
+  if (openAccount !== undefined && typeof openAccount !== 'function') {
+    throw new Error('invalid_open_account');
+  }
+  ownProcess();
   injected = typeof openAccount === 'function';
   accountOpen = injected ? openAccount : null;
   rawArgs = process.argv.slice(2);

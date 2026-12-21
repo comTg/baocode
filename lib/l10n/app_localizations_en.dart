@@ -16095,7 +16095,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String qoderPatConfirmDetail(String version) {
-    return 'Qoder International uses the unofficial community plugin (version $version). The community plugin will have access to this token to complete authorization. The raw personal access token is not saved; system secure storage keeps only the credentials obtained by verifying it, and no conversation or inference is started automatically.';
+    return 'Qoder International uses the unofficial community plugin (version $version). BaoCode sends the token directly to Qoder. The community plugin receives a temporary reference, not the token. The raw personal access token is not saved; system secure storage keeps only the credentials obtained by verifying it, and no conversation or inference is started automatically.';
   }
 
   @override
@@ -16104,7 +16104,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get qoderPatPromptLead =>
-      'For Qoder International only. The community plugin will have access to this token; the raw personal access token is not saved, and no conversation or inference is started automatically. The input is cleared as soon as you submit or cancel.';
+      'For Qoder International only. BaoCode sends the token directly to Qoder; the raw personal access token is not saved, and no conversation or inference is started automatically. The input is cleared as soon as you submit or cancel.';
 
   @override
   String get qoderPatPromptField => 'Personal access token';

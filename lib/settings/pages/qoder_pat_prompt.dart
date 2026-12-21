@@ -10,10 +10,12 @@ import '../../ide/ide_hover.dart';
 import '../../ide/ide_input.dart';
 import '../../l10n/l10n.dart';
 import '../../models/plugins/model_plugin_transport.dart' show ModelPluginSite;
+import '../../models/plugins/node_runtime.dart';
 import '../../models/plugins/plugin_account_vault.dart';
 import '../../models/plugins/plugin_accounts.dart';
 import '../../models/plugins/plugin_catalog.dart';
 import '../../models/plugins/plugin_desktop_login.dart';
+import '../../models/plugins/qoder_pat_bridge.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 
@@ -42,7 +44,8 @@ class QoderPatDialogs {
 
   Future<PluginAccountSnapshot> signIn({
     required PluginAccountVault vault,
-    required QoderPatExchange exchange,
+    required NodeRuntimeFound runtime,
+    required String packageDirectory,
   }) async {
     const site = ModelPluginSite.qoder;
     if (!pluginPatLoginApprovedSites.contains(site) ||
@@ -61,7 +64,11 @@ class QoderPatDialogs {
         confirmPatUser: confirm,
         isSecureStorageAvailable: vault.checkAvailable,
         prompt: prompt,
-        exchange: exchange,
+        exchange: QoderPatBridge(
+          release: release,
+          runtime: runtime,
+          packageDirectory: packageDirectory,
+        ).exchange,
       ),
     );
     try {
