@@ -237,6 +237,9 @@ Future<void> main(List<String> arguments) async {
   // images themselves one after the other: create-dmg lays out a window in
   // Finder for each.
   final finishing = <Future<List<File>>>[];
+  // Until Finder fails to: not asked again for the next one, which would
+  // wait for it as long, and look different from this one.
+  var layOut = true;
   for (final MapEntry(key: lipoArch, value: arch) in _architectures.entries) {
     _step('Making the $arch app');
     final app = Directory('${root.path}/$_thinRelative/$arch/BaoCode.app');
@@ -257,8 +260,7 @@ Future<void> main(List<String> arguments) async {
     // it onto, on the background tool/dmg_background.swift draws (the
     // icons where it expects them). create-dmg lays the window out with
     // Finder, which asks this terminal for permission to the first time.
-    if (dmg.existsSync()) dmg.deleteSync();
-    await _run(createDmg, [
+    layOut = await makeDiskImage(createDmg, dmg, layOut: layOut, [
       '--volname',
       'BaoCode ${version.marketing}',
       '--background',
@@ -285,7 +287,7 @@ Future<void> main(List<String> arguments) async {
       dmg.path,
       // The folder the app alone is in: all of it goes in the image.
       app.parent.path,
-    ], root.path);
+    ]);
     if (!signing.adHoc) await signing.sign(dmg.path);
     finishing.add(
       _finish(signing, installers, version.marketing, edition, arch, app, dmg),
@@ -333,6 +335,44 @@ Future<void> main(List<String> arguments) async {
       '    --macos-x64$edition $base-mac-x64$edition.zip '
       '--dmg-x64$edition $base-x64$edition.dmg',
     );
+}
+
+/// What create-dmg exits with when Finder did not lay the window out, and
+/// for nothing else: permission to control Finder refused, or not answered
+/// within two minutes (a Mac nobody is at).
+const _finderFailed = 64;
+
+/// Makes [dmg] with [createDmg] and [arguments], its window laid out by
+/// Finder where [layOut]. Where Finder fails to, the image is made again
+/// without: it installs the same, in a plain window with no background, which
+/// is better than no release. Whether the window was laid out.
+Future<bool> makeDiskImage(
+  String createDmg,
+  File dmg,
+  List<String> arguments, {
+  required bool layOut,
+}) async {
+  final folder = dmg.parent;
+  if (dmg.existsSync()) dmg.deleteSync();
+  if (layOut) {
+    final code = await _exitCodeOf(createDmg, arguments, folder.path);
+    if (code == 0) return true;
+    if (code != _finderFailed) _fail('$createDmg exited with code $code.');
+    _warn(
+      'Finder did not lay out the disk image\'s window: made without its '
+      'background and icon positions. Allow this terminal (or the app that '
+      'started the runner) to control Finder in System Settings → Privacy & '
+      'Security → Automation.',
+    );
+    // The writable image it was working on, left behind.
+    final name = dmg.uri.pathSegments.last;
+    for (final file in folder.listSync().whereType<File>()) {
+      final left = file.uri.pathSegments.last;
+      if (left.startsWith('rw.') && left.endsWith('.$name')) file.deleteSync();
+    }
+  }
+  await _run(createDmg, ['--skip-jenkins', ...arguments], folder.path);
+  return false;
 }
 
 /// Notarises [dmg] (and so the [arch] app in it) where [signing] says to,
@@ -667,6 +707,16 @@ Future<void> _run(
   List<String> arguments,
   String workingDirectory,
 ) async {
+  final code = await _exitCodeOf(executable, arguments, workingDirectory);
+  if (code != 0) _fail('$executable exited with code $code.');
+}
+
+/// Runs [executable], printing the command and its output: its exit code.
+Future<int> _exitCodeOf(
+  String executable,
+  List<String> arguments,
+  String workingDirectory,
+) async {
   stdout.writeln('  \$ $executable ${arguments.join(' ')}');
   final result = await Process.run(
     executable,
@@ -677,9 +727,7 @@ Future<void> _run(
   if (output.isNotEmpty) stdout.writeln(output);
   final error = '${result.stderr}'.trim();
   if (error.isNotEmpty) stderr.writeln(error);
-  if (result.exitCode != 0) {
-    _fail('$executable exited with code ${result.exitCode}.');
-  }
+  return result.exitCode;
 }
 
 /// create-dmg (`brew install create-dmg`), which makes the disk image;
@@ -695,6 +743,13 @@ Future<String> _findCreateDmg() async {
 }
 
 void _step(String message) => stdout.writeln('\n==> $message');
+
+/// On GitHub Actions, shown on the run's page too.
+void _warn(String message) => stdout.writeln(
+  Platform.environment['GITHUB_ACTIONS'] == 'true'
+      ? '::warning::$message'
+      : '\nWarning: $message',
+);
 
 Never _fail(String message) {
   stderr.writeln('\n$message');
