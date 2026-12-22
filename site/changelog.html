@@ -36,6 +36,27 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.17.1">
+    <h2 class="plain"><a href="#v2.17.1">2.17.1</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Type <code>/mcp</code> in a chat to open the MCP servers panel, where you can check their status, reconnect or sign in.</li>
+    <li>When Git refuses to read a repository because its folder belongs to another user, Source Control now says why and, once you confirm, can mark that repository as safe.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Switching a file between LF and CRLF in the editor is now written to disk when you save.</li>
+    <li>Deleting a chat over SSH is more reliable: folders you cannot read on the host no longer stop it, and quitting waits for the deletion to finish.</li>
+    <li>At startup, BaoCode connects only to the SSH hosts shown in the sidebar or open in a window; others connect when you switch to them. Hosts that use one-time codes are no longer retried with an expired code after the connection drops.</li>
+    <li>On Windows, the virtual display no longer turns itself back on after a restart when it is not in use.</li>
+    <li>The model list follows changes to Claude Code's <code>settings.json</code>, and BaoCode tells you when system environment variables override Claude Code's settings.</li>
+    <li>The stop button is no longer active on background tasks that cannot be stopped directly.</li>
+    <li>Images in temporary folders show in replies, copying a quote keeps its Markdown, very long replies stay sharp when copied as images, and undoing a pasted image removes it from the draft.</li>
+    <li>With a ChatGPT account, reasoning efforts such as Ultra are sent as values the service accepts. Bots on the built-in core can use the MCP tools you have enabled.</li>
+    <li>A plugin that points directly at a single skill's folder now has that skill recognized.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.17.0">
     <h2 class="plain"><a href="#v2.17.0">2.17.0</a></h2>
     <p>New</p>
