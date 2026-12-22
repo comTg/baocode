@@ -650,77 +650,19 @@ void main() {
       },
     );
 
-    testWidgets(
-      'reloads a cached image when its file stamp changes on disk',
-      (tester) async {
-        final v1 = (await tester.runAsync(() => _png(100, 50)))!;
-        final v2 = (await tester.runAsync(() => _png(200, 50)))!;
-        var version = 1;
-        var reads = 0;
-        Future<Uint8List> readBytes(String path) async {
-          reads++;
-          return version == 1 ? v1 : v2;
-        }
-
-        Future<Object?> stamp(String path) async => version;
-
-        final existence = FileExistence((_) async => true);
-        addTearDown(existence.dispose);
-        Future<void> mount(Key key) async {
-          await tester.pumpWidget(
-            MaterialApp(
-              theme: buildAppTheme(),
-              home: Scaffold(
-                body: FileOpenScope(
-                  root: '/p',
-                  onOpen: (_) {},
-                  existence: existence,
-                  readBytes: readBytes,
-                  fileStamp: stamp,
-                  child: MarkdownView(key: key, '![shot](shots/same.png)'),
-                ),
-              ),
-            ),
-          );
-          await _decode(tester);
-          await _decode(tester);
-        }
-
-        await mount(const ValueKey('first'));
-        expect(reads, 1);
-        expect(
-          tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
-          v1,
-        );
-
-        // Same stamp: reuses cache without re-reading.
-        await mount(const ValueKey('second'));
-        expect(reads, 1);
-        expect(
-          tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
-          v1,
-        );
-
-        // Overwritten on disk: detects new stamp and reloads v2.
-        version = 2;
-        await mount(const ValueKey('third'));
-        expect(reads, 2);
-        expect(
-          tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
-          v2,
-        );
-      },
-    );
-
-    testWidgets('retries a previously failed image read instead of caching null', (
+    testWidgets('reloads a cached image when its file stamp changes on disk', (
       tester,
     ) async {
-      final bytes = base64Decode(_pixel);
-      var available = false;
+      final v1 = (await tester.runAsync(() => _png(100, 50)))!;
+      final v2 = (await tester.runAsync(() => _png(200, 50)))!;
+      var version = 1;
+      var reads = 0;
       Future<Uint8List> readBytes(String path) async {
-        if (!available) throw Exception('not ready yet');
-        return bytes;
+        reads++;
+        return version == 1 ? v1 : v2;
       }
+
+      Future<Object?> stamp(String path) async => version;
 
       final existence = FileExistence((_) async => true);
       addTearDown(existence.dispose);
@@ -734,7 +676,8 @@ void main() {
                 onOpen: (_) {},
                 existence: existence,
                 readBytes: readBytes,
-                child: MarkdownView(key: key, '![later](shots/later.png)'),
+                fileStamp: stamp,
+                child: MarkdownView(key: key, '![shot](shots/same.png)'),
               ),
             ),
           ),
@@ -743,14 +686,71 @@ void main() {
         await _decode(tester);
       }
 
-      await mount(const ValueKey('missing'));
-      expect(find.byType(ContentImage), findsNothing);
-      expect(find.text('[later]'), findsOneWidget);
+      await mount(const ValueKey('first'));
+      expect(reads, 1);
+      expect(
+        tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
+        v1,
+      );
 
-      available = true;
-      await mount(const ValueKey('present'));
-      expect(find.byType(ContentImage), findsOneWidget);
+      // Same stamp: reuses cache without re-reading.
+      await mount(const ValueKey('second'));
+      expect(reads, 1);
+      expect(
+        tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
+        v1,
+      );
+
+      // Overwritten on disk: detects new stamp and reloads v2.
+      version = 2;
+      await mount(const ValueKey('third'));
+      expect(reads, 2);
+      expect(
+        tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
+        v2,
+      );
     });
+
+    testWidgets(
+      'retries a previously failed image read instead of caching null',
+      (tester) async {
+        final bytes = base64Decode(_pixel);
+        var available = false;
+        Future<Uint8List> readBytes(String path) async {
+          if (!available) throw Exception('not ready yet');
+          return bytes;
+        }
+
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        Future<void> mount(Key key) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildAppTheme(),
+              home: Scaffold(
+                body: FileOpenScope(
+                  root: '/p',
+                  onOpen: (_) {},
+                  existence: existence,
+                  readBytes: readBytes,
+                  child: MarkdownView(key: key, '![later](shots/later.png)'),
+                ),
+              ),
+            ),
+          );
+          await _decode(tester);
+          await _decode(tester);
+        }
+
+        await mount(const ValueKey('missing'));
+        expect(find.byType(ContentImage), findsNothing);
+        expect(find.text('[later]'), findsOneWidget);
+
+        available = true;
+        await mount(const ValueKey('present'));
+        expect(find.byType(ContentImage), findsOneWidget);
+      },
+    );
 
     testWidgets(
       'opening preview and copying refreshes overwritten image and updates mounted views',

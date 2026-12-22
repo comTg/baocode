@@ -60,9 +60,11 @@ void main() {
       );
 
       expect(await client().read(root, at('b.txt')), 'one\r\ntwo\r\n');
-      await client().write(root, at('b.txt'), 'one\ntwo\nthree\n');
-      // The file's own line endings are kept.
+      await client().write(root, at('b.txt'), 'one\r\ntwo\r\nthree\r\n');
       expect(File(at('b.txt')).readAsStringSync(), 'one\r\ntwo\r\nthree\r\n');
+      // As given: line endings changed in the editor are the file's too.
+      await client().write(root, at('b.txt'), 'one\ntwo\nthree\n');
+      expect(File(at('b.txt')).readAsStringSync(), 'one\ntwo\nthree\n');
     });
 
     test('a file changed on disk since it was read is not saved', () async {

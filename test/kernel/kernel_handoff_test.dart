@@ -142,10 +142,15 @@ void main() {
         first.finish();
 
         // Deleting the one sidebar row deletes each of the two native records.
+        // Each is told the folder it ran in, as a remote host's are found by.
         workspace.delete(thread);
-        await pumpEventQueue();
+        await workspace.finishPendingDeletes();
         expect(first.deleted, [first.id]);
         expect(second.deleted, [second.id]);
+        expect(
+          [...first.deletedIn, ...second.deletedIn],
+          ['/project', '/project'],
+        );
         await workspace.refresh();
         expect(workspace.threads.where((t) => t.id != null), isEmpty);
       },
@@ -498,7 +503,7 @@ List<String> _lines(ChatSession chat) => [
 
 /// A persistent native catalog. Like Codex, the on-disk prompt can have an id
 /// assigned by the CLI instead of the id BaoCode supplied for the live turn.
-class _Catalog implements SessionCatalog {
+class _Catalog implements SessionCatalog, DeletesSessionIn {
   _Catalog(this.name);
   final String name;
   String get id => '$name-session';
@@ -520,6 +525,9 @@ class _Catalog implements SessionCatalog {
   final opened = <KernelContext>[];
   final turns = <KernelTurn>[];
   final deleted = <String>[];
+
+  /// The folders [deleted]'s sessions were said to have run in.
+  final deletedIn = <String>[];
   final history = <(String, ChatItem)>[];
 
   /// Its other sessions, listed beside the chat's.
@@ -569,6 +577,12 @@ class _Catalog implements SessionCatalog {
   Future<void> delete(String id) async {
     deleted.add(id);
     history.clear();
+  }
+
+  @override
+  Future<void> deleteIn(String id, String cwd) {
+    deletedIn.add(cwd);
+    return delete(id);
   }
 }
 

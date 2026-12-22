@@ -86,38 +86,44 @@ void main() {
   });
 
   group('ServerAgyRuntime environment & proxy helpers', () {
-    test('injects headless Linux file token storage and disables auto-update', () {
-      final headless = ServerAgyRuntime.buildProcessEnvironment(
-        {'PATH': '/usr/bin'},
-        {'HTTPS_PROXY': 'http://127.0.0.1:7890'},
-        isLinux: true,
-      );
-      expect(headless['AGY_CLI_DISABLE_AUTO_UPDATE'], '1');
-      expect(headless['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1');
-      expect(headless['HTTPS_PROXY'], 'http://127.0.0.1:7890');
+    test(
+      'injects headless Linux file token storage and disables auto-update',
+      () {
+        final headless = ServerAgyRuntime.buildProcessEnvironment(
+          {'PATH': '/usr/bin'},
+          {'HTTPS_PROXY': 'http://127.0.0.1:7890'},
+          isLinux: true,
+        );
+        expect(headless['AGY_CLI_DISABLE_AUTO_UPDATE'], '1');
+        expect(headless['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1');
+        expect(headless['HTTPS_PROXY'], 'http://127.0.0.1:7890');
 
-      final desktopLinux = ServerAgyRuntime.buildProcessEnvironment(
-        {'DISPLAY': ':0'},
-        const {},
-        isLinux: true,
-      );
-      expect(desktopLinux.containsKey('AGY_CLI_FORCE_FILE_TOKEN_STORAGE'), isFalse);
+        final desktopLinux = ServerAgyRuntime.buildProcessEnvironment(
+          {'DISPLAY': ':0'},
+          const {},
+          isLinux: true,
+        );
+        expect(
+          desktopLinux.containsKey('AGY_CLI_FORCE_FILE_TOKEN_STORAGE'),
+          isFalse,
+        );
 
-      final explicitLinux = ServerAgyRuntime.buildProcessEnvironment(
-        const {},
-        {'AGY_CLI_FORCE_FILE_TOKEN_STORAGE': '0'},
-        isLinux: true,
-      );
-      expect(explicitLinux['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '0');
+        final explicitLinux = ServerAgyRuntime.buildProcessEnvironment(
+          const {},
+          {'AGY_CLI_FORCE_FILE_TOKEN_STORAGE': '0'},
+          isLinux: true,
+        );
+        expect(explicitLinux['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '0');
 
-      final macos = ServerAgyRuntime.buildProcessEnvironment(
-        const {},
-        const {},
-        isLinux: false,
-      );
-      expect(macos['AGY_CLI_DISABLE_AUTO_UPDATE'], '1');
-      expect(macos.containsKey('AGY_CLI_FORCE_FILE_TOKEN_STORAGE'), isFalse);
-    });
+        final macos = ServerAgyRuntime.buildProcessEnvironment(
+          const {},
+          const {},
+          isLinux: false,
+        );
+        expect(macos['AGY_CLI_DISABLE_AUTO_UPDATE'], '1');
+        expect(macos.containsKey('AGY_CLI_FORCE_FILE_TOKEN_STORAGE'), isFalse);
+      },
+    );
 
     test('findProxyForEnvironment honors HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY', () {
       expect(ServerAgyRuntime.findProxyForEnvironment(const {}), isNull);
@@ -210,7 +216,10 @@ void main() {
           jsonEncode({
             'mcpServers': {
               'baocode': {'type': 'sdk', 'name': 'baocode'},
-              'ext': {'command': 'node', 'args': ['server.js']},
+              'ext': {
+                'command': 'node',
+                'args': ['server.js'],
+              },
             },
           }),
           '--strict-mcp-config',
@@ -242,10 +251,7 @@ void main() {
       expect(o.sdkServers, ['baocode']);
       expect(o.flagSettings['effortLevel'], 'high');
       expect(o.flagSettings['extraKey'], isTrue);
-      expect(
-        (o.flagSettings['mcpServers'] as Map).containsKey('ext'),
-        isTrue,
-      );
+      expect((o.flagSettings['mcpServers'] as Map).containsKey('ext'), isTrue);
       expect(
         (o.flagSettings['mcpServers'] as Map).containsKey('baocode'),
         isFalse,
@@ -315,9 +321,11 @@ void main() {
       if (workDir.existsSync()) workDir.deleteSync(recursive: true);
     });
 
-    test('prefers existing system-installed antigravity binary over managed copy', () async {
-      final sysBin = File(p.join(workDir.path, 'antigravity'))
-        ..writeAsStringSync('''#!/bin/sh
+    test(
+      'prefers existing system-installed antigravity binary over managed copy',
+      () async {
+        final sysBin = File(p.join(workDir.path, 'antigravity'))
+          ..writeAsStringSync('''#!/bin/sh
 if [ "\$1" = "--version" ]; then
   echo "antigravity 3.1.4"
   exit 0
@@ -327,34 +335,38 @@ if [ "\$1" = "models" ]; then
   exit 0
 fi
 ''');
-      if (!Platform.isWindows) {
-        Process.runSync('chmod', ['755', sysBin.path]);
-      }
-      ManagedAgy.systemCandidatesOverride = (_) => [sysBin.path];
+        if (!Platform.isWindows) {
+          Process.runSync('chmod', ['755', sysBin.path]);
+        }
+        ManagedAgy.systemCandidatesOverride = (_) => [sysBin.path];
 
-      expect(await harness.client.agyVersion(), '3.1.4');
-      final models = await harness.client.agyModels();
-      expect(models.map((m) => m.id).toList(), ['system-model']);
-    });
+        expect(await harness.client.agyVersion(), '3.1.4');
+        final models = await harness.client.agyModels();
+        expect(models.map((m) => m.id).toList(), ['system-model']);
+      },
+    );
 
-    test('agyInstall honors fast probeTimeoutMs when direct feed stalls', () async {
-      final stalled = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => stalled.close(force: true));
-      stalled.listen((req) {
-        // Deliberately never reply so probeTimeout triggers quickly.
-      });
-      AgyRelease.feedOverride = 'http://127.0.0.1:${stalled.port}/manifests';
+    test(
+      'agyInstall honors fast probeTimeoutMs when direct feed stalls',
+      () async {
+        final stalled = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => stalled.close(force: true));
+        stalled.listen((req) {
+          // Deliberately never reply so probeTimeout triggers quickly.
+        });
+        AgyRelease.feedOverride = 'http://127.0.0.1:${stalled.port}/manifests';
 
-      final sw = Stopwatch()..start();
-      await expectLater(
-        harness.client.agyInstall(
-          probeTimeout: const Duration(milliseconds: 250),
-        ),
-        throwsA(isA<AgyUnavailable>()),
-      );
-      sw.stop();
-      expect(sw.elapsedMilliseconds, lessThan(2500));
-    });
+        final sw = Stopwatch()..start();
+        await expectLater(
+          harness.client.agyInstall(
+            probeTimeout: const Duration(milliseconds: 250),
+          ),
+          throwsA(isA<AgyUnavailable>()),
+        );
+        sw.stop();
+        expect(sw.elapsedMilliseconds, lessThan(2500));
+      },
+    );
 
     test('agyVersion is null before install and startClaude(core: agy) throws typed errors', () async {
       expect(await harness.client.agyVersion(), isNull);
@@ -551,16 +563,15 @@ exit 1
       skip: Platform.isWindows ? 'POSIX shell/tar test' : false,
     );
 
-    test(
-      'agySignIn streams line + URL events, accepts authCode, and kills process on cancel',
-      () async {
-        final markerFile = File(p.join(workDir.path, 'login-pid.txt'));
-        final codeFile = File(p.join(workDir.path, 'received-code.txt'));
-        final (archive, build) = _makeTarGzBuild(
-          workDir,
-          version: '1.8.3',
-          target: target,
-          scriptBody: '''#!/bin/sh
+    test('agySignIn streams line + URL events, accepts authCode, and kills process on cancel', () async {
+      final markerFile = File(p.join(workDir.path, 'login-pid.txt'));
+      final codeFile = File(p.join(workDir.path, 'received-code.txt'));
+      final (archive, build) = _makeTarGzBuild(
+        workDir,
+        version: '1.8.3',
+        target: target,
+        scriptBody:
+            '''#!/bin/sh
 if [ "\$1" = "acp" ] && [ "\$2" = "--login" ]; then
   echo \$\$ > "${markerFile.path}"
   if [ "\$MOCK_MODE" = "cancel" ]; then
@@ -580,86 +591,83 @@ if [ "\$1" = "acp" ] && [ "\$2" = "--login" ]; then
 fi
 exit 1
 ''',
-        );
-        await harness.client.agyUpload(build, archive);
+      );
+      await harness.client.agyUpload(build, archive);
 
-        // 1. Happy path: loopback URL + code submission + done.
-        final events = <Map<String, Object?>>[];
-        final urlReceived = Completer<void>();
-        final done = Completer<void>();
-        final sub = harness.client.agySignIn().listen(
-          (event) {
-            events.add(event);
-            if (event['type'] == 'url' && !urlReceived.isCompleted) {
-              urlReceived.complete();
-            }
-          },
-          onDone: () {
-            if (!done.isCompleted) done.complete();
-          },
-          onError: (Object error) {
-            if (!done.isCompleted) done.completeError(error);
-          },
-        );
-        await urlReceived.future.timeout(const Duration(seconds: 5));
-        final urlEvent = events.firstWhere((e) => e['type'] == 'url');
-        expect(
-          urlEvent['url'],
-          'https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Foauth2callback',
-        );
-        expect(urlEvent['callbackPort'], 45678);
-        expect(urlEvent['needsCode'], isFalse);
-
-        await harness.client.agySubmitAuthCode('expected-code-99');
-        await done.future.timeout(const Duration(seconds: 5));
-        await sub.cancel();
-
-        expect(codeFile.readAsStringSync().trim(), 'expected-code-99');
-        expect(events.any((e) => e['type'] == 'line'), isTrue);
-        expect(events.last, {'type': 'done'});
-
-        // 2. Cancel path: OOB URL (needsCode: true) + cancelling stream kills process.
-        if (markerFile.existsSync()) markerFile.deleteSync();
-        final cancelUrl = Completer<Map<String, Object?>>();
-        final cancelSub = harness.client
-            .agySignIn(environment: const {'MOCK_MODE': 'cancel'})
-            .listen((event) {
-              if (event['type'] == 'url' && !cancelUrl.isCompleted) {
-                cancelUrl.complete(event);
-              }
-            });
-        final oobEvent = await cancelUrl.future.timeout(
-          const Duration(seconds: 5),
-        );
-        expect(oobEvent['callbackPort'], isNull);
-        expect(oobEvent['needsCode'], isTrue);
-        final loginPid = int.parse(markerFile.readAsStringSync().trim());
-        await cancelSub.cancel();
-
-        // Wait briefly and verify the process exited.
-        var alive = true;
-        for (var i = 0; i < 30; i++) {
-          final check = Process.runSync('kill', ['-0', '$loginPid']);
-          if (check.exitCode != 0) {
-            alive = false;
-            break;
+      // 1. Happy path: loopback URL + code submission + done.
+      final events = <Map<String, Object?>>[];
+      final urlReceived = Completer<void>();
+      final done = Completer<void>();
+      final sub = harness.client.agySignIn().listen(
+        (event) {
+          events.add(event);
+          if (event['type'] == 'url' && !urlReceived.isCompleted) {
+            urlReceived.complete();
           }
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-        }
-        expect(alive, isFalse);
-      },
-      skip: Platform.isWindows ? 'POSIX shell/tar test' : false,
-    );
+        },
+        onDone: () {
+          if (!done.isCompleted) done.complete();
+        },
+        onError: (Object error) {
+          if (!done.isCompleted) done.completeError(error);
+        },
+      );
+      await urlReceived.future.timeout(const Duration(seconds: 5));
+      final urlEvent = events.firstWhere((e) => e['type'] == 'url');
+      expect(
+        urlEvent['url'],
+        'https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Foauth2callback',
+      );
+      expect(urlEvent['callbackPort'], 45678);
+      expect(urlEvent['needsCode'], isFalse);
 
-    test(
-      'agySignOut sends ACP logout',
-      () async {
-        final logoutLog = File(p.join(workDir.path, 'logout.log'));
-        final (archive, build) = _makeTarGzBuild(
-          workDir,
-          version: '1.8.4',
-          target: target,
-          scriptBody: '''#!/bin/sh
+      await harness.client.agySubmitAuthCode('expected-code-99');
+      await done.future.timeout(const Duration(seconds: 5));
+      await sub.cancel();
+
+      expect(codeFile.readAsStringSync().trim(), 'expected-code-99');
+      expect(events.any((e) => e['type'] == 'line'), isTrue);
+      expect(events.last, {'type': 'done'});
+
+      // 2. Cancel path: OOB URL (needsCode: true) + cancelling stream kills process.
+      if (markerFile.existsSync()) markerFile.deleteSync();
+      final cancelUrl = Completer<Map<String, Object?>>();
+      final cancelSub = harness.client
+          .agySignIn(environment: const {'MOCK_MODE': 'cancel'})
+          .listen((event) {
+            if (event['type'] == 'url' && !cancelUrl.isCompleted) {
+              cancelUrl.complete(event);
+            }
+          });
+      final oobEvent = await cancelUrl.future.timeout(
+        const Duration(seconds: 5),
+      );
+      expect(oobEvent['callbackPort'], isNull);
+      expect(oobEvent['needsCode'], isTrue);
+      final loginPid = int.parse(markerFile.readAsStringSync().trim());
+      await cancelSub.cancel();
+
+      // Wait briefly and verify the process exited.
+      var alive = true;
+      for (var i = 0; i < 30; i++) {
+        final check = Process.runSync('kill', ['-0', '$loginPid']);
+        if (check.exitCode != 0) {
+          alive = false;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(alive, isFalse);
+    }, skip: Platform.isWindows ? 'POSIX shell/tar test' : false);
+
+    test('agySignOut sends ACP logout', () async {
+      final logoutLog = File(p.join(workDir.path, 'logout.log'));
+      final (archive, build) = _makeTarGzBuild(
+        workDir,
+        version: '1.8.4',
+        target: target,
+        scriptBody:
+            '''#!/bin/sh
 while IFS= read -r line; do
   case "\$line" in
     *'"method":"initialize"'*)
@@ -674,14 +682,12 @@ while IFS= read -r line; do
   esac
 done
 ''',
-        );
-        await harness.client.agyUpload(build, archive);
-        await harness.client.agySignOut();
-        expect(logoutLog.existsSync(), isTrue);
-        expect(logoutLog.readAsStringSync().trim(), 'logged-out');
-      },
-      skip: Platform.isWindows ? 'POSIX shell/tar test' : false,
-    );
+      );
+      await harness.client.agyUpload(build, archive);
+      await harness.client.agySignOut();
+      expect(logoutLog.existsSync(), isTrue);
+      expect(logoutLog.readAsStringSync().trim(), 'logged-out');
+    }, skip: Platform.isWindows ? 'POSIX shell/tar test' : false);
 
     test('agySwarmSnapshot, agySwarmTranscript, and agyDeleteSession', () async {
       const swarmId = '11111111-2222-3333-4444-555555555555';
@@ -892,9 +898,9 @@ done
         final resultDone = Completer<Map<String, Object?>>();
         final stderrBuf = StringBuffer();
 
-        proc.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(
-          stderrBuf.write,
-        );
+        proc.stderr
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .listen(stderrBuf.write);
         proc.stdout
             .transform(const Utf8Decoder(allowMalformed: true))
             .transform(const LineSplitter())
@@ -987,14 +993,12 @@ I1129 23:35:22.152389 1 server_oauth.go:221] applyAuthResult: email=, authMethod
       expect(parseAgyAccountFromLog('unrelated log line'), isNull);
     });
 
-    test(
-      'runAgyModels reads signed-in account from --log-file and falls back when unsupported',
-      () async {
-        final tmp = Directory.systemTemp.createTempSync('agy-models-probe-');
-        addTearDown(() => tmp.deleteSync(recursive: true));
+    test('runAgyModels reads signed-in account from --log-file and falls back when unsupported', () async {
+      final tmp = Directory.systemTemp.createTempSync('agy-models-probe-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
 
-        final withLog = File(p.join(tmp.path, 'agy-with-log'))
-          ..writeAsStringSync('''#!/bin/sh
+      final withLog = File(p.join(tmp.path, 'agy-with-log'))
+        ..writeAsStringSync('''#!/bin/sh
 if [ "\$1" = "--log-file" ] && [ "\$3" = "models" ]; then
   printf 'I1129 23:35:22.152389 1 server_oauth.go:221] applyAuthResult: email=carol@gmail.com, authMethod=consumer, quotaProject=\\n' > "\$2"
   printf 'gemini-4-neon-low\\tGemini 4 Neon (Low)\\n'
@@ -1003,23 +1007,23 @@ if [ "\$1" = "--log-file" ] && [ "\$3" = "models" ]; then
 fi
 exit 1
 ''');
-        Process.runSync('chmod', ['+x', withLog.path]);
+      Process.runSync('chmod', ['+x', withLog.path]);
 
-        final res1 = await runAgyModels(
-          executable: withLog.path,
-          environment: const {},
-        );
-        expect(res1.account, 'carol@gmail.com');
-        expect(res1.models, [
-          const AgyModel(
-            'gemini-4-neon',
-            'Gemini 4 Neon',
-            efforts: ['low', 'high'],
-          ),
-        ]);
+      final res1 = await runAgyModels(
+        executable: withLog.path,
+        environment: const {},
+      );
+      expect(res1.account, 'carol@gmail.com');
+      expect(res1.models, [
+        const AgyModel(
+          'gemini-4-neon',
+          'Gemini 4 Neon',
+          efforts: ['low', 'high'],
+        ),
+      ]);
 
-        final legacy = File(p.join(tmp.path, 'agy-legacy'))
-          ..writeAsStringSync('''#!/bin/sh
+      final legacy = File(p.join(tmp.path, 'agy-legacy'))
+        ..writeAsStringSync('''#!/bin/sh
 if [ "\$1" = "models" ]; then
   printf 'claude-sonnet-5-5\\tClaude Sonnet 5.5\\n'
   exit 0
@@ -1027,18 +1031,16 @@ fi
 echo "flag provided but not defined: -log-file" >&2
 exit 2
 ''');
-        Process.runSync('chmod', ['+x', legacy.path]);
+      Process.runSync('chmod', ['+x', legacy.path]);
 
-        final res2 = await runAgyModels(
-          executable: legacy.path,
-          environment: const {},
-        );
-        expect(res2.account, isNull);
-        expect(res2.models, [
-          const AgyModel('claude-sonnet-5-5', 'Claude Sonnet 5.5'),
-        ]);
-      },
-      skip: Platform.isWindows ? 'POSIX shell test' : false,
-    );
+      final res2 = await runAgyModels(
+        executable: legacy.path,
+        environment: const {},
+      );
+      expect(res2.account, isNull);
+      expect(res2.models, [
+        const AgyModel('claude-sonnet-5-5', 'Claude Sonnet 5.5'),
+      ]);
+    }, skip: Platform.isWindows ? 'POSIX shell test' : false);
   });
 }

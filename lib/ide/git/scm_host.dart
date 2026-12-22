@@ -43,9 +43,7 @@ String ideAppendLines(String text, String lines) {
   final eol = text.contains('\r\n') ? '\r\n' : '\n';
   final lastLine = text.substring(text.lastIndexOf('\n') + 1);
   final added = lines.replaceAll(RegExp(r'\r?\n'), eol);
-  return lastLine.trim().isEmpty
-      ? '$text$added$eol'
-      : '$text$eol$added$eol';
+  return lastLine.trim().isEmpty ? '$text$added$eol' : '$text$eol$added$eol';
 }
 
 /// [ideAppendLines] on the file at [path] in [files], made when missing.

@@ -1605,6 +1605,29 @@ void main() {
       expect(deleted, [('remote-1', '/tmp/remote-proj')]);
     },
   );
+
+  test('deletions that fail do not hold up quitting', () async {
+    final workspace = Workspace(
+      kernels: [
+        _deletingClaude(
+          _ScopedDeletingCatalog([
+            SessionRecord(
+              id: 'remote-2',
+              title: 'Unreachable',
+              updatedAt: DateTime(2026, 9, 28),
+              cwd: '/tmp/remote-proj',
+            ),
+          ], onDeleteIn: (_, _) async => throw StateError('host away')),
+        ),
+      ],
+    );
+    addTearDown(workspace.dispose);
+    await workspace.load();
+    workspace.delete(
+      workspace.threads.singleWhere((t) => t.record?.id == 'remote-2'),
+    );
+    await workspace.finishPendingDeletes();
+  });
 }
 
 /// [Workspace] as the next run reads it, after a project's last agent was
