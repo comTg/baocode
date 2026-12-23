@@ -119,6 +119,8 @@ import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
 import 'search/conversation_search.dart';
 import 'search/search_palette.dart';
+import 'schedule/schedule_view.dart';
+import 'schedule/task_scheduler.dart';
 import 'settings/app_settings.dart';
 import 'settings/data_dir_startup.dart';
 import 'settings/jsonc_file.dart';
@@ -1551,16 +1553,33 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (kind != null) _customizeKey.currentState?.show(kind);
     setState(() {
       _customizing = true;
-      _stashing = false;
+      _stashing = _scheduling = false;
       if (kind != null) _customizeKind = kind;
     });
   }
 
-  /// The conversations show again, in place of Customize or the stashes.
+  /// The conversations show again, in place of Customize, the stashes or
+  /// the scheduled tasks.
   void _closeCustomize() {
-    if (_customizing || _stashing) {
-      setState(() => _customizing = _stashing = false);
+    if (_replacingChat) {
+      setState(() => _customizing = _stashing = _scheduling = false);
     }
+  }
+
+  // --- The scheduled tasks -----------------------------------------------------
+
+  /// The scheduled tasks (docs/scheduled-tasks.md) show in place of the
+  /// chat.
+  bool _scheduling = false;
+
+  void _showSchedule() {
+    if (TaskScheduler.current == null) return;
+    _leaveMergedDesktop();
+    _closeDrawer();
+    setState(() {
+      _scheduling = true;
+      _customizing = _stashing = false;
+    });
   }
 
   // --- The stashes ------------------------------------------------------------
@@ -1574,7 +1593,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   final GlobalKey<StashViewState> _stashKey = GlobalKey();
 
   /// Something shows in place of the conversations.
-  bool get _replacingChat => _customizing || _stashing;
+  bool get _replacingChat => _customizing || _stashing || _scheduling;
 
   /// Shows the stashes, [id]'s if given.
   void _showStash([int? id]) {
@@ -1584,7 +1603,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (id != null) _stashKey.currentState?.show(id);
     setState(() {
       _stashing = true;
-      _customizing = false;
+      _customizing = _scheduling = false;
       _stashShown = id;
     });
   }
@@ -3626,6 +3645,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ? null
           : () => _customizing ? _closeCustomize() : _showCustomize(),
       customizing: _customizing,
+      onSchedule: agent != null || TaskScheduler.current == null
+          ? null
+          : () => _scheduling ? _closeCustomize() : _showSchedule(),
+      scheduling: _scheduling,
       onStash: agent != null || StashController.current == null
           ? null
           : () => _stashing ? _closeCustomize() : _showStash(),
@@ -5136,6 +5159,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         return _footless(_buildStash(stash, showToggle: showToggle));
       }
     }
+    if (_scheduling) {
+      if (TaskScheduler.current case final tasks?) {
+        return _footless(_buildSchedule(tasks, showToggle: showToggle));
+      }
+    }
     if (_customizing) {
       if (widget.customizations case final store?) {
         return _footless(_buildCustomize(store, showToggle: showToggle));
@@ -5164,6 +5192,29 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             : chat;
       },
       onLinesMoved: _workspace.keepGridLines,
+    );
+  }
+
+  /// The scheduled tasks, in place of the conversations, as Customize is.
+  Widget _buildSchedule(TaskScheduler tasks, {required bool showToggle}) {
+    final header = WindowControls.drawsHeader;
+    return ScheduleView(
+      scheduler: tasks,
+      workspace: _workspace,
+      project: _paletteProject,
+      onClose: _closeCustomize,
+      onOpenAgent: (thread) {
+        if (thread.archived) _workspace.setArchived(thread, false);
+        _openAgent(thread);
+      },
+      island: AppColors.conversationSurface,
+      leading: !header && showToggle && !_sidebarAtRight
+          ? _showSidebarButton()
+          : null,
+      // Under the traffic lights, with no sidebar docked at the left.
+      titleBarInset: !header && (showToggle || _sidebarAtRight)
+          ? AppMetrics.trafficLightsWidth + 8
+          : 12.0,
     );
   }
 

@@ -943,6 +943,22 @@ void main() {
     expect(find.text('Quit BaoCode?'), findsNothing);
   });
 
+  testWidgets('quitting with scheduled tasks to run says they will not, '
+      'and only that with nothing at work', (tester) async {
+    final harness = _Harness(tester);
+    await harness.start();
+    await harness.showDialogs(tester);
+    final quitting = harness.windows.confirmQuit(scheduled: 2);
+    await tester.pump();
+    expect(
+      find.text('2 scheduled tasks will not run until BaoCode is open again.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Quit'));
+    await tester.pump();
+    expect(await quitting, isTrue);
+  });
+
   testWidgets('quitting from the tray, everything hidden, shows the window '
       'it asks in', (tester) async {
     final harness = _Harness(tester, quitsWithLastWindow: true, tray: true);

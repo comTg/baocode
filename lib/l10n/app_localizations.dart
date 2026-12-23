@@ -25458,6 +25458,264 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{fileCount} in ~/.claude/settings.json and {envCount} in system environment variables may interfere with model or context choices.'**
   String claudeSettingsGuardBannerBoth(int fileCount, int envCount);
+
+  /// No description provided for @scheduleTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled'**
+  String get scheduleTitle;
+
+  /// No description provided for @scheduleClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Close Scheduled'**
+  String get scheduleClose;
+
+  /// No description provided for @scheduleNew.
+  ///
+  /// In en, this message translates to:
+  /// **'New Task'**
+  String get scheduleNew;
+
+  /// No description provided for @scheduleBack.
+  ///
+  /// In en, this message translates to:
+  /// **'All Tasks'**
+  String get scheduleBack;
+
+  /// No description provided for @scheduleName.
+  ///
+  /// In en, this message translates to:
+  /// **'Name'**
+  String get scheduleName;
+
+  /// No description provided for @schedulePrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'What should the agent do?'**
+  String get schedulePrompt;
+
+  /// No description provided for @scheduleRepeat.
+  ///
+  /// In en, this message translates to:
+  /// **'Repeat'**
+  String get scheduleRepeat;
+
+  /// No description provided for @scheduleOnce.
+  ///
+  /// In en, this message translates to:
+  /// **'Once'**
+  String get scheduleOnce;
+
+  /// No description provided for @scheduleHourly.
+  ///
+  /// In en, this message translates to:
+  /// **'Hourly'**
+  String get scheduleHourly;
+
+  /// No description provided for @scheduleDaily.
+  ///
+  /// In en, this message translates to:
+  /// **'Daily'**
+  String get scheduleDaily;
+
+  /// No description provided for @scheduleWeekdays.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekdays'**
+  String get scheduleWeekdays;
+
+  /// No description provided for @scheduleWeekly.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekly'**
+  String get scheduleWeekly;
+
+  /// No description provided for @scheduleCron.
+  ///
+  /// In en, this message translates to:
+  /// **'Cron'**
+  String get scheduleCron;
+
+  /// No description provided for @scheduleWeekday.
+  ///
+  /// In en, this message translates to:
+  /// **'{day, select, 1{Monday} 2{Tuesday} 3{Wednesday} 4{Thursday} 5{Friday} 6{Saturday} other{Sunday}}'**
+  String scheduleWeekday(String day);
+
+  /// No description provided for @scheduleDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Date'**
+  String get scheduleDate;
+
+  /// No description provided for @scheduleTime.
+  ///
+  /// In en, this message translates to:
+  /// **'Time'**
+  String get scheduleTime;
+
+  /// No description provided for @scheduleMinute.
+  ///
+  /// In en, this message translates to:
+  /// **'Minute'**
+  String get scheduleMinute;
+
+  /// No description provided for @scheduleNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next: {time}'**
+  String scheduleNext(String time);
+
+  /// No description provided for @scheduleProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Project'**
+  String get scheduleProject;
+
+  /// No description provided for @scheduleNewChat.
+  ///
+  /// In en, this message translates to:
+  /// **'New chat each time'**
+  String get scheduleNewChat;
+
+  /// No description provided for @scheduleSearchChats.
+  ///
+  /// In en, this message translates to:
+  /// **'Search chats'**
+  String get scheduleSearchChats;
+
+  /// No description provided for @scheduleCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Create'**
+  String get scheduleCreate;
+
+  /// No description provided for @scheduleRunNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Run Now'**
+  String get scheduleRunNow;
+
+  /// No description provided for @scheduleDeleteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete “{name}”?'**
+  String scheduleDeleteTitle(String name);
+
+  /// No description provided for @scheduleElsewhere.
+  ///
+  /// In en, this message translates to:
+  /// **'Another BaoCode is running these tasks.'**
+  String get scheduleElsewhere;
+
+  /// No description provided for @scheduleStarting.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting'**
+  String get scheduleStarting;
+
+  /// No description provided for @scheduleRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running'**
+  String get scheduleRunning;
+
+  /// No description provided for @scheduleWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for you'**
+  String get scheduleWaiting;
+
+  /// No description provided for @scheduleDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get scheduleDone;
+
+  /// No description provided for @scheduleFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get scheduleFailed;
+
+  /// No description provided for @scheduleSkipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped'**
+  String get scheduleSkipped;
+
+  /// No description provided for @scheduleStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped'**
+  String get scheduleStopped;
+
+  /// No description provided for @scheduleReasonBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'The last run was still going'**
+  String get scheduleReasonBusy;
+
+  /// No description provided for @scheduleReasonWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'The last run was waiting for you'**
+  String get scheduleReasonWaiting;
+
+  /// No description provided for @scheduleReasonMissed.
+  ///
+  /// In en, this message translates to:
+  /// **'Missed by more than a week'**
+  String get scheduleReasonMissed;
+
+  /// No description provided for @scheduleReasonQuit.
+  ///
+  /// In en, this message translates to:
+  /// **'BaoCode quit'**
+  String get scheduleReasonQuit;
+
+  /// No description provided for @scheduleReasonProjectGone.
+  ///
+  /// In en, this message translates to:
+  /// **'The project folder is gone'**
+  String get scheduleReasonProjectGone;
+
+  /// No description provided for @scheduleReasonSessionGone.
+  ///
+  /// In en, this message translates to:
+  /// **'The chat is gone'**
+  String get scheduleReasonSessionGone;
+
+  /// No description provided for @scheduleReasonAgentGone.
+  ///
+  /// In en, this message translates to:
+  /// **'The agent is unavailable'**
+  String get scheduleReasonAgentGone;
+
+  /// No description provided for @scheduleReasonModelGone.
+  ///
+  /// In en, this message translates to:
+  /// **'The model is unavailable'**
+  String get scheduleReasonModelGone;
+
+  /// No description provided for @scheduleReasonUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'The host could not be reached'**
+  String get scheduleReasonUnreachable;
+
+  /// No description provided for @scheduleReasonError.
+  ///
+  /// In en, this message translates to:
+  /// **'It could not start'**
+  String get scheduleReasonError;
+
+  /// No description provided for @quitConfirmScheduled.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 scheduled task will not run until BaoCode is open again.} other{{count} scheduled tasks will not run until BaoCode is open again.}}'**
+  String quitConfirmScheduled(int count);
 }
 
 class _AppLocalizationsDelegate

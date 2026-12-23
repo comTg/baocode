@@ -15762,4 +15762,156 @@ class AppLocalizationsEn extends AppLocalizations {
   String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
     return '$fileCount in ~/.claude/settings.json and $envCount in system environment variables may interfere with model or context choices.';
   }
+
+  @override
+  String get scheduleTitle => 'Scheduled';
+
+  @override
+  String get scheduleClose => 'Close Scheduled';
+
+  @override
+  String get scheduleNew => 'New Task';
+
+  @override
+  String get scheduleBack => 'All Tasks';
+
+  @override
+  String get scheduleName => 'Name';
+
+  @override
+  String get schedulePrompt => 'What should the agent do?';
+
+  @override
+  String get scheduleRepeat => 'Repeat';
+
+  @override
+  String get scheduleOnce => 'Once';
+
+  @override
+  String get scheduleHourly => 'Hourly';
+
+  @override
+  String get scheduleDaily => 'Daily';
+
+  @override
+  String get scheduleWeekdays => 'Weekdays';
+
+  @override
+  String get scheduleWeekly => 'Weekly';
+
+  @override
+  String get scheduleCron => 'Cron';
+
+  @override
+  String scheduleWeekday(String day) {
+    String _temp0 = intl.Intl.selectLogic(day, {
+      '1': 'Monday',
+      '2': 'Tuesday',
+      '3': 'Wednesday',
+      '4': 'Thursday',
+      '5': 'Friday',
+      '6': 'Saturday',
+      'other': 'Sunday',
+    });
+    return '$_temp0';
+  }
+
+  @override
+  String get scheduleDate => 'Date';
+
+  @override
+  String get scheduleTime => 'Time';
+
+  @override
+  String get scheduleMinute => 'Minute';
+
+  @override
+  String scheduleNext(String time) {
+    return 'Next: $time';
+  }
+
+  @override
+  String get scheduleProject => 'Project';
+
+  @override
+  String get scheduleNewChat => 'New chat each time';
+
+  @override
+  String get scheduleSearchChats => 'Search chats';
+
+  @override
+  String get scheduleCreate => 'Create';
+
+  @override
+  String get scheduleRunNow => 'Run Now';
+
+  @override
+  String scheduleDeleteTitle(String name) {
+    return 'Delete “$name”?';
+  }
+
+  @override
+  String get scheduleElsewhere => 'Another BaoCode is running these tasks.';
+
+  @override
+  String get scheduleStarting => 'Starting';
+
+  @override
+  String get scheduleRunning => 'Running';
+
+  @override
+  String get scheduleWaiting => 'Waiting for you';
+
+  @override
+  String get scheduleDone => 'Done';
+
+  @override
+  String get scheduleFailed => 'Failed';
+
+  @override
+  String get scheduleSkipped => 'Skipped';
+
+  @override
+  String get scheduleStopped => 'Stopped';
+
+  @override
+  String get scheduleReasonBusy => 'The last run was still going';
+
+  @override
+  String get scheduleReasonWaiting => 'The last run was waiting for you';
+
+  @override
+  String get scheduleReasonMissed => 'Missed by more than a week';
+
+  @override
+  String get scheduleReasonQuit => 'BaoCode quit';
+
+  @override
+  String get scheduleReasonProjectGone => 'The project folder is gone';
+
+  @override
+  String get scheduleReasonSessionGone => 'The chat is gone';
+
+  @override
+  String get scheduleReasonAgentGone => 'The agent is unavailable';
+
+  @override
+  String get scheduleReasonModelGone => 'The model is unavailable';
+
+  @override
+  String get scheduleReasonUnreachable => 'The host could not be reached';
+
+  @override
+  String get scheduleReasonError => 'It could not start';
+
+  @override
+  String quitConfirmScheduled(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count scheduled tasks will not run until BaoCode is open again.',
+      one: '1 scheduled task will not run until BaoCode is open again.',
+    );
+    return '$_temp0';
+  }
 }

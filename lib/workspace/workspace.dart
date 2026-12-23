@@ -2120,6 +2120,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_unlisted.remove(path)) unawaited(_listKept(_project(path)));
   }
 
+  /// Asks for the sessions of the remote project at [path] now, if they
+  /// were not yet: for something other than the sidebar to find one.
+  Future<void> listSessionsAt(String path) async {
+    if (_unlisted.remove(path)) await _listKept(_project(path));
+  }
+
   /// Lists deferred remote projects whose host is now shown in the sidebar.
   void _listShownRemoteProjects() {
     if (_unlisted.isEmpty) return;
@@ -3863,7 +3869,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _keepAside(thread);
     final before = _snapshots[thread];
     final snapshot = thread._snapshot;
-    // Picked for one set up apart ([pickFor]): its alone.
+    // Picked for one set up apart ([startAgentOn], [pickFor]): its alone.
     final contextPick = switch (session.takeContextPick()) {
       _ when thread._apart => null,
       final pick => pick,
@@ -4350,6 +4356,53 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return thread;
   }
 
+  /// A new agent in [project] on [kernel] and [settings] alone (by
+  /// [KernelChoiceKind]'s name), not on what the user's new ones start
+  /// with: a scheduled task's (see lib/schedule/). Never an untouched one
+  /// of the user's; what is picked in it later is its alone. Null when
+  /// [kernel] is not there, or turned off.
+  AgentThread? startAgentOn(
+    Project project, {
+    required String kernel,
+    required Map<String, String> settings,
+  }) {
+    final descriptor = kernels
+        .where((k) => k.id == kernel && _enabled(k))
+        .firstOrNull;
+    if (descriptor == null ||
+        !(descriptor.availableIn?.call(project.path) ?? true)) {
+      return null;
+    }
+    final thread = _newThread(
+      project,
+      setup: (descriptor, contextOn(project, settings)),
+    ).._apart = true;
+    notifyListeners();
+    return thread;
+  }
+
+  /// How an agent in [project] starts on [settings] alone: an upstream
+  /// with approvals of its own on those there too (its
+  /// [kernelSettingKey]), what it then keeps put in [picked] rather than
+  /// with the user's.
+  KernelContext contextOn(
+    Project project,
+    Map<String, String> settings, {
+    void Function(String key, String value)? picked,
+  }) => KernelContext(
+    cwd: project.path,
+    settings: settings,
+    workspace: () => _kernelWorkspace(project.path),
+    permissionPreferences: (
+      read: (scope) =>
+          settings[kernelSettingKey(KernelChoiceKind.permission, scope)],
+      write: (scope, choice) => picked?.call(
+        kernelSettingKey(KernelChoiceKind.permission, scope),
+        choice,
+      ),
+    ),
+  );
+
   /// What a new agent of the user's in [project] would start on: its
   /// kernel, and its settings, by [KernelChoiceKind]'s name.
   ({KernelDescriptor kernel, Map<String, String> settings}) newAgentSetup(
@@ -4428,8 +4481,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }
 
   /// A new, empty agent in [project], listed here but not shown.
-  AgentThread _newThread(Project project) {
-    final (kernel, context) = _newAgentSetup(project);
+  AgentThread _newThread(
+    Project project, {
+    (KernelDescriptor, KernelContext)? setup,
+  }) {
+    final (kernel, context) = setup ?? _newAgentSetup(project);
     final cwd = project.path;
     final thread = AgentThread._(
       project: project,

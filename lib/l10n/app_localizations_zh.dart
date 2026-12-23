@@ -14853,4 +14853,155 @@ class AppLocalizationsZh extends AppLocalizations {
   String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
     return '检测到 ~/.claude/settings.json 中有 $fileCount 项、本机环境变量中有 $envCount 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
   }
+
+  @override
+  String get scheduleTitle => '定时';
+
+  @override
+  String get scheduleClose => '关闭定时';
+
+  @override
+  String get scheduleNew => '新建任务';
+
+  @override
+  String get scheduleBack => '全部任务';
+
+  @override
+  String get scheduleName => '名称';
+
+  @override
+  String get schedulePrompt => '要 agent 做什么？';
+
+  @override
+  String get scheduleRepeat => '重复';
+
+  @override
+  String get scheduleOnce => '仅一次';
+
+  @override
+  String get scheduleHourly => '每小时';
+
+  @override
+  String get scheduleDaily => '每天';
+
+  @override
+  String get scheduleWeekdays => '工作日';
+
+  @override
+  String get scheduleWeekly => '每周';
+
+  @override
+  String get scheduleCron => 'Cron';
+
+  @override
+  String scheduleWeekday(String day) {
+    String _temp0 = intl.Intl.selectLogic(day, {
+      '1': '周一',
+      '2': '周二',
+      '3': '周三',
+      '4': '周四',
+      '5': '周五',
+      '6': '周六',
+      'other': '周日',
+    });
+    return '$_temp0';
+  }
+
+  @override
+  String get scheduleDate => '日期';
+
+  @override
+  String get scheduleTime => '时间';
+
+  @override
+  String get scheduleMinute => '分钟';
+
+  @override
+  String scheduleNext(String time) {
+    return '下次 $time';
+  }
+
+  @override
+  String get scheduleProject => '项目';
+
+  @override
+  String get scheduleNewChat => '每次新会话';
+
+  @override
+  String get scheduleSearchChats => '搜索会话';
+
+  @override
+  String get scheduleCreate => '创建';
+
+  @override
+  String get scheduleRunNow => '立即运行';
+
+  @override
+  String scheduleDeleteTitle(String name) {
+    return '删除“$name”？';
+  }
+
+  @override
+  String get scheduleElsewhere => '这些任务由另一个 BaoCode 运行。';
+
+  @override
+  String get scheduleStarting => '正在启动';
+
+  @override
+  String get scheduleRunning => '运行中';
+
+  @override
+  String get scheduleWaiting => '等你回复';
+
+  @override
+  String get scheduleDone => '已完成';
+
+  @override
+  String get scheduleFailed => '失败';
+
+  @override
+  String get scheduleSkipped => '已跳过';
+
+  @override
+  String get scheduleStopped => '已中断';
+
+  @override
+  String get scheduleReasonBusy => '上一轮还没跑完';
+
+  @override
+  String get scheduleReasonWaiting => '上一轮在等你回复';
+
+  @override
+  String get scheduleReasonMissed => '错过超过一周';
+
+  @override
+  String get scheduleReasonQuit => 'BaoCode 已退出';
+
+  @override
+  String get scheduleReasonProjectGone => '项目文件夹不存在';
+
+  @override
+  String get scheduleReasonSessionGone => '会话已删除';
+
+  @override
+  String get scheduleReasonAgentGone => 'agent 不可用';
+
+  @override
+  String get scheduleReasonModelGone => '模型不可用';
+
+  @override
+  String get scheduleReasonUnreachable => '连不上远程主机';
+
+  @override
+  String get scheduleReasonError => '无法启动';
+
+  @override
+  String quitConfirmScheduled(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个定时任务要到下次打开 BaoCode 才会运行。',
+    );
+    return '$_temp0';
+  }
 }

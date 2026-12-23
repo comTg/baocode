@@ -113,6 +113,10 @@ import 'channel/account/channel_account.dart';
 import 'channel/channel_gate.dart';
 import 'channel/channel_setup.dart';
 import 'channel/channel_setup_platform.dart';
+import 'schedule/schedule_text.dart';
+import 'schedule/task_lock.dart';
+import 'schedule/task_runner.dart';
+import 'schedule/task_scheduler.dart';
 import 'settings/app_locale.dart';
 import 'settings/app_settings.dart';
 import 'settings/data_dir_startup.dart';
@@ -258,6 +262,7 @@ Future<void> main(List<String> arguments) async {
     // A new user: ~/BaoCode, and the demo conversation there.
     welcome: kIsWeb ? null : Welcome.io(),
   )..load();
+  if (!kIsWeb) _startSchedule(workspace, files, locale);
   // Wire saved SSH servers and the active remote host before any background
   // remote session listing starts during `workspace.load()`, so startup
   // restores never race `WorkbenchState.initState()` and pop 2FA dialogs for
@@ -815,6 +820,41 @@ ChannelSetup _channelSetup(
   open: (url) => openExternal('$url'),
 );
 
+/// The user's scheduled tasks (docs/scheduled-tasks.md): run while the app
+/// is, once [workspace] has listed its conversations.
+void _startSchedule(
+  Workspace workspace,
+  SettingsFiles? files,
+  AppLocale locale,
+) {
+  final state = DataDirectory.current.stateDir;
+  final tasks = TaskScheduler.current = TaskScheduler(
+    store: PreferenceStore.file(p.join(state, TaskScheduler.fileName)),
+    lock: FileTaskLock(p.join(state, TaskScheduler.lockName)),
+  );
+  // One that came to a conversation is told of as any that ends is.
+  tasks.onFailed = (task, run) {
+    final settings = AttentionSettings.parse(
+      files?.settings.values ?? const {},
+    );
+    if (!settings.notifies(AttentionEvent.finished)) return;
+    final l10n = lookupAppLocalizations(
+      locale.locale ?? AppLocale.systemLocale(),
+    );
+    unawaited(
+      ChannelAttentionHost.instance.notify(
+        id: 'schedule-${task.id}',
+        title: task.name,
+        body: run.why(l10n) ?? run.label(l10n),
+      ),
+    );
+  };
+  unawaited(tasks.load());
+  unawaited(
+    workspace.loaded.then((_) => tasks.runner = WorkspaceTaskRunner(workspace)),
+  );
+}
+
 /// The channel build's way in (lib/channel/): set up, then signed in to
 /// its channel's account site, whose key is its only upstream.
 void _openChannelGate(SettingsFiles files) {
@@ -975,7 +1015,12 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       // The unsaved files of all windows asked about at once, then the
       // agents at work; in the window in front.
       final updates = _settings.updates?.service;
-      if (!await _windows.confirmQuit()) {
+      if (!await _windows.confirmQuit(
+        // Those that go on once it is back up are nothing to ask about.
+        scheduled: updates?.armed ?? false
+            ? 0
+            : TaskScheduler.current?.waiting ?? 0,
+      )) {
         appEvent('app', 'quit cancelled');
         updates?.disarm();
         return AppExitResponse.cancel;

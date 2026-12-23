@@ -230,6 +230,8 @@ class Sidebar extends StatefulWidget {
     this.onSearch,
     this.onCustomize,
     this.customizing = false,
+    this.onSchedule,
+    this.scheduling = false,
     this.onStash,
     this.stashing = false,
     this.stashes,
@@ -324,6 +326,13 @@ class Sidebar extends StatefulWidget {
 
   /// They show: the Customize row is selected.
   final bool customizing;
+
+  /// Shows the scheduled tasks in place of the chat
+  /// (docs/scheduled-tasks.md); no row for them without it.
+  final VoidCallback? onSchedule;
+
+  /// They show: their row is selected.
+  final bool scheduling;
 
   /// Shows the stashes in place of the chat (docs/stash.md); no Stash row
   /// without it.
@@ -518,14 +527,16 @@ class _SidebarState extends State<Sidebar>
     }
     // Customize or the Stash shown: its row is the one picked, not the
     // conversation picked before it.
-    if ((widget.customizing || widget.stashing) &&
-        !(oldWidget.customizing || oldWidget.stashing)) {
+    if (_onOwnPage(widget) && !_onOwnPage(oldWidget)) {
       _listSelection.select(null);
     }
   }
 
   /// A page or a paired desktop's conversation is shown instead of the local chat.
-  bool get _onPage => widget.customizing || widget.stashing || _showingLinked;
+  bool get _onPage => _onOwnPage(widget) || _showingLinked;
+
+  static bool _onOwnPage(Sidebar widget) =>
+      widget.customizing || widget.stashing || widget.scheduling;
 
   bool get _showingLinked => widget.linkedDesktop?.host != null;
   bool get _hasAllHosts =>
@@ -1263,6 +1274,13 @@ class _SidebarState extends State<Sidebar>
                 selected: widget.customizing,
                 onTap: customize,
               ),
+            if (widget.onSchedule case final schedule?)
+              _NavRow(
+                icon: Codicons.calendar,
+                label: context.l10n.scheduleTitle,
+                selected: widget.scheduling,
+                onTap: schedule,
+              ),
             if (widget.onStash case final stash?)
               switch (widget.stashes) {
                 final stashes? => ListenableBuilder(
@@ -1285,6 +1303,7 @@ class _SidebarState extends State<Sidebar>
               },
             if (widget.onSearch != null ||
                 widget.onCustomize != null ||
+                widget.onSchedule != null ||
                 widget.onStash != null)
               const SizedBox(height: 4),
             _buildGroupingBar(),
