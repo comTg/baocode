@@ -13,18 +13,30 @@ const _day = Duration(days: 1);
 
 void main() {
   late DateTime now;
+
+  /// How far the clock goes on each time it is read.
+  late Duration creep;
   late _Store store;
   late _Runner runner;
   final made = <TaskScheduler>[];
 
   setUp(() {
     now = _start;
+    creep = Duration.zero;
     store = _Store();
     runner = _Runner();
   });
 
   Future<TaskScheduler> make({TaskLock? lock, bool ready = true}) async {
-    final scheduler = TaskScheduler(store: store, lock: lock, clock: () => now);
+    final scheduler = TaskScheduler(
+      store: store,
+      lock: lock,
+      clock: () {
+        final at = now;
+        now = now.add(creep);
+        return at;
+      },
+    );
     made.add(scheduler);
     await scheduler.load();
     if (ready) scheduler.runner = runner;
@@ -93,6 +105,22 @@ void main() {
     expect(tasks['a']!.runs.single.state, TaskRunState.done);
     await live(tester, _day);
     expect(runner.started, ['a', 'a']);
+  });
+
+  scheduled('come due just after it was looked for (a timer is a little '
+      'early), it runs then, not a minute on', (tester) async {
+    final tasks = await make();
+    tasks.put(task('0 9 * * *'));
+    await live(tester, _hour - _minute);
+    // As the timer fires, its time is a moment off; as the next is set,
+    // come.
+    creep = const Duration(milliseconds: 1);
+    now = DateTime(2026, 6, 3, 8, 59, 59, 998, 500);
+    await tester.pump(_minute);
+    creep = Duration.zero;
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump();
+    expect(runner.started, ['a']);
   });
 
   scheduled('its next time is kept before its prompt is sent', (tester) async {
@@ -323,6 +351,23 @@ void main() {
     expect(runner.started, ['a']);
   });
 
+  scheduled('another copy\'s tasks come due are left to it, looked at once a '
+      'minute', (tester) async {
+    store.preferences = {
+      'tasks': [
+        task('0 9 * * *')
+            .copyWith(nextAt: () => DateTime(2026, 6, 3, 7))
+            .toJson(),
+      ],
+    };
+    final lock = _Lock()..free = false;
+    await make(lock: lock);
+    final asked = lock.asked;
+    await live(tester, _minute * 5);
+    expect(lock.asked - asked, 5);
+    expect(runner.started, isEmpty);
+  });
+
   test('a task is kept and read as it was; what is none is left out', () {
     final kept = ScheduledTask(
       id: 'a',
@@ -368,9 +413,13 @@ class _Store extends MemoryPreferenceStore {
 
 class _Lock implements TaskLock {
   bool free = true;
+  int asked = 0;
 
   @override
-  Future<bool> acquire() async => free;
+  Future<bool> acquire() async {
+    asked++;
+    return free;
+  }
 
   @override
   Future<void> release() async {}

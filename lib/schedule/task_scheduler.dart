@@ -130,6 +130,9 @@ class TaskScheduler extends ChangeNotifier {
   final Set<Timer> _retries = {};
 
   Timer? _timer;
+
+  /// When what is due was last looked for.
+  DateTime? _looked;
   bool _looking = false;
   bool _lookAgain = false;
   bool _disposed = false;
@@ -308,9 +311,10 @@ class TaskScheduler extends ChangeNotifier {
     }
     if (_runner == null) return;
     _followZone();
+    final looked = _looked = _clock();
     final due = [
       for (final task in _tasks)
-        if (_due(task, _clock())) task,
+        if (_due(task, looked)) task,
     ]..sort((a, b) => a.nextAt!.compareTo(b.nextAt!));
     for (final ScheduledTask(:id) in due) {
       final task = this[id];
@@ -560,22 +564,34 @@ class TaskScheduler extends ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     if (_disposed) return;
-    if (_leading && _runner == null) return;
+    if (!_leading) {
+      // Another copy's to run: only whether it still does is looked at.
+      _timer = Timer(_recheck, _look);
+      return;
+    }
+    if (_runner == null) return;
     final now = _clock();
+    // Looked at again a minute on at most: a timer does not count the time
+    // the computer slept, the clock does.
+    final latest = now.add(_recheck);
     DateTime? next;
     for (final task in _tasks) {
-      final at = task.nextAt;
-      if (at != null && (next == null || at.isBefore(next))) next = at;
+      var at = task.nextAt;
+      if (at == null) continue;
+      // Due as it was looked for and not taken up, it has to wait (as many
+      // at work as may be, the disk full). Come due only since, it has not:
+      // a timer is a little early at times.
+      if (_looked case final looked? when !at.isAfter(looked)) at = latest;
+      if (next == null || at.isBefore(next)) next = at;
     }
     // None to come: looked at again as one is made.
-    if (_leading && next == null) return;
-    // Looked at again a minute on at most: a timer does not count the time
-    // the computer slept, the clock does. So too for one due that has to
-    // wait (as many at work as may be, the disk full).
-    final wait = next == null || !next.isAfter(now)
+    if (next == null) return;
+    final wait = next.isAfter(latest)
         ? _recheck
-        : next.difference(now);
-    _timer = Timer(wait < _recheck ? wait : _recheck, _look);
+        : next.isAfter(now)
+        ? next.difference(now)
+        : Duration.zero;
+    _timer = Timer(wait, _look);
   }
 
   @override
