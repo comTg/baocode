@@ -214,6 +214,10 @@ class AgentThread {
   /// The user named it: a title generated meanwhile is dropped.
   bool _named = false;
 
+  /// Set up apart from the user's picks: what it is on is not what their
+  /// next new agents start with (see [Workspace.pickFor]).
+  bool _apart = false;
+
   /// Last time it started, stopped, or asked something.
   DateTime updatedAt;
   bool pinned;
@@ -3859,7 +3863,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _keepAside(thread);
     final before = _snapshots[thread];
     final snapshot = thread._snapshot;
-    final contextPick = session.takeContextPick();
+    // Picked for one set up apart ([pickFor]): its alone.
+    final contextPick = switch (session.takeContextPick()) {
+      _ when thread._apart => null,
+      final pick => pick,
+    };
     final history = session.handoff;
     final handoffChanged =
         history != null &&
@@ -3887,7 +3895,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         changed = true;
       }
     }
-    if (before != null && !isAppFolder(thread.project.path)) {
+    if (before != null && !thread._apart && !isAppFolder(thread.project.path)) {
       void remember(String key, String? was, String? now) {
         if (now != null && was != null && now != was) {
           _settings[key] = now;
@@ -4340,6 +4348,29 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final thread = _newThread(project);
     notifyListeners();
     return thread;
+  }
+
+  /// What a new agent of the user's in [project] would start on: its
+  /// kernel, and its settings, by [KernelChoiceKind]'s name.
+  ({KernelDescriptor kernel, Map<String, String> settings}) newAgentSetup(
+    Project project,
+  ) {
+    final (kernel, context) = _newAgentSetup(project);
+    return (kernel: kernel, settings: {...context.settings});
+  }
+
+  /// Has [pick] set [thread] up (its model, its approvals) for something
+  /// other than the user: what it picks is not what their next new agents
+  /// start with.
+  void pickFor(AgentThread thread, VoidCallback pick) {
+    final apart = thread._apart;
+    thread._apart = true;
+    try {
+      pick();
+      _sync(thread);
+    } finally {
+      thread._apart = apart;
+    }
   }
 
   AgentThread? _reusableAgent(Project project) {

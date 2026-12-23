@@ -421,6 +421,38 @@ void main() {
     await settle(boss);
   });
 
+  test('what an agent starts a conversation on is not what the user\'s next '
+      'one starts with', () async {
+    final boss = await lead(permission: 'bypassPermissions');
+    // The user's own pick since.
+    final mine = workspace.startAgent(workspace.projectAt(app));
+    workspace.rename(mine, 'Mine');
+    final permissions = mine.session.permissions!;
+    permissions.onSelected(
+      permissions.options.firstWhere((option) => option.id == 'default'),
+    );
+    Map<String, String> next() =>
+        workspace.newAgentSetup(workspace.projectAt(app)).settings;
+    expect(next()['permission'], 'default');
+    final model = next()['model'];
+    final other = mine.session.models!.options.lastWhere((o) => o.id != model);
+
+    await call('session_new', {
+      'text': 'lint',
+      'title': 'Lint',
+      'model': other.id,
+    }, from: boss.id);
+    final started = workspace.threads.firstWhere((t) => t.title == 'Lint');
+    await settle(started);
+    expect(
+      started.session.selected(KernelChoiceKind.permission),
+      'bypassPermissions',
+    );
+    expect(started.session.selected(KernelChoiceKind.model), other.id);
+    expect(next()['permission'], 'default');
+    expect(next()['model'], model);
+  });
+
   test('a model picked by its id, another refused with those there are; '
       'a worktree on a branch of its own', () async {
     final boss = await lead();

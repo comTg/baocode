@@ -396,7 +396,7 @@ abstract final class SessionTools {
           final thread = workspace.startAgent(project);
           final session = thread.session;
           if (model != null) {
-            _select(session.models, model.id);
+            workspace.pickFor(thread, () => _select(session.models, model.id));
             // The project or its upstreams may have changed while creating
             // the worktree. Never send the task to a different model.
             if (session.selected(KernelChoiceKind.model) != model.id) {
@@ -412,7 +412,10 @@ abstract final class SessionTools {
                 case final permission?
                 when caller?.session.permissionScope == null &&
                     session.permissionScope == null) {
-              _select(session.permissions, permission);
+              workspace.pickFor(
+                thread,
+                () => _select(session.permissions, permission),
+              );
             }
             if (caller != null && !workspace.isAppFolder(caller.project.path)) {
               workspace.attachChild(thread, caller);
@@ -496,7 +499,7 @@ abstract final class SessionTools {
                   'restart it on another upstream. Try again once its turn '
                   'ends (session_wait).';
             }
-            _select(session.models, model.id);
+            workspace.pickFor(thread, () => _select(session.models, model.id));
           }
           _hand(workspace, call, thread, text);
           _sent[key] = (text, now);
