@@ -37,6 +37,7 @@ class Harness {
     String? systemPrompt,
     String? coreSystemPrompt,
     String? appendSystemPrompt,
+    bool hostSchedules = false,
   }) async {
     final root =
         from?.root ??
@@ -64,6 +65,7 @@ class Harness {
         permissionMode: permissionMode,
         flagSettings: flagSettings,
         promptSuggestions: promptSuggestions,
+        hostSchedules: hostSchedules,
         directories: directories,
         model: model,
         sdkServers: sdkServers,

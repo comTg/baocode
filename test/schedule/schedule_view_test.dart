@@ -7,6 +7,7 @@ import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/main.dart';
+import 'package:baocode/schedule/schedule_editor.dart';
 import 'package:baocode/schedule/schedule_view.dart';
 import 'package:baocode/schedule/scheduled_task.dart';
 import 'package:baocode/schedule/task_scheduler.dart';
@@ -20,6 +21,8 @@ void main() {
   late TaskScheduler tasks;
   late Workspace workspace;
   late _Runner runner;
+
+  setUp(() => TaskEditor.canWorktree = (_, _) async => false);
 
   /// The app, its scheduled tasks shown.
   Future<void> pump(
@@ -249,6 +252,51 @@ void main() {
     await tester.tap(button('Save'));
     await tester.pump();
     expect(tasks['a']!.session, 'session-1');
+  });
+
+  scheduled('in a repository, each run can have a worktree of its own', (
+    tester,
+  ) async {
+    final here = Workspace(
+      kernels: MockKernels.all,
+      projects: const [Project('app', '/w/app'), Project('notes', '/w/notes')],
+    );
+    await tester.runAsync(here.load);
+    TaskEditor.canWorktree = (_, project) async => project.name == 'app';
+    await pump(
+      tester,
+      on: here,
+      kept: [
+        task(project: '/w/app'),
+        task(id: 'b', name: 'Elsewhere', project: '/w/notes'),
+      ],
+    );
+    Future<void> open(String name) async {
+      await tester.tap(find.text(name));
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.text('New chat each time'));
+      await tester.pump();
+    }
+
+    final worktree = find.text('New chat and worktree each time');
+    await open('Elsewhere');
+    expect(worktree, findsNothing);
+    await tester.tapAt(const Offset(1300, 800));
+    await tester.pump();
+    await tester.tap(button('Save'));
+    await tester.pump();
+
+    await open('Morning check');
+    await tester.tap(worktree.last);
+    await tester.pump();
+    // On a model and approvals of the task's still.
+    expect(find.byType(SessionModelPicker), findsOneWidget);
+    await tester.tap(button('Save'));
+    await tester.pump();
+    expect(tasks['a']!.worktree, isTrue);
+    expect(tasks['a']!.session, isNull);
+    expect(tasks['b']!.worktree, isFalse);
   });
 
   scheduled('each of its menus opens and closes', (tester) async {

@@ -200,15 +200,16 @@ class CronJob {
 /// ScheduleWakeup. A prompt due is handed to [onFire], which sends it once
 /// the agent is idle.
 class Scheduler {
-  Scheduler({required this.cwd, this.onFire});
+  Scheduler({required this.cwd, this.onFire, this.keeps = true});
 
   final String cwd;
 
+  /// Whether durable jobs are its to run; not where the host has scheduled
+  /// tasks of its own ([EngineOptions.hostSchedules]).
+  final bool keeps;
+
   /// Sends a prompt that came due.
   void Function(String prompt)? onFire;
-
-  /// How long a recurring job lives.
-  static const lifetime = Duration(days: 7);
 
   /// The most jobs at once.
   static const maxJobs = 50;
@@ -224,6 +225,7 @@ class Scheduler {
   /// Reads the durable jobs, and fires those of one shot missed while no
   /// session ran.
   void load() {
+    if (!keeps) return;
     try {
       final f = File(file);
       if (!f.existsSync()) return;
@@ -363,8 +365,7 @@ class Scheduler {
       if (due == null || due.isAfter(now)) continue;
       job.lastFiredAt = now;
       onFire?.call(job.prompt);
-      final expired = now.difference(job.createdAt) >= lifetime;
-      if (!job.recurring || expired) {
+      if (!job.recurring) {
         jobs.remove(job.id);
       } else {
         _schedule(job, now);

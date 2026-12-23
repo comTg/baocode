@@ -25716,6 +25716,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 scheduled task will not run until BaoCode is open again.} other{{count} scheduled tasks will not run until BaoCode is open again.}}'**
   String quitConfirmScheduled(int count);
+
+  /// No description provided for @scheduleEveryWeekday.
+  ///
+  /// In en, this message translates to:
+  /// **'Every {day}'**
+  String scheduleEveryWeekday(String day);
+
+  /// No description provided for @scheduleNewWorktree.
+  ///
+  /// In en, this message translates to:
+  /// **'New chat and worktree each time'**
+  String get scheduleNewWorktree;
+
+  /// No description provided for @scheduleReasonWorktree.
+  ///
+  /// In en, this message translates to:
+  /// **'The worktree could not be made'**
+  String get scheduleReasonWorktree;
+
+  /// No description provided for @scheduleAskCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Create a scheduled task'**
+  String get scheduleAskCreate;
+
+  /// No description provided for @scheduleAskUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'Change a scheduled task'**
+  String get scheduleAskUpdate;
 }
 
 class _AppLocalizationsDelegate

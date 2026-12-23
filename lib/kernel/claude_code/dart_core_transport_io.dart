@@ -107,6 +107,7 @@ class DartCoreTransport implements ClaudeCodeTransport {
       // The machine's own certificates, as the app's requests trust them:
       // the core bundles Mozilla's roots alone.
       rootCertificates: pemCertificates(await systemCertificatesPem()),
+      hostSchedules: await CoreSchedules.takeOver(launch.cwd),
     );
   }
 

@@ -5,16 +5,11 @@ import 'package:flutter/foundation.dart';
 import '../bots/bot_tools.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
-import '../ide/git/git_checkout.dart' show ideSanitizeBranchName;
-import '../ide/git/git_service.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/kernel_types.dart';
-import '../remote/project_host.dart';
-import '../remote/remote_services.dart' show remoteGitService;
-import '../remote/ssh_host.dart' show SshHost;
 import 'agent_work_path.dart';
-import 'chat_branch_bar.dart' show ideNewWorktreePath;
+import 'agent_worktree.dart';
 import 'workspace.dart';
 
 /// Whether a project's agents may see the user's other conversations and
@@ -382,7 +377,7 @@ abstract final class SessionTools {
           final caller = _callerOf(workspace, call);
           // Checked before anything is made.
           final model = switch (input['model']) {
-            final String name when name.trim().isNotEmpty => _modelNamed(
+            final String name when name.trim().isNotEmpty => modelNamed(
               workspace.newAgentModels(project),
               name.trim(),
             ),
@@ -390,7 +385,7 @@ abstract final class SessionTools {
           };
           final worktree = switch (input['worktree']) {
             final String branch when branch.trim().isNotEmpty =>
-              await _newWorktree(workspace, project, branch.trim()),
+              await newAgentWorktree(workspace, project, branch.trim()),
             _ => null,
           };
           final thread = workspace.startAgent(project);
@@ -490,7 +485,7 @@ abstract final class SessionTools {
           final working = session.isStreaming;
           if (input['model'] case final String name
               when name.trim().isNotEmpty) {
-            final model = _modelNamed(
+            final model = modelNamed(
               session.models?.options ?? const [],
               name.trim(),
             );
@@ -813,7 +808,8 @@ abstract final class SessionTools {
 
   static final _started = RegExp(r'^Started: (\S+)');
 
-  static KernelOption _modelNamed(List<KernelOption> options, String name) {
+  /// The one of [options], models, [name] is the id or the name of.
+  static KernelOption modelNamed(List<KernelOption> options, String name) {
     final wanted = name.toLowerCase();
     return options.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
         options.where((o) => o.label.toLowerCase() == wanted).firstOrNull ??
@@ -830,40 +826,6 @@ abstract final class SessionTools {
         case final option?) {
       choice.onSelected(option);
     }
-  }
-
-  /// A worktree of [project]'s repository on a new [branch], beside its
-  /// folder, as the branch bar's New Worktree… makes them.
-  static Future<({String path, String branch})> _newWorktree(
-    Workspace workspace,
-    Project project,
-    String branch,
-  ) async {
-    final name = ideSanitizeBranchName(branch);
-    if (name.isEmpty) throw ArgumentError('"$branch" is no branch name.');
-    if (workspace.multiRootAt(project.path) != null) {
-      throw StateError(
-        '${project.name} is a workspace of several folders: no worktree for '
-        'it. Start it there and have it make one where it should.',
-      );
-    }
-    final host = ProjectHost.of(project.path);
-    final git = switch (host) {
-      final SshHost host => remoteGitService(host, project.root),
-      _ => IdeGitService(project.root),
-    };
-    final worktrees = await git.worktrees();
-    final main =
-        worktrees.where((worktree) => worktree.main).firstOrNull?.path ??
-        project.root;
-    final path = ideNewWorktreePath(
-      main,
-      name,
-      taken: [for (final worktree in worktrees) worktree.path],
-      paths: host.paths,
-    );
-    await git.addWorktree(path, newBranch: name);
-    return (path: path, branch: name);
   }
 
   /// [thread]'s conversation, its history read.

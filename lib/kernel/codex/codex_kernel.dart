@@ -471,7 +471,14 @@ class CodexKernel
         if (_selectedModel case final id?) 'effort': ?effort.selectedFor(id),
         'approvalPolicy': approval,
         'approvalsReviewer': reviewer,
-        'sandboxPolicy': {'type': sandboxType},
+        'sandboxPolicy': {
+          'type': sandboxType,
+          // The folders it was given besides its own (a task's worktree).
+          if (sandboxType == 'workspaceWrite')
+            if (_context.workspace?.call()?.reaches case final reaches?
+                when reaches.isNotEmpty)
+              'writableRoots': reaches,
+        },
       });
       if (_turn != turn.id) return;
       _identifyTurn((started['turn'] as Map)['id'] as String);

@@ -9881,5 +9881,11 @@
   "scheduleReasonUnreachable": "The host could not be reached",
   "scheduleReasonError": "It could not start",
   "quitConfirmScheduled": "{count, plural, =1{1 scheduled task will not run until BaoCode is open again.} other{{count} scheduled tasks will not run until BaoCode is open again.}}",
-  "@quitConfirmScheduled": {"placeholders": {"count": {"type": "int"}}}
+  "@quitConfirmScheduled": {"placeholders": {"count": {"type": "int"}}},
+  "scheduleEveryWeekday": "Every {day}",
+  "@scheduleEveryWeekday": {"placeholders": {"day": {"type": "String"}}},
+  "scheduleNewWorktree": "New chat and worktree each time",
+  "scheduleReasonWorktree": "The worktree could not be made",
+  "scheduleAskCreate": "Create a scheduled task",
+  "scheduleAskUpdate": "Change a scheduled task"
 }

@@ -21,6 +21,7 @@ import '../settings/pages/settings_dropdown.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
+import '../workspace/agent_worktree.dart';
 import '../workspace/workspace.dart';
 import 'schedule_text.dart';
 import 'scheduled_task.dart';
@@ -50,6 +51,11 @@ class TaskEditor extends StatefulWidget {
   /// Where a new one works at first.
   final Project? project;
 
+  /// Whether a project's runs can have worktrees; replaceable under test.
+  @visibleForTesting
+  static Future<bool> Function(Workspace workspace, Project project)
+  canWorktree = canHaveAgentWorktree;
+
   @override
   State<TaskEditor> createState() => _TaskEditorState();
 }
@@ -77,6 +83,11 @@ class _TaskEditorState extends State<TaskEditor> {
 
   /// The conversation it goes on in; null for a new one each time.
   late String? _session = widget.task?.session;
+
+  /// Whether each new one works in a worktree of its own, and whether the
+  /// project can have it so.
+  late bool _worktree = widget.task?.worktree ?? false;
+  bool _canWorktree = false;
 
   /// A conversation never sent anything, for its model and approvals to be
   /// picked as in any other. What it is on is the task's alone.
@@ -112,6 +123,18 @@ class _TaskEditorState extends State<TaskEditor> {
       field.addListener(() => setState(() {}));
     }
     _setUp(kernel: task?.kernel, settings: task?.settings);
+    unawaited(_lookForRepository());
+  }
+
+  Future<void> _lookForRepository() async {
+    final project = _project;
+    if (project == null) return;
+    // A remote one is not connected to for it: it is offered, and said to
+    // have failed where it could not be made.
+    final can =
+        project.host != null ||
+        await TaskEditor.canWorktree(widget.workspace, project);
+    if (mounted && project == _project) setState(() => _canWorktree = can);
   }
 
   @override
@@ -152,17 +175,12 @@ class _TaskEditorState extends State<TaskEditor> {
     final descriptor =
         workspace.kernels.where((k) => k.id == kernel).firstOrNull ??
         fresh.kernel;
-    _setup = ChatSession(
+    _setup = TaskSetup.conversation(
+      workspace,
+      project,
       kernel: descriptor,
-      kernels: workspace.kernels,
+      settings: _settings,
       codexAgentEnabled: _codexEnabled,
-      kernelContext: workspace.contextOn(
-        project,
-        _settings,
-        picked: (key, value) => _settings[key] = value,
-      ),
-      historyCount: 0,
-      allowHandoff: false,
     )..addListener(_setupChanged);
     _follow();
     _settle();
@@ -195,16 +213,7 @@ class _TaskEditorState extends State<TaskEditor> {
     final on = (setup.kernel.id, setup.selected(KernelChoiceKind.model));
     if (on == _on) return;
     _on = on;
-    final approvals = setup.permissions;
-    if (approvals == null || setup.permissionScope != null) return;
-    for (final id in [?_approval, ...TaskSetup.unattended]) {
-      final option = approvals.options.where((o) => o.id == id).firstOrNull;
-      if (option == null) continue;
-      if (option.id != approvals.selected.id) {
-        _quietly(() => approvals.onSelected(option));
-      }
-      return;
-    }
+    _quietly(() => TaskSetup.settleApprovals(setup, wanted: _approval));
   }
 
   void _quietly(VoidCallback pick) {
@@ -233,11 +242,13 @@ class _TaskEditorState extends State<TaskEditor> {
     setState(() {
       _project = project;
       _session = null;
+      _worktree = _canWorktree = false;
       _setUp(
         kernel: setup?.kernel.id,
         settings: setup == null ? null : TaskSetup.of(setup, _settings),
       );
     });
+    unawaited(_lookForRepository());
   }
 
   // --- Saving ------------------------------------------------------------------
@@ -304,6 +315,7 @@ class _TaskEditorState extends State<TaskEditor> {
       time: time,
       project: project.path,
       session: _session,
+      worktree: _session == null && _worktree,
       kernel: setup?.kernel.id ?? had?.kernel ?? 'claude-code',
       settings: setup != null && listed
           ? TaskSetup.of(setup, _settings)
@@ -612,6 +624,7 @@ class _TaskEditorState extends State<TaskEditor> {
   }
 
   static const _newChat = '';
+  static const _newWorktree = '\u0001';
 
   Widget _buildWhere(AppLocalizations l10n) {
     final project = _project;
@@ -625,6 +638,13 @@ class _TaskEditorState extends State<TaskEditor> {
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     final options = [
       KernelOption(_newChat, l10n.scheduleNewChat, Codicons.add, ''),
+      if (_canWorktree || _worktree)
+        KernelOption(
+          _newWorktree,
+          l10n.scheduleNewWorktree,
+          Codicons.worktree,
+          '',
+        ),
       for (final thread in chats)
         KernelOption(
           thread.id!,
@@ -654,7 +674,9 @@ class _TaskEditorState extends State<TaskEditor> {
           ComposerPicker(
             options: options,
             selected: options.firstWhere(
-              (option) => option.id == (_session ?? _newChat),
+              (option) =>
+                  option.id ==
+                  (_session ?? (_worktree ? _newWorktree : _newChat)),
               orElse: () => KernelOption(
                 _session!,
                 l10n.scheduleReasonSessionGone,
@@ -666,9 +688,13 @@ class _TaskEditorState extends State<TaskEditor> {
             describes: false,
             menuWidth: 300,
             searchPlaceholder: l10n.scheduleSearchChats,
-            onSelected: (option) => setState(
-              () => _session = option.id == _newChat ? null : option.id,
-            ),
+            onSelected: (option) => setState(() {
+              _worktree = option.id == _newWorktree;
+              _session = switch (option.id) {
+                _newChat || _newWorktree => null,
+                final id => id,
+              };
+            }),
           ),
         ),
       ],

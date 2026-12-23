@@ -150,6 +150,28 @@ void main() {
       );
     });
 
+    test('jobs that are to outlast a session are the app\'s where it runs '
+        'them', () async {
+      environment();
+      final launch = ClaudeLaunch(cwd: cwd);
+      expect(
+        (await DartCoreTransport.engineOptions(launch)).hostSchedules,
+        isFalse,
+      );
+      final before = CoreSchedules.takeOver;
+      addTearDown(() => CoreSchedules.takeOver = before);
+      final asked = <String>[];
+      CoreSchedules.takeOver = (folder) async {
+        asked.add(folder);
+        return true;
+      };
+      expect(
+        (await DartCoreTransport.engineOptions(launch)).hostSchedules,
+        isTrue,
+      );
+      expect(asked, [cwd]);
+    });
+
     test('built-in core custom system prompt modes wire into engineOptions', () async {
       environment();
       // Parsing modes and blank fallback.

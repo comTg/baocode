@@ -4276,5 +4276,10 @@
   "scheduleReasonModelGone": "模型不可用",
   "scheduleReasonUnreachable": "连不上远程主机",
   "scheduleReasonError": "无法启动",
-  "quitConfirmScheduled": "{count, plural, other{{count} 个定时任务要到下次打开 BaoCode 才会运行。}}"
+  "quitConfirmScheduled": "{count, plural, other{{count} 个定时任务要到下次打开 BaoCode 才会运行。}}",
+  "scheduleEveryWeekday": "每{day}",
+  "scheduleNewWorktree": "每次新会话和 worktree",
+  "scheduleReasonWorktree": "无法创建 worktree",
+  "scheduleAskCreate": "创建定时任务",
+  "scheduleAskUpdate": "修改定时任务"
 }

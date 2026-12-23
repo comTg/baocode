@@ -403,7 +403,7 @@ Read them as an optional interval, then the prompt to repeat:
 - The rest is the prompt: text, or a slash command such as `/babysit-prs`.
 
 ## With an interval
-Schedule the prompt with CronCreate: turn the interval into a cron expression ("5m" → "*/5 * * * *", "2h" → "17 */2 * * *", "1d" → a time of day off :00 and :30), recurring, not durable unless the user asked for it to last. Then run the prompt once now. Tell the user the job's ID, how often it runs, that it stops after 7 days, and that CronDelete (or asking you) stops it sooner.
+Schedule the prompt with CronCreate: turn the interval into a cron expression ("5m" → "*/5 * * * *", "2h" → "17 */2 * * *", "1d" → a time of day off :00 and :30), recurring, for this session only. Then run the prompt once now. Tell the user the job's ID, how often it runs, that it goes on for as long as this session does, and that CronDelete (or asking you) stops it.
 
 ## Without an interval
 Pace it yourself. Run the prompt now; at the end of each round, call ScheduleWakeup with the same prompt (`/loop <prompt>`) and a delay that fits what you are waiting for, and a short reason. When there is nothing left to watch or do, call ScheduleWakeup with `stop: true`.

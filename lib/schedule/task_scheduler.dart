@@ -10,6 +10,7 @@ import 'task_lock.dart';
 typedef TaskReport = void Function(
   TaskRunState state, {
   String? session,
+  TaskWorktree? worktree,
   TaskReason? reason,
   String? detail,
 });
@@ -127,11 +128,13 @@ class TaskScheduler extends ChangeNotifier {
 
   // --- Kept ----------------------------------------------------------------
 
-  /// Reads those kept, and runs them from now on.
-  Future<void> load() async {
+  /// Reads those kept, and runs them from now on; done once they are read,
+  /// however often it is called.
+  Future<void> load() => _loading ??= () async {
     await _read();
     await _look();
-  }
+  }();
+  Future<void>? _loading;
 
   Future<void> _read() async {
     final kept = await _store.read();
@@ -217,6 +220,25 @@ class TaskScheduler extends ChangeNotifier {
     );
     had == null ? _tasks.add(kept) : _replace(kept);
     _changed();
+  }
+
+  /// Takes [tasks] on as they are, their next times too (one gone by is
+  /// made up for); whether they are kept.
+  Future<bool> adopt(List<ScheduledTask> tasks) async {
+    if (!_leading || _disposed) return false;
+    _tasks.addAll(tasks);
+    try {
+      await _write();
+    } on Object catch (error) {
+      debugPrint('Scheduled tasks not taken on: $error');
+      final ids = {for (final task in tasks) task.id};
+      _tasks.removeWhere((task) => ids.contains(task.id));
+      return false;
+    }
+    if (_disposed) return true;
+    notifyListeners();
+    unawaited(_look());
+    return true;
   }
 
   /// Turns the task on or off; on, from its next time. One with none left
@@ -440,11 +462,12 @@ class TaskScheduler extends ChangeNotifier {
         await runner.start(
           task,
           run,
-          (state, {session, reason, detail}) => _report(
+          (state, {session, worktree, reason, detail}) => _report(
             id,
             run.id,
             state,
             session: session,
+            worktree: worktree,
             reason: reason,
             detail: detail,
           ),
@@ -491,6 +514,7 @@ class TaskScheduler extends ChangeNotifier {
     String run,
     TaskRunState state, {
     String? session,
+    TaskWorktree? worktree,
     TaskReason? reason,
     String? detail,
   }) {
@@ -498,7 +522,9 @@ class TaskScheduler extends ChangeNotifier {
     final task = this[id];
     final was = task?.runs.where((other) => other.id == run).firstOrNull;
     if (task == null || was == null || !was.state.active) return;
-    if (was.state == state && (session == null || session == was.session)) {
+    if (was.state == state &&
+        (session == null || session == was.session) &&
+        (worktree == null || worktree == was.worktree)) {
       return;
     }
     _replace(
@@ -509,6 +535,7 @@ class TaskScheduler extends ChangeNotifier {
                 ? other.to(
                     state,
                     session: session,
+                    worktree: worktree,
                     reason: reason,
                     detail: detail,
                   )

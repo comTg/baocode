@@ -28,7 +28,7 @@ class Toolbox {
     const AgentTool(),
     const AskUserQuestionTool(),
     const BashTool(),
-    const CronCreateTool(),
+    CronCreateTool(keeps: !session.options.hostSchedules),
     const CronDeleteTool(),
     const CronListTool(),
     EditTool(),

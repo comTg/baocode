@@ -15914,4 +15914,21 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String scheduleEveryWeekday(String day) {
+    return 'Every $day';
+  }
+
+  @override
+  String get scheduleNewWorktree => 'New chat and worktree each time';
+
+  @override
+  String get scheduleReasonWorktree => 'The worktree could not be made';
+
+  @override
+  String get scheduleAskCreate => 'Create a scheduled task';
+
+  @override
+  String get scheduleAskUpdate => 'Change a scheduled task';
 }

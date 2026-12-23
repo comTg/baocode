@@ -6,13 +6,34 @@ import 'tool.dart';
 
 /// Schedules a prompt at the times of a cron expression.
 class CronCreateTool extends Tool {
-  const CronCreateTool();
+  const CronCreateTool({this.keeps = true});
+
+  /// Whether a job can be durable (see [Scheduler.keeps]).
+  final bool keeps;
 
   @override
   String get name => 'CronCreate';
 
   @override
-  String get description => '''Schedules a prompt to be sent at a later time: once, as a reminder, or again and again. It is sent as if the user typed it, when you are not busy with a turn.
+  String get description => keeps
+      ? _description
+      : _description
+            .replaceFirst(
+              _kept,
+              '''## Not kept
+A job lives in this session only, and is gone with it. For what is to go on without it ("every day from now on", "set it up for good", "each morning, start a new conversation that…"), use the user's scheduled tasks in the app instead: mcp__baocode__schedule_create.''',
+            )
+            .replaceFirst(_missed, '');
+
+  static const _kept = '''## Kept or not
+A job lives in this session only, unless durable is true: then it is written to .claude/scheduled_tasks.json and goes on in later sessions. Make it durable only when the user asks for it to last ("every day from now on", "set it up for good").''';
+
+  static const _missed =
+      '\n- A durable one-off missed while no session ran fires when the next '
+      'one starts.';
+
+  static const _description =
+      '''Schedules a prompt to be sent at a later time: once, as a reminder, or again and again. It is sent as if the user typed it, when you are not busy with a turn.
 
 The time is a cron expression of five fields, in the user's local time: minute, hour, day of the month, month, day of the week. "0 9 * * *" is 9 in the morning wherever the user is.
 
@@ -27,46 +48,44 @@ For "every N minutes", "hourly", "weekdays at 9": "*/10 * * * *", "13 * * * *", 
 ## Stay off :00 and :30 when you can
 Everyone who asks for "9 o'clock" or "hourly" lands on minute 0, and all those requests reach the API in the same instant. When the user's time is loose ("around 9", "every hour", "in an hour or so"), pick a minute that is neither 0 nor 30: "56 8 * * *" or "4 9 * * *", "13 * * * *". Keep 0 or 30 for when the user means that very time ("9:00 sharp", "at half past").
 
-## Kept or not
-A job lives in this session only, unless durable is true: then it is written to .claude/scheduled_tasks.json and goes on in later sessions. Make it durable only when the user asks for it to last ("every day from now on", "set it up for good").
+$_kept
 
 ## How it runs
 - A job fires only between turns, never in the middle of one.
 - A small fixed jitter is added: a recurring job fires up to a tenth of its period late (15 minutes at most); a one-off at :00 or :30 up to 90 seconds early.
-- A recurring job ends after 7 days: it fires one last time and is deleted. Tell the user so when you schedule one.
-- A durable one-off missed while no session ran fires when the next one starts.
+- A recurring job goes on until it is deleted.$_missed
 
 It answers with the job's ID, for CronDelete.''';
 
   @override
-  Map<String, Object?> get inputSchema => const {
+  Map<String, Object?> get inputSchema => {
     'type': 'object',
     'properties': {
-      'cron': {
+      'cron': const {
         'type': 'string',
         'description':
             'Five cron fields in local time: "M H DoM Mon DoW" ("*/5 * * * *" '
             'every five minutes; "30 14 28 2 *" on 28 February at 14:30)',
       },
-      'prompt': {
+      'prompt': const {
         'type': 'string',
         'description': 'The prompt to send each time it fires',
       },
-      'recurring': {
+      'recurring': const {
         'type': 'boolean',
         'description':
-            'true (the default): fire at every match until deleted, or '
-            'until it ends after 7 days. false: fire once, at the next '
-            'match, then delete itself',
+            'true (the default): fire at every match until deleted. false: '
+            'fire once, at the next match, then delete itself',
       },
-      'durable': {
-        'type': 'boolean',
-        'description':
-            'true: kept in .claude/scheduled_tasks.json, going on in later '
-            'sessions. false (the default): kept in this session only',
-      },
+      if (keeps)
+        'durable': const {
+          'type': 'boolean',
+          'description':
+              'true: kept in .claude/scheduled_tasks.json, going on in later '
+              'sessions. false (the default): kept in this session only',
+        },
     },
-    'required': ['cron', 'prompt'],
+    'required': const ['cron', 'prompt'],
     'additionalProperties': false,
   };
 
@@ -99,7 +118,7 @@ It answers with the job's ID, for CronDelete.''';
   ) async {
     final scheduler = context.session.scheduler;
     final recurring = input['recurring'] != false;
-    final durable = input['durable'] == true;
+    final durable = keeps && input['durable'] == true;
     final CronJob job;
     try {
       job = scheduler.add(
@@ -116,8 +135,7 @@ It answers with the job's ID, for CronDelete.''';
       'Scheduled job ${job.id} (${job.cron}, '
       '${recurring ? 'recurring' : 'once'}, '
       '${durable ? 'kept in .claude/scheduled_tasks.json' : 'this session only'})'
-      '${due == null ? '' : '. Next: ${_time(due)}'}'
-      '${recurring ? '. It ends after 7 days.' : '.'}',
+      '${due == null ? '' : '. Next: ${_time(due)}'}.',
       result: {
         'id': job.id,
         'humanSchedule': job.cron,

@@ -39,6 +39,9 @@ enum TaskReason {
   projectGone,
   sessionGone,
 
+  /// The worktree it was to work in could not be made.
+  worktree,
+
   /// Its agent is not there, or turned off.
   agentGone,
   modelGone,
@@ -50,6 +53,10 @@ enum TaskReason {
   error,
 }
 
+/// The worktree a run works in: its folder on the project's host, and the
+/// branch made for it.
+typedef TaskWorktree = ({String path, String branch});
+
 /// One time a task was due, and what came of it.
 @immutable
 class TaskRun {
@@ -59,6 +66,7 @@ class TaskRun {
     required this.at,
     required this.state,
     this.session,
+    this.worktree,
     this.reason,
     this.detail,
   });
@@ -72,12 +80,14 @@ class TaskRun {
 
   /// The session of its conversation, once it has one.
   final String? session;
+  final TaskWorktree? worktree;
   final TaskReason? reason;
   final String? detail;
 
   TaskRun to(
     TaskRunState state, {
     String? session,
+    TaskWorktree? worktree,
     TaskReason? reason,
     String? detail,
   }) => TaskRun(
@@ -86,6 +96,7 @@ class TaskRun {
     at: at,
     state: state,
     session: session ?? this.session,
+    worktree: worktree ?? this.worktree,
     reason: reason,
     detail: detail,
   );
@@ -96,6 +107,8 @@ class TaskRun {
     'at': at.toUtc().toIso8601String(),
     'state': state.name,
     'session': ?session,
+    if (worktree case (:final path, :final branch))
+      'worktree': {'path': path, 'branch': branch},
     'reason': ?reason?.name,
     'detail': ?detail,
   };
@@ -112,6 +125,13 @@ class TaskRun {
       at: at,
       state: state,
       session: json['session'] as String?,
+      worktree: switch (json['worktree']) {
+        {'path': final String path, 'branch': final String branch} => (
+          path: path,
+          branch: branch,
+        ),
+        _ => null,
+      },
       reason: TaskReason.values.asNameMap()[json['reason']],
       detail: json['detail'] as String?,
     );
@@ -132,6 +152,7 @@ class ScheduledTask {
     required this.time,
     required this.project,
     this.session,
+    this.worktree = false,
     this.kernel = 'claude-code',
     this.settings = const {},
     this.enabled = true,
@@ -150,6 +171,10 @@ class ScheduledTask {
   /// The conversation it goes on in, on what that is on; null for a new
   /// one each time, on [kernel] and [settings].
   final String? session;
+
+  /// Whether each run works in a worktree of its own, on a new branch: for
+  /// a new conversation in a repository.
+  final bool worktree;
 
   /// The agent, by [KernelDescriptor.id].
   final String kernel;
@@ -171,16 +196,22 @@ class ScheduledTask {
   TaskRun? get activeRun => runs.where((run) => run.state.active).firstOrNull;
 
   ScheduledTask copyWith({
+    String? name,
+    String? prompt,
+    TaskTime? time,
+    String? Function()? session,
+    bool? worktree,
     bool? enabled,
     DateTime? Function()? nextAt,
     List<TaskRun>? runs,
   }) => ScheduledTask(
     id: id,
-    name: name,
-    prompt: prompt,
-    time: time,
+    name: name ?? this.name,
+    prompt: prompt ?? this.prompt,
+    time: time ?? this.time,
     project: project,
-    session: session,
+    session: session == null ? this.session : session(),
+    worktree: worktree ?? this.worktree,
     kernel: kernel,
     settings: settings,
     enabled: enabled ?? this.enabled,
@@ -195,6 +226,7 @@ class ScheduledTask {
     'time': time.toJson(),
     'project': project,
     'session': ?session,
+    if (worktree) 'worktree': true,
     'kernel': kernel,
     'settings': settings,
     'enabled': enabled,
@@ -226,6 +258,7 @@ class ScheduledTask {
       time: time,
       project: project,
       session: json['session'] as String?,
+      worktree: json['worktree'] == true,
       kernel: json['kernel'] as String? ?? 'claude-code',
       settings: switch (json['settings']) {
         final Map<Object?, Object?> settings => {

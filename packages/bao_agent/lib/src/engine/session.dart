@@ -60,6 +60,7 @@ class EngineOptions {
     this.strictMcpConfig = false,
     this.slashCommands = true,
     this.canAsk = true,
+    this.hostSchedules = false,
   });
 
   factory EngineOptions.fromJson(Map<String, Object?> json) => EngineOptions(
@@ -93,6 +94,7 @@ class EngineOptions {
     strictMcpConfig: json['strictMcpConfig'] == true,
     slashCommands: json['slashCommands'] != false,
     canAsk: json['canAsk'] != false,
+    hostSchedules: json['hostSchedules'] == true,
   );
 
   final String cwd;
@@ -166,6 +168,11 @@ class EngineOptions {
   /// are not offered.
   final bool canAsk;
 
+  /// Whether the host has scheduled tasks of its own, and tools for them
+  /// (the app's: `mcp__baocode__schedule_create`): CronCreate's jobs are
+  /// then the session's alone, and those kept in the project the host's.
+  final bool hostSchedules;
+
   Map<String, Object?> toJson() => {
     'cwd': cwd,
     'resume': ?resume,
@@ -192,6 +199,7 @@ class EngineOptions {
     'strictMcpConfig': strictMcpConfig,
     'slashCommands': slashCommands,
     'canAsk': canAsk,
+    'hostSchedules': hostSchedules,
   };
 }
 
@@ -329,7 +337,10 @@ class AgentSession {
   final Map<String, SubagentJob> subagents = {};
 
   /// The prompts scheduled for later (CronCreate, ScheduleWakeup).
-  late final Scheduler scheduler = Scheduler(cwd: cwd);
+  late final Scheduler scheduler = Scheduler(
+    cwd: cwd,
+    keeps: !options.hostSchedules,
+  );
 
   /// Told of a message a subagent sends the main conversation.
   void Function(String from, String text)? onAgentMessage;

@@ -42,6 +42,16 @@ enum ClaudeCore {
       'Code CLI in Settings → General.';
 }
 
+/// Who runs the jobs of BaoCode's own core that are to outlast a session.
+abstract final class CoreSchedules {
+  /// Whether the app does, for one working in [cwd] (its scheduled tasks,
+  /// see lib/schedule/), having taken over those the project kept; the core
+  /// itself does otherwise. main() points it at them.
+  static Future<bool> Function(String cwd) takeOver = _none;
+
+  static Future<bool> _none(String cwd) async => false;
+}
+
 /// How Settings → Built-in Core customizes the built-in core's system prompt
 /// (`claudeCode.core.systemPromptMode` in settings.json).
 enum CoreSystemPromptMode {

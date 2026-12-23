@@ -15004,4 +15004,21 @@ class AppLocalizationsZh extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String scheduleEveryWeekday(String day) {
+    return '每$day';
+  }
+
+  @override
+  String get scheduleNewWorktree => '每次新会话和 worktree';
+
+  @override
+  String get scheduleReasonWorktree => '无法创建 worktree';
+
+  @override
+  String get scheduleAskCreate => '创建定时任务';
+
+  @override
+  String get scheduleAskUpdate => '修改定时任务';
 }

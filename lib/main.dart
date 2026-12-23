@@ -113,7 +113,9 @@ import 'channel/account/channel_account.dart';
 import 'channel/channel_gate.dart';
 import 'channel/channel_setup.dart';
 import 'channel/channel_setup_platform.dart';
+import 'schedule/core_jobs.dart';
 import 'schedule/schedule_text.dart';
+import 'schedule/schedule_tools.dart';
 import 'schedule/task_lock.dart';
 import 'schedule/task_runner.dart';
 import 'schedule/task_scheduler.dart';
@@ -853,6 +855,8 @@ void _startSchedule(
   unawaited(
     workspace.loaded.then((_) => tasks.runner = WorkspaceTaskRunner(workspace)),
   );
+  ScheduleTools.register(tasks, workspace);
+  CoreSchedules.takeOver = (cwd) => takeOverCoreJobs(tasks, workspace, cwd);
 }
 
 /// The channel build's way in (lib/channel/): set up, then signed in to

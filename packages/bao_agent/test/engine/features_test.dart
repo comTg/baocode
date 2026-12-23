@@ -19,8 +19,10 @@ void main() {
     Map<String, String> files = const {},
     Map<String, Object?> settings = const {},
     Map<String, String> environment = const {},
+    bool hostSchedules = false,
   }) async => started = await Harness.start(
     files: files,
+    hostSchedules: hostSchedules,
     settings: settings,
     environment: environment,
   );
@@ -106,6 +108,53 @@ void main() {
       await idle;
       expect(sentIn(h.model.turns.last), contains('check the build'));
       expect(h.lastResult['result'], 'build is green');
+    });
+
+    test('a recurring job goes on for as long as the session does', () async {
+      h = await start();
+      final scheduler = h.engine.session.scheduler;
+      final job = scheduler.add(
+        cron: '0 9 * * *',
+        prompt: 'report',
+        recurring: true,
+        durable: false,
+      );
+      final sent = <String>[];
+      scheduler.onFire = sent.add;
+      for (var day = 1; day <= 10; day++) {
+        scheduler.tick(DateTime.now().add(Duration(days: day)));
+      }
+      expect(sent, hasLength(10));
+      expect(scheduler.jobs.keys, [job.id]);
+    });
+
+    test('with scheduled tasks of the host\'s, jobs are the session\'s alone, '
+        'and those kept in the project left to it', () async {
+      const kept =
+          '{"tasks": [{"id": "old", "cron": "0 9 * * *", "prompt": "x"}]}';
+      h = await start(
+        files: {'.claude/scheduled_tasks.json': kept},
+        hostSchedules: true,
+      );
+      expect(h.engine.session.scheduler.jobs, isEmpty);
+      final tool = h.engine.session.toolbox.main().tools.firstWhere(
+        (tool) => tool.name == 'CronCreate',
+      );
+      expect(tool.description, contains('mcp__baocode__schedule_create'));
+      expect(tool.description, isNot(contains('durable')));
+      expect('${tool.inputSchema}', isNot(contains('durable')));
+
+      h.model.script.addAll([
+        Reply.tool('CronCreate', {'cron': '0 9 * * *', 'prompt': 'report'}),
+        Reply.text('ok'),
+      ]);
+      await h.turn('schedule');
+      expect(h.engine.session.scheduler.jobs.values.single.durable, isFalse);
+      expect(
+        File(p.join(h.cwd, '.claude', 'scheduled_tasks.json'))
+            .readAsStringSync(),
+        kept,
+      );
     });
 
     test(

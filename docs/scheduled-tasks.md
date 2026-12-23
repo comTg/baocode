@@ -20,7 +20,7 @@
 ```mermaid
 flowchart LR
   A["定时页面"] --> S["任务文件<br/>state/scheduled_tasks.json"]
-  B["对话里的 agent（第二期）"] -.-> S
+  B["对话里的 agent"] --> S
   S --> T["调度器<br/>最多每分钟检查一次"]
   T --> R["执行器"]
   R --> N["新开会话"]
@@ -36,6 +36,8 @@ flowchart LR
 | `task_scheduler.dart` | 调度：到点、补跑、跳过、重试、并发 |
 | `task_runner.dart` | 执行：新开会话或发回原会话，跟到这一轮结束 |
 | `task_setup.dart` | 任务的模型和权限怎么取、怎么用到会话上 |
+| `schedule_tools.dart` | 给 agent 的工具：创建、列出、修改、删除 |
+| `core_jobs.dart` | 接管内置核心写在项目里的「长期保留」任务 |
 | `task_lock.dart` | 文件锁：同一数据目录只有一个 BaoCode 负责调度 |
 | `schedule_view.dart`、`schedule_editor.dart` | 定时页面 |
 
@@ -55,6 +57,23 @@ flowchart LR
 
 每个任务单独保存 agent、模型、思考强度和权限。权限默认「Approve for me」，不支持时用「Don't ask」，减少无人值守时卡在审批上的情况。
 
+### 对话里创建
+
+agent 用 `schedule_create`、`schedule_list`、`schedule_update`、`schedule_delete` 四个工具（`mcp__baocode__`），只有 Claude Code 的对话有。
+
+- 创建、修改、删除都要用户在对话里确认，确认框写明时间、去向、权限、模型和完整提示词。暂停不用确认。「Full access」的对话和其他操作一样不询问。
+- 任务的权限不超过创建它的对话，也不给「Full access」：「Full access」和「Approve for me」的对话得到「Approve for me」（没有时「Don't ask」），「Accept edits」不变，其余「Don't ask」。要更多权限，用户在页面里改。
+- agent 不能修改权限比自己高的任务的提示词和去向，也不能修改发往别的对话的任务的提示词。
+- 确认期间用户在页面里改了任务，以用户的为准。
+
+### worktree
+
+「每次新会话和 worktree」的任务，每次在新分支 `task/<名称>-<时间>` 上建一个 worktree。会话仍开在原项目，worktree 目录通过 `KernelWorkspace.reaches` 授权（Claude 的 `--add-dir`，Codex 的 `writableRoots`）。下一次运行归档上一次的会话时一并清理：没有改动的 worktree 删掉；有未提交文件的保留；提交过的只删目录，分支保留。
+
+### 内置核心的任务
+
+核心的 `CronCreate` 只管本次会话，不再有 7 天限制。要长期保留的，由 BaoCode 的定时任务负责：核心启动时，项目 `.claude/scheduled_tasks.json` 里的任务会移到定时页面，原文件清空。
+
 ## 4. 界面
 
 - 侧边栏一行「定时」，和 Stash 并列。
@@ -67,12 +86,12 @@ flowchart LR
 1. **权限会串到默认值**：给会话选模型或权限，`Workspace._sync` 会记成以后新对话的默认值。任务用 `Workspace.startAgentOn`，在创建会话时直接传入。`session_new` 指定模型时也有这个问题，已用 `Workspace.pickFor` 修掉。
 2. **两个 BaoCode 同时运行**：Windows 的 debug 版不受单实例限制，和正式版共用数据目录时会重复触发。用文件锁选出一个来调度，另一个的定时页面只读。
 3. **Codex 不收启动模型**：它连上服务后才列出模型，所以要先启动、选好模型，再发提示词。
-4. **worktree 权限**：`session_new` 的做法是会话仍开在原项目，再让 agent 去 worktree 里改文件，无人值守时可能被权限拦住。先验证，放第二期。
+4. **worktree 权限**：会话开在原项目时，agent 改 worktree 里的文件会被拒（2026-12 用 Claude Code 2.1.354 验证，「Accept edits」下拒绝，加 `--add-dir` 后允许）。所以必须显式授权目录。
 
 ## 6. 分期
 
 1. **能用**（已完成）：调度器、执行器、定时页面、两种去向、通知，退出应用时提示任务会停。验收：休眠、重启、崩溃后都不重复触发。
-2. **对话里创建**：agent 可以增删改查任务，创建时需要用户确认，权限不能高于当前对话。支持 worktree。内置核心的「长期保留」任务并进来，去掉 7 天限制。Codex、Qoder、Grok 的对话目前拿不到 BaoCode 的工具，只能在页面里建。
+2. **对话里创建**（已完成）：agent 的四个工具、worktree、接管内置核心的长期任务。Codex、Qoder、Grok 的对话拿不到 BaoCode 的工具，只能在页面里建。
 3. **手机和常驻**：桌面端加手机接口，支持开机自启、任务运行时防休眠。手机端代码不在这个仓库。
 
 不做：完全退出 BaoCode 后仍触发。那需要另写一个系统后台服务。

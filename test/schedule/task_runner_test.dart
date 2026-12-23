@@ -7,11 +7,13 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/codex/codex_kernel.dart';
 import 'package:baocode/kernel/codex/mock_codex_transport.dart';
+import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/schedule/scheduled_task.dart';
 import 'package:baocode/schedule/task_runner.dart';
 import 'package:baocode/schedule/task_scheduler.dart';
 import 'package:baocode/schedule/task_time.dart';
+import 'package:baocode/workspace/agent_worktree.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -21,11 +23,13 @@ import '../kernel_test.dart' show FakeCli;
 
 void main() {
   late Directory folder;
+  late ModelProviders providers;
   late List<(ClaudeLaunch, FakeCli)> clis;
   late List<_Codex> codexes;
   late Workspace workspace;
   late WorkspaceTaskRunner runner;
   late List<(TaskRunState, String?, TaskReason?, String?)> told;
+  late List<TaskWorktree> worktrees;
   final planned = DateTime(2026, 6, 3, 9);
 
   setUp(() async {
@@ -33,7 +37,8 @@ void main() {
     clis = [];
     codexes = [];
     told = [];
-    final providers = ModelProviders.memory();
+    worktrees = [];
+    providers = ModelProviders.memory();
     late final KernelDescriptor claude;
     claude = KernelDescriptor(
       id: 'claude-code',
@@ -89,6 +94,8 @@ void main() {
     String? session,
     String? project,
     String kernel = 'claude-code',
+    bool worktree = false,
+    String name = 'Morning check',
     Map<String, String> settings = const {
       'model': 'haiku',
       'permission': 'dontAsk',
@@ -96,11 +103,12 @@ void main() {
     List<TaskRun> runs = const [],
   }) => ScheduledTask(
     id: 't',
-    name: 'Morning check',
+    name: name,
     prompt: 'Check the build',
     time: CronAt.tryParse('0 9 * * *')!,
     project: project ?? folder.path,
     session: session,
+    worktree: worktree,
     kernel: kernel,
     settings: settings,
     runs: runs,
@@ -116,9 +124,13 @@ void main() {
   void report(
     TaskRunState state, {
     String? session,
+    TaskWorktree? worktree,
     TaskReason? reason,
     String? detail,
-  }) => told.add((state, session, reason, detail));
+  }) {
+    told.add((state, session, reason, detail));
+    if (worktree != null) worktrees.add(worktree);
+  }
 
   /// The states told, each once as it came.
   List<TaskRunState> states() => [
@@ -375,6 +387,183 @@ void main() {
     workspace.setPinned(last, false);
     expect(await archivedAfter(TaskRunState.failed), isFalse);
     expect(await archivedAfter(TaskRunState.done), isTrue);
+  });
+
+  test(
+    'on a model that has no such approvals, on those that wait on no one',
+    () async {
+      providers.save(
+        const ModelProvider(
+          id: 'gw',
+          name: 'Gateway',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: 'https://gw.example.com/v1',
+          models: [ProviderModel(id: 'gpt-5', contextWindow: 400000)],
+        ),
+      );
+      await runner.start(
+        task(settings: const {'model': '@gw/gpt-5', 'permission': 'auto'}),
+        run(),
+        report,
+      );
+      expect(
+        titled('Morning check').session.selected(KernelChoiceKind.permission),
+        'dontAsk',
+      );
+    },
+  );
+
+  group('in a worktree of its own', () {
+    String git(List<String> arguments, {String? at}) {
+      final result = Process.runSync('git', [
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@t',
+        ...arguments,
+      ], workingDirectory: at ?? folder.path);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      return '${result.stdout}'.trim();
+    }
+
+    setUp(() {
+      git(['init', '-q', '-b', 'main']);
+      File('${folder.path}/a.txt').writeAsStringSync('one\n');
+      git(['add', '.']);
+      git(['commit', '-qm', 'one']);
+      addTearDown(() {
+        for (final (:path, branch: _) in worktrees) {
+          final made = Directory(path);
+          if (made.existsSync()) made.deleteSync(recursive: true);
+        }
+      });
+    });
+
+    test('its agent may work there as in the project, and is told to; its '
+        'run keeps which', () async {
+      await runner.start(task(worktree: true), run(), report);
+      await pumpEventQueue();
+      final (:path, :branch) = worktrees.single;
+      expect(branch, 'task/morning-check-20260603-090003');
+      expect(File('$path/a.txt').existsSync(), isTrue);
+      expect(git(['branch', '--show-current'], at: path), branch);
+      final (launch, cli) = clis.last;
+      expect(launch.cwd, folder.path);
+      expect(launch.directories, [path]);
+      expect(launch.folderInstructions, isFalse);
+      expect(
+        '${cli.users.single['message']}',
+        contains('Work in $path (branch $branch'),
+      );
+    });
+
+    test('Codex may write there too', () async {
+      await runner.start(
+        task(
+          kernel: 'codex',
+          worktree: true,
+          settings: const {'permission': 'sandbox-only'},
+        ),
+        run(),
+        report,
+      );
+      await pumpEventQueue();
+      expect(codexes.single.sent('turn/start').single['sandboxPolicy'], {
+        'type': 'workspaceWrite',
+        'writableRoots': [worktrees.single.path],
+      });
+    });
+
+    test(
+      'put away with the conversation before it: with nothing to lose, '
+      'gone; with files not committed, kept; committed, its branch is',
+      () async {
+        Future<TaskWorktree> after(void Function(String path) work) async {
+          await runner.start(task(worktree: true), run(), report);
+          await pumpEventQueue();
+          final id = 'run-${worktrees.length}';
+          begins(clis.last.$2, id);
+          final made = worktrees.last;
+          work(made.path);
+          ends(clis.last.$2);
+          await pumpEventQueue();
+          final before = TaskRun(
+            id: 'before',
+            planned: planned,
+            at: planned,
+            state: TaskRunState.done,
+            session: id,
+            worktree: made,
+          );
+          // Its next run, which needs none of its own here.
+          await runner.start(task(runs: [run(), before]), run(), report);
+          expect(workspace.threadOfSession(id)!.archived, isTrue);
+          for (var i = 0; i < 100 && Directory(made.path).existsSync(); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          return made;
+        }
+
+        bool there(TaskWorktree made) => Directory(made.path).existsSync();
+        bool branch(TaskWorktree made) =>
+            git(['branch', '--list', made.branch]).isNotEmpty;
+
+        final idle = await after((_) {});
+        expect((there(idle), branch(idle)), (false, false));
+        // Its name of the second, free again.
+        final busy = await after(
+          (path) => File('$path/new.txt').writeAsStringSync('work'),
+        );
+        expect((there(busy), branch(busy)), (true, true));
+        Directory(busy.path).deleteSync(recursive: true);
+        git(['worktree', 'prune']);
+        git(['branch', '-D', busy.branch]);
+        final kept = await after((path) {
+          File('$path/a.txt').writeAsStringSync('two\n');
+          git(['commit', '-qam', 'two'], at: path);
+        });
+        expect((there(kept), branch(kept)), (false, true));
+      },
+    );
+
+    test('not to be made, the run fails and leaves nothing', () async {
+      final elsewhere = Directory.systemTemp.createTempSync('no-repo');
+      addTearDown(() => elsewhere.deleteSync(recursive: true));
+      final count = workspace.threads.length;
+      final error = await refused(
+        task(project: elsewhere.path, worktree: true),
+      ) as TaskNotStarted;
+      expect(error.reason, TaskReason.worktree);
+      expect(workspace.threads, hasLength(count));
+      // Made, but no conversation to have it.
+      await refused(task(kernel: 'other', worktree: true));
+      expect(git(['worktree', 'list']).split('\n'), hasLength(1));
+      expect(git(['branch', '--list', 'task/*']), isEmpty);
+    });
+
+    test('only a project in a repository can have one', () async {
+      Future<bool> can(String path) =>
+          canHaveAgentWorktree(workspace, workspace.projectAt(path));
+      expect(await can(folder.path), isTrue);
+      final inner = Directory('${folder.path}/packages/a')
+        ..createSync(recursive: true);
+      expect(await can(inner.path), isTrue);
+      final elsewhere = Directory.systemTemp.createTempSync('no-repo');
+      addTearDown(() => elsewhere.deleteSync(recursive: true));
+      expect(await can(elsewhere.path), isFalse);
+      expect(await can('${elsewhere.path}/gone'), isFalse);
+    });
+
+    test('its branch is of letters and digits, whatever the name', () {
+      String branch(String name) => WorkspaceTaskRunner.branchOf(
+        task(name: name),
+        DateTime(2026, 6, 3, 9, 5, 7),
+      );
+      expect(branch('Fix: a/b ~ [c]?'), 'task/fix-a-b-c-20260603-090507');
+      expect(branch('每日 构建？'), 'task/每日-构建-20260603-090507');
+      expect(branch('??'), 'task/run-20260603-090507');
+    });
   });
 
   test('from its time to its conversation\'s end, kept as it goes', () async {

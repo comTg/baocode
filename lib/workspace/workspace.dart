@@ -4359,12 +4359,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// A new agent in [project] on [kernel] and [settings] alone (by
   /// [KernelChoiceKind]'s name), not on what the user's new ones start
   /// with: a scheduled task's (see lib/schedule/). Never an untouched one
-  /// of the user's; what is picked in it later is its alone. Null when
-  /// [kernel] is not there, or turned off.
+  /// of the user's; what is picked in it later is its alone. It may work in
+  /// [reaches] as in its own folder. Null when [kernel] is not there, or
+  /// turned off.
   AgentThread? startAgentOn(
     Project project, {
     required String kernel,
     required Map<String, String> settings,
+    List<String> reaches = const [],
   }) {
     final descriptor = kernels
         .where((k) => k.id == kernel && _enabled(k))
@@ -4375,7 +4377,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     final thread = _newThread(
       project,
-      setup: (descriptor, contextOn(project, settings)),
+      setup: (descriptor, contextOn(project, settings, reaches: reaches)),
     ).._apart = true;
     notifyListeners();
     return thread;
@@ -4388,11 +4390,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   KernelContext contextOn(
     Project project,
     Map<String, String> settings, {
+    List<String> reaches = const [],
     void Function(String key, String value)? picked,
   }) => KernelContext(
     cwd: project.path,
     settings: settings,
-    workspace: () => _kernelWorkspace(project.path),
+    workspace: () => reaches.isEmpty
+        ? _kernelWorkspace(project.path)
+        : KernelWorkspace(folders: const [], reaches: reaches),
     permissionPreferences: (
       read: (scope) =>
           settings[kernelSettingKey(KernelChoiceKind.permission, scope)],
