@@ -106,13 +106,17 @@ class CronExpression {
   /// The first minute after [after] it matches; null when none within
   /// about four years (a 30th of February).
   DateTime? next(DateTime after) {
-    var time = DateTime(
-      after.year,
-      after.month,
-      after.day,
-      after.hour,
-      after.minute,
-    ).add(const Duration(minutes: 1));
+    // Cut to its minute, not made anew from its parts: as the clocks go
+    // back those name an hour that comes twice, and would be the first.
+    var time = after
+        .subtract(
+          Duration(
+            seconds: after.second,
+            milliseconds: after.millisecond,
+            microseconds: after.microsecond,
+          ),
+        )
+        .add(const Duration(minutes: 1));
     final end = after.add(const Duration(days: 1500));
     while (time.isBefore(end)) {
       if (!_months.contains(time.month)) {
