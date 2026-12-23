@@ -36,6 +36,28 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.18.0">
+    <h2 class="plain"><a href="#v2.18.0">2.18.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>A Scheduled page: have an agent run at a set time, or hourly, daily, on weekdays, weekly or on a cron schedule, in a new chat each time or in one you already have. Each task has its own agent, model and approvals, and you can run it at any time and see how each run went.</li>
+    <li>Ask in a Claude Code chat, &quot;check the build every Friday at 9:30&quot;, and the agent sets up, changes or deletes the task for you. You confirm it first, with its time, approvals and whole prompt in view; a task never gets more approvals than the chat it was made in.</li>
+    <li>A task can run in its own worktree on a new branch each time. Worktrees left with no changes are cleaned up at the next run.</li>
+    <li>Of runs that were missed, only the latest is made up for, and a run is skipped while the one before is still going. Tasks run while BaoCode is open, in the tray too, and the computer does not go to sleep by itself while one is running.</li>
+    <li>Settings → General has a new option, Start in the tray at login (Windows and macOS).</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>On the built-in core, repeating jobs in a chat no longer stop after 7 days; they go on for as long as the chat does. Jobs you asked to keep for good move to the Scheduled page, instead of running once in every chat.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>When an agent starts a chat on a model it was given, that chat's approvals and model no longer become the default for your own new chats.</li>
+    <li>Scheduled jobs in a chat no longer fire over and over during the hour daylight saving time ends.</li>
+    <li>A <code>/btw</code> question asked while a background command is running now gets its whole answer.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.17.1">
     <h2 class="plain"><a href="#v2.17.1">2.17.1</a></h2>
     <p>New</p>
