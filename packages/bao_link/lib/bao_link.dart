@@ -15,4 +15,5 @@ export 'src/peer.dart';
 export 'src/protocol.dart';
 export 'src/public_address.dart';
 export 'src/relays.dart';
+export 'src/schedules.dart';
 export 'src/session_mirror.dart';

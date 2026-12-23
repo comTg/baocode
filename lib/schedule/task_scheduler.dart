@@ -110,6 +110,16 @@ class TaskScheduler extends ChangeNotifier {
   int get waiting =>
       _leading ? _tasks.where((task) => task.nextAt != null).length : 0;
 
+  /// Whether a run is at work here, and not waiting on the user.
+  bool get working =>
+      _leading &&
+      _tasks.any(
+        (task) => switch (task.activeRun?.state) {
+          TaskRunState.starting || TaskRunState.running => true,
+          _ => false,
+        },
+      );
+
   /// Whether this copy of the app is the one that runs them; another on
   /// the same data folder does otherwise, and they are its to change.
   bool get leading => _leading;

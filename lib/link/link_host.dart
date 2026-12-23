@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../bots/bots.dart';
 import '../customize/customization_store.dart';
 import '../platform/event_log.dart';
+import '../schedule/task_scheduler.dart';
 import '../workspace/workspace.dart';
 import 'desktop_link.dart';
 import 'link_platform.dart';
@@ -1872,6 +1873,7 @@ class LinkHost extends ChangeNotifier {
         bots: bots,
         quota: quota,
         screenHost: screenHost,
+        schedule: TaskScheduler.current,
         acks: acks,
       )..start());
     notifyListeners();

@@ -38,6 +38,7 @@ flowchart LR
 | `task_setup.dart` | 任务的模型和权限怎么取、怎么用到会话上 |
 | `schedule_tools.dart` | 给 agent 的工具：创建、列出、修改、删除 |
 | `core_jobs.dart` | 接管内置核心写在项目里的「长期保留」任务 |
+| `awake_for_tasks.dart` | 任务运行时防止电脑自动休眠 |
 | `task_lock.dart` | 文件锁：同一数据目录只有一个 BaoCode 负责调度 |
 | `schedule_view.dart`、`schedule_editor.dart` | 定时页面 |
 
@@ -74,6 +75,16 @@ agent 用 `schedule_create`、`schedule_list`、`schedule_update`、`schedule_de
 
 核心的 `CronCreate` 只管本次会话，不再有 7 天限制。要长期保留的，由 BaoCode 的定时任务负责：核心启动时，项目 `.claude/scheduled_tasks.json` 里的任务会移到定时页面，原文件清空。
 
+### 常驻
+
+- **登录时启动**：设置 → 通用。Windows 写当前用户的 `Run` 键，macOS 写 `~/Library/LaunchAgents/dev.baocode.desktop.login.plist`，都带 `--baocode-background`。开关读的是系统里的实际状态，在任务管理器里关掉，这里也显示关。Linux 没有托盘，不提供。
+- **静默启动**：带 `--baocode-background` 启动时不显示窗口，只留托盘图标；点图标时再按上次的样子打开窗口。没有托盘图标时照常显示窗口。
+- **防休眠**：有任务在跑时阻止电脑自动休眠（Windows `SetThreadExecutionState`，macOS `caffeinate`，Linux `systemd-inhibit`），屏幕照常关闭。等用户回复时不算；一次最多 6 小时，防止卡住的任务让电脑一直醒着。不会唤醒已经休眠的电脑，合上盖子仍会休眠。
+
+### 手机
+
+桌面端给配对的手机提供列出、开关、立即运行、删除任务的接口，见 [mobile-link.md](mobile-link.md)。
+
 ## 4. 界面
 
 - 侧边栏一行「定时」，和 Stash 并列。
@@ -92,6 +103,6 @@ agent 用 `schedule_create`、`schedule_list`、`schedule_update`、`schedule_de
 
 1. **能用**（已完成）：调度器、执行器、定时页面、两种去向、通知，退出应用时提示任务会停。验收：休眠、重启、崩溃后都不重复触发。
 2. **对话里创建**（已完成）：agent 的四个工具、worktree、接管内置核心的长期任务。Codex、Qoder、Grok 的对话拿不到 BaoCode 的工具，只能在页面里建。
-3. **手机和常驻**：桌面端加手机接口，支持开机自启、任务运行时防休眠。手机端代码不在这个仓库。
+3. **手机和常驻**（桌面端已完成）：手机接口、登录时启动、任务运行时防休眠。手机端代码不在这个仓库，页面还没接。
 
 不做：完全退出 BaoCode 后仍触发。那需要另写一个系统后台服务。

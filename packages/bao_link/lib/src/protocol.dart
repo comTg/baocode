@@ -318,6 +318,23 @@ abstract final class LinkMethods {
   /// clears them.
   static const setBotSelf = 'setBotSelf';
 
+  /// `{}`: the scheduled tasks, `{"schedules": [LinkSchedule]}`, with
+  /// `"elsewhere": true` where another copy of the app runs them (they are
+  /// not to be changed then); [LinkEvents.schedules] follows each change
+  /// from then on. `unknown` from a desktop before them.
+  static const schedules = 'schedules';
+
+  /// `{"schedule", "enabled"}`: turned on or off; answered with the
+  /// [LinkSchedule] as it then is (one with no time to come stays off).
+  static const setSchedule = 'setSchedule';
+
+  /// `{"schedule"}`: run now, its times left as they are; `busy` while a
+  /// run of it is under way.
+  static const runSchedule = 'runSchedule';
+
+  /// `{"schedule"}`: deleted; the agents it started stay.
+  static const deleteSchedule = 'deleteSchedule';
+
   /// `{"name", "gender", "signature", "picture"?}`: who the user is, as
   /// their phone's profile says, for their bots to know (`picture`,
   /// `{"data" (base64), "type"}` at most [LinkLimits.avatar], none for
@@ -604,6 +621,10 @@ abstract final class LinkEvents {
 
   /// A [LinkOutput]: what a task watched ([LinkMethods.watchOutput]) wrote.
   static const output = 'output';
+
+  /// As [LinkMethods.schedules] answers, whenever they change, to a phone
+  /// that asked for them.
+  static const schedules = 'schedules';
 
   /// `{"session"}`: not sent: the phone's [LinkPeer] tells its app so when
   /// a session's update does not fit what it has (see

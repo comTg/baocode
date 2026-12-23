@@ -15931,4 +15931,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get scheduleAskUpdate => 'Change a scheduled task';
+
+  @override
+  String get generalSettingsLoginItem => 'Start in the tray at login';
 }

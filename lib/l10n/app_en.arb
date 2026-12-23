@@ -9887,5 +9887,6 @@
   "scheduleNewWorktree": "New chat and worktree each time",
   "scheduleReasonWorktree": "The worktree could not be made",
   "scheduleAskCreate": "Create a scheduled task",
-  "scheduleAskUpdate": "Change a scheduled task"
+  "scheduleAskUpdate": "Change a scheduled task",
+  "generalSettingsLoginItem": "Start in the tray at login"
 }

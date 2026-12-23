@@ -146,6 +146,10 @@ void main() {
       LaunchRequest.ide,
     );
     expect(LaunchRequest.of(const [r'C:\w']), LaunchRequest.ide);
+    expect(
+      LaunchRequest.of(const [CodeArgs.backgroundFlag]),
+      LaunchRequest.background,
+    );
     // A site's import asks in the main window, as at any launch.
     expect(
       LaunchRequest.of(const [

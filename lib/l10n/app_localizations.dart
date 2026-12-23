@@ -25746,6 +25746,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Change a scheduled task'**
   String get scheduleAskUpdate;
+
+  /// No description provided for @generalSettingsLoginItem.
+  ///
+  /// In en, this message translates to:
+  /// **'Start in the tray at login'**
+  String get generalSettingsLoginItem;
 }
 
 class _AppLocalizationsDelegate

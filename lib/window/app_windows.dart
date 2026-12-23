@@ -412,6 +412,10 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
 
   ({List<_KeptWindow> windows, bool chatShown})? _launch;
 
+  /// Started in the background and not opened since: [_launch] is what it
+  /// opens to.
+  bool _waiting = false;
+
   /// Whether the chat's window shows at launch, decided before the app
   /// shows (see [prepareLaunch]).
   bool get chatShownAtLaunch => _launch?.chatShown ?? true;
@@ -436,10 +440,23 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
   /// `code` command), it opens to that alone, at once, in a window of its
   /// own: the agent's (see [openAgent]), else what the request opens;
   /// nothing of the last run, the chat's window hidden.
+  ///
+  /// Started in the [LaunchRequest.background], with a tray to be opened
+  /// from, it shows nothing: what it would open to waits for that (see
+  /// [reopenRequested]).
   Future<void> prepareLaunch({
     LaunchRequest request = LaunchRequest.none,
   }) async {
     if (!_started) return;
+    if (request == LaunchRequest.background && _hasTray()) {
+      await prepareLaunch();
+      _waiting = true;
+      chat._shown = false;
+      _syncWorkspace();
+      // Read for this launch as well, as below.
+      await host.setMainShownAtLaunch(false);
+      return;
+    }
     if (request == LaunchRequest.agent ||
         (_separate && request == LaunchRequest.ide)) {
       _wasInIde = request == LaunchRequest.ide;
@@ -524,6 +541,13 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
   Future<void> restore() async {
     final launch = _launch;
     if (launch == null || !_started) return;
+    if (_waiting) {
+      await host.hide(chat.viewId);
+      await host.setMainShownAtLaunch(launch.chatShown);
+      // No tray icon to open it from after all: as at any launch.
+      if (!_waiting || await _ensureTray()) return;
+      _waiting = false;
+    }
     _launch = null;
     await _serial(() async {
       if (!launch.chatShown) await host.hide(chat.viewId);
@@ -706,6 +730,12 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
   }
 
   void _toFront(AppWindow window) {
+    // Opened to something of its own from the background (an agent picked
+    // in the tray, the `code` command): that alone, as when started for it.
+    if (_waiting) {
+      _waiting = false;
+      _launch = null;
+    }
     final wasShown = window.shown;
     window._shown = true;
     WindowControls.activeViewId = window.viewId;
@@ -1376,6 +1406,11 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
   /// to the IDE, else the chat's.
   @override
   void reopenRequested() {
+    if (_waiting) {
+      _waiting = false;
+      unawaited(restore());
+      return;
+    }
     if (multi && _mainWindow() == MainWindow.ide) {
       if (recentIde case final window?) {
         focus(window);

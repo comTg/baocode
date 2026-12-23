@@ -1143,6 +1143,64 @@ void main() {
       expect(harness.folders, ['/w/a']);
     });
 
+    Future<_Harness> background(WidgetTester tester, {bool? iconUp}) async {
+      final harness = _Harness(
+        tester,
+        kept: kept(chatShown: false, leftIn: 'ide'),
+        mainWindow: MainWindow.last,
+        tray: iconUp != null,
+        trayIconUp: iconUp,
+      )..host.screenAreas = const [_screen];
+      await harness.start();
+      await harness.windows.prepareLaunch(request: LaunchRequest.background);
+      if (iconUp != null) {
+        expect(harness.host.mainShownAtLaunch, isFalse);
+        // What ends meanwhile is not taken for seen.
+        final workspace = harness.workspace;
+        expect(workspace.isShown(workspace.current!), isFalse);
+      }
+      await harness.windows.restore();
+      return harness;
+    }
+
+    testWidgets('started in the background: nothing shows until it is opened '
+        'from the tray, then what any launch opens to', (tester) async {
+      final harness = await background(tester, iconUp: true);
+      expect(harness.folders, isEmpty);
+      expect(harness.windows.chat.shown, isFalse);
+      expect(harness.host.focused, isNull);
+      // Quit so, the windows of the last run are kept still.
+      await harness.windows.saved;
+      expect(harness.store.preferences['leftIn'], 'ide');
+      expect(harness.store.preferences['windows'], isNotEmpty);
+
+      harness.windows.reopenRequested();
+      await tester.pump();
+      await tester.pump();
+      expect(harness.folders, ['/w/a']);
+      expect(harness.host.focused, harness.window('/w/a').viewId);
+    });
+
+    testWidgets('in the background, opened to something: that alone', (
+      tester,
+    ) async {
+      final harness = await background(tester, iconUp: true);
+      harness.windows.showChat();
+      await tester.pump();
+      await tester.pump();
+      expect(harness.windows.chat.shown, isTrue);
+      expect(harness.host.focused, 0);
+      expect(harness.folders, isEmpty);
+    });
+
+    testWidgets('in the background with no tray to open it from, it opens as '
+        'at any launch', (tester) async {
+      for (final iconUp in [null, false]) {
+        final harness = await background(tester, iconUp: iconUp);
+        expect(harness.folders, ['/w/a'], reason: '$iconUp');
+      }
+    });
+
     testWidgets('started for an agent (Open with BaoCode): its window '
         'alone, the chat\'s not shown', (tester) async {
       final harness = _Harness(

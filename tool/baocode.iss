@@ -157,6 +157,13 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\RuntimeE
   ValueType: dword; ValueName: "{app}\baocode_wer.dll"; ValueData: 0; \
   Flags: uninsdeletevalue; Check: not IsAdminInstallMode
 
+; Started as the user signs in, if they turned that on (Settings → General,
+; lib/platform/login_item_io.dart): taken away with the app. The user's own
+; key, so a per-user install's only.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
+  ValueType: none; ValueName: "BaoCode"; \
+  Flags: uninsdeletevalue dontcreatekey; Check: not IsAdminInstallMode
+
 ; Explorer's context menu, on a file, a folder and a folder's background,
 ; each in a new window: Open with BaoCode, a new agent in a narrow window of
 ; its own (a file in its composer; see AppWindows.openAgent), and Open with

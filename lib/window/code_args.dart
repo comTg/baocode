@@ -115,6 +115,11 @@ class CodeArgs {
   /// over as a request ([importRequestMarker]).
   static const windowsLinkFlag = '--baocode-link';
 
+  /// The flag the app is started with as the user signs in (see
+  /// LoginItem), on Windows and macOS: to wait in the tray, no window shown
+  /// (windows/runner/app_windows.cpp knows it too).
+  static const backgroundFlag = '--baocode-background';
+
   /// Whether [argument] starts a request ([requestMarker],
   /// [agentRequestMarker], [importRequestMarker]) among what the system
   /// hands over.
@@ -317,10 +322,15 @@ enum LaunchRequest {
 
   /// Paths to open in the IDE (Open with Fast Ide, the `code` command,
   /// Explorer's Open with): their windows.
-  ide;
+  ide,
+
+  /// Started as the user signed in ([CodeArgs.backgroundFlag]): none, until
+  /// they open it from the tray.
+  background;
 
   static LaunchRequest of(List<String> arguments) {
     final first = arguments.firstOrNull;
+    if (first == CodeArgs.backgroundFlag) return background;
     if (first == CodeArgs.windowsAgentFlag) return agent;
     if (first == CodeArgs.windowsRequestFlag) return ide;
     // A file link opens in the IDE alone; any other link asks in the main

@@ -101,6 +101,7 @@ import 'platform/error_log.dart';
 import 'platform/event_log.dart';
 import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
+import 'platform/stay_awake.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
 import 'remote/remote_location.dart';
@@ -113,6 +114,7 @@ import 'channel/account/channel_account.dart';
 import 'channel/channel_gate.dart';
 import 'channel/channel_setup.dart';
 import 'channel/channel_setup_platform.dart';
+import 'schedule/awake_for_tasks.dart';
 import 'schedule/core_jobs.dart';
 import 'schedule/schedule_text.dart';
 import 'schedule/schedule_tools.dart';
@@ -409,9 +411,10 @@ Future<void> main(List<String> arguments) async {
   // windows of the IDE's own, the chat's and those to open again; with
   // the IDE in the main window, its layout. Started for something (Open
   // with BaoCode or Fast Ide, the `code` command), that alone.
-  final request = AppPlatform.isMacOS
+  final started = LaunchRequest.of(arguments);
+  final request = AppPlatform.isMacOS && started != LaunchRequest.background
       ? await OpenRequests.launchRequest()
-      : LaunchRequest.of(arguments);
+      : started;
   await windows.prepareLaunch(request: request);
   if (request == LaunchRequest.agent) {
     // In a window of its own; without them, in the main window's chat.
@@ -855,6 +858,7 @@ void _startSchedule(
   unawaited(
     workspace.loaded.then((_) => tasks.runner = WorkspaceTaskRunner(workspace)),
   );
+  AwakeForTasks(tasks, StayAwake.platform());
   ScheduleTools.register(tasks, workspace);
   CoreSchedules.takeOver = (cwd) => takeOverCoreJobs(tasks, workspace, cwd);
 }

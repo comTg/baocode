@@ -38,6 +38,10 @@ import '../stash/stash_note.dart' show StashStatus;
 import '../stash/stash_store.dart';
 import '../usage/usage_ledger.dart';
 import '../usage/usage_record.dart';
+import '../schedule/schedule_text.dart';
+import '../schedule/scheduled_task.dart';
+import '../schedule/task_scheduler.dart';
+import '../schedule/task_time.dart';
 import '../workspace/agent_work_path.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
@@ -107,6 +111,7 @@ class WorkspaceBridge {
     this.bots,
     this.quota,
     this.screenHost,
+    this.schedule,
     this.desktop = false,
     this.throttle = const Duration(milliseconds: 150),
     this.outputEvery = const Duration(milliseconds: 500),
@@ -156,6 +161,9 @@ class WorkspaceBridge {
 
   /// Remote screen host service; none told without.
   final ScreenHostService? screenHost;
+
+  /// The scheduled tasks; none told without.
+  final TaskScheduler? schedule;
   final bool desktop;
 
   /// How often a phone hears of changes at most: a turn's text streams in
@@ -226,6 +234,8 @@ class WorkspaceBridge {
     bots?.removeListener(_stateChanged);
     bots?.groups.removeListener(_groupsChanged);
     screenHost?.removeListener(_stateChanged);
+    schedule?.removeListener(_schedulesChanged);
+    _schedulesTimer?.cancel();
     unawaited(_events?.cancel());
     _events = null;
     _stateTimer?.cancel();
@@ -696,6 +706,95 @@ class WorkspaceBridge {
     return {'session': idOf(thread), 'turn': ?turnId};
   }
 
+  // --- The scheduled tasks ----------------------------------------------------
+
+  Timer? _schedulesTimer;
+  String? _schedulesSent;
+
+  TaskScheduler _schedules() =>
+      schedule ??
+      (throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'No scheduled tasks here',
+      ));
+
+  (TaskScheduler, ScheduledTask) _scheduleToChange(
+    Map<String, Object?> params,
+  ) {
+    final tasks = _schedules();
+    if (!tasks.leading) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'Another BaoCode runs them',
+      );
+    }
+    final id = params['schedule'];
+    final task = id is String ? tasks[id] : null;
+    if (task == null) {
+      throw LinkRemoteException(LinkErrors.notFound, 'No schedule $id');
+    }
+    return (tasks, task);
+  }
+
+  void _schedulesChanged() {
+    if (_disposed || (_schedulesTimer?.isActive ?? false)) return;
+    _schedulesTimer = Timer(throttle, () {
+      final tasks = schedule;
+      if (_disposed || tasks == null) return;
+      final json = _schedulesJson(tasks);
+      final text = jsonEncode(json);
+      if (text == _schedulesSent) return;
+      _schedulesSent = text;
+      unawaited(peer.emit(LinkEvents.schedules, json));
+    });
+  }
+
+  Map<String, Object?> _schedulesJson(TaskScheduler tasks) => {
+    'schedules': [for (final task in tasks.tasks) _linkSchedule(task).toJson()],
+    if (!tasks.leading) 'elsewhere': true,
+  };
+
+  LinkSchedule _linkSchedule(ScheduledTask task) {
+    final l10n = workspace.l10n();
+    String? listed(String? session) =>
+        switch (workspace.threadOfSession(session)) {
+          final thread? => idOf(thread),
+          null => null,
+        };
+    return LinkSchedule(
+      id: task.id,
+      name: task.name,
+      prompt: task.prompt,
+      enabled: task.enabled,
+      cron: switch (task.time) {
+        CronAt(:final source) => source,
+        OnceAt() => null,
+      },
+      once: switch (task.time) {
+        OnceAt(:final at) => at,
+        CronAt() => null,
+      },
+      next: task.nextAt,
+      project: task.project,
+      projectName: workspace.projectAt(task.project).name,
+      session: listed(task.session) ?? task.session,
+      worktree: task.worktree,
+      runs: [
+        for (final run in task.runs.take(maxScheduleRuns))
+          LinkScheduleRun(
+            id: run.id,
+            at: run.planned,
+            state: run.state.name,
+            session: listed(run.session),
+            why: run.why(l10n),
+          ),
+      ],
+    );
+  }
+
+  /// How many of a task's runs a phone is told of.
+  static const maxScheduleRuns = 20;
+
   Future<Object?> handle(String method, Map<String, Object?> params) async {
     switch (method) {
       case LinkMethods.state:
@@ -1115,6 +1214,30 @@ class WorkspaceBridge {
           (_desktopDrafts[draft] ??= {}).add(peer.remote);
         }
         return {'session': idOf(draft)};
+      case LinkMethods.schedules:
+        final tasks = _schedules();
+        // Told of each change from now on, once.
+        tasks
+          ..removeListener(_schedulesChanged)
+          ..addListener(_schedulesChanged);
+        final json = _schedulesJson(tasks);
+        _schedulesSent = jsonEncode(json);
+        return json;
+      case LinkMethods.setSchedule:
+        final (tasks, task) = _scheduleToChange(params);
+        tasks.setEnabled(task.id, params['enabled'] == true);
+        return _linkSchedule(tasks[task.id] ?? task).toJson();
+      case LinkMethods.runSchedule:
+        final (tasks, task) = _scheduleToChange(params);
+        if (task.activeRun != null) {
+          throw const LinkRemoteException(LinkErrors.busy, 'It is running');
+        }
+        await tasks.runNow(task.id);
+        return null;
+      case LinkMethods.deleteSchedule:
+        final (tasks, task) = _scheduleToChange(params);
+        tasks.remove(task.id);
+        return null;
       case LinkMethods.saveBot:
         final bots = _bots();
         final saved = bots.save(

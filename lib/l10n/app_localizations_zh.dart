@@ -15021,4 +15021,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get scheduleAskUpdate => '修改定时任务';
+
+  @override
+  String get generalSettingsLoginItem => '登录系统时启动到托盘';
 }

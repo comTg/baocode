@@ -29,6 +29,7 @@ import '../../keybindings/chat_keybindings.dart' show ComposerSendShortcut;
 import '../../l10n/l10n.dart';
 import '../../platform/app_platform.dart';
 import '../../platform/context_menu.dart';
+import '../../platform/login_item.dart';
 import '../../platform/shell_command.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../tips/feature_tips_controller.dart';
@@ -626,6 +627,8 @@ class GeneralSettingsPage extends StatelessWidget {
                 ),
               ],
             ),
+            if (LoginItem.supported)
+              const SettingsCard(children: [_LoginItemSetting()]),
             if (ShellCommand.supported)
               const SettingsCard(children: [_ShellCommandSetting()]),
             if (ContextMenu.supported)
@@ -633,6 +636,84 @@ class GeneralSettingsPage extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// Whether the app starts as the user signs in (see LoginItem), read from
+/// the system as it shows; what failed, under it.
+class _LoginItemSetting extends StatefulWidget {
+  const _LoginItemSetting();
+
+  @override
+  State<_LoginItemSetting> createState() => _LoginItemSettingState();
+}
+
+class _LoginItemSettingState extends State<_LoginItemSetting> {
+  bool? _on;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_try(() async {}));
+  }
+
+  /// Runs [change], then reads how it stands.
+  Future<void> _try(Future<void> Function() change) async {
+    String? error;
+    bool? on;
+    try {
+      await change();
+    } on Object catch (failure) {
+      error = failure is LoginItemException ? failure.message : '$failure';
+    }
+    try {
+      on = await LoginItem.isOn();
+    } on Object catch (failure) {
+      error ??= failure is LoginItemException ? failure.message : '$failure';
+    }
+    if (!mounted) return;
+    setState(() {
+      _on = on ?? _on;
+      _busy = false;
+      _error = error;
+    });
+  }
+
+  void _set(bool on) {
+    setState(() {
+      _on = on;
+      _busy = true;
+      _error = null;
+    });
+    unawaited(_try(() => LoginItem.set(on)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final on = _on ?? false;
+    final enabled = _on != null && !_busy;
+    return SettingsRow(
+      label: l10n.generalSettingsLoginItem,
+      onTap: enabled ? () => _set(!on) : null,
+      below: [
+        if (_error case final error?)
+          SelectableText(
+            error,
+            style: SettingsText.description.copyWith(
+              color: themeColors['errorForeground'],
+            ),
+          ),
+      ],
+      trailing: SettingsSwitch(
+        value: on,
+        enabled: enabled,
+        semanticLabel: l10n.generalSettingsLoginItem,
+        onChanged: _set,
+      ),
     );
   }
 }

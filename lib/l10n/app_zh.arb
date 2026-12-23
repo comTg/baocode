@@ -4281,5 +4281,6 @@
   "scheduleNewWorktree": "每次新会话和 worktree",
   "scheduleReasonWorktree": "无法创建 worktree",
   "scheduleAskCreate": "创建定时任务",
-  "scheduleAskUpdate": "修改定时任务"
+  "scheduleAskUpdate": "修改定时任务",
+  "generalSettingsLoginItem": "登录系统时启动到托盘"
 }
