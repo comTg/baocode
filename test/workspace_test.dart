@@ -291,6 +291,55 @@ void main() {
     },
   );
 
+  testWidgets('a conversation whose CLI is at work past its turn is not read '
+      'anew, which would stop it', (tester) async {
+    final workspace = await pumpLoaded(tester, kernel: titledClaude([]));
+    await tester.tap(inSidebar(find.text('Write a.txt and read it back')));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    final thread = workspace.selected;
+    final was = thread.session;
+    Future<void> state(String state) async {
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_state_changed',
+        'state': state,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+
+    await state('running');
+    expect(was.isStreaming, isFalse);
+    expect(workspace.canReload(thread), isFalse);
+
+    // Its own writing taken for another's.
+    final kept = FakeCatalog.kept;
+    FakeCatalog.keptNow = SessionRecord(
+      id: kept.id,
+      title: kept.title,
+      updatedAt: DateTime.now().add(const Duration(minutes: 1)),
+      cwd: kept.cwd,
+      path: kept.path,
+    );
+    addTearDown(() => FakeCatalog.keptNow = null);
+    await tester.runAsync(workspace.refresh);
+    await tester.pump();
+    expect(identical(thread.session, was), isTrue);
+
+    // Done: read anew the next time it is looked at.
+    await state('idle');
+    expect(workspace.canReload(thread), isTrue);
+    final before = DateTime.now().subtract(const Duration(minutes: 1));
+    await tester.runAsync(
+      () => workspace.refreshIfChanged((_) async => before),
+    );
+    await tester.pump();
+    expect(identical(thread.session, was), isFalse);
+    thread.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('lists the kept sessions; one opens with its history', (
     tester,
   ) async {

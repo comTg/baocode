@@ -4439,6 +4439,97 @@ void main() {
       kernel.dispose();
     });
 
+    test('a session resumed with a task of its last process unfinished: the '
+        "notice's own result does not end the turn sent", () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, :events) = claude(cli);
+      Future<void> push(Map<String, Object?> message) async {
+        cli.push(message);
+        await pumpEventQueue();
+      }
+
+      Map<String, Object?> lifecycle(String state) => {
+        'type': 'command_lifecycle',
+        'command_uuid': 'u1',
+        'state': state,
+      };
+
+      // As Claude Code 2.1.354 has it on a copy (/btw, a fork) of a session
+      // with a command in the background.
+      kernel.send(const KernelTurn(id: 'u1', text: 'by the way'));
+      await pumpEventQueue();
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'b1',
+        'status': 'stopped',
+        'reason': 'unfinished_at_resume',
+      });
+      await push(lifecycle('queued'));
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'num_turns': 0,
+        'duration_ms': 74,
+        'result': '',
+        'origin': {'kind': 'task-notification'},
+      });
+      expect(transcript.activeTurn, 'u1');
+      await push(lifecycle('started'));
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 's1',
+      });
+      expect(transcript.activeTurn, 'u1');
+      expect(events.whereType<TurnStarted>(), hasLength(1));
+      expect(events.whereType<TurnEnded>(), isEmpty);
+
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'num_turns': 1,
+        'duration_ms': 1352,
+      });
+      expect(transcript.activeTurn, isNull);
+      expect(
+        events.whereType<TurnEnded>().single.worked,
+        const Duration(milliseconds: 1352),
+      );
+      kernel.dispose();
+    });
+
+    test(
+      "a message taken up within a turn of the CLI's own ends with it",
+      () async {
+        final cli = FakeCli();
+        final (:kernel, :transcript, events: _) = claude(cli);
+        Future<void> push(Map<String, Object?> message) async {
+          cli.push(message);
+          await pumpEventQueue();
+        }
+
+        kernel.send(const KernelTurn(id: 'u1', text: 'by the way'));
+        await pumpEventQueue();
+        await push({
+          'type': 'command_lifecycle',
+          'command_uuid': 'u1',
+          'state': 'started',
+        });
+        await push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': false,
+          'origin': {'kind': 'task-notification'},
+        });
+        expect(transcript.activeTurn, isNull);
+        kernel.dispose();
+      },
+    );
+
     test('out of view, a process with work in the background is kept until '
         'it is done; its tasks end with it', () async {
       final cli = FakeCli();

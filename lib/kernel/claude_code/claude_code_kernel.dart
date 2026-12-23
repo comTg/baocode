@@ -142,6 +142,7 @@ class ClaudeCodeKernel
         ReportsQoderRounds,
         ReportsUsageLimit,
         RunsBackgroundTasks,
+        ReportsWork,
         QueuesMessages,
         RevertsChanges,
         RewindsConversation,
@@ -390,6 +391,10 @@ class ClaudeCodeKernel
 
   String? _turn;
   bool _turnUnprompted = false;
+
+  /// Whether the CLI took up the message [_turn] is of (`started`): until
+  /// then it may still be at a turn of its own (see [_othersResult]).
+  bool _turnTakenUp = false;
   String? _turnContinuesId;
   String? _lastPromptTurnId;
   Duration? _lastPromptWorked;
@@ -1289,6 +1294,9 @@ class ClaudeCodeKernel
       _settingQoderPermission != null ||
       _translator.workingInBackground;
 
+  @override
+  bool get atWork => _turn != null || _cliWorking;
+
   /// A turn (or the CLI's work past one), one to come, or the start.
   bool get _working =>
       _turn != null ||
@@ -1565,6 +1573,7 @@ class ClaudeCodeKernel
   }) {
     _turn = id;
     _turnUnprompted = unprompted;
+    _turnTakenUp = false;
     _turnContinuesId = continuesTurnId;
     _pendingTaskNotification = false;
     if (!unprompted) {
@@ -2878,11 +2887,25 @@ class ClaudeCodeKernel
             !_stoppedTurns.contains(id)) {
           _beginTurn(id);
         }
+        if (_turn == id) _turnTakenUp = true;
         _release();
       case 'cancelled':
         if (_queued.remove(id)) emit(ItemRemoved(nextSeq, id));
         _release();
     }
+  }
+
+  /// Whether [message], a `result`, is of a turn the CLI took up on its own
+  /// before the message sent, not of that message's: resumed on a session
+  /// whose last process left a task unfinished (a copy of one with a command
+  /// in the background, say), it first notes that the task stopped, with a
+  /// result of its own.
+  bool _othersResult(Map<String, Object?> message) {
+    if (_turn == null || _turnUnprompted || _turnTakenUp) return false;
+    return switch (message['origin']) {
+      {'kind': final String kind} => kind != 'human',
+      _ => false,
+    };
   }
 
   void _result(Map<String, Object?> message) {
@@ -2921,6 +2944,7 @@ class ClaudeCodeKernel
         );
       }
     }
+    if (_othersResult(message)) return;
     final qoderCredits = switch (claudeNumber(message['qoderCredits'])) {
       final credits? when credits >= 0 => credits.toDouble(),
       _ => null,

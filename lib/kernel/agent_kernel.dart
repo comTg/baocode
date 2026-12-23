@@ -303,6 +303,11 @@ abstract interface class RunsBackgroundTasks {
   void moveToBackground(String toolUseId);
 }
 
+/// Tells whether it is at work, past the turns it reports too.
+abstract interface class ReportsWork {
+  bool get atWork;
+}
+
 /// Takes messages while busy, and runs them in turn.
 abstract interface class QueuesMessages {
   /// When the messages queued now are taken up: after the turn running,

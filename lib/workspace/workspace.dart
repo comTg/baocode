@@ -781,7 +781,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       (thread.record != null || _handoffOf(thread) != null) &&
       thread.isOpen &&
       _threads.contains(thread) &&
-      !thread.session.isStreaming &&
+      !thread.session.atWork &&
       thread.session.queued.isEmpty &&
       !thread.runsInBackground &&
       thread.session.pendingInteraction == null;

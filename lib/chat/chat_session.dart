@@ -1063,6 +1063,15 @@ class ChatSession extends ChangeNotifier
   @override
   bool get isStreaming => _transcript.activeTurn != null;
 
+  /// Whether the agent is at work, shown as a turn or not: to stop it now
+  /// would cut that short.
+  bool get atWork =>
+      isStreaming ||
+      switch (_kernel) {
+        final ReportsWork kernel => kernel.atWork,
+        _ => false,
+      };
+
   @override
   bool get isUnprompted => _transcript.activeTurnUnprompted;
 
