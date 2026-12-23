@@ -12,6 +12,7 @@ import 'package:baocode/schedule/schedule_view.dart';
 import 'package:baocode/schedule/scheduled_task.dart';
 import 'package:baocode/schedule/task_scheduler.dart';
 import 'package:baocode/schedule/task_time.dart';
+import 'package:baocode/schedule/tasks_folder.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -22,7 +23,13 @@ void main() {
   late Workspace workspace;
   late _Runner runner;
 
-  setUp(() => TaskEditor.canWorktree = (_, _) async => false);
+  const noProject = '/home/me/BaoCode/Tasks';
+
+  setUp(() {
+    TaskEditor.canWorktree = (_, _) async => false;
+    TasksFolder.under = noProject;
+  });
+  tearDown(() => TasksFolder.under = null);
 
   /// The app, its scheduled tasks shown.
   Future<void> pump(
@@ -297,6 +304,69 @@ void main() {
     expect(tasks['a']!.worktree, isTrue);
     expect(tasks['a']!.session, isNull);
     expect(tasks['b']!.worktree, isFalse);
+  });
+
+  scheduled('of no project: first in the menu, and no worktree for it', (
+    tester,
+  ) async {
+    final here = Workspace(
+      kernels: MockKernels.all,
+      projects: const [
+        Project('app', '/w/app'),
+        // Listed, as after a run.
+        Project('Tasks', noProject),
+      ],
+    );
+    await tester.runAsync(here.load);
+    TaskEditor.canWorktree = (_, _) async => true;
+    await pump(
+      tester,
+      on: here,
+      kept: [task(project: '/w/app')],
+    );
+    await tester.tap(find.text('Morning check'));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.bySemanticsLabel('Project: app'));
+    await tester.pump();
+    // Not offered twice, by its folder's name too: that is the sidebar's.
+    expect(find.text('Tasks'), findsOneWidget);
+    await tester.tap(find.text('No folder'));
+    // Picked once the menu has gone.
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.bySemanticsLabel('Project: No folder'), findsOneWidget);
+    await tester.tap(find.text('New chat each time'));
+    await tester.pump();
+    expect(find.text('New chat and worktree each time'), findsNothing);
+    await tester.tapAt(const Offset(1300, 800));
+    await tester.pump();
+    await tester.tap(button('Save'));
+    await tester.pump();
+    expect(tasks['a']!.project, noProject);
+    expect(tasks['a']!.worktree, isFalse);
+  });
+
+  scheduled('with no projects at all, one can be made still', (tester) async {
+    final none = Workspace(kernels: MockKernels.all);
+    await tester.runAsync(none.load);
+    await pump(tester, on: none);
+    await tester.tap(button('New Task'));
+    await tester.pump();
+    expect(find.bySemanticsLabel('Project: No folder'), findsOneWidget);
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (w) =>
+            w is TextField &&
+            w.decoration?.hintText == 'What should the agent do?',
+      ),
+      'Read the news',
+    );
+    await tester.pump();
+    await tester.tap(button('Create'));
+    await tester.pump();
+    expect(tasks.tasks.single.project, noProject);
   });
 
   scheduled('each of its menus opens and closes', (tester) async {

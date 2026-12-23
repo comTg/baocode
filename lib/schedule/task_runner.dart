@@ -13,6 +13,7 @@ import '../workspace/workspace.dart';
 import 'scheduled_task.dart';
 import 'task_scheduler.dart';
 import 'task_setup.dart';
+import 'tasks_folder.dart';
 
 /// Runs the scheduled tasks as conversations of the workspace: each in a
 /// new one of its project, on the task's own agent, model and approvals,
@@ -57,6 +58,8 @@ class WorkspaceTaskRunner implements TaskRunner {
           again: true,
         );
       }
+    } else if (TasksFolder.holds(task.project)) {
+      TasksFolder.make();
     } else if (!Directory(task.project).existsSync()) {
       throw const TaskNotStarted(TaskReason.projectGone);
     }
@@ -270,6 +273,10 @@ class WorkspaceTaskRunner implements TaskRunner {
               'project\'s own folder.',
           null => '',
         }}'
+        '${TasksFolder.holds(task.project) ? ' The folder you are in is '
+                  'shared by the user\'s tasks that are in no project. Files '
+                  'you keep there stay for this task\'s next runs: name them '
+                  'after it, and leave the others\' alone.' : ''}'
         '</system-reminder>';
   }
 

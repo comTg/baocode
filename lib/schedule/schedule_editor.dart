@@ -28,6 +28,7 @@ import 'scheduled_task.dart';
 import 'task_scheduler.dart';
 import 'task_setup.dart';
 import 'task_time.dart';
+import 'tasks_folder.dart';
 
 /// A task to change, or a new one ([task] null): what it asks, on what,
 /// when and where, laid out as a message is; under it, its last runs.
@@ -78,7 +79,7 @@ class _TaskEditorState extends State<TaskEditor> {
 
   late Project? _project = switch (widget.task) {
     final task? => widget.workspace.projectAt(task.project),
-    null => widget.project ?? _projects.firstOrNull,
+    null => widget.project ?? _projects.firstOrNull ?? _noProject,
   };
 
   /// The conversation it goes on in; null for a new one each time.
@@ -111,7 +112,16 @@ class _TaskEditorState extends State<TaskEditor> {
       '${at.year}-${_two(at.month)}-${_two(at.day)}';
 
   /// Those a task can work in: the sidebar's.
-  List<Project> get _projects => widget.workspace.sidebarProjects;
+  List<Project> get _projects => [
+    for (final project in widget.workspace.sidebarProjects)
+      if (!TasksFolder.holds(project.path)) project,
+  ];
+
+  /// Where one of no project works; null where there is no such folder.
+  Project? get _noProject => switch (TasksFolder.path) {
+    final path? => widget.workspace.projectAt(path),
+    null => null,
+  };
 
   @override
   void initState() {
@@ -128,7 +138,7 @@ class _TaskEditorState extends State<TaskEditor> {
 
   Future<void> _lookForRepository() async {
     final project = _project;
-    if (project == null) return;
+    if (project == null || TasksFolder.holds(project.path)) return;
     // A remote one is not connected to for it: it is offered, and said to
     // have failed where it could not be made.
     final can =
@@ -192,7 +202,16 @@ class _TaskEditorState extends State<TaskEditor> {
     final codex = setup.kernel.id == 'codex';
     if (codex == _attached) return;
     _attached = codex;
-    codex ? setup.attach() : setup.detach();
+    if (!codex) return setup.detach();
+    if (_project case final project? when TasksFolder.holds(project.path)) {
+      try {
+        // It runs there.
+        TasksFolder.make();
+      } on Object {
+        // It says so itself, as it does not start.
+      }
+    }
+    setup.attach();
   }
 
   void _setupChanged() {
@@ -628,6 +647,8 @@ class _TaskEditorState extends State<TaskEditor> {
 
   Widget _buildWhere(AppLocalizations l10n) {
     final project = _project;
+    final noProject = _noProject;
+    final name = project == null ? null : TasksFolder.nameOf(project, l10n);
     final workspace = widget.workspace;
     final chats = [
       for (final thread in workspace.threads)
@@ -659,9 +680,17 @@ class _TaskEditorState extends State<TaskEditor> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         SettingsDropdown(
-          current: project?.name ?? l10n.scheduleProject,
-          semanticLabel: '${l10n.scheduleProject}: ${project?.name ?? ''}',
+          current: name ?? l10n.scheduleProject,
+          semanticLabel: '${l10n.scheduleProject}: ${name ?? ''}',
           entries: () => [
+            if (noProject != null) ...[
+              IdeMenuAction(
+                TasksFolder.nameOf(noProject, l10n),
+                checked: noProject == project,
+                onSelected: () => _pickProject(noProject),
+              ),
+              if (_projects.isNotEmpty) const IdeMenuSeparator(),
+            ],
             for (final other in _projects)
               IdeMenuAction(
                 other.name,

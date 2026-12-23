@@ -42,6 +42,7 @@ import '../schedule/schedule_text.dart';
 import '../schedule/scheduled_task.dart';
 import '../schedule/task_scheduler.dart';
 import '../schedule/task_time.dart';
+import '../schedule/tasks_folder.dart';
 import '../workspace/agent_work_path.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
@@ -776,7 +777,7 @@ class WorkspaceBridge {
       },
       next: task.nextAt,
       project: task.project,
-      projectName: workspace.projectAt(task.project).name,
+      projectName: TasksFolder.nameOf(workspace.projectAt(task.project), l10n),
       session: listed(task.session) ?? task.session,
       worktree: task.worktree,
       runs: [

@@ -3,6 +3,7 @@ import 'package:baocode/schedule/scheduled_task.dart';
 import 'package:baocode/schedule/task_lock.dart';
 import 'package:baocode/schedule/task_scheduler.dart';
 import 'package:baocode/schedule/task_time.dart';
+import 'package:baocode/schedule/tasks_folder.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:bao_link/bao_link.dart';
@@ -102,6 +103,14 @@ void main() {
     expect(run.why, 'The model is unavailable · gpt-0');
     expect((once.cron, once.once), (null, DateTime(2126, 1, 2, 3, 4)));
     expect(LinkSchedule.fromJson(a.toJson()).toJson(), a.toJson());
+  });
+
+  test('one of no project is said to be', () async {
+    TasksFolder.under = '/p';
+    addTearDown(() => TasksFolder.under = null);
+    await connect();
+    final json = await bridge.handle(LinkMethods.schedules, {});
+    expect(read(json).single.projectName, 'No folder');
   });
 
   test(

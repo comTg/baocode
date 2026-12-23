@@ -15,6 +15,7 @@ import 'scheduled_task.dart';
 import 'task_scheduler.dart';
 import 'task_setup.dart';
 import 'task_time.dart';
+import 'tasks_folder.dart';
 
 /// The user's scheduled tasks for their agents to make, change and list
 /// (docs/scheduled-tasks.md): the user is asked before one is made,
@@ -31,6 +32,9 @@ abstract final class ScheduleTools {
   static const names = {create, list, update, delete};
 
   static const _feature = 'schedule';
+
+  /// Given as the project, for a task of none.
+  static const _noProject = 'none';
 
   static const _instructions =
       'The user\'s scheduled tasks (schedule_* tools): a prompt BaoCode '
@@ -166,7 +170,9 @@ abstract final class ScheduleTools {
           'project': {
             'type': 'string',
             'description':
-                'Project name or folder. Defaults to this conversation\'s.',
+                'Project name or folder; "$_noProject" for what is about no '
+                'project, which works in a folder BaoCode keeps for such '
+                'tasks. Defaults to this conversation\'s.',
           },
           'model': {
             'type': 'string',
@@ -192,6 +198,8 @@ abstract final class ScheduleTools {
               'another project takes a new one.',
             );
           }
+          final worktree = !here && input['worktree'] == true;
+          if (worktree) _inRepository(project.path);
           final settings = TaskSetup.from(caller.session);
           if (_optional(input['model']) case final named?) {
             final model = SessionTools.modelNamed(
@@ -209,7 +217,7 @@ abstract final class ScheduleTools {
             time: time,
             project: project.path,
             session: here ? caller.id : null,
-            worktree: !here && input['worktree'] == true,
+            worktree: worktree,
             kernel: caller.kernel.id,
             settings: settings,
           );
@@ -287,6 +295,7 @@ abstract final class ScheduleTools {
           final to = changed.session != null && changed.worktree
               ? changed.copyWith(worktree: false)
               : changed;
+          if (to.worktree) _inRepository(to.project);
           // What it does is not to be had done with more than is allowed
           // here: the user's own task in full access, say.
           final does =
@@ -387,7 +396,7 @@ abstract final class ScheduleTools {
     task.name,
     [
       task.time.label(l10n),
-      workspace.projectAt(task.project).name,
+      TasksFolder.nameOf(workspace.projectAt(task.project), l10n),
       switch (task) {
         ScheduledTask(:final session?) =>
           workspace.threadOfSession(session)?.localizedTitle(l10n) ??
@@ -482,7 +491,9 @@ abstract final class ScheduleTools {
       final at? => 'next ${_clock(at)}',
       null => 'no next time',
     },
-    workspace.projectAt(task.project).name,
+    TasksFolder.holds(task.project)
+        ? 'no project'
+        : workspace.projectAt(task.project).name,
     switch (task) {
       ScheduledTask(:final session?) => 'in conversation $session',
       ScheduledTask(worktree: true) => 'a new conversation and worktree each',
@@ -542,6 +553,14 @@ abstract final class ScheduleTools {
     return OnceAt(time.toLocal());
   }
 
+  /// Throws where [project] is none, for a worktree to be made of it.
+  static void _inRepository(String project) {
+    if (!TasksFolder.holds(project)) return;
+    throw ArgumentError(
+      'A task of no project has no repository to have a worktree of.',
+    );
+  }
+
   static Project _projectOf(
     Workspace workspace,
     Object? named,
@@ -549,6 +568,12 @@ abstract final class ScheduleTools {
   ) {
     final name = _optional(named);
     if (name == null) return caller.project;
+    if (name == _noProject) {
+      return workspace.projectAt(
+        TasksFolder.path ??
+            (throw StateError('There is no home folder for it to work in.')),
+      );
+    }
     final listed = workspace.sidebarProjects;
     return listed.where((project) => project.path == name).firstOrNull ??
         listed.where((project) => project.name == name).firstOrNull ??

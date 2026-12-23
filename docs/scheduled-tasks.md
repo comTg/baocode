@@ -36,6 +36,7 @@ flowchart LR
 | `task_scheduler.dart` | 调度：到点、补跑、跳过、重试、并发 |
 | `task_runner.dart` | 执行：新开会话或发回原会话，跟到这一轮结束 |
 | `task_setup.dart` | 任务的模型和权限怎么取、怎么用到会话上 |
+| `tasks_folder.dart` | 不选项目的任务在哪里跑 |
 | `schedule_tools.dart` | 给 agent 的工具：创建、列出、修改、删除 |
 | `core_jobs.dart` | 接管内置核心写在项目里的「长期保留」任务 |
 | `awake_for_tasks.dart` | 任务运行时防止电脑自动休眠 |
@@ -66,6 +67,14 @@ agent 用 `schedule_create`、`schedule_list`、`schedule_update`、`schedule_de
 - 任务的权限不超过创建它的对话，也不给「Full access」：「Full access」和「Approve for me」的对话得到「Approve for me」（没有时「Don't ask」），「Accept edits」不变，其余「Don't ask」。要更多权限，用户在页面里改。
 - agent 不能修改权限比自己高的任务的提示词和去向，也不能修改发往别的对话的任务的提示词。
 - 确认期间用户在页面里改了任务，以用户的为准。
+
+### 不选项目
+
+项目里选「不使用文件夹」（agent 建任务时 `project` 填 `none`），任务在 `~/BaoCode/Tasks` 里跑，文件夹运行时自动创建。
+
+- 不用桌面：桌面常被 OneDrive、iCloud 同步，无人值守的任务反复写文件会弄乱它。新对话的「不使用文件夹」仍在桌面。
+- 所有这类任务共用一个文件夹，不按每次运行分开：下一次能看到上一次留下的文件，侧边栏也只多一个项目。提示里会让 agent 用任务名给文件命名，不动别的任务的文件。
+- 模型和权限照任务自己的，和有项目时一样。没有 worktree。
 
 ### worktree
 

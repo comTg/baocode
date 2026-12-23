@@ -11,6 +11,7 @@ import 'package:baocode/schedule/scheduled_task.dart';
 import 'package:baocode/schedule/task_lock.dart';
 import 'package:baocode/schedule/task_scheduler.dart';
 import 'package:baocode/schedule/task_time.dart';
+import 'package:baocode/schedule/tasks_folder.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -253,6 +254,40 @@ void main() {
       // None of that was the user asked about.
       expect(asked, hasLength(1));
       expect(tasks.tasks, hasLength(1));
+    },
+  );
+
+  test(
+    'one of no project, wherever it is asked for; no worktree for it',
+    () async {
+      final under = TasksFolder.under = '/home/me/BaoCode/Tasks';
+      addTearDown(() => TasksFolder.under = null);
+      const input = {
+        'prompt': 'Read the news',
+        'cron': '0 9 * * *',
+        'project': 'none',
+      };
+      var (said, ok) = await call(ScheduleTools.create, input);
+      expect(ok, isTrue, reason: said);
+      expect(said, contains('| no project |'));
+      final task = tasks.tasks.single;
+      expect(task.project, under);
+      expect(
+        (asked.single.preview! as TextPreview).text,
+        contains(' · No folder · New chat each time'),
+      );
+
+      (said, ok) = await call(ScheduleTools.create, {
+        ...input,
+        'worktree': true,
+      });
+      refused((said, ok), contains('no repository'));
+      (said, ok) = await call(ScheduleTools.update, {
+        'id': task.id,
+        'worktree': true,
+      });
+      refused((said, ok), contains('no repository'));
+      expect(asked, hasLength(1));
     },
   );
 

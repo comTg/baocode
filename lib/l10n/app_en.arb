@@ -1034,7 +1034,7 @@
   },
   "newChatNoFolder": "No folder",
   "@newChatNoFolder": {
-    "description": "The menu's first choice: a new chat working in no project, in the Desktop folder."
+    "description": "The first choice of a menu of projects: none of them. A new chat then works in the Desktop folder, a scheduled task in one BaoCode keeps for such tasks."
   },
   "newChatNoFolderDetail": "Works in the Desktop folder",
   "newChatOpenFrom": "Open from {app}",

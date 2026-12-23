@@ -3674,7 +3674,7 @@ abstract class AppLocalizations {
   /// **'Folder to work in'**
   String get newChatWorkingFolder;
 
-  /// The menu's first choice: a new chat working in no project, in the Desktop folder.
+  /// The first choice of a menu of projects: none of them. A new chat then works in the Desktop folder, a scheduled task in one BaoCode keeps for such tasks.
   ///
   /// In en, this message translates to:
   /// **'No folder'**

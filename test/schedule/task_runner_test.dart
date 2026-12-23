@@ -13,6 +13,7 @@ import 'package:baocode/schedule/scheduled_task.dart';
 import 'package:baocode/schedule/task_runner.dart';
 import 'package:baocode/schedule/task_scheduler.dart';
 import 'package:baocode/schedule/task_time.dart';
+import 'package:baocode/schedule/tasks_folder.dart';
 import 'package:baocode/workspace/agent_worktree.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
@@ -358,6 +359,29 @@ void main() {
       TaskReason.modelGone,
     );
     expect(clis.where((cli) => cli.$2.users.isNotEmpty), isEmpty);
+  });
+
+  test('of no project, it works in the folder kept for such, made for it; '
+      'on its own approvals still', () async {
+    final under = TasksFolder.under = '${folder.path}/BaoCode/Tasks';
+    addTearDown(() => TasksFolder.under = null);
+    await runner.start(task(project: under), run(), report);
+    await pumpEventQueue();
+
+    expect(Directory(under).existsSync(), isTrue);
+    final (launch, cli) = clis.last;
+    expect(launch.cwd, under);
+    expect('${cli.users.single['message']}', contains('in no project'));
+    final thread = titled('Morning check');
+    expect(thread.session.selected(KernelChoiceKind.permission), 'dontAsk');
+    expect(workspace.projects, contains(thread.project));
+
+    // What a run left is there for the next.
+    ends(cli);
+    await pumpEventQueue();
+    final left = File('$under/morning-check.md')..writeAsStringSync('ok');
+    await runner.start(task(project: under), run(), report);
+    expect(left.readAsStringSync(), 'ok');
   });
 
   test('its host away, it is to be tried again', () async {
