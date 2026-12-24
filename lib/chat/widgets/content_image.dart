@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../../base/step_clock.dart';
 import '../../images/picture_image.dart';
+import '../../platform/native_path.dart' show fileUriToPath;
 import '../../theme/app_theme.dart';
 import '../chat_models.dart';
 import '../side_panel/file_link.dart';
@@ -105,12 +106,17 @@ class StepThumbnails extends StatelessWidget {
     required this.images,
     this.shown = true,
     this.max = 1,
+    this.total,
     this.onOpen,
   });
 
   final List<ChatImage> images;
   final bool shown;
   final int max;
+
+  /// Total images represented when [images] only holds the loaded leading
+  /// thumbnails; defaults to `images.length`.
+  final int? total;
   final ValueChanged<int>? onOpen;
 
   static const width = 32.0;
@@ -138,7 +144,8 @@ class StepThumbnails extends StatelessWidget {
   }
 
   Widget _row(BuildContext context) {
-    final rest = images.length - max;
+    final count = total ?? images.length;
+    final rest = count - (images.length < max ? images.length : max);
     return Padding(
       key: const ValueKey('thumbnails'),
       padding: const EdgeInsetsDirectional.only(start: gap),
@@ -507,6 +514,233 @@ class ToolImages extends StatelessWidget {
   }
 }
 
+/// Whether [path] ends with an image extension the chat renders inline.
+bool isToolImagePath(String path) {
+  final dot = path.lastIndexOf('.');
+  if (dot < 0) return false;
+  return _toolImageExtensions.contains(path.substring(dot).toLowerCase());
+}
+
+const _toolImageExtensions = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'};
+
+/// The readable image paths among [paths] on [files], resolved and
+/// deduplicated in order.
+List<String> toolImageFilePaths(Iterable<String> paths, FileOpenScope files) {
+  final out = <String>[];
+  final seen = <String>{};
+  for (final raw in paths) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) continue;
+    final path = trimmed.toLowerCase().startsWith('file://')
+        ? fileUriToPath(trimmed)
+        : trimmed;
+    if (path == null || !isToolImagePath(path)) continue;
+    final resolved = files.resolveShown(path);
+    if (resolved == null || !files.showsImage(resolved)) continue;
+    if (seen.add(resolved)) out.add(resolved);
+  }
+  return out;
+}
+
+/// Pictures a tool saved to disk (see [ToolCallItem.imageFiles]), read
+/// through [FileOpenScope] when the tool's result holds no inline image
+/// bytes (e.g. replayed sessions whose kernel offloaded images to files).
+class ToolFileImages extends StatelessWidget {
+  const ToolFileImages({
+    super.key,
+    required this.files,
+    this.aspectRatio,
+    this.showMissing = true,
+  });
+
+  final List<String> files;
+  final double? aspectRatio;
+  final bool showMissing;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = FileOpenScope.maybeOf(context);
+    if (scope == null) return const SizedBox.shrink();
+    final paths = toolImageFilePaths(files, scope);
+    if (paths.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 2, bottom: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final (i, path) in paths.indexed) ...[
+            if (i > 0) const SizedBox(height: 6),
+            MarkdownImage(
+              alt: '',
+              key: ValueKey(path),
+              path: path,
+              files: scope,
+              gallery: paths,
+              aspectRatio: aspectRatio,
+              showMissing: showMissing,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Small thumbnails after a step or fold line for pictures saved to disk
+/// when no inline bytes were kept; hides missing files quietly.
+class StepFileThumbnails extends StatefulWidget {
+  const StepFileThumbnails({
+    super.key,
+    required this.files,
+    this.shown = true,
+    this.max = 1,
+    this.allowOpen = false,
+  });
+
+  final List<String> files;
+  final bool shown;
+  final int max;
+
+  /// Whether clicking a thumbnail opens the gallery directly (used by folds).
+  final bool allowOpen;
+
+  @override
+  State<StepFileThumbnails> createState() => _StepFileThumbnailsState();
+}
+
+class _StepFileThumbnailsState extends State<StepFileThumbnails> {
+  FileOpenScope? _scope;
+  List<String> _allPaths = const [];
+  List<(String path, ChatFileImageKey key, ChatFileImageRead read)> _entries =
+      const [];
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(StepFileThumbnails oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _unbind();
+    super.dispose();
+  }
+
+  void _unbind() {
+    for (final (_, key, _) in _entries) {
+      ChatFileImageCache.removeListener(key, _onCacheUpdated);
+    }
+    _entries = const [];
+  }
+
+  void _sync() {
+    final scope = FileOpenScope.maybeOf(context);
+    final paths = scope == null || !widget.shown
+        ? const <String>[]
+        : toolImageFilePaths(widget.files, scope);
+    final visible = paths.take(widget.max).toList(growable: false);
+    final sameScope =
+        scope?.readBytes == _scope?.readBytes &&
+        scope?.fileStamp == _scope?.fileStamp;
+    var sameVisible = visible.length == _entries.length;
+    for (var i = 0; sameVisible && i < visible.length; i++) {
+      sameVisible = visible[i] == _entries[i].$1;
+    }
+    _scope = scope;
+    _allPaths = paths;
+    if (sameScope && sameVisible) return;
+    _unbind();
+    if (scope == null || visible.isEmpty) return;
+    final next = <(String, ChatFileImageKey, ChatFileImageRead)>[];
+    for (final path in visible) {
+      final key = ChatFileImageCache.keyOf(scope, path);
+      final read = ChatFileImageCache.readOf(scope, path);
+      ChatFileImageCache.addListener(key, _onCacheUpdated);
+      unawaited(ChatFileImageCache.refreshIfChanged(scope, path));
+      next.add((path, key, read));
+    }
+    _entries = next;
+    for (final (_, _, read) in next) {
+      if (!read.done) {
+        unawaited(
+          read.future.then((_) {
+            if (mounted && _entries.any((entry) => identical(entry.$3, read))) {
+              setState(() {});
+            }
+          }),
+        );
+      }
+    }
+  }
+
+  void _onCacheUpdated() {
+    if (!mounted || _scope == null) return;
+    final scope = _scope!;
+    var changed = false;
+    final refreshed = <(String, ChatFileImageKey, ChatFileImageRead)>[];
+    for (final (path, key, read) in _entries) {
+      final latest = ChatFileImageCache.readOf(scope, path);
+      if (!identical(latest, read)) changed = true;
+      refreshed.add((path, key, latest));
+    }
+    if (changed) {
+      setState(() => _entries = refreshed);
+    }
+  }
+
+  void _open(int loadedIndex, List<String> loadedPaths) {
+    final scope = _scope;
+    if (scope == null || loadedIndex < 0 || loadedIndex >= loadedPaths.length) {
+      return;
+    }
+    final target = loadedPaths[loadedIndex];
+    final gallery = _allPaths.contains(target) ? _allPaths : loadedPaths;
+    showImageGallery(
+      context,
+      count: gallery.length,
+      index: gallery.indexOf(target),
+      load: (i) => ChatFileImageCache.loadFresh(scope, gallery[i]),
+      menu: (i) => scope.menuFor(
+        gallery[i],
+        () => scope.onOpen(FileOpenRequest(gallery[i])),
+        context: context,
+        previewing: true,
+        onImageRead: (image) =>
+            ChatFileImageCache.update(scope, gallery[i], image),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final loaded = <ChatImage>[];
+    final loadedPaths = <String>[];
+    for (final (path, _, read) in _entries) {
+      if (read.image case final image?) {
+        loaded.add((image: image, file: path));
+        loadedPaths.add(path);
+      }
+    }
+    final missingVisible = _entries
+        .where((entry) => entry.$3.done && entry.$3.image == null)
+        .length;
+    final total = _allPaths.length - missingVisible;
+    return StepThumbnails(
+      images: loaded,
+      shown: widget.shown,
+      max: widget.max,
+      total: total > loaded.length ? total : loaded.length,
+      onOpen: widget.allowOpen ? (i) => _open(i, loadedPaths) : null,
+    );
+  }
+}
+
 /// The image file a message's markdown shows (`![alt](src)`): the path of
 /// [src] on the project's host, or null for one it does not read (a web
 /// address: the agent's text could have one tell a server what it read).
@@ -584,7 +818,13 @@ abstract final class ChatFileImageCache {
       _read.remove(key);
     }
     if (_read.length >= 24) _read.remove(_read.keys.first);
-    return _read[key] = ChatFileImageRead(files, path, maxBytes: maxBytes);
+    final read = _read[key] = ChatFileImageRead(
+      files,
+      path,
+      maxBytes: maxBytes,
+    );
+    unawaited(read.future.then((_) => _trim()));
+    return read;
   }
 
   /// Checks whether a cached image changed on disk (e.g. a screenshot
@@ -703,6 +943,24 @@ abstract final class ChatFileImageCache {
     if (_read.length >= 24) _read.remove(_read.keys.first);
     _read[key] = ChatFileImageRead.loaded(image, stamp: stamp);
     _notify(key);
+    _trim();
+  }
+
+  // A count alone could retain 24 × 20 MiB of compressed screenshots.
+  // Trim completed reads in LRU order; visible widgets still own their read.
+  static const _maxCachedBytes = 32 << 20;
+
+  static void _trim() {
+    var bytes = _read.values.fold<int>(
+      0,
+      (n, r) => n + (r.image?.picture.length ?? 0),
+    );
+    if (bytes <= _maxCachedBytes) return;
+    _read.removeWhere((_, read) {
+      if (!read.done || bytes <= _maxCachedBytes) return false;
+      bytes -= read.image?.picture.length ?? 0;
+      return true;
+    });
   }
 
   static bool _sameBytes(Uint8List? a, Uint8List? b) {
@@ -730,10 +988,14 @@ class MarkdownImage extends StatefulWidget {
     required this.alt,
     required this.files,
     this.gallery = const [],
+    this.aspectRatio,
+    this.showMissing = true,
   });
 
   final String path;
   final String alt;
+  final double? aspectRatio;
+  final bool showMissing;
   final FileOpenScope files;
   final List<String> gallery;
 
@@ -824,8 +1086,11 @@ class _MarkdownImageState extends State<MarkdownImage> {
           );
         }
         if (snapshot.connectionState != ConnectionState.done && !_image.done) {
-          return contentImagePlaceholder;
+          return widget.aspectRatio == null
+              ? contentImagePlaceholder
+              : ContentImagePlaceholder(aspectRatio: widget.aspectRatio!);
         }
+        if (!widget.showMissing) return const SizedBox.shrink();
         final name = (widget.files.paths ?? p.context).basename(widget.path);
         return Text(
           '[${widget.alt.isEmpty ? name : widget.alt}]',

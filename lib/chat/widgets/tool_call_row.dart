@@ -184,7 +184,14 @@ class ToolCallRow extends StatelessWidget {
           ]
         : const <FoldWebIcon>[];
     final hasWebTrailing = isWebSearch && status != ToolStatus.failed;
-    final hasImages = images.isNotEmpty && status != ToolStatus.failed;
+    final fileImages =
+        status != ToolStatus.failed && images.isEmpty && files != null
+        ? toolImageFilePaths(imageFilesOf(kind, path, imageFiles), files)
+        : const <String>[];
+    final hasImages =
+        (images.isNotEmpty || fileImages.isNotEmpty) &&
+        status != ToolStatus.failed;
+    final opens = _opens || fileImages.isNotEmpty;
     final trailing = !hasWebTrailing && !hasImages
         ? null
         : Row(
@@ -192,7 +199,10 @@ class ToolCallRow extends StatelessWidget {
             children: [
               if (hasWebTrailing)
                 StepWebIcons(icons: searchIcons, shown: !expanded),
-              if (hasImages) StepThumbnails(images: _images, shown: !expanded),
+              if (images.isNotEmpty && status != ToolStatus.failed)
+                StepThumbnails(images: _images, shown: !expanded)
+              else if (fileImages.isNotEmpty)
+                StepFileThumbnails(files: fileImages, shown: !expanded),
             ],
           );
     Widget buildHeader(Widget? icon) => StepHeader(
@@ -205,7 +215,7 @@ class ToolCallRow extends StatelessWidget {
       detail: todo?.detail ?? detail,
       running: _running,
       expanded: expanded,
-      onToggle: _opens ? onToggle : null,
+      onToggle: opens ? onToggle : null,
       onOpen: file == null ? null : () => files!.onOpen(file),
       openTooltip: file == null ? null : context.l10n.sidePanelOpenFile,
       icon: icon,
@@ -296,7 +306,10 @@ class ToolCallRow extends StatelessWidget {
                     style: stepMono,
                   ),
           ),
-        if (expanded && images.isNotEmpty) ToolImages(images: _images),
+        if (expanded && images.isNotEmpty)
+          ToolImages(images: _images)
+        else if (expanded && fileImages.isNotEmpty)
+          ToolFileImages(files: fileImages, showMissing: false),
       ],
     );
   }

@@ -690,8 +690,11 @@ class FileOpenScope extends InheritedWidget {
           when await sizeOf(path) > most) {
         return null;
       }
+      final bytes = await read(path);
+      // Remote readers may not offer a size, or the file may have changed.
+      if (maxBytes != null && bytes.length > maxBytes) return null;
       return ImageAttachment(
-        bytes: await read(path),
+        bytes: bytes,
         mediaType:
             _imageTypes[(paths ?? p.context).extension(path).toLowerCase()] ??
             'image/png',

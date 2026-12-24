@@ -4018,6 +4018,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                         tally: summary.tally,
                         edits: summary.edits,
                         images: summary.images,
+                        imageFiles: summary.imageFiles,
                         webIcons: summary.webIcons,
                         expanded: _isFoldOpen(fold),
                         onToggle: () => _toggleFold(fold),
@@ -4033,6 +4034,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       return StepsFoldLine(
                         tally: summary.tally,
                         images: summary.images,
+                        imageFiles: summary.imageFiles,
                         webIcons: summary.webIcons,
                         expanded: _isFoldOpen(fold),
                         onToggle: () => _toggleFold(fold),

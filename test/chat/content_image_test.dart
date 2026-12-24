@@ -54,6 +54,82 @@ Future<void> _decode(WidgetTester tester) async {
 }
 
 void main() {
+  test(
+    'the file image cache evicts the oldest large read before the count limit',
+    () async {
+      ChatFileImageCache.clear();
+      addTearDown(ChatFileImageCache.clear);
+      final existence = FileExistence((_) async => true);
+      addTearDown(existence.dispose);
+      final bytes = Uint8List(12 << 20);
+      final files = FileOpenScope(
+        root: '/p',
+        existence: existence,
+        onOpen: (_) {},
+        readBytes: (_) async => bytes,
+        child: const SizedBox(),
+      );
+      final first = ChatFileImageCache.readOf(files, '/p/a.png');
+      await first.future;
+      final second = ChatFileImageCache.readOf(files, '/p/b.png');
+      await second.future;
+      await ChatFileImageCache.readOf(files, '/p/c.png').future;
+      expect(ChatFileImageCache.readOf(files, '/p/b.png'), same(second));
+      final reloaded = ChatFileImageCache.readOf(files, '/p/a.png');
+      expect(reloaded, isNot(same(first)));
+      await reloaded.future;
+    },
+  );
+
+  testWidgets(
+    'tool thumbnails read only visible, permitted files and reuse the cache',
+    (tester) async {
+      ChatFileImageCache.clear();
+      final bytes = (await tester.runAsync(() => _png(120, 60)))!;
+      final existence = FileExistence((_) async => true);
+      addTearDown(existence.dispose);
+      final read = <String>[];
+      Future<Uint8List> load(String path) async {
+        read.add(path);
+        return bytes;
+      }
+
+      Widget panel(bool shown) => MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: FileOpenScope(
+            root: '/p',
+            onOpen: (_) {},
+            existence: existence,
+            readBytes: load,
+            child: StepFileThumbnails(
+              shown: shown,
+              max: 2,
+              files: const [
+                '/outside/private.png',
+                '/p/text.txt',
+                '/p/1.png',
+                'file:///p/1.png',
+                '/p/2.png',
+                '/p/3.png',
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(panel(false));
+      expect(read, isEmpty);
+      await tester.pumpWidget(panel(true));
+      await _decode(tester);
+      await tester.pumpWidget(panel(true));
+      await tester.pumpAndSettle();
+      expect(read, ['/p/1.png', '/p/2.png']);
+      expect(find.text('+1'), findsOneWidget);
+      final files = tester.widget<FileOpenScope>(find.byType(FileOpenScope));
+      expect(await files.image('/p/1.png', maxBytes: 1), isNull);
+    },
+  );
+
   group('a tool’s pictures', () {
     late Transcript transcript;
     late ClaudeTranslator translator;
@@ -516,6 +592,46 @@ void main() {
       expect(size.width, contentImageMaxWidth);
       expect(size.height, contentImageMaxWidth / 4, reason: 'its proportions');
     });
+
+    testWidgets(
+      'loads Read image file from disk when inline images are absent',
+      (tester) async {
+        ChatFileImageCache.clear();
+        final bytes = (await tester.runAsync(() => _png(120, 60)))!;
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        Widget row({required bool expanded}) => MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: FileOpenScope(
+              root: '/p',
+              onOpen: (_) {},
+              existence: existence,
+              readBytes: (_) async => bytes,
+              child: ToolCallRow(
+                kind: ToolKind.read,
+                target: 'hero.webp',
+                path: '/p/hero.webp',
+                expanded: expanded,
+                onToggle: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpWidget(row(expanded: false));
+        await _decode(tester);
+        await _decode(tester);
+        expect(find.byType(StepFileThumbnails), findsOneWidget);
+        expect(find.byType(ContentImage), findsNothing);
+
+        await tester.pumpWidget(row(expanded: true));
+        await _decode(tester);
+        await _decode(tester);
+        await tester.pumpAndSettle();
+        expect(find.byType(ToolFileImages), findsOneWidget);
+        expect(find.byType(ContentImage), findsOneWidget);
+      },
+    );
   });
 
   group('an image in a message', () {
@@ -649,6 +765,25 @@ void main() {
         await pump(tester, message, shownRoots: const [brainDir]);
         expect(read, [dark, light]);
         expect(find.byType(ContentImage), findsNWidgets(2));
+      },
+    );
+
+    testWidgets(
+      'unclosed angle-bracket spaced links and images under shownRoots still render',
+      (tester) async {
+        const brainDir =
+            '/Users/leokun/Library/Application Support/baocode/antigravity/home/antigravity-cli/brain';
+        const hero =
+            '$brainDir/25f96d45-05bd-4255-a8a7-d80a3b3d213d/scratch/baocode-brand-kit/baocode-hero.webp';
+        const peek =
+            '$brainDir/25f96d45-05bd-4255-a8a7-d80a3b3d213d/scratch/baocode-brand-kit/baocode-peek.webp';
+        const message =
+            '- **主视觉坐姿**：[baocode-hero.webp](<$hero)\n\n'
+            '![趴边预览](<$peek)';
+        await pump(tester, message, shownRoots: const [brainDir]);
+        expect(read, [hero, peek]);
+        expect(find.byType(FileImageChip), findsOneWidget);
+        expect(find.byType(ContentImage), findsOneWidget);
       },
     );
 
