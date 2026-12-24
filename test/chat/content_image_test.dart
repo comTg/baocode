@@ -17,6 +17,8 @@ import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/chat/widgets/selectable_token.dart';
 import 'package:baocode/chat/widgets/step_header.dart';
 import 'package:baocode/chat/widgets/tool_call_row.dart';
+import 'package:baocode/images/picture_image.dart';
+import 'package:baocode/images/pixel_size.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/theme/app_theme.dart';
@@ -818,7 +820,7 @@ void main() {
             matching: find.byType(Image),
           ),
         );
-        expect((previewImage.image as MemoryImage).bytes, v2);
+        expect((previewImage.image as PictureImage).picture.now, v2);
         expect(
           tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
           v2,

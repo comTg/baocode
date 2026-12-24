@@ -9,6 +9,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image/image.dart' as img;
 
 import '../../icons/brand_logos.dart';
+import '../../images/picture_image.dart';
 import '../../l10n/l10n.dart';
 import '../../platform/app_platform.dart';
 import '../../theme/app_theme.dart';
@@ -463,16 +464,12 @@ Future<void> _prewarmOneImage(
   try {
     final image = await ChatFileImageCache.readOf(files, path).future;
     if (image == null) return;
-    final size = imagePixelSize(image.bytes);
+    final size = image.picture.pixelSize;
     final cacheWidth = switch (size?.width) {
       final width? when width > maxDecodedWidth => maxDecodedWidth.round(),
       _ => null,
     };
-    final provider = ResizeImage.resizeIfNeeded(
-      cacheWidth,
-      null,
-      MemoryImage(image.bytes),
-    );
+    final provider = PictureImage.sized(image.picture, width: cacheWidth);
     final stream = provider.resolve(ImageConfiguration.empty);
     final done = Completer<void>();
     late final ImageStreamListener listener;

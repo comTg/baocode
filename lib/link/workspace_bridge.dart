@@ -24,6 +24,7 @@ import '../chat/composer/remote_drops.dart';
 import '../chat/panels/context_usage_panel.dart' show ContextUsagePanel;
 import '../chat/panels/goal_panel.dart' show GoalPanel;
 import '../chat/rewind_files_setting.dart';
+import '../images/picture_bytes.dart';
 import '../customize/customization_store.dart';
 import '../customize/customizations.dart';
 import '../ide/file_service.dart';
@@ -2745,8 +2746,8 @@ class _Follow {
     int end, {
     bool includeQueued = false,
   }) async {
-    final seen = Set<Uint8List>.identity();
-    final batch = <Uint8List>[];
+    final seen = Set<PictureBytes>.identity();
+    final batch = <PictureBytes>[];
     final clampedStart = math.max(0, start);
     final clampedEnd = math.min(session.itemCount, end);
     for (var i = clampedStart; i < clampedEnd; i++) {
@@ -2760,9 +2761,9 @@ class _Follow {
     if (batch.isNotEmpty) await _base64Cache.warm(batch);
   }
 
-  List<Uint8List> _uncachedPendingImages() {
-    final seen = Set<Uint8List>.identity();
-    final batch = <Uint8List>[];
+  List<PictureBytes> _uncachedPendingImages() {
+    final seen = Set<PictureBytes>.identity();
+    final batch = <PictureBytes>[];
     final total = session.itemCount;
     final from = _from < total ? _from : total;
     for (var i = from; i < total; i++) {
@@ -3202,26 +3203,28 @@ final _base64Cache = _Base64Cache();
 final _placeholderImage = ImageAttachment(bytes: Uint8List(0), mediaType: '');
 const _placeholderChild = LiveStatusItem('');
 
-/// Bounded weak-keyed base64 cache for immutable image byte buffers: avoids
-/// repeating [base64Encode] across updates/reopens while automatically letting
-/// GC reclaim closed conversations' buffers and capping active memory.
+/// Bounded weak-keyed base64 cache for immutable pictures: avoids repeating
+/// [base64Encode] across updates/reopens while automatically letting GC
+/// reclaim closed conversations' pictures and capping active memory. By the
+/// picture ([PictureBytes]), its bytes being in memory only while used; by
+/// the bytes themselves for those of no conversation.
 class _Base64Cache {
   static const _maxEntries = 64;
   static const _maxChars = 24 * 1024 * 1024;
   static const _maxSingleChars = 8 * 1024 * 1024;
 
   Expando<String> _entries = Expando<String>('link base64');
-  final Queue<(WeakReference<Uint8List>, int)> _order = Queue();
+  final Queue<(WeakReference<Object>, int)> _order = Queue();
   int _chars = 0;
   int encodeCount = 0;
 
-  String? lookup(Uint8List bytes) => _entries[bytes];
+  String? lookup(PictureBytes picture) => _entries[picture];
 
-  String encodeSync(Uint8List bytes) {
-    if (_entries[bytes] case final cached?) return cached;
+  String encodeSync(PictureBytes picture) {
+    if (_entries[picture] case final cached?) return cached;
     encodeCount++;
-    final encoded = base64Encode(bytes);
-    _store(bytes, encoded);
+    final encoded = base64Encode(picture.now);
+    _store(picture, encoded);
     return encoded;
   }
 
@@ -3233,13 +3236,15 @@ class _Base64Cache {
     return encoded;
   }
 
-  Future<void> warm(List<Uint8List> batch) async {
+  Future<void> warm(List<PictureBytes> pictures) async {
+    final uncached = <PictureBytes>[];
     final missing = <Uint8List>[];
     var totalBytes = 0;
-    for (final bytes in batch) {
-      if (_entries[bytes] != null) continue;
-      missing.add(bytes);
-      totalBytes += bytes.length;
+    for (final picture in pictures) {
+      if (_entries[picture] != null) continue;
+      uncached.add(picture);
+      missing.add(picture.inMemory ?? await picture.load());
+      totalBytes += picture.length;
     }
     if (missing.isEmpty) return;
     encodeCount += missing.length;
@@ -3251,14 +3256,14 @@ class _Base64Cache {
       encoded = [for (final bytes in missing) base64Encode(bytes)];
     }
     for (var i = 0; i < missing.length; i++) {
-      _store(missing[i], encoded[i]);
+      _store(uncached[i], encoded[i]);
     }
   }
 
-  void _store(Uint8List bytes, String encoded) {
-    if (_entries[bytes] != null || encoded.length > _maxSingleChars) return;
-    _entries[bytes] = encoded;
-    _order.addLast((WeakReference(bytes), encoded.length));
+  void _store(Object picture, String encoded) {
+    if (_entries[picture] != null || encoded.length > _maxSingleChars) return;
+    _entries[picture] = encoded;
+    _order.addLast((WeakReference(picture), encoded.length));
     _chars += encoded.length;
     while (_order.length > _maxEntries || _chars > _maxChars) {
       final (ref, length) = _order.removeFirst();
@@ -3314,7 +3319,7 @@ List<Map<String, Object?>> _encodeImagesCached(List<ImageAttachment> images) =>
     [
       for (final image in images)
         {
-          'data': _base64Cache.encodeSync(image.bytes),
+          'data': _base64Cache.encodeSync(image.picture),
           'type': image.mediaType,
           'name': ?image.name,
           'n': ?image.number,
@@ -3340,13 +3345,14 @@ bool _hasImages(Iterable<ChatItem> items) {
 
 void _collectUncachedImages(
   ChatItem item,
-  Set<Uint8List> seen,
-  List<Uint8List> out,
+  Set<PictureBytes> seen,
+  List<PictureBytes> out,
 ) {
   void addAll(List<ImageAttachment> images) {
     for (final image in images) {
-      if (_base64Cache.lookup(image.bytes) == null && seen.add(image.bytes)) {
-        out.add(image.bytes);
+      final picture = image.picture;
+      if (_base64Cache.lookup(picture) == null && seen.add(picture)) {
+        out.add(picture);
       }
     }
   }

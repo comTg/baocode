@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import '../../chat/chat_models.dart';
 import '../../chat/compaction_text.dart';
+import '../../images/picture_bytes.dart';
 import '../../l10n/l10n.dart';
 import '../../swarm/swarm_model.dart';
 import '../kernel_event.dart';
@@ -1406,10 +1407,13 @@ class ClaudeTranslator {
   static ImageAttachment? _image(Map<String, Object?> source) {
     if (source['type'] != 'base64') return null;
     try {
-      return ImageAttachment(
+      final image = ImageAttachment(
         bytes: base64Decode(source['data'] as String? ?? ''),
         mediaType: source['media_type'] as String? ?? 'image/png',
       );
+      // A subagent's too, which the transcript has inside its call.
+      PictureStore.current?.keep(image.picture);
+      return image;
     } on FormatException {
       return null;
     }

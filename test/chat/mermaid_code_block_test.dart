@@ -7,6 +7,7 @@ import 'package:baocode/chat/widgets/table_selection.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/chat/widgets/mermaid_code_block.dart';
 import 'package:baocode/chat/widgets/mermaid_theme.dart';
+import 'package:baocode/images/picture_image.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:flutter/material.dart';
@@ -232,7 +233,7 @@ void main() {
     tester,
   ) async {
     Finder picture() => find.byWidgetPredicate(
-      (widget) => widget is Image && widget.image is MemoryImage,
+      (widget) => widget is Image && widget.image is PictureImage,
     );
     for (final open in ['tap', 'expand']) {
       await _pump(tester, _flow);

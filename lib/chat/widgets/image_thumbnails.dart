@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_menu.dart';
+import '../../images/picture_image.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
@@ -100,10 +101,12 @@ class _Thumbnail extends StatelessWidget {
                             : AppColors.borderStrong,
                       ),
                     ),
-                    child: Image.memory(
-                      image.bytes,
+                    child: Image(
+                      image: PictureImage.sized(
+                        image.picture,
+                        width: (size * 3).round(),
+                      ),
                       fit: BoxFit.cover,
-                      cacheWidth: (size * 3).round(),
                       gaplessPlayback: true,
                       errorBuilder: (context, error, stack) => Icon(
                         Icons.broken_image_outlined,
@@ -398,8 +401,8 @@ class _ImagePreviewState extends State<_ImagePreview> {
                             child: GestureDetector(
                               onSecondaryTapUp: (details) =>
                                   _showMenu(context, details.globalPosition),
-                              child: Image.memory(
-                                image.bytes,
+                              child: Image(
+                                image: PictureImage(image.picture),
                                 fit: BoxFit.contain,
                               ),
                             ),

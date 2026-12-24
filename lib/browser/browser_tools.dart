@@ -11,9 +11,9 @@ import 'package:flutter/painting.dart';
 import 'package:path/path.dart' as p;
 
 import '../chat/chat_models.dart' show ToolKind;
-import '../chat/widgets/content_image.dart' show imagePixelSize;
 import '../ide/file_service.dart' show IdeFileExistsException;
 import '../images/jpeg_images.dart';
+import '../images/pixel_size.dart';
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../platform/data_dir.dart';
 import '../remote/port_forwards.dart';

@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import '../images/picture_bytes.dart';
 import 'reply_suggestions.dart';
 
 /// UI-only view models for the conversation history.
@@ -149,14 +150,27 @@ class TurnOutput {
 
 /// A picture sent with a message.
 class ImageAttachment {
-  const ImageAttachment({
-    required this.bytes,
+  ImageAttachment({
+    required Uint8List bytes,
+    required this.mediaType,
+    this.name,
+    this.number,
+  }) : picture = PictureBytes(bytes);
+
+  const ImageAttachment._(
+    this.picture, {
     required this.mediaType,
     this.name,
     this.number,
   });
 
-  final Uint8List bytes;
+  /// Its bytes, which a conversation's are not held in memory for (see
+  /// [PictureStore]).
+  final PictureBytes picture;
+
+  /// [picture]'s, read from its file when they are not in memory: for what
+  /// uses them once. A widget shows it by a `PictureImage`.
+  Uint8List get bytes => picture.now;
 
   /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
   final String mediaType;
@@ -169,8 +183,8 @@ class ImageAttachment {
   /// one sent before images were numbered.
   final int? number;
 
-  ImageAttachment withNumber(int number) => ImageAttachment(
-    bytes: bytes,
+  ImageAttachment withNumber(int number) => ImageAttachment._(
+    picture,
     mediaType: mediaType,
     name: name,
     number: number,

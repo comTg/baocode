@@ -3286,7 +3286,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     'images': [
       for (final image in draft.images)
         {
-          'bytes': _base64Of(image.bytes),
+          'bytes': _base64Of(image),
           'mediaType': image.mediaType,
           'name': ?image.name,
           'number': ?image.number,
@@ -3298,14 +3298,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// on every key, its pictures (megabytes each) with it (E0A7T8YQ).
   static final _base64 = Expando<String>();
 
-  static String _base64Of(Uint8List bytes) =>
-      _base64[bytes] ??= base64Encode(bytes);
+  static String _base64Of(ImageAttachment image) =>
+      _base64[image.picture] ??= base64Encode(image.bytes);
 
-  /// [base64]'s bytes, it kept for them.
-  static Uint8List _bytesOf(String base64) {
-    final bytes = base64Decode(base64);
-    _base64[bytes] = base64;
-    return bytes;
+  /// A draft's picture from its [base64], kept for it.
+  static ImageAttachment _pictureOf(
+    String base64, {
+    required String mediaType,
+    String? name,
+    int? number,
+  }) {
+    final image = ImageAttachment(
+      bytes: base64Decode(base64),
+      mediaType: mediaType,
+      name: name,
+      number: number,
+    );
+    _base64[image.picture] = base64;
+    return image;
   }
 
   /// Into [draft]; nothing of one that cannot be read.
@@ -3317,8 +3327,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             'bytes': final String bytes,
             'mediaType': final String mediaType,
           })
-            ImageAttachment(
-              bytes: _bytesOf(bytes),
+            _pictureOf(
+              bytes,
               mediaType: mediaType,
               name: image['name'] as String?,
               number: image['number'] as int?,

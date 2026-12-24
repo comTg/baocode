@@ -1,0 +1,86 @@
+import 'dart:typed_data';
+import 'dart:ui' show Size;
+
+import 'picture_store_stub.dart'
+    if (dart.library.io) 'picture_store_io.dart'
+    as platform;
+import 'pixel_size.dart';
+
+/// A picture's bytes: in memory, or, once a [PictureStore] keeps them, in a
+/// file, and in memory only while something uses them. A conversation has
+/// hundreds of screenshots of hundreds of KB, and stays open as long as the
+/// app runs: held, they were most of its memory.
+class PictureBytes {
+  PictureBytes(Uint8List bytes) : _held = bytes, length = bytes.length;
+
+  /// How many there are.
+  final int length;
+
+  /// Them, until [file] has them.
+  Uint8List? _held;
+
+  /// As last read from [file], while still used somewhere.
+  WeakReference<Uint8List>? _used;
+
+  /// The file they are in; null while they are in memory only.
+  PictureFile? get file => _file;
+  PictureFile? _file;
+
+  /// Them, where they are in memory now.
+  Uint8List? get inMemory => _held ?? _used?.target;
+
+  /// Them, read at once where they are not in memory; empty when their file
+  /// is gone. [load] reads off the UI thread.
+  Uint8List get now => inMemory ?? _use(_file!.readNow());
+
+  /// [now], read off the UI thread.
+  Future<Uint8List> load() async {
+    if (inMemory case final bytes?) return bytes;
+    final read = await _file!.read();
+    // Read by another meanwhile: the same for both.
+    return inMemory ?? _use(read);
+  }
+
+  Uint8List _use(Uint8List? read) {
+    final bytes = read ?? Uint8List(0);
+    _used = WeakReference(bytes);
+    return bytes;
+  }
+
+  /// Their size in pixels, as their header says (see [imagePixelSize]).
+  Size? get pixelSize => (_pixelSize ??= (imagePixelSize(now),)).$1;
+  (Size?,)? _pixelSize;
+
+  /// They are in [file] from here on, not held here.
+  void movedTo(PictureFile file) {
+    final held = _held;
+    if (held == null) return;
+    // Asked for by each build of what shows it: not to be read for.
+    pixelSize;
+    _file = file;
+    _used = WeakReference(held);
+    _held = null;
+  }
+}
+
+/// A file with a picture's bytes in it.
+abstract interface class PictureFile {
+  /// Null where it is gone.
+  Uint8List? readNow();
+  Future<Uint8List?> read();
+}
+
+/// Keeps the pictures of the conversations out of memory (see
+/// [PictureBytes]).
+abstract interface class PictureStore {
+  /// The app's: none, all held in memory, until main() gives it its folder.
+  static PictureStore? current;
+
+  /// In files of [folder], which are gone with the pictures they are of, or
+  /// as the app next starts. None where there are no files (the web).
+  static PictureStore? inFolder(String folder) => platform.storeIn(folder);
+
+  /// Moves [picture] to a file, in a while; one too small to matter, or
+  /// moved already, is left as it is.
+  void keep(PictureBytes picture);
+}

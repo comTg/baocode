@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
@@ -8,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:bao_markdown/bao_markdown.dart';
 import 'package:path/path.dart' as p;
 
+import '../../images/picture_image.dart';
 import '../../kernel/kernel_types.dart' show FileSuggestion;
 import '../../l10n/l10n.dart';
 import '../../stash/stash_store.dart';
@@ -327,8 +327,8 @@ String _rebasePath(String path, String? sourceRoot, String? targetRoot) {
   final mappedImages = <String, int>{};
 
   bool sameImage(ImageAttachment a, ImageAttachment b) =>
-      identical(a.bytes, b.bytes) ||
-      (a.bytes.length == b.bytes.length &&
+      identical(a.picture, b.picture) ||
+      (a.picture.length == b.picture.length &&
           a.mediaType == b.mediaType &&
           listEquals(a.bytes, b.bytes));
 
@@ -1651,10 +1651,12 @@ class ComposerImageChip extends StatelessWidget {
                             size: 12,
                             color: AppColors.textMuted,
                           )
-                        : Image.memory(
-                            image.bytes,
+                        : Image(
+                            image: PictureImage.sized(
+                              image.picture,
+                              width: (_pictureSize * 3).round(),
+                            ),
                             fit: BoxFit.cover,
-                            cacheWidth: (_pictureSize * 3).round(),
                             gaplessPlayback: true,
                             errorBuilder: (context, error, stack) => Icon(
                               Icons.broken_image_outlined,
@@ -1678,7 +1680,7 @@ class ComposerImageChip extends StatelessWidget {
     if (image != null) {
       chip = ImagePreviewClick(image: image, child: chip);
       chip = HoverTooltip(
-        content: (context) => _ImageHover(image.bytes),
+        content: (context) => _ImageHover(image),
         child: FileLinkMenuRegion(menu: ImageMenu(image), child: chip),
       );
     }
@@ -1694,19 +1696,18 @@ class ComposerImageChip extends StatelessWidget {
 
 /// An image on hover, small.
 class _ImageHover extends StatelessWidget {
-  const _ImageHover(this.bytes);
+  const _ImageHover(this.image);
 
-  final Uint8List bytes;
+  final ImageAttachment image;
 
   @override
   Widget build(BuildContext context) => ConstrainedBox(
     constraints: const BoxConstraints(maxWidth: 240, maxHeight: 180),
     child: ClipRRect(
       borderRadius: BorderRadius.circular(4),
-      child: Image.memory(
-        bytes,
+      child: Image(
+        image: PictureImage.sized(image.picture, width: 720),
         fit: BoxFit.contain,
-        cacheWidth: 720,
         gaplessPlayback: true,
       ),
     ),
@@ -1836,11 +1837,13 @@ class _FileImageChipState extends State<FileImageChip> {
                                 size: 12,
                                 color: AppColors.textMuted,
                               )
-                            : Image.memory(
-                                image.bytes,
+                            : Image(
+                                image: PictureImage.sized(
+                                  image.picture,
+                                  width: (ComposerImageChip._pictureSize * 3)
+                                      .round(),
+                                ),
                                 fit: BoxFit.cover,
-                                cacheWidth: (ComposerImageChip._pictureSize * 3)
-                                    .round(),
                                 gaplessPlayback: true,
                                 errorBuilder: (context, error, stack) => Icon(
                                   Icons.broken_image_outlined,
@@ -1888,7 +1891,7 @@ class _FileImageChipState extends State<FileImageChip> {
         );
         if (image != null) {
           chip = HoverTooltip(
-            content: (context) => _ImageHover(image.bytes),
+            content: (context) => _ImageHover(image),
             child: chip,
           );
         }

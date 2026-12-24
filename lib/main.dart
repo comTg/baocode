@@ -59,6 +59,7 @@ import 'icons/emoji_sheet.dart';
 import 'icons/icon_library.dart';
 import 'icons/icon_storage.dart';
 import 'icons/site_icons.dart';
+import 'images/picture_bytes.dart';
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_onboarding.dart';
@@ -193,6 +194,13 @@ Future<void> main(List<String> arguments) async {
       crashSince: (since) => crashReportSinceAsync(crashFolders, since),
     );
     watchExit(DataDirectory.current.logsDir);
+  }
+  if (!kIsWeb) {
+    // The conversations' pictures: in files while the app runs, not in
+    // memory.
+    PictureStore.current = PictureStore.inFolder(
+      p.join(DataDirectory.current.cacheDir, 'pictures'),
+    );
   }
   unawaited(reapClaudeProcesses());
   unawaited(reapLspProcesses());
