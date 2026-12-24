@@ -36,6 +36,32 @@
   <h1>更新日志</h1>
   <p class="subtitle">BaoCode 每个版本的变化。</p>
 
+  <section class="release" id="v2.20.0">
+    <h2 class="plain"><a href="#v2.20.0">2.20.0</a></h2>
+    <p>新功能</p>
+    <ul>
+    <li>排队中的消息可以设为「待定」：当前任务结束后不会自动发送，点恢复再发，附件和在队列中的位置都会保留。在已连接的另一台电脑上聊天时也能用，两台电脑都要更新到这一版。</li>
+    <li>设置 → SSH 服务器里，来自 <code>~/.ssh/config</code> 的主机也能单独选择内核：自动、内置或 Claude Code CLI。</li>
+    <li>编辑器支持 TOML 语法高亮，包括 <code>Cargo.lock</code>、<code>uv.lock</code> 这类文件。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>使用内置内核时，停止当前回复不再影响后台的命令和子代理，它们等你批准的请求也会保留，不再多弹一次确认。</li>
+    <li>工具只把图片保存成文件、没有直接返回时，对话里也能显示缩略图和大图。</li>
+    <li>用量统计计入 Antigravity 子代理和 Swarm 的 token。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>Windows 上，读取仓库的 Git 远端、检查 SSH 等后台操作不再让界面卡住。</li>
+    <li>用另一台设备远程控制 Mac 时，显示器休眠或画面中断后会自动恢复；停止共享后，显示器可以照常休眠。</li>
+    <li>重新打开很长的对话时，Antigravity Swarm 的记录不再丢失或重复。</li>
+    <li>Vue 文件里切换注释时，会按所在的模板、脚本或样式区域使用正确的写法。</li>
+    <li>代码块和引用的多行内容之间不再出现细缝。</li>
+    <li>组织停用了 Claude 订阅时，SSH 对话不再误报为没有登录。</li>
+    <li>Magpie 内部产生的对话不再出现在对话列表里。</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.19.0">
     <h2 class="plain"><a href="#v2.19.0">2.19.0</a></h2>
     <p>新功能</p>

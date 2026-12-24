@@ -36,6 +36,32 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.20.0">
+    <h2 class="plain"><a href="#v2.20.0">2.20.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Put a queued message on hold: it is not sent when the current task ends, only once you resume it, with its attachments and its place in the queue kept. It works in linked desktop chats too, once both computers are on this version.</li>
+    <li>In Settings → SSH Servers, hosts from <code>~/.ssh/config</code> can have their own core as well: Automatic, Built-in or Claude Code CLI.</li>
+    <li>The editor highlights TOML, including files such as <code>Cargo.lock</code> and <code>uv.lock</code>.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>On the built-in core, stopping a reply leaves background commands and subagents running, and keeps what they are waiting for you to approve. You are no longer asked to confirm first.</li>
+    <li>When a tool only saves its pictures as files, the chat now shows them too, small and whole.</li>
+    <li>The usage records count the tokens of Antigravity subagents and swarms.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>On Windows, background work such as reading a repository's Git remotes or checking SSH no longer freezes the window.</li>
+    <li>When you control a Mac from another device, the picture comes back after the display sleeps or the capture is cut off. Once you stop sharing, the display can sleep as usual.</li>
+    <li>Opening a very long chat again no longer loses or repeats what an Antigravity swarm did in it.</li>
+    <li>Toggling a comment in a Vue file uses the right syntax for the template, script or style block it is in.</li>
+    <li>No more thin lines between the rows of code blocks and quotes.</li>
+    <li>When an organization has turned off Claude subscription access, SSH chats no longer say you are not logged in.</li>
+    <li>Chats that Magpie makes for its own use no longer show in the list of chats.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.19.0">
     <h2 class="plain"><a href="#v2.19.0">2.19.0</a></h2>
     <p>New</p>
