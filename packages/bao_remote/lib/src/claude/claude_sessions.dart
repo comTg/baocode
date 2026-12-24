@@ -5,7 +5,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:bao_agent/bao_agent.dart' show AgentPaths;
+import 'package:bao_agent/bao_agent.dart' show AgentPaths, newUuid;
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
@@ -366,16 +366,23 @@ class ClaudeSessions {
   /// [before] (by its uuid) and what follows, when given; titled [title].
   /// Claude Code resumes it as it would the original there. Returns the new
   /// session's file.
+  ///
+  /// [underWay], its agent is still at work on it: the copy is of all there
+  /// is so far, each call still running answered with that (see
+  /// [_stillRunning]).
   Future<String> fork(
     String id,
     String into, {
     String? before,
     String? title,
+    bool underWay = false,
   }) async {
     _checkId(id);
     _checkId(into);
     final config = await _config();
-    return Isolate.run(() => _fork(id, into, config, before, title));
+    return Isolate.run(
+      () => _fork(id, into, config, before, title, underWay: underWay),
+    );
   }
 
   /// Has the sessions that ran in [from] run in [to] (a project's folder
@@ -470,8 +477,9 @@ String _fork(
   String into,
   String config,
   String? before,
-  String? title,
-) {
+  String? title, {
+  required bool underWay,
+}) {
   final projects = Directory('$config/projects');
   final file = projects.existsSync()
       ? projects
@@ -506,14 +514,28 @@ String _fork(
 
   final int? leaf;
   if (before != null) {
-    final cut = byId[before];
+    final cut = byId[before] ?? _takenUpMidTurn(entries, before);
     if (cut == null) throw StateError('No message $before in session $id');
     leaf = switch (parentOf(entries[cut])) {
       final parent? => byId[parent] ?? previousKept(cut),
       null => null,
     };
   } else {
-    leaf = previousKept(entries.length);
+    var last = previousKept(entries.length);
+    if (underWay && last != null) {
+      // With what the agent was given since and has not replied to yet: a
+      // message sent while it works is kept as an attachment.
+      for (var i = last + 1; i < entries.length; i++) {
+        final entry = entries[i];
+        if (entry['type'] == 'attachment' &&
+            entry['uuid'] is String &&
+            entry['isSidechain'] != true &&
+            parentOf(entry) == entries[last!]['uuid']) {
+          last = i;
+        }
+      }
+    }
+    leaf = last;
   }
   // The chain to it, every line of it as written (attachments, compaction
   // boundaries): what the CLI makes of the original, it makes of this.
@@ -552,6 +574,7 @@ String _fork(
     copied.add(entry);
     calls.addAll(_toolUses(entry));
   }
+  if (underWay && before == null) copied.addAll(_stillRunning(copied));
   final out = StringBuffer();
   for (final entry in copied) {
     out.writeln(jsonEncode({...entry, 'sessionId': into}));
@@ -572,6 +595,94 @@ String _fork(
   temp.writeAsStringSync(out.toString(), flush: true);
   temp.renameSync(forked.path);
   return forked.path;
+}
+
+/// Where [entries] have the message sent as [uuid] while a turn ran: the CLI
+/// keeps one as an attachment to that turn, with a uuid of its own. Null
+/// where they do not.
+int? _takenUpMidTurn(List<Map<String, Object?>> entries, String uuid) {
+  final at = entries.indexWhere(
+    (entry) =>
+        entry['isSidechain'] != true &&
+        switch (entry['attachment']) {
+          {'type': 'queued_command', 'source_uuid': final Object sent} =>
+            sent == uuid,
+          _ => false,
+        },
+  );
+  return at < 0 ? null : at;
+}
+
+/// What a call still running in the original answers in a copy of it.
+const _stillRunningNote =
+    'This call was still running when this conversation was copied from the '
+    'original one. It has not failed or been interrupted: it goes on there, '
+    'and that conversation takes its result. The result will not appear '
+    'here. Do not run it again unless the user asks.';
+
+/// The results, for a copy, of the calls [copied] has none of yet, their
+/// conversation still under way. Without them the CLI has the copy's agent
+/// take the calls for interrupted, and it may well make them again.
+List<Map<String, Object?>> _stillRunning(List<Map<String, Object?>> copied) {
+  // The last reply's alone: another only follows once all have theirs. Those
+  // of a reply the user has written after were cut short.
+  final last = copied.lastIndexWhere((entry) => entry['type'] == 'assistant');
+  if (last < 0) return const [];
+  final since = copied.skip(last + 1);
+  if (since.any(
+    (entry) =>
+        entry['type'] == 'user' &&
+        entry['isMeta'] != true &&
+        _toolResults(entry).isEmpty,
+  )) {
+    return const [];
+  }
+  final reply = _messageId(copied[last]);
+  final answered = {for (final entry in copied) ..._toolResults(entry)};
+  final now = DateTime.timestamp();
+  final timestamp = now
+      .subtract(Duration(microseconds: now.microsecond))
+      .toIso8601String();
+  final results = <Map<String, Object?>>[];
+  for (final (index, entry) in copied.indexed) {
+    if (entry['type'] != 'assistant') continue;
+    if (index != last && (reply == null || _messageId(entry) != reply)) {
+      continue;
+    }
+    for (final call in _toolUses(entry)) {
+      if (answered.contains(call)) continue;
+      results.add({
+        for (final key in const [
+          'userType',
+          'entrypoint',
+          'cwd',
+          'version',
+          'gitBranch',
+        ])
+          key: ?entry[key],
+        'isSidechain': false,
+        'type': 'user',
+        'uuid': newUuid(),
+        // One after another from the last call: all are on the way to the
+        // copy's end then, with every call of the reply.
+        'parentUuid': (results.lastOrNull ?? copied[last])['uuid'],
+        'sourceToolAssistantUUID': entry['uuid'],
+        'timestamp': timestamp,
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'tool_result',
+              'tool_use_id': call,
+              'content': _stillRunningNote,
+            },
+          ],
+        },
+        'toolUseResult': _stillRunningNote,
+      });
+    }
+  }
+  return results;
 }
 
 /// The `goal_status` lines of the session [id], wherever its project is.

@@ -1047,7 +1047,7 @@ class _ChatScreenState extends State<ChatScreen>
     return true;
   }
 
-  static const _forkCommand = 'fork';
+  static const _forkCommand = ComposerDraft.forkCommand;
 
   /// Takes `/fork …` for a copy of this conversation: true when it was one.
   /// What follows, with the message's images and mentions, is sent there.

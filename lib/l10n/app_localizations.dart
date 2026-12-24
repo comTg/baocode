@@ -3788,6 +3788,12 @@ abstract class AppLocalizations {
   /// **'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.'**
   String get forkUnavailable;
 
+  /// Shown when copying the conversation for /btw, /fork or Fork failed; the error is the last thing in the conversation.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t copy this conversation. The end of it says why.'**
+  String get forkFailed;
+
   /// The arrow on a sidebar row with sub-conversations listed under it: no longer lists them.
   ///
   /// In en, this message translates to:

@@ -27,6 +27,7 @@ import 'chat/chat_models.dart' show FileChange, FileChangeKind;
 import 'chat/chat_screen.dart';
 import 'chat/session_links.dart';
 import 'chat/chat_session.dart' show ChatSession, ComposerMessage;
+import 'chat/composer/composer_draft.dart' show ComposerDraft;
 import 'chat/composer/composer_files.dart' show CodeReference, ComposerFile;
 import 'chat/composer/composer_mock_data.dart' show Suggestion;
 import 'chat/composer/file_drop.dart';
@@ -2799,7 +2800,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// [folder], as the sidebar's Fork does.
   Future<void> _forkIdeChat(String folder, AgentThread thread) async {
     final forked = await _workspace.fork(thread);
-    if (forked == null || !mounted) return;
+    if (!mounted) return;
+    if (forked == null) {
+      _notifications.notify(IdeSeverity.error, context.l10n.forkFailed);
+      return;
+    }
     _openIdeChat(folder, forked);
   }
 
@@ -5778,13 +5783,28 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// `/btw` [question] in [thread]: asked in a conversation beside it,
   /// which its card there opens; asked of [thread] itself while it has
-  /// nothing to copy.
+  /// nothing to copy. Back in the composer, with a notice, when the copy
+  /// could not be made.
   void _askBeside(AgentThread thread, ComposerMessage question) {
     if (!_workspace.canAskBeside(thread)) {
       thread.session.send(question);
       return;
     }
-    unawaited(_workspace.askBeside(thread, question));
+    unawaited(
+      _workspace.askBeside(thread, question).then((aside) {
+        if (aside != null || !mounted) return;
+        _notifications.notify(IdeSeverity.error, context.l10n.forkFailed);
+        _putBack(thread, ComposerDraft.asideCommand, question);
+      }),
+    );
+  }
+
+  /// Puts [message], sent in [thread] by the app's own [command], back in
+  /// its composer: the command could not be done, and the composer was
+  /// emptied as it was given.
+  void _putBack(AgentThread thread, String command, ComposerMessage message) {
+    if (message.isEmpty) return;
+    thread.session.draft.restore('/$command ${message.text}', message.images);
   }
 
   /// `/fork` in [thread]: copied as the sidebar's Fork does and the copy
@@ -5799,6 +5819,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }) async {
     if (thread.id == null || !thread.session.canFork) {
       _notifications.notify(IdeSeverity.info, context.l10n.forkUnavailable);
+      // Once the composer, still sending it, is emptied.
+      await Future<void>.value();
+      if (mounted) _putBack(thread, ComposerDraft.forkCommand, message);
       return;
     }
     final forked = await _workspace.fork(
@@ -5806,7 +5829,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       message: message,
       before: before,
     );
-    if (forked == null || !mounted) return;
+    if (!mounted) return;
+    if (forked == null) {
+      _notifications.notify(IdeSeverity.error, context.l10n.forkFailed);
+      _putBack(thread, ComposerDraft.forkCommand, message);
+      return;
+    }
     if (embedded) {
       _openIdeChat(thread.project.path, forked);
     } else if (_agentThread != null) {

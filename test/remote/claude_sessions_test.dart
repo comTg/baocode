@@ -183,6 +183,178 @@ void main() {
     );
   });
 
+  group('a fork of a session whose turn is under way', () {
+    late ClaudeSessions sessions;
+    setUp(() {
+      sessions = ClaudeSessions(
+        cacheFile: p.join(temp.path, 'cache.json'),
+        configDir: temp.path,
+      );
+    });
+
+    Map<String, Object?> call(
+      String uuid,
+      String? parent,
+      String message,
+      String id,
+    ) => {
+      'type': 'assistant',
+      'uuid': uuid,
+      'parentUuid': parent,
+      'isSidechain': false,
+      'cwd': '/p',
+      'version': '2.1.354',
+      'message': {
+        'id': message,
+        'role': 'assistant',
+        'content': [
+          {
+            'type': 'tool_use',
+            'id': id,
+            'name': 'Bash',
+            'input': {'command': id},
+          },
+        ],
+      },
+    };
+    Map<String, Object?> result(String uuid, String parent, String id) => {
+      'type': 'user',
+      'uuid': uuid,
+      'parentUuid': parent,
+      'isSidechain': false,
+      'message': {
+        'role': 'user',
+        'content': [
+          {'type': 'tool_result', 'tool_use_id': id, 'content': 'done $id'},
+        ],
+      },
+      'toolUseResult': {'stdout': 'done $id'},
+    };
+    // A message sent while the agent works, as Claude Code keeps it: under a
+    // uuid of its own, the one it was sent with beside.
+    Map<String, Object?> midTurn(String uuid, String parent, String sent) => {
+      'type': 'attachment',
+      'uuid': uuid,
+      'parentUuid': parent,
+      'isSidechain': false,
+      'attachment': {
+        'type': 'queued_command',
+        'prompt': 'And this',
+        'source_uuid': sent,
+      },
+    };
+    Future<List<Map<String, Object?>>> forkOf(
+      List<Map<String, Object?>> lines, {
+      String? before,
+      bool underWay = true,
+    }) async {
+      writeSession('working', lines);
+      final path = await sessions.fork(
+        'working',
+        'copy',
+        before: before,
+        underWay: underWay,
+      );
+      return [
+        for (final line in File(path).readAsLinesSync())
+          (jsonDecode(line) as Map).cast<String, Object?>(),
+      ];
+    }
+
+    List<Object?> uuids(List<Map<String, Object?>> lines) => [
+      for (final line in lines) line['uuid'],
+    ];
+    Map<Object?, Object?> answer(Map<String, Object?> line) =>
+        ((line['message']! as Map)['content']! as List).single as Map;
+
+    test('holds its first turn so far, the calls still running answered '
+        'with that', () async {
+      final lines = [
+        user('u1', null, 'Go'),
+        call('c1', 'u1', 'm1', 'first'),
+        result('r1', 'c1', 'first'),
+        // Three at once: one done, two not.
+        call('c2', 'r1', 'm2', 'quick'),
+        call('c3', 'c2', 'm2', 'slow'),
+        call('c4', 'c3', 'm2', 'slower'),
+        result('r2', 'c2', 'quick'),
+      ];
+
+      final copy = await forkOf(lines);
+
+      expect(uuids(copy).take(7), ['u1', 'c1', 'r1', 'c2', 'c3', 'c4', 'r2']);
+      final told = copy.skip(7).toList();
+      expect(told, hasLength(2));
+      for (final (index, (call, id)) in [
+        ('c3', 'slow'),
+        ('c4', 'slower'),
+      ].indexed) {
+        final line = told[index];
+        expect(line['type'], 'user');
+        expect(line['parentUuid'], index == 0 ? 'c4' : told[0]['uuid']);
+        expect(line['sourceToolAssistantUUID'], call);
+        expect(line['sessionId'], 'copy');
+        expect(line['cwd'], '/p');
+        expect(line['uuid'], isNot(isIn(uuids(lines))));
+        expect(answer(line)['tool_use_id'], id);
+        expect(answer(line)['content'], contains('still running'));
+        expect(answer(line)['is_error'], isNot(true));
+      }
+      expect(told[0]['uuid'], isNot(told[1]['uuid']));
+      // Read back with every call and what stands for its result.
+      final read = await ClaudeSessions.read(
+        p.join(temp.path, 'projects', '-p', 'copy.jsonl'),
+      );
+      expect(
+        uuids(read),
+        containsAllInOrder(['c2', 'c3', 'c4', ...uuids(told)]),
+      );
+    });
+
+    test('holds the first message alone, nothing done of it yet', () async {
+      expect(uuids(await forkOf([user('u1', null, 'Go')])), ['u1']);
+    });
+
+    test('holds a message sent meanwhile, replied to or not', () async {
+      final lines = [
+        user('u1', null, 'Go'),
+        call('c1', 'u1', 'm1', 'first'),
+        result('r1', 'c1', 'first'),
+        midTurn('q1', 'r1', 'sent-1'),
+      ];
+      expect(uuids(await forkOf(lines)), ['u1', 'c1', 'r1', 'q1']);
+
+      final on = [...lines, call('c2', 'q1', 'm2', 'slow')];
+      final copy = await forkOf(on);
+      expect(uuids(copy).take(5), ['u1', 'c1', 'r1', 'q1', 'c2']);
+      expect(answer(copy.last)['tool_use_id'], 'slow');
+    });
+
+    test('is cut before a message sent meanwhile by the id it was sent '
+        'with', () async {
+      final copy = await forkOf([
+        user('u1', null, 'Go'),
+        call('c1', 'u1', 'm1', 'first'),
+        result('r1', 'c1', 'first'),
+        midTurn('q1', 'r1', 'sent-1'),
+        call('c2', 'q1', 'm2', 'slow'),
+      ], before: 'sent-1');
+
+      expect(uuids(copy), ['u1', 'c1', 'r1']);
+    });
+
+    test('leaves calls cut short as they are: those of a turn before, and '
+        'any once none is under way', () async {
+      final stopped = [user('u1', null, 'Go'), call('c1', 'u1', 'm1', 'cut')];
+      expect(uuids(await forkOf(stopped, underWay: false)), ['u1', 'c1']);
+      expect(uuids(await forkOf([...stopped, user('u2', 'c1', 'Again')])), [
+        'u1',
+        'c1',
+        'u2',
+      ]);
+    });
+  });
+
   test('stops at an explicit null parentUuid instead of crossing into an '
       'earlier branch', () async {
     final file = writeSession('second-root', [

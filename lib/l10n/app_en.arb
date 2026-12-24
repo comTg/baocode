@@ -1123,6 +1123,10 @@
   "@forkUnavailable": {
     "description": "Shown when /fork is sent in a conversation that cannot be copied (nothing sent yet, or its kernel cannot fork)."
   },
+  "forkFailed": "Couldn't copy this conversation. The end of it says why.",
+  "@forkFailed": {
+    "description": "Shown when copying the conversation for /btw, /fork or Fork failed; the error is the last thing in the conversation."
+  },
   "sidebarFoldAsides": "Hide Sub-conversations",
   "@sidebarFoldAsides": {
     "description": "The arrow on a sidebar row with sub-conversations listed under it: no longer lists them."

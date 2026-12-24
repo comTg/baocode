@@ -114,7 +114,14 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
     String into, {
     String? before,
     String? title,
-  }) => _sessions.fork(id, into, before: before, title: title);
+    bool underWay = false,
+  }) => _sessions.fork(
+    id,
+    into,
+    before: before,
+    title: title,
+    underWay: underWay,
+  );
 
   /// The session's conversation along the branch it ended on.
   static Future<List<Map<String, Object?>>> read(SessionRecord session) {

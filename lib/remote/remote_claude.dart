@@ -233,10 +233,17 @@ Future<String> forkClaudeSession(
   String into, {
   String? before,
   String? title,
+  bool underWay = false,
 }) async {
   final host = RemoteLocation.hostOf(cwd);
   if (host == null) {
-    return const ClaudeStorage().fork(id, into, before: before, title: title);
+    return const ClaudeStorage().fork(
+      id,
+      into,
+      before: before,
+      title: title,
+      underWay: underWay,
+    );
   }
   final client = await SshHosts.instance[host].ready;
   final forked = await client.claudeFork(
@@ -244,6 +251,7 @@ Future<String> forkClaudeSession(
     into,
     before: before,
     title: title,
+    underWay: underWay,
   );
   ClaudeCatalog._hostOf[into] = host;
   return forked;

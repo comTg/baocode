@@ -2052,6 +2052,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get forkUnavailable => '此对话暂不能 Fork：要先发过消息，且所用的智能体支持 Fork。';
 
   @override
+  String get forkFailed => '复制此对话失败，原因见对话末尾。';
+
+  @override
   String get sidebarFoldAsides => '收起子对话';
 
   @override

@@ -380,9 +380,10 @@ abstract interface class ForksConversation {
   bool get canFork;
 
   /// Copies the conversation into a new session of the kernel's catalog,
-  /// without the user message [before] (an item id) and what follows when
-  /// given, titled [title]: its record, to continue it by; null when it
-  /// could not (the kernel says why in the conversation).
+  /// all of it so far (a turn under way too, which goes on in this one
+  /// alone), or without the user message [before] (an item id) and what
+  /// follows when given, titled [title]: its record, to continue it by;
+  /// null when it could not (the kernel says why in the conversation).
   Future<SessionRecord?> fork({String? before, required String title});
 }
 

@@ -12,6 +12,7 @@ import 'package:bao_markdown/bao_markdown.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_controller.dart';
+import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/chat/widgets/agent_step.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_list.dart';
@@ -48,6 +49,12 @@ class _Catalog implements SessionCatalog {
   /// Where each copy ends: before the user's message of the id, or null
   /// for all of it.
   static final List<String?> cuts = [];
+
+  /// Whether each was made with a turn under way.
+  static final List<bool> underWay = [];
+
+  /// What a copy fails with, while set.
+  static Object? failure;
 
   static final List<String> deleted = [];
 
@@ -116,8 +123,10 @@ final KernelDescriptor _claude = KernelDescriptor(
       for (final line in File(session.path!).readAsLinesSync())
         if (line.isNotEmpty) (jsonDecode(line) as Map).cast<String, Object?>(),
     ],
-    forkSession: (cwd, id, into, {before, title}) async {
+    forkSession: (cwd, id, into, {before, title, underWay = false}) async {
+      if (_Catalog.failure case final failure?) throw failure;
       _Catalog.cuts.add(before);
+      _Catalog.underWay.add(underWay);
       _Catalog.forks.add(
         SessionRecord(
           id: into,
@@ -175,6 +184,33 @@ Future<AgentThread> _askBeside(
   return aside!;
 }
 
+/// Types [text] in the composer shown and sends it.
+Future<ComposerController> _submit(WidgetTester tester, String text) async {
+  final editor = tester.widget<MarkdownEditor>(
+    find.byType(MarkdownEditor).last,
+  );
+  final controller = editor.controller as ComposerController;
+  controller.replace(
+    0,
+    controller.length,
+    text,
+    selection: TextSelection.collapsed(offset: text.length),
+  );
+  editor.focusNode!.requestFocus();
+  await tester.pump();
+  await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+  await tester.pump();
+  return controller;
+}
+
+/// Lets what is under way outside the test's clock go on, until [done].
+Future<void> _until(WidgetTester tester, bool Function() done) async {
+  for (var i = 0; i < 50 && !done(); i++) {
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+}
+
 /// Stops every agent, its timers run out.
 Future<void> _stopAll(WidgetTester tester, Workspace workspace) async {
   for (final thread in workspace.threads) {
@@ -187,6 +223,8 @@ void main() {
   tearDown(() {
     _Catalog.forks.clear();
     _Catalog.cuts.clear();
+    _Catalog.underWay.clear();
+    _Catalog.failure = null;
     _Catalog.deleted.clear();
     _sent.clear();
   });
@@ -486,6 +524,99 @@ void main() {
     expect(jsonEncode(_sent), isNot(contains('/fork')));
     await _stopAll(tester, workspace);
   });
+
+  testWidgets('/btw and /fork while a turn runs copy it too, so far as it '
+      'is; it goes on', (tester) async {
+    final workspace = await _pumpLoaded(tester);
+    final kept = await _showKept(tester, workspace);
+    kept.session.send(const ComposerMessage(text: 'And once more'));
+    await _until(tester, () => kept.session.isStreaming);
+    expect(kept.session.isStreaming, isTrue);
+    final prompt = [
+      for (var i = 0; i < kept.session.itemCount; i++)
+        if (kept.session.itemAt(i) is UserMessageItem) i,
+    ].last;
+
+    await _submit(tester, '/btw Which file was it?');
+    await _until(tester, () => workspace.asidesOf(kept).isNotEmpty);
+
+    // All of it, not up to the message whose turn runs.
+    expect(_Catalog.cuts, [null]);
+    expect(_Catalog.underWay, [true]);
+    // Its card in that turn, where it was asked.
+    final at = workspace.asidesAt(kept).keys.single;
+    final card = [
+      for (var i = 0; i < kept.session.itemCount; i++)
+        if (kept.session.itemIdAt(i) == at) i,
+    ].single;
+    expect(card, greaterThanOrEqualTo(prompt));
+    expect(kept.session.isStreaming, isTrue);
+
+    await _submit(tester, '/fork Try it another way');
+    await _until(tester, () => _Catalog.forks.length == 2);
+    expect(_Catalog.cuts, [null, null]);
+    expect(_Catalog.underWay, [true, true]);
+    expect(kept.session.isStreaming, isTrue);
+    await _stopAll(tester, workspace);
+  });
+
+  testWidgets('/btw in a conversation\'s first turn is asked beside it, not '
+      'of its agent', (tester) async {
+    final workspace = await _pumpLoaded(tester);
+    final fresh = workspace.create();
+    await tester.pump();
+    fresh.session.send(const ComposerMessage(text: 'Start on it'));
+    await _until(tester, () => fresh.id != null && fresh.session.isStreaming);
+    expect(fresh.session.isStreaming, isTrue);
+
+    await _submit(tester, '/btw What is it about?');
+    await _until(tester, () => workspace.asidesOf(fresh).isNotEmpty);
+
+    expect(workspace.asidesOf(fresh), hasLength(1));
+    expect(_Catalog.cuts, [null]);
+    expect(_Catalog.underWay, [true]);
+    expect(fresh.session.queued, isEmpty);
+    expect(
+      [
+        for (var i = 0; i < fresh.session.itemCount; i++)
+          if (fresh.session.itemAt(i) case UserMessageItem(:final text)) text,
+      ],
+      ['Start on it'],
+    );
+    await _stopAll(tester, workspace);
+  });
+
+  for (final command in ['/btw', '/fork']) {
+    testWidgets('$command that fails says so each time, what was typed back '
+        'in the composer', (tester) async {
+      final workspace = await _pumpLoaded(tester);
+      final kept = await _showKept(tester, workspace);
+      final count = workspace.threads.length;
+      final sent = _sent.length;
+      final text = '$command Which file was it?';
+      _Catalog.failure = StateError('No room left');
+
+      for (final time in [1, 2]) {
+        final controller = await _submit(tester, text);
+        await _until(tester, () => controller.text.isNotEmpty);
+
+        expect(composerPlainText(controller.text).trim(), text);
+        expect(find.text(englishLocalizations.forkFailed), findsOneWidget);
+        expect(
+          [
+            for (var i = 0; i < kept.session.itemCount; i++)
+              if (kept.session.itemAt(i) case NoticeItem(:final text)) text,
+          ].where((text) => text.contains('No room left')),
+          hasLength(time),
+        );
+      }
+      expect(workspace.threads, hasLength(count));
+      expect(workspace.current, same(kept));
+      expect(_sent, hasLength(sent));
+      await tester.pump(const Duration(minutes: 1));
+      await _stopAll(tester, workspace);
+    });
+  }
 
   testWidgets('a finished turn\'s footer forks from there: up to the next '
       'message, or all of it after the last turn; the copy opened', (

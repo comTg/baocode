@@ -94,6 +94,7 @@ typedef ClaudeSessionForker = Future<String> Function(
   String into, {
   String? before,
   String? title,
+  bool underWay,
 });
 
 /// The setting Claude Code runs with that keeps it from asking for the
@@ -1984,7 +1985,8 @@ class ClaudeCodeKernel
       _qoderSession == null && _forkSession != null && _sessionId != null;
 
   /// Copied where the session is kept, as Claude Code wrote it so far: a
-  /// turn running goes on here alone.
+  /// turn running goes on here alone, the copy told so of its calls that
+  /// have no result yet.
   @override
   Future<SessionRecord?> fork({String? before, required String title}) async {
     final (forkSession, id) = (_forkSession, _sessionId);
@@ -1997,6 +1999,7 @@ class ClaudeCodeKernel
         into,
         before: before,
         title: title,
+        underWay: before == null && atWork,
       );
       return SessionRecord(
         id: into,
@@ -2009,7 +2012,8 @@ class ClaudeCodeKernel
       emit(
         ItemUpserted(
           nextSeq,
-          'fork:${before ?? id}',
+          // Each its own, told where the conversation is by then.
+          'fork:$into',
           NoticeItem(NoticeKind.error, 'Could not fork: $error'),
         ),
       );

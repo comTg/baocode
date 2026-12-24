@@ -497,6 +497,7 @@ class RemoteServer {
         args['into'] as String,
         before: args['before'] as String?,
         title: args['title'] as String?,
+        underWay: args['underWay'] as bool? ?? false,
       );
     };
     handlers[RemoteProtocol.claudeUsageOffBy] = (_, _) async {

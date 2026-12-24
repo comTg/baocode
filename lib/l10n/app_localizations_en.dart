@@ -2110,6 +2110,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.';
 
   @override
+  String get forkFailed =>
+      'Couldn\'t copy this conversation. The end of it says why.';
+
+  @override
   String get sidebarFoldAsides => 'Hide Sub-conversations';
 
   @override

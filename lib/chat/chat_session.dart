@@ -1035,15 +1035,11 @@ class ChatSession extends ChangeNotifier
       };
 
   /// Copies the conversation into a new session titled [title] (see
-  /// [ForksConversation.fork]): all of it but a turn under way, or up to
-  /// the user's message [before] (by its id) when given; null when it
-  /// could not.
+  /// [ForksConversation.fork]): all of it so far, a turn under way with it,
+  /// or up to the user's message [before] (by its id) when given; null when
+  /// it could not.
   Future<SessionRecord?> fork({required String title, String? before}) async {
     if (_kernel case final ForksConversation kernel when canFork) {
-      before ??= switch (_transcript.activeTurn) {
-        final turn? when _transcript.indexOf(turn) != null => turn,
-        _ => null,
-      };
       return kernel.fork(before: before, title: title);
     }
     return null;
@@ -1066,15 +1062,15 @@ class ChatSession extends ChangeNotifier
     return (before: null);
   }
 
-  /// The id of the last item a fork made now would hold (see [fork]): all
-  /// of it but a turn under way. Null with nothing before that, or where
-  /// that item has no id of its own.
+  /// The id of the last item a fork made now would hold (see [fork]): the
+  /// last there is but messages still queued. Null with none, or where that
+  /// item has no id of its own.
   String? get forkEndsAt {
-    final at = switch (_transcript.activeTurn) {
-      final turn? => _transcript.indexOf(turn) ?? _transcript.length,
-      null => _transcript.length,
-    };
-    return at == 0 ? null : _transcript.idAt(at - 1);
+    for (var i = _transcript.length - 1; i >= 0; i--) {
+      if (_transcript.itemAt(i) case UserMessageItem(queued: true)) continue;
+      return _transcript.idAt(i);
+    }
+    return null;
   }
 
   /// The id of the item at [index], as its kernel gave it; null for one
