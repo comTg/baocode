@@ -529,6 +529,33 @@ class SwarmOverviewData {
   }
 }
 
+/// One model call's token usage extracted from a `PLANNER_RESPONSE` line in an
+/// Antigravity `transcript.jsonl`.
+class WorkerUsageEntry {
+  const WorkerUsageEntry({
+    required this.stepIndex,
+    this.time,
+    this.model,
+    this.inputTokens = 0,
+    this.cacheReadTokens = 0,
+    this.cacheWriteTokens = 0,
+    this.outputTokens = 0,
+    this.reasoningTokens = 0,
+  });
+
+  final int stepIndex;
+  final String? time;
+  final String? model;
+  final int inputTokens;
+  final int cacheReadTokens;
+  final int cacheWriteTokens;
+  final int outputTokens;
+  final int reasoningTokens;
+
+  int get totalTokens =>
+      inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+}
+
 /// One step from a worker's compact `transcript.jsonl`.
 class SwarmWorkerStep {
   const SwarmWorkerStep({
@@ -544,6 +571,7 @@ class SwarmWorkerStep {
     this.range,
     this.isError = false,
     this.inputTokens = 0,
+    this.cacheReadTokens = 0,
     this.outputTokens = 0,
   });
 
@@ -559,6 +587,7 @@ class SwarmWorkerStep {
   final String? range;
   final bool isError;
   final int inputTokens;
+  final int cacheReadTokens;
   final int outputTokens;
 
   Map<String, Object?> toJson() => {
@@ -574,6 +603,7 @@ class SwarmWorkerStep {
     if (range != null) 'range': range,
     if (isError) 'isError': true,
     if (inputTokens > 0) 'inputTokens': inputTokens,
+    if (cacheReadTokens > 0) 'cacheReadTokens': cacheReadTokens,
     if (outputTokens > 0) 'outputTokens': outputTokens,
   };
 
@@ -591,6 +621,7 @@ class SwarmWorkerStep {
         range: json['range'] as String?,
         isError: json['isError'] == true,
         inputTokens: (json['inputTokens'] as num?)?.toInt() ?? 0,
+        cacheReadTokens: (json['cacheReadTokens'] as num?)?.toInt() ?? 0,
         outputTokens: (json['outputTokens'] as num?)?.toInt() ?? 0,
       );
 }
@@ -897,14 +928,35 @@ class MemberTranscriptSummary {
 /// and keeps only a bounded recent window of [SwarmWorkerStep] entries so long
 /// transcripts do not grow memory without bound.
 class WorkerTranscriptAccumulator {
+  WorkerTranscriptAccumulator({this.collectUsage = false});
+
+  /// Only live watchers need individual calls. Snapshot reads need totals only.
+  final bool collectUsage;
   static const int maxRecentSteps = 120;
   static const int _compactThreshold = maxRecentSteps * 2;
 
   final List<SwarmWorkerStep> _steps = [];
   final List<int> _pendingTools = [];
+  var _pendingUsage = <WorkerUsageEntry>[];
   int _totalStepsAdded = 0;
   int _totalTokens = 0;
   int _plannerSteps = 0;
+
+  /// Transfer newly committed calls to the watcher. A complete final line
+  /// without a newline may later be committed, so watchers deduplicate by step.
+  List<WorkerUsageEntry> takeUsage({String? trailingLine}) {
+    final pending = _pendingUsage;
+    if (pending.isNotEmpty) _pendingUsage = [];
+    if (collectUsage &&
+        trailingLine != null &&
+        trailingLine.trim().isNotEmpty) {
+      final probe = WorkerTranscriptAccumulator(collectUsage: true)
+        .._plannerSteps = _plannerSteps
+        ..addLine(trailingLine);
+      pending.addAll(probe._pendingUsage);
+    }
+    return pending;
+  }
 
   bool _hasLastStep = false;
   String _lastType = '';
@@ -920,6 +972,7 @@ class WorkerTranscriptAccumulator {
   void reset() {
     _steps.clear();
     _pendingTools.clear();
+    _pendingUsage.clear();
     _totalStepsAdded = 0;
     _totalTokens = 0;
     _plannerSteps = 0;
@@ -993,11 +1046,41 @@ class WorkerTranscriptAccumulator {
     final time = map['created_at'] as String?;
     final model = map['model'] as String?;
     final inputTokens = (map['input_tokens'] as num?)?.toInt() ?? 0;
+    final cacheReadTokens =
+        (map['cache_read_tokens'] as num?)?.toInt() ??
+        (map['cache_read_input_tokens'] as num?)?.toInt() ??
+        0;
+    final cacheWriteTokens =
+        (map['cache_write_tokens'] as num?)?.toInt() ??
+        (map['cache_creation_input_tokens'] as num?)?.toInt() ??
+        0;
     final outputTokens = (map['output_tokens'] as num?)?.toInt() ?? 0;
+    final reasoningTokens =
+        (map['reasoning_tokens'] as num?)?.toInt() ??
+        (map['thought_tokens'] as num?)?.toInt() ??
+        0;
 
     switch (type) {
       case 'PLANNER_RESPONSE':
         _pendingTools.clear();
+        final stepTotal =
+            inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+        _totalTokens += stepTotal;
+        if (collectUsage && status != 'ERROR' && stepTotal > 0) {
+          _pendingUsage.add(
+            WorkerUsageEntry(
+              stepIndex:
+                  (map['step_index'] as num?)?.toInt() ?? _plannerSteps - 1,
+              time: time,
+              model: model,
+              inputTokens: inputTokens,
+              cacheReadTokens: cacheReadTokens,
+              cacheWriteTokens: cacheWriteTokens,
+              outputTokens: outputTokens,
+              reasoningTokens: reasoningTokens,
+            ),
+          );
+        }
         final thinking = (map['thinking'] as String?)?.trim() ?? '';
         if (thinking.isNotEmpty) {
           _appendStep(
@@ -1020,6 +1103,7 @@ class WorkerTranscriptAccumulator {
             model: model,
             // Attach turn token counts once on the first call of the batch.
             inputTokens: i == 0 ? inputTokens : 0,
+            cacheReadTokens: i == 0 ? cacheReadTokens : 0,
             outputTokens: i == 0 ? outputTokens : 0,
           );
           _pendingTools.add(_steps.length);
@@ -1036,6 +1120,7 @@ class WorkerTranscriptAccumulator {
               time: time,
               model: model,
               inputTokens: calls.isEmpty ? inputTokens : 0,
+              cacheReadTokens: calls.isEmpty ? cacheReadTokens : 0,
               outputTokens: calls.isEmpty ? outputTokens : 0,
             ),
           );
@@ -1073,7 +1158,6 @@ class WorkerTranscriptAccumulator {
   void _appendStep(SwarmWorkerStep step) {
     _steps.add(step);
     _totalStepsAdded++;
-    _totalTokens += step.inputTokens + step.outputTokens;
   }
 
   void _compactIfNeeded() {
@@ -1125,7 +1209,7 @@ class WorkerTranscriptAccumulator {
       return copy.buildSummary(stale: stale);
     }
     if (_steps.isEmpty || !_hasLastStep) {
-      return const MemberTranscriptSummary();
+      return MemberTranscriptSummary(totalTokens: _totalTokens);
     }
 
     var working = !stale;
@@ -1192,6 +1276,7 @@ SwarmWorkerStep _applyGenericOutput(
     range: prev.range,
     isError: isError,
     inputTokens: prev.inputTokens,
+    cacheReadTokens: prev.cacheReadTokens,
     outputTokens: prev.outputTokens,
   );
 }
@@ -1271,6 +1356,7 @@ SwarmWorkerStep _stepFromToolCall(
   String? time,
   String? model,
   int inputTokens = 0,
+  int cacheReadTokens = 0,
   int outputTokens = 0,
 }) {
   final name = '${call['name'] ?? ''}';
@@ -1340,6 +1426,7 @@ SwarmWorkerStep _stepFromToolCall(
     target: target,
     range: range,
     inputTokens: inputTokens,
+    cacheReadTokens: cacheReadTokens,
     outputTokens: outputTokens,
   );
 }
@@ -1361,6 +1448,10 @@ List<SwarmWorkerStep> parseWorkerTranscriptSteps(String content) {
       final time = map['created_at'] as String?;
       final model = map['model'] as String?;
       final inputTokens = (map['input_tokens'] as num?)?.toInt() ?? 0;
+      final cacheReadTokens =
+          (map['cache_read_tokens'] as num?)?.toInt() ??
+          (map['cache_read_input_tokens'] as num?)?.toInt() ??
+          0;
       final outputTokens = (map['output_tokens'] as num?)?.toInt() ?? 0;
       switch (type) {
         case 'PLANNER_RESPONSE':
@@ -1388,6 +1479,7 @@ List<SwarmWorkerStep> parseWorkerTranscriptSteps(String content) {
               model: model,
               // Attach turn token counts once on the first call of the batch.
               inputTokens: i == 0 ? inputTokens : 0,
+              cacheReadTokens: i == 0 ? cacheReadTokens : 0,
               outputTokens: i == 0 ? outputTokens : 0,
             );
             pendingTools.add(result.length);
@@ -1404,6 +1496,7 @@ List<SwarmWorkerStep> parseWorkerTranscriptSteps(String content) {
                 time: time,
                 model: model,
                 inputTokens: calls.isEmpty ? inputTokens : 0,
+                cacheReadTokens: calls.isEmpty ? cacheReadTokens : 0,
                 outputTokens: calls.isEmpty ? outputTokens : 0,
               ),
             );

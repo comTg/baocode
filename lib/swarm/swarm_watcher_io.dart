@@ -1,2 +1,7 @@
 export 'package:bao_remote/acp.dart'
-    show SwarmWatcher, readSwarmSnapshotSync, readSwarmWorkerTranscript;
+    show
+        SwarmWatcher,
+        SwarmWorkerUsageEvent,
+        readSwarmSnapshot,
+        readSwarmSnapshotSync,
+        readSwarmWorkerTranscript;

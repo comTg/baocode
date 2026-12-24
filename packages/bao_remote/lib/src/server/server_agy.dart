@@ -510,9 +510,9 @@ class ServerAgy {
       await managed.deleteSession(paramsOf(params)['sessionId'] as String);
       return null;
     };
-    handlers[RemoteProtocol.agySwarmSnapshot] = (params, _) {
+    handlers[RemoteProtocol.agySwarmSnapshot] = (params, _) async {
       final swarmId = paramsOf(params)['swarmId'] as String;
-      return readSwarmSnapshotSync(managed.brainDir, swarmId)?.toJson();
+      return (await readSwarmSnapshot(managed.brainDir, swarmId))?.toJson();
     };
     handlers[RemoteProtocol.agySwarmTranscript] = (params, _) async {
       final convId = paramsOf(params)['conversationId'] as String;

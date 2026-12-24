@@ -8,6 +8,10 @@ import 'package:path/path.dart' as p;
 
 import 'swarm_model.dart';
 
+/// Read a saved swarm without blocking the UI or the SSH server's event loop.
+Future<SwarmSnapshot?> readSwarmSnapshot(String brainDir, String swarmId) =>
+    Isolate.run(() => readSwarmSnapshotSync(brainDir, swarmId));
+
 /// Reads the current [SwarmSnapshot] for [swarmId] under [brainDir], or null
 /// when no swarm exists for that conversation yet.
 ///
@@ -260,7 +264,9 @@ class _IncrementalJsonlReader {
 
 class _CachedWorkerTranscript {
   final _IncrementalJsonlReader reader = _IncrementalJsonlReader();
-  final WorkerTranscriptAccumulator accumulator = WorkerTranscriptAccumulator();
+  final WorkerTranscriptAccumulator accumulator = WorkerTranscriptAccumulator(
+    collectUsage: true,
+  );
   MemberTranscriptSummary? summary;
   bool? lastStale;
 }
@@ -659,6 +665,17 @@ Future<({_SwarmDiskState state, bool changed})> _syncSwarmDiskStateAsideAsync(
 bool _sameStringSet(Set<String> a, Set<String> b) =>
     a.length == b.length && a.containsAll(b);
 
+/// One newly observed model-call usage entry from a non-coordinator swarm
+/// member's `transcript.jsonl`.
+typedef SwarmWorkerUsageEvent = ({
+  String memberName,
+  String conversationId,
+  SwarmMemberRole role,
+  String? memberModel,
+  String? brief,
+  WorkerUsageEntry usage,
+});
+
 /// Watches an Antigravity conversation's `.system_generated/swarm/` directory
 /// and emits a fresh [SwarmSnapshot] whenever the board, roster, plan, or
 /// worker transcripts change.
@@ -667,7 +684,9 @@ class SwarmWatcher {
     required this.brainDir,
     required this.swarmId,
     required this.onSnapshot,
+    this.onWorkerUsage,
     this.activeSince,
+    this.recordUsageSince,
     this.pollInterval = const Duration(milliseconds: 1200),
   });
 
@@ -684,9 +703,26 @@ class SwarmWatcher {
   static final Map<String, _SwarmDiskState> _diskCache = {};
   static const _maxCachedSwarms = 16;
 
+  /// Bounded process-wide set of `conversationId:stepIndex` keys already
+  /// emitted to [onWorkerUsage], preventing duplicate ledger writes across
+  /// conversation switches or watcher restarts within the same process.
+  static final Set<String> _emittedUsageKeys = <String>{};
+  static const _maxEmittedUsageKeys = 20000;
+
   /// Clears cached incremental disk states (e.g. between tests).
   @visibleForTesting
-  static void clearDiskCache() => _diskCache.clear();
+  static void clearDiskCache() {
+    _diskCache.clear();
+    _emittedUsageKeys.clear();
+  }
+
+  static bool _markUsageEmitted(String key) {
+    if (!_emittedUsageKeys.add(key)) return false;
+    while (_emittedUsageKeys.length > _maxEmittedUsageKeys) {
+      _emittedUsageKeys.remove(_emittedUsageKeys.first);
+    }
+    return true;
+  }
 
   static String _cacheKey(String brainDir, String swarmId) =>
       '$brainDir\x00$swarmId';
@@ -718,7 +754,9 @@ class SwarmWatcher {
   final String brainDir;
   final String swarmId;
   final void Function(SwarmSnapshot snapshot) onSnapshot;
+  final void Function(List<SwarmWorkerUsageEvent> events)? onWorkerUsage;
   DateTime? activeSince;
+  final DateTime? recordUsageSince;
   final Duration pollInterval;
 
   final Map<String, DateTime> _stoppedUntil = {};
@@ -991,6 +1029,10 @@ class SwarmWatcher {
         _stoppedUntil.remove(m.name);
       }
     }
+    // Flush incremental worker usage even when the visual snapshot signature
+    // does not change (e.g., cached tokens or resumed watcher state).
+    _flushWorkerUsage(rawRoster, effectiveBoard);
+
     final sig = jsonEncode({
       'title': snapshot.title,
       'head': snapshot.headSeq,
@@ -1002,6 +1044,7 @@ class SwarmWatcher {
             m.status.name,
             m.model,
             m.stepsCount,
+            m.totalTokens,
             m.postsCount,
             m.unreadCount,
             m.currentActivity,
@@ -1016,6 +1059,67 @@ class SwarmWatcher {
     if (sig == _lastSignature) return;
     _lastSignature = sig;
     onSnapshot(snapshot);
+  }
+
+  void _flushWorkerUsage(
+    Map<String, Object?> rawRoster,
+    SwarmBoardAccumulator board,
+  ) {
+    final callback = onWorkerUsage;
+    if (_disposed) return;
+    final cutoff = recordUsageSince?.toUtc();
+    final events = <SwarmWorkerUsageEvent>[];
+
+    for (final MapEntry(key: memberKey, value: entry) in rawRoster.entries) {
+      if (entry is! Map) continue;
+      final convId = entry['conversation_id'];
+      if (convId is! String || convId.isEmpty) continue;
+      final cached = _disk.workers[convId];
+      if (cached == null || !cached.reader.exists) continue;
+      final role = SwarmMemberRole.parse(entry['role'] as String?, memberKey);
+      // Coordinator calls are metered separately. Drain their buffer too so
+      // the shared disk cache never retains an entire session's usage.
+      if (callback == null ||
+          convId == swarmId ||
+          role == SwarmMemberRole.coordinator) {
+        cached.accumulator.takeUsage();
+        continue;
+      }
+      final pending = cached.accumulator.takeUsage(
+        trailingLine: cached.reader.trailingLine,
+      );
+      if (pending.isEmpty) continue;
+
+      final memberModel = entry['model'] as String?;
+      final brief = board.briefs[memberKey];
+      final mtimeUtc = cached.reader.lastMtime?.toUtc();
+
+      for (final usage in pending) {
+        if (cutoff != null) {
+          final parsedAt = usage.time != null
+              ? DateTime.tryParse(usage.time!)?.toUtc()
+              : null;
+          if (parsedAt != null) {
+            if (parsedAt.isBefore(cutoff)) continue;
+          } else if (mtimeUtc != null && mtimeUtc.isBefore(cutoff)) {
+            continue;
+          }
+        }
+        if (!_markUsageEmitted('$convId:${usage.stepIndex}')) continue;
+        events.add((
+          memberName: memberKey,
+          conversationId: convId,
+          role: role,
+          memberModel: memberModel,
+          brief: brief,
+          usage: usage,
+        ));
+      }
+    }
+
+    if (events.isNotEmpty) {
+      callback?.call(events);
+    }
   }
 
   void dispose() {

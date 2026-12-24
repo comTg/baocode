@@ -255,8 +255,21 @@ class AgyTransportCore {
   final SessionStore _store;
   final Map<String, String> _environment;
   final String? _brainDir;
+  final DateTime _usageSince = _floorUtcSecond(DateTime.now());
   SwarmWatcher? _swarmWatcher;
   SwarmSnapshot? _swarm;
+
+  static DateTime _floorUtcSecond(DateTime time) {
+    final utc = time.toUtc();
+    return DateTime.utc(
+      utc.year,
+      utc.month,
+      utc.day,
+      utc.hour,
+      utc.minute,
+      utc.second,
+    );
+  }
 
   String get sessionId => _store.sessionId;
 
@@ -768,6 +781,10 @@ class AgyTransportCore {
         'used': ?_used,
         'size': ?_size,
       });
+    }
+    _swarmWatcher?.checkNow();
+    for (final watch in [..._subagentWatches.values]) {
+      watch.poll();
     }
     _turn = null;
     final size = _size;
@@ -1671,10 +1688,15 @@ class AgyTransportCore {
     if (!call.acp.failed && !_activeSubagentTasks.containsKey(call.claudeId)) {
       final desc =
           '${call.input['description'] ?? call.acp.summary ?? 'Subagent'}';
+      final agentType = switch (call.input['subagent_type']) {
+        final String s when s.trim().isNotEmpty => s.trim(),
+        _ => desc,
+      };
       _activeSubagentTasks[call.claudeId] = _SubagentTaskState(
         toolUseId: call.claudeId,
         convId: convId,
         description: desc,
+        agentType: agentType,
       );
       _emit({
         'type': 'system',
@@ -1923,7 +1945,21 @@ class AgyTransportCore {
       isolateThresholdBytes: subagentIsolateThresholdBytes,
       onIsolateOffload: () => _subagentIsolateOffloadCount++,
       onBytesRead: (bytes) => _subagentBytesReadCount += bytes,
-      onSteps: (steps, isWorking) {
+      onUsage: (entries) {
+        if (_closed) return;
+        final state = _activeSubagentTasks[toolUseId];
+        for (final entry in entries) {
+          _emitSubagentUsage(
+            source: 'subagent',
+            convId: convId,
+            agentId: toolUseId,
+            agentType: state?.agentType,
+            task: state?.description,
+            usage: entry,
+          );
+        }
+      },
+      onSteps: (steps, totalTokens, isWorking) {
         if (_closed) return;
         _emit({
           'type': 'system',
@@ -1933,11 +1969,9 @@ class AgyTransportCore {
         });
         if (_activeSubagentTasks[toolUseId] case final state?) {
           var toolUses = 0;
-          var tokens = 0;
           String? lastReply;
           for (final s in steps) {
             if (s.kind == 'tool') toolUses++;
-            tokens += s.inputTokens + s.outputTokens;
             if (s.kind == 'reply') {
               final text = (s.detail ?? s.title).trim();
               if (text.isNotEmpty) lastReply = text;
@@ -1945,7 +1979,7 @@ class AgyTransportCore {
           }
           state
             ..toolUses = toolUses
-            ..tokens = tokens
+            ..tokens = totalTokens
             ..lastReply = lastReply ?? state.lastReply;
           if (isWorking) {
             final last = steps.last;
@@ -1956,7 +1990,7 @@ class AgyTransportCore {
               'tool_use_id': toolUseId,
               'description': last.title,
               'last_tool_name': ?last.toolName,
-              'usage': {'total_tokens': tokens, 'tool_uses': toolUses},
+              'usage': {'total_tokens': totalTokens, 'tool_uses': toolUses},
             });
           } else {
             final failed = steps.isNotEmpty && steps.last.kind == 'error';
@@ -2227,6 +2261,7 @@ class AgyTransportCore {
       brainDir: brainDir,
       swarmId: session,
       activeSince: _processBornAt,
+      recordUsageSince: options.resume != null ? _usageSince : null,
       onSnapshot: (snapshot) {
         if (_closed) return;
         _swarm = snapshot;
@@ -2236,6 +2271,20 @@ class AgyTransportCore {
           'swarm': snapshot.toJson(),
         });
       },
+      onWorkerUsage: (events) {
+        if (_closed) return;
+        for (final event in events) {
+          _emitSubagentUsage(
+            source: 'swarm',
+            convId: event.conversationId,
+            agentId: 'swarm-worker:${event.memberName}',
+            agentType: event.memberName,
+            task: event.brief,
+            fallbackModel: event.memberModel,
+            usage: event.usage,
+          );
+        }
+      },
     );
     _swarmWatcher = watcher;
     if (asyncInit) {
@@ -2243,6 +2292,40 @@ class AgyTransportCore {
     } else {
       watcher.start();
     }
+  }
+
+  void _emitSubagentUsage({
+    required String source,
+    required String convId,
+    required String agentId,
+    required String? agentType,
+    String? task,
+    String? fallbackModel,
+    required WorkerUsageEntry usage,
+  }) {
+    if (_closed || usage.totalTokens <= 0) return;
+    final model = (usage.model != null && usage.model!.isNotEmpty)
+        ? usage.model!
+        : (fallbackModel != null && fallbackModel.isNotEmpty)
+        ? fallbackModel
+        : (_model ?? 'antigravity');
+    _emit({
+      'type': 'system',
+      'subtype': 'agy_subagent_usage',
+      'source': source,
+      'conv_id': convId,
+      'agent_id': agentId,
+      if (agentType != null && agentType.isNotEmpty) 'agent_type': agentType,
+      if (task != null && task.isNotEmpty) 'task': task,
+      'step_index': usage.stepIndex,
+      if (usage.time != null && usage.time!.isNotEmpty) 'at': usage.time,
+      'model': model,
+      'input_tokens': usage.inputTokens,
+      'cache_read_tokens': usage.cacheReadTokens,
+      'cache_write_tokens': usage.cacheWriteTokens,
+      'output_tokens': usage.outputTokens,
+      'reasoning_tokens': usage.reasoningTokens,
+    });
   }
 
   /// Short-TTL process-wide cache of [ForeignBrief] so switching conversations
@@ -4400,11 +4483,13 @@ class _SubagentTaskState {
     required this.toolUseId,
     required this.convId,
     required this.description,
+    this.agentType,
   });
 
   final String toolUseId;
   final String convId;
   final String description;
+  final String? agentType;
   int toolUses = 0;
   int tokens = 0;
   String? lastReply;
@@ -4413,7 +4498,9 @@ class _SubagentTaskState {
 class _SubagentTranscriptState {
   int offset = 0;
   String? trailingLine;
-  final WorkerTranscriptAccumulator accumulator = WorkerTranscriptAccumulator();
+  final WorkerTranscriptAccumulator accumulator = WorkerTranscriptAccumulator(
+    collectUsage: true,
+  );
 
   void reset() {
     offset = 0;
@@ -4532,6 +4619,7 @@ class _SubagentTranscriptWatch {
     required this.isolateThresholdBytes,
     required this.onSteps,
     required this.onDone,
+    this.onUsage,
     this.onIsolateOffload,
     this.onBytesRead,
   });
@@ -4543,8 +4631,14 @@ class _SubagentTranscriptWatch {
   final int idlePollsToStop;
   final int missingPollsToStop;
   final int isolateThresholdBytes;
-  final void Function(List<SwarmWorkerStep> steps, bool isWorking) onSteps;
+  final void Function(
+    List<SwarmWorkerStep> steps,
+    int totalTokens,
+    bool isWorking,
+  )
+  onSteps;
   final void Function(bool forcedStopped) onDone;
+  final void Function(List<WorkerUsageEntry> entries)? onUsage;
   final void Function()? onIsolateOffload;
   final void Function(int bytes)? onBytesRead;
 
@@ -4552,6 +4646,7 @@ class _SubagentTranscriptWatch {
   DateTime? _lastMtime;
   int? _lastSize;
   _SubagentTranscriptState _state = _SubagentTranscriptState();
+  final Set<int> _reportedSteps = {};
   bool _inFlight = false;
   bool _pendingPoll = false;
   bool _working = true;
@@ -4666,6 +4761,8 @@ class _SubagentTranscriptWatch {
       onBytesRead?.call(res.bytesRead);
     }
 
+    _flushUsage();
+
     final summary = res.summary;
     if (!summary.hasTranscript || summary.steps.isEmpty) {
       _missingPolls++;
@@ -4676,7 +4773,22 @@ class _SubagentTranscriptWatch {
     }
     _missingPolls = 0;
     _working = !_forcedStopped && summary.isWorking;
-    onSteps(summary.steps, _working);
+    onSteps(summary.steps, summary.totalTokens, _working);
+  }
+
+  void _flushUsage() {
+    final callback = onUsage;
+    final pending = _state.accumulator.takeUsage(
+      trailingLine: _state.trailingLine,
+    );
+    if (callback == null || _disposed || pending.isEmpty) return;
+    final fresh = <WorkerUsageEntry>[
+      for (final entry in pending)
+        if (_reportedSteps.add(entry.stepIndex)) entry,
+    ];
+    if (fresh.isNotEmpty) {
+      callback(fresh);
+    }
   }
 
   void _finish() {
