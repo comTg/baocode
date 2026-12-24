@@ -4270,6 +4270,80 @@ void main() {
       kernel.dispose();
     });
 
+    test('interruptStopsBackgroundTasks follows interrupt_spares_background_v1 '
+        'from initialize/init and preserves background subagent permissions '
+        'when the main turn is cancelled', () async {
+      final cli = FakeCli(
+        answers: {
+          'initialize': {
+            ...FakeCli._initialize,
+            'capabilities': [
+              'interrupt_send_now_v1',
+              'interrupt_spares_background_v1',
+            ],
+          },
+        },
+      );
+      final (:kernel, :transcript, :events) = claude(cli);
+      // Before starting, conservative default assumes interrupt stops them.
+      expect(kernel.interruptStopsBackgroundTasks, isTrue);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'go'));
+      await pumpEventQueue();
+      expect(kernel.interruptStopsBackgroundTasks, isFalse);
+
+      // Push a background subagent permission and a main-turn permission.
+      cli
+        ..push({
+          'type': 'control_request',
+          'request_id': 'perm-sub',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'Edit',
+            'tool_use_id': 't-sub',
+            'agent_id': 'a1',
+            'input': {'file_path': 'a.txt'},
+          },
+        })
+        ..push({
+          'type': 'control_request',
+          'request_id': 'perm-main',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'Bash',
+            'tool_use_id': 't-main',
+            'input': {'command': 'ls'},
+          },
+        });
+      await pumpEventQueue();
+
+      kernel.cancel();
+      await pumpEventQueue();
+
+      final resolvedIds = [
+        for (final event in events)
+          if (event is InteractionResolved) event.requestId,
+      ];
+      expect(resolvedIds, contains('perm-main'));
+      expect(resolvedIds, isNot(contains('perm-sub')));
+
+      // The preserved background subagent permission can still be answered.
+      kernel.answer(
+        'perm-sub',
+        const ApprovalAnswer(ApprovalDecision.allowOnce),
+      );
+      await pumpEventQueue();
+      expect(
+        cli.written.any(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response'] as Map)['request_id'] == 'perm-sub',
+        ),
+        isTrue,
+      );
+      kernel.dispose();
+    });
+
     test('a turn stopped as soon as sent stays stopped; the CLI\'s notes of '
         'the interruption do not show', () async {
       final cli = FakeCli();
@@ -6696,6 +6770,50 @@ void main() {
       expect(kernel.health.message, contains('home-imac'));
       expect(kernel.health.message, contains('security unlock-keychain'));
       expect(kernel.health.message, contains('CLAUDE_CODE_OAUTH_TOKEN'));
+      kernel.dispose();
+    });
+
+    test('org-disabled Claude subscription 403 on SSH does not append '
+        'keychain/not-logged-in hint', () async {
+      late FakeCli cli;
+      final transcript = Transcript();
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: 'ssh://home-imac/Users/me/p'),
+        start: (_) async => cli = FakeCli(),
+      );
+      final sub = kernel.events.listen(transcript.apply);
+      addTearDown(sub.cancel);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      const orgError =
+          'Your organization has disabled Claude subscription access for '
+          'Claude Code · Use an Anthropic API key instead, or ask your admin '
+          'to enable access';
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': true,
+        'api_error_status': 403,
+        'api_error_code': 'oauth_not_allowed_for_organization',
+        'api_error_type': 'permission_error',
+        'result': orgError,
+      });
+      await pumpEventQueue();
+      final notice = shown(transcript).last;
+      expect(notice, 'notice error: $orgError');
+      expect(notice, isNot(contains('security unlock-keychain')));
+      expect(notice, isNot(contains('not logged in')));
+
+      // Even on stderr exit without structured fields, the org-disabled phrase
+      // must not be rewritten to the not-logged-in hint.
+      cli.push(ClaudeExit.message(1, orgError));
+      await pumpEventQueue();
+      expect(
+        kernel.health.message,
+        isNot(contains('security unlock-keychain')),
+      );
+      expect(kernel.health.message, isNot(contains('not logged in')));
       kernel.dispose();
     });
 

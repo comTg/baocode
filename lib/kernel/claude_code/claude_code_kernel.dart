@@ -161,6 +161,7 @@ class ClaudeCodeKernel
     ClaudeHistoryReader? readHistory,
     ClaudeHistoryReader? readOutline,
     ClaudeHistoryPager? readHistoryPage,
+    Future<SwarmSnapshot?> Function(String)? readSwarm,
     ClaudeHistoryUntilPager? readHistoryUntil,
     ClaudeEarlierSearcher? searchEarlierHistory,
     this._readGoal,
@@ -255,6 +256,7 @@ class ClaudeCodeKernel
       String? before,
     }) async => ClaudeHistoryPage.whole(await readHistory!(session));
     _readOutline = readOutline ?? readHistory;
+    _readSwarm = readSwarm ?? _loadSwarmSnapshot;
     final pager = readHistoryPage ?? (readHistory == null ? null : wholePage);
     if ((_context.resume, pager) case (final session?, final read?)) {
       _pager = read;
@@ -336,6 +338,16 @@ class ClaudeCodeKernel
   /// first discovery so [loadEarlier] interleaves earlier pages' board posts
   /// and populates earlier worker cards in place.
   SwarmSnapshot? _restoredSwarm;
+
+  /// Whether at least one live `swarm_update` has already arrived in this
+  /// kernel instance, so the resumed-session fallback only evaluates the first
+  /// live snapshot.
+  bool _liveSwarmSeen = false;
+
+  /// UTC timestamp of the first user turn sent in this kernel instance, used
+  /// to distinguish pre-existing swarm history from a swarm newly started
+  /// after resuming a conversation.
+  DateTime? _firstSentAt;
 
   /// Earliest entry UTC timestamp loaded so far, used as the upper bound when
   /// interleaving swarm board posts into an earlier page.
@@ -724,6 +736,11 @@ class ClaudeCodeKernel
   /// says (`interrupt_send_now_v1`).
   bool _sendsNow = false;
 
+  /// Whether a plain `interrupt` stops only the running turn and leaves
+  /// background tasks running, as its init says
+  /// (`interrupt_spares_background_v1`).
+  bool _interruptSparesBackground = false;
+
   /// When the usage limit the last turn hit resets (see
   /// [ReportsUsageLimit]): the account's own plan's, or every ChatGPT
   /// account of a provider out of quota; another provider's limits are
@@ -839,6 +856,7 @@ class ClaudeCodeKernel
   /// Reads it, of each line at least what [_results] and [_qoderRounds] are
   /// counted by: only that where it can, the whole being large.
   ClaudeHistoryReader? _readOutline;
+  late final Future<SwarmSnapshot?> Function(String) _readSwarm;
 
   /// [_contextDetail], its tool calls' results as counted here.
   ContextDetail? get _shownDetail => switch (_contextDetail) {
@@ -1206,7 +1224,22 @@ class ClaudeCodeKernel
     );
   }
 
+  void _resolvePermissions({bool keepAgents = false}) {
+    if (_permissions.isEmpty) return;
+    for (final MapEntry(key: id, value: permission)
+        in _permissions.entries.toList()) {
+      if (keepAgents && permission.request?['agent_id'] != null) continue;
+      _permissions.remove(id);
+      if (!_disposed) emit(InteractionResolved(nextSeq, id));
+      if (permission.sdk case final sdk? when !sdk.isCompleted) {
+        sdk.complete(null);
+      }
+    }
+  }
+
   void _teardown() {
+    // Approvals that outlive the main turn still belong to this transport.
+    _resolvePermissions();
     _usage?.close();
     _usage = null;
     unawaited(_subscription?.cancel());
@@ -1225,6 +1258,8 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _sendsNow = false;
+    _interruptSparesBackground = false;
     _cliWorking = false;
     _releaseWanted = false;
   }
@@ -1412,6 +1447,7 @@ class ClaudeCodeKernel
       }
     }
     _sent[turn.id] = turn;
+    _firstSentAt ??= DateTime.now().toUtc();
     if (_turn != null && _running && _providerKey != _launchedProvider) {
       // Another upstream picked while a turn runs (one retrying a provider
       // out of its usage, say): the message is for it, not for the process
@@ -1666,13 +1702,7 @@ class ClaudeCodeKernel
         qoderCredits: usage.qoderCredits,
       );
     }
-    for (final MapEntry(key: id, value: permission) in _permissions.entries) {
-      emit(InteractionResolved(nextSeq, id));
-      if (permission.sdk case final sdk? when !sdk.isCompleted) {
-        sdk.complete(null);
-      }
-    }
-    _permissions.clear();
+    _resolvePermissions(keepAgents: _interruptSparesBackground);
     // Stopped too: its work folds all the same (the session file tells it
     // was stopped). Unprompted turns have no prompt uuid in the session file,
     // so key them by the final assistant message's uuid instead — unless they
@@ -2038,6 +2068,9 @@ class ClaudeCodeKernel
   @override
   void moveToBackground(String toolUseId) =>
       _tell('background_tasks', {'tool_use_id': toolUseId});
+
+  @override
+  bool get interruptStopsBackgroundTasks => !_interruptSparesBackground;
 
   // --- MCP servers ------------------------------------------------------------------
 
@@ -2524,9 +2557,12 @@ class ClaudeCodeKernel
         _reportedModel = message['model'] as String?;
         // Started again on the model picked, not on the one in its place.
         if (_reportedModel != _fallback) _fallback = null;
-        _sendsNow = (message['capabilities'] as List? ?? const []).contains(
-          'interrupt_send_now_v1',
-        );
+        if (message['capabilities'] case final List<Object?> capabilities) {
+          _sendsNow = capabilities.contains('interrupt_send_now_v1');
+          _interruptSparesBackground = capabilities.contains(
+            'interrupt_spares_background_v1',
+          );
+        }
         if (message.containsKey('effort')) {
           _appliedEffort = message['effort'] as String?;
         }
@@ -2611,6 +2647,20 @@ class ClaudeCodeKernel
       case 'system' when message['subtype'] == 'swarm_update':
         if (message['swarm'] case final Map<Object?, Object?> raw) {
           final snapshot = SwarmSnapshot.fromJson(raw.cast<String, Object?>());
+          if (!_liveSwarmSeen &&
+              _context.resume != null &&
+              _restoredSwarm == null) {
+            if (_firstSentAt case final firstSentAt?) {
+              final cutoff = firstSentAt.subtract(const Duration(seconds: 5));
+              if (_translator.recordSwarmHistoryBefore(snapshot, cutoff)) {
+                _restoredSwarm = snapshot;
+              }
+            } else {
+              _restoredSwarm = snapshot;
+              _translator.recordSwarmHistory(snapshot);
+            }
+          }
+          _liveSwarmSeen = true;
           _translator.applySwarm(snapshot);
           emit(SwarmReported(nextSeq, snapshot));
         }
@@ -2940,7 +2990,9 @@ class ClaudeCodeKernel
             NoticeItem(
               NoticeKind.error,
               // On a host over SSH: what may be why, and what to do.
-              host != null && _notLoggedIn(error)
+              host != null &&
+                      !_isPermissionError(message) &&
+                      _notLoggedIn(error)
                   ? '$error\n\n${remoteLoginHint(host)}'
                   : error,
             ),
@@ -3671,9 +3723,20 @@ class ClaudeCodeKernel
     }
   }
 
-  /// Whether [text] says Claude Code is not logged in.
+  /// Whether a `result` error message is an authenticated permission denial
+  /// (e.g. HTTP 403 `oauth_not_allowed_for_organization`), not a missing login.
+  static bool _isPermissionError(Map<String, Object?> message) =>
+      message['api_error_type'] == 'permission_error' ||
+      message['api_error_code'] == 'oauth_not_allowed_for_organization';
+
+  /// Whether [text] says Claude Code is not logged in (excluding authenticated
+  /// organization-policy denials that mention "API key" as an alternative).
   static bool _notLoggedIn(String text) {
     final lower = text.toLowerCase();
+    if (lower.contains('disabled claude subscription access') ||
+        lower.contains('oauth_not_allowed_for_organization')) {
+      return false;
+    }
     return lower.contains('login') ||
         lower.contains('api key') ||
         lower.contains('authenticat');
@@ -3786,7 +3849,7 @@ class ClaudeCodeKernel
     }
     final brainDir = agyLocalBrainDir();
     if (brainDir == null) return null;
-    return readSwarmSnapshotSync(brainDir, agySessionId);
+    return readSwarmSnapshot(brainDir, agySessionId);
   }
 
   Future<void> _replay(ClaudeHistoryPager read, SessionRecord session) async {
@@ -3802,7 +3865,7 @@ class ClaudeCodeKernel
       final agySessionId = _findAgySessionId(page.entries);
       SwarmSnapshot? restoredSwarm;
       if (agySessionId != null) {
-        restoredSwarm = await _loadSwarmSnapshot(agySessionId);
+        restoredSwarm = await _readSwarm(agySessionId);
         if (_disposed) return;
         _restoredSwarm = restoredSwarm;
       }
@@ -3989,7 +4052,7 @@ class ClaudeCodeKernel
       var discoveredSwarm = false;
       if (_restoredSwarm == null) {
         if (_findAgySessionId(page.entries) case final agyId?) {
-          final restored = await _loadSwarmSnapshot(agyId);
+          final restored = await _readSwarm(agyId);
           if (_disposed) return;
           if (restored != null) {
             _restoredSwarm = restored;
@@ -4069,6 +4132,12 @@ class ClaudeCodeKernel
   // --- Options ------------------------------------------------------------------------
 
   void _applyInitialize(Map<String, Object?> response) {
+    if (response['capabilities'] case final List<Object?> capabilities) {
+      _sendsNow = capabilities.contains('interrupt_send_now_v1');
+      _interruptSparesBackground = capabilities.contains(
+        'interrupt_spares_background_v1',
+      );
+    }
     // Claude Code's own models are those it lists set up as the user has
     // it: one on a provider lists what the provider's names stand in for.
     final own = _launchedProvider.isEmpty;
