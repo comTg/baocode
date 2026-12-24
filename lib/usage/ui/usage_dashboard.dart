@@ -145,7 +145,9 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   @override
   void initState() {
     super.initState();
-    _ledger.addListener(_changed);
+    _ledger
+      ..addListener(_changed)
+      ..holdDays(this);
     _settingsVersion = _ledger.settingsVersion;
     UsagePrices.current.addListener(_repriced);
     unawaited(_load());
@@ -155,8 +157,12 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   void didUpdateWidget(UsageSettingsPage old) {
     super.didUpdateWidget(old);
     if (old.ledger != widget.ledger) {
-      (old.ledger ?? UsageLedger.current).removeListener(_changed);
-      _ledger.addListener(_changed);
+      (old.ledger ?? UsageLedger.current)
+        ..removeListener(_changed)
+        ..releaseDays(this);
+      _ledger
+        ..addListener(_changed)
+        ..holdDays(this);
       _settingsVersion = _ledger.settingsVersion;
       unawaited(_load());
     }
@@ -166,7 +172,9 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   void dispose() {
     _resetTimer?.cancel();
     _reload?.cancel();
-    _ledger.removeListener(_changed);
+    _ledger
+      ..removeListener(_changed)
+      ..releaseDays(this);
     UsagePrices.current.removeListener(_repriced);
     super.dispose();
   }

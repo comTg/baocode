@@ -339,8 +339,63 @@ class UsageLedger extends ChangeNotifier {
   Map<String, Set<String>>? _index;
   bool _indexChanged = false;
 
-  /// Decoded days, those before today: they no longer change.
+  /// Decoded days, those before today: they no longer change. Several times
+  /// their files' size: only some stay ([_keptCalls]), but while someone
+  /// asks for them again and again ([holdDays]).
   final Map<String, List<UsageCall>> _decoded = {};
+
+  /// How many calls [_decoded] keeps with no one holding them.
+  static const _keptCalls = 5000;
+
+  final Set<Object> _holders = Set.identity();
+
+  /// [by] shows many days' calls ([range]), read again as calls come: the
+  /// days stay decoded until it is done with them ([releaseDays]).
+  void holdDays(Object by) => _holders.add(by);
+
+  void releaseDays(Object by) {
+    if (_holders.remove(by)) _trimDecoded();
+  }
+
+  void _trimDecoded() {
+    if (_holders.isNotEmpty) return;
+    var calls = _decoded.values.fold(0, (sum, day) => sum + day.length);
+    // The latest days, most asked for, go last.
+    for (final day in _decoded.keys.toList()..sort()) {
+      if (calls <= _keptCalls) return;
+      calls -= _decoded.remove(day)!.length;
+    }
+  }
+
+  /// The calls of the conversations last asked for ([ofSession]) on the days
+  /// before today: each open one asks, and a day's others are not its.
+  final Map<String, Map<String, List<UsageCall>>> _ofSessions = {};
+  static const _keptSessions = 32;
+
+  /// Grows as calls of a day before today are kept or deleted: ones read
+  /// meanwhile are not to be kept as they were.
+  int _pastVersion = 0;
+
+  void _trimSessions() {
+    int calls(Map<String, List<UsageCall>> days) =>
+        days.values.fold(0, (sum, day) => sum + day.length);
+    var total = _ofSessions.values.fold(0, (sum, days) => sum + calls(days));
+    while (_ofSessions.length > _keptSessions ||
+        (total > _keptCalls && _ofSessions.length > 1)) {
+      total -= calls(_ofSessions.remove(_ofSessions.keys.first)!);
+    }
+  }
+
+  /// The decoded calls kept, for tests.
+  @visibleForTesting
+  ({int days, int sessions, int live}) get keptDecoded => (
+    days: _decoded.values.fold(0, (sum, day) => sum + day.length),
+    sessions: _ofSessions.values.fold(
+      0,
+      (sum, days) => days.values.fold(sum, (sum, day) => sum + day.length),
+    ),
+    live: _live.values.fold(0, (sum, day) => sum + day.length),
+  );
 
   /// Today's, as kept this run (and read).
   final Map<String, List<UsageCall>> _live = {};
@@ -386,6 +441,10 @@ class UsageLedger extends ChangeNotifier {
     lines.add(kept.encode());
     (_live[day] ??= []).add(kept);
     _decoded.remove(day);
+    if (day != dayOf(_clock())) {
+      _pastVersion++;
+      _ofSessions[session]?.remove(day);
+    }
     if (session != null) {
       final days = (_index ??= {})[session] ??= {};
       if (days.add(day)) _indexChanged = true;
@@ -520,6 +579,11 @@ class UsageLedger extends ChangeNotifier {
   Future<List<UsageCall>> _readDays(List<String> days) async {
     final today = dayOf(_clock());
     _liveLoaded.removeWhere((day) => day != today);
+    if (_live.keys.any((day) => day != today)) {
+      // Over: in its file, read from there from now on.
+      flush();
+      _live.removeWhere((day, _) => day != today);
+    }
     final missing = [
       for (final day in days)
         if (!_decoded.containsKey(day) &&
@@ -575,6 +639,7 @@ class UsageLedger extends ChangeNotifier {
             .toList()
           ..sort();
     final calls = await _readDays(days);
+    _trimDecoded();
     return [
       for (final call in calls)
         if ((from == null || !call.at.isBefore(from)) &&
@@ -586,10 +651,36 @@ class UsageLedger extends ChangeNotifier {
   /// [session]'s calls.
   Future<List<UsageCall>> ofSession(String session) async {
     final days = (await _sessions())[session]?.toList() ?? <String>[];
-    final calls = await _readDays(days..sort());
-    return [
+    final today = dayOf(_clock());
+    List<UsageCall> own(Iterable<UsageCall> calls) => [
       for (final call in calls)
         if (call.session == session) call,
+    ];
+    // The one asked for last goes last.
+    final kept = _ofSessions.remove(session) ?? {};
+    _ofSessions[session] = kept;
+    final past = {
+      for (final day in days)
+        if (day != today) day: kept[day],
+    };
+    final missing = [
+      for (final MapEntry(:key, :value) in past.entries)
+        if (value == null) key,
+    ]..sort();
+    if (missing.isNotEmpty) {
+      final version = _pastVersion;
+      final read = {for (final day in missing) day: <UsageCall>[]};
+      for (final call in own(await _readDays(missing))) {
+        read[dayOf(call.at)]?.add(call);
+      }
+      _trimDecoded();
+      past.addAll(read);
+      if (version == _pastVersion) kept.addAll(read);
+      _trimSessions();
+    }
+    return [
+      for (final calls in past.values) ...?calls,
+      if (days.contains(today)) ...own(await _readDays([today])),
     ]..sort((a, b) => a.at.compareTo(b.at));
   }
 
@@ -657,6 +748,8 @@ class UsageLedger extends ChangeNotifier {
       _decoded.remove(day);
       _live.remove(day);
       _liveLoaded.remove(day);
+      _pastVersion++;
+      _ofSessions.clear();
       if (whole) _forgetDay(day);
     }
     // A conversation's own calls all gone: none of it is kept.
