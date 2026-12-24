@@ -58,6 +58,83 @@ Future<ProcessRun> runProcess(
   );
 }
 
+/// Runs [executable] with [arguments] to completion on the isolate of
+/// [onProcessIsolate], returning a [ProcessResult] without blocking the
+/// caller's isolate (on Windows, `Process.start`/`Process.run` calls
+/// `CreateProcessW` synchronously on the calling isolate's thread).
+///
+/// When [timeout] is given and elapses before the child exits, the child is
+/// killed and a [TimeoutException] is thrown.
+Future<ProcessResult> runCommandOnProcessIsolate(
+  String executable,
+  List<String> arguments, {
+  String? workingDirectory,
+  Map<String, String>? environment,
+  bool includeParentEnvironment = true,
+  bool runInShell = false,
+  Duration? timeout,
+  bool allowMalformedUtf8 = true,
+}) {
+  final args = List<String>.of(arguments);
+  final env = environment == null ? null : Map<String, String>.of(environment);
+  final result = onProcessIsolate(
+    () => _runCommand(
+      executable,
+      args,
+      workingDirectory: workingDirectory,
+      environment: env,
+      includeParentEnvironment: includeParentEnvironment,
+      runInShell: runInShell,
+      timeout: timeout,
+      allowMalformedUtf8: allowMalformedUtf8,
+    ),
+  );
+  // Bound the caller's wait even if the worker is blocked in CreateProcessW.
+  return timeout == null ? result : result.timeout(timeout);
+}
+
+Future<ProcessResult> _runCommand(
+  String executable,
+  List<String> arguments, {
+  String? workingDirectory,
+  Map<String, String>? environment,
+  required bool includeParentEnvironment,
+  required bool runInShell,
+  required Duration? timeout,
+  required bool allowMalformedUtf8,
+}) async {
+  final process = await Process.start(
+    executable,
+    arguments,
+    workingDirectory: workingDirectory,
+    environment: environment,
+    includeParentEnvironment: includeParentEnvironment,
+    runInShell: runInShell,
+  );
+  final decoder = Utf8Decoder(allowMalformed: allowMalformedUtf8);
+  // Subscribe to both streams immediately. Invalid UTF-8 may otherwise
+  // surface as an unhandled error before the process exits. Descendants
+  // can keep the pipes open after exit, so bound the entire wait.
+  final done = Future.wait<Object>([
+    process.exitCode,
+    process.stdout.transform(decoder).join(),
+    process.stderr.transform(decoder).join(),
+  ], eagerError: true);
+  unawaited(process.stdin.close().catchError((Object _) {}));
+  try {
+    final results = await (timeout == null ? done : done.timeout(timeout));
+    return ProcessResult(
+      process.pid,
+      results[0] as int,
+      results[1],
+      results[2],
+    );
+  } on Object {
+    process.kill();
+    rethrow;
+  }
+}
+
 /// A [ProcessRun] on its way, its output not copied.
 final class _Sent {
   const _Sent(this.exitCode, this.stdout, this.stderr);
