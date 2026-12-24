@@ -233,6 +233,7 @@ class IdeGitMergeDialogState extends State<IdeGitMergeDialog> {
         );
         if (highlight != null) {
           _highlights[pane] = highlight..addListener(_repaint);
+          controller.commentsAt = highlight.commentsAt;
         }
       }
       setState(() {});
