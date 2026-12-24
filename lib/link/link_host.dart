@@ -1638,6 +1638,7 @@ class LinkHost extends ChangeNotifier {
     'modelChoices': true,
     'sessionChoices': true,
     'queueActions': true,
+    'queueHold': true,
     'chatActions': true,
     'questionAnswers': true,
     'filePreview': true,
@@ -1718,6 +1719,7 @@ class LinkHost extends ChangeNotifier {
       // A listed conversation's own controls, as its card has them here:
       // stopped, its plan started, a message edited, its changes kept or
       // undone, renamed, pinned, archived or deleted.
+      case LinkMethods.setQueuedHeld:
       case LinkMethods.cancelQueued:
       case LinkMethods.sendQueuedNow:
       case LinkMethods.moveQueued:

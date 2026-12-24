@@ -317,6 +317,10 @@ abstract interface class QueuesMessages {
   /// or within it.
   QueuedMessages get queuedMessages;
 
+  /// The actual pending turn, including its mentions and private notes.
+  /// Reordering may have reissued it under a new id.
+  KernelTurn? queuedTurn(String turnId);
+
   /// Takes back a queued message not yet started; completes with whether
   /// it was (it may have started meanwhile).
   Future<bool> cancelQueued(String turnId);

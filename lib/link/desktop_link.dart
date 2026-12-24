@@ -216,6 +216,7 @@ class DesktopLink extends ChangeNotifier {
     );
   }
 
+  bool get supportsQueueHold => supportsQueueActions && _active!.queueHold;
   bool get supportsQueueActions => connected && _active!.queueActions;
   bool get supportsChatActions => connected && _active!.chatActions;
 
@@ -602,6 +603,7 @@ class DesktopLink extends ChangeNotifier {
       ..peer = peer
       ..modelChoices = hello['modelChoices'] == true
       ..sessionChoices = hello['sessionChoices'] == true
+      ..queueHold = hello['queueHold'] == true
       ..queueActions = hello['queueActions'] == true
       ..chatActions = hello['chatActions'] == true
       ..questionAnswers = hello['questionAnswers'] == true
@@ -938,6 +940,24 @@ class DesktopLink extends ChangeNotifier {
   Future<void> editQueued(DesktopSession current, String id, String text) =>
       _control(current, LinkMethods.editQueued, {'id': id, 'text': text});
 
+  Future<void> setQueuedHeld(
+    DesktopSession current,
+    String id,
+    bool held,
+  ) async {
+    if (!supportsQueueHold) {
+      throw const LinkRemoteException(LinkErrors.unsupported, 'Queue hold');
+    }
+    final reply = await _queueAction(
+      current,
+      LinkMethods.setQueuedHeld,
+      id,
+      held: held,
+    );
+    if (reply case {'changed': true}) return;
+    throw const LinkRemoteException('gone', 'No longer queued');
+  }
+
   Future<bool> cancelQueued(DesktopSession current, String id) async {
     final reply = await _queueAction(current, LinkMethods.cancelQueued, id);
     return switch (reply) {
@@ -959,6 +979,7 @@ class DesktopLink extends ChangeNotifier {
     String method,
     String id, {
     int? index,
+    bool? held,
   }) {
     final peer = _sessionPeer(current);
     if (!supportsQueueActions) {
@@ -968,6 +989,7 @@ class DesktopLink extends ChangeNotifier {
       'session': current.id,
       'id': id,
       'index': ?index,
+      'held': ?held,
     });
   }
 
@@ -1312,6 +1334,7 @@ class _DesktopConnection {
   bool creating = false;
   bool modelChoices = false;
   bool sessionChoices = false;
+  bool queueHold = false;
   bool queueActions = false;
   bool chatActions = false;
   bool questionAnswers = false;
@@ -1641,7 +1664,10 @@ class DesktopSession extends ChangeNotifier
         if (entry case {'id': final String id, 'item': final Object item}
             when id.isNotEmpty)
           if (ChatCodec.decode(item) case final UserMessageItem message)
-            (id, message),
+            (
+              id,
+              entry['held'] == true ? message.copyWith(held: true) : message,
+            ),
     ]);
   }
 

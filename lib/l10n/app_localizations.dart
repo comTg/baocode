@@ -6050,6 +6050,42 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 queued} other{{count} queued}} · joins the current task'**
   String queuedMessagesDuringTurn(int count);
 
+  /// No description provided for @queuedAllHeld.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 on hold} other{{count} on hold}} · won\'t auto-send'**
+  String queuedAllHeld(int count);
+
+  /// No description provided for @queuedMixed.
+  ///
+  /// In en, this message translates to:
+  /// **'{active, plural, =1{1 queued} other{{active} queued}} · {held, plural, =1{1 on hold} other{{held} on hold}}'**
+  String queuedMixed(int active, int held);
+
+  /// No description provided for @queuedHeldBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold'**
+  String get queuedHeldBadge;
+
+  /// No description provided for @queuedHold.
+  ///
+  /// In en, this message translates to:
+  /// **'Hold (don\'t auto-send when done)'**
+  String get queuedHold;
+
+  /// No description provided for @queuedUnhold.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume auto-send'**
+  String get queuedUnhold;
+
+  /// No description provided for @queuedSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send now'**
+  String get queuedSend;
+
   /// No description provided for @queuedImages.
   ///
   /// In en, this message translates to:

@@ -181,7 +181,7 @@ class WorkspaceTaskRunner implements TaskRunner {
         state: TaskRunState.skipped,
       );
     }
-    if (chat.isStreaming || chat.queued.isNotEmpty) {
+    if (chat.isStreaming || chat.hasQueuedWork) {
       throw const TaskNotStarted(TaskReason.busy, state: TaskRunState.skipped);
     }
     return thread;
@@ -302,7 +302,7 @@ class WorkspaceTaskRunner implements TaskRunner {
       final error = _error(session);
       if (thread.status == ThreadStatus.needsInput) {
         followed.report(TaskRunState.waiting, session: thread.id);
-      } else if (session.isStreaming || session.queued.isNotEmpty) {
+      } else if (session.isStreaming || session.hasQueuedWork) {
         followed.report(TaskRunState.running, session: thread.id);
       } else if (session.lastTurnEndSeq > followed.from || error != null) {
         _followed.remove(thread);

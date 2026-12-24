@@ -1767,6 +1767,10 @@ class ClaudeCodeKernel
   }
 
   @override
+  KernelTurn? queuedTurn(String turnId) =>
+      _queued.contains(turnId) ? _sent[turnId] : null;
+
+  @override
   Future<bool> cancelQueued(String turnId) async {
     if (!_queued.contains(turnId)) return false;
     if (_held.remove(turnId) != null) {

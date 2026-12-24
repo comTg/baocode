@@ -312,7 +312,8 @@ class ChatSession extends ChangeNotifier
   /// in one still to (a message queued behind it is not told it again).
   int _toldThrough(String kernel) {
     var through = _handoff?.seen[kernel] ?? -1;
-    for (final pending in _pendingContext.values) {
+    for (final MapEntry(key: id, value: pending) in _pendingContext.entries) {
+      if (_held.containsKey(id)) continue;
       if (pending.kernel == kernel && pending.through > through) {
         through = pending.through;
       }
@@ -367,6 +368,32 @@ class ChatSession extends ChangeNotifier
     }
     _cache.clear();
     if (active) {
+      // Text deltas and tool events must not rebuild the queue.
+      switch (event) {
+        case ItemUpserted(:final id, item: UserMessageItem(:final queued)):
+          if (queued && !binding.transcript.queuedInPlace) {
+            if (!_queueOrder.contains(id)) _queueOrder.add(id);
+          } else {
+            _queueOrder.remove(id);
+          }
+        case TurnStarted(:final turnId):
+          _queueOrder.remove(turnId);
+        case ItemRemoved(:final id):
+          if (!_holding.contains(id) && !_held.containsKey(id)) {
+            _queueOrder.remove(id);
+          }
+        case QueueReordered(:final ids):
+          // Only the kernel's slots move. Leave held messages in place.
+          final live = ids.toSet();
+          final present = _queueOrder.toSet();
+          final ordered = ids.where(present.contains).iterator;
+          for (var i = 0; i < _queueOrder.length; i++) {
+            if (live.contains(_queueOrder[i]) && ordered.moveNext()) {
+              _queueOrder[i] = ordered.current;
+            }
+          }
+        default:
+      }
       if (event is TurnEnded) {
         _lastEnd = math.max(_lastEnd + 1, event.seq);
         _lastInterrupted = event.interrupted;
@@ -1613,7 +1640,7 @@ class ChatSession extends ChangeNotifier
     if (!isAgentMessage && before != null) {
       if (beforeQueued == null) _editBeforeIds = null;
       if (!now) {
-        final current = _transcript.queued;
+        final current = queued;
         for (final afterId in before) {
           final at = current.indexWhere((item) => item.$1 == afterId);
           if (at >= 0) {
@@ -1623,7 +1650,6 @@ class ChatSession extends ChangeNotifier
         }
       }
     }
-    final kept = _handoff;
     // Not with a command the agent's CLI takes up itself (`/compact` folds
     // it into a summary): told with the next message. One that takes none
     // (Codex) has its model read what is typed.
@@ -1654,15 +1680,20 @@ class ChatSession extends ChangeNotifier
     if (context != null) {
       _pendingContext[turn.id] = (kernel: kernel.id, through: context.through);
     }
-    kept?.sent(kernel.id, turn.id);
-    _layout = null;
-    _kernel.send(turn);
-    if (targetIndex != null) {
-      if (_kernel case final QueuesMessages kernel) {
-        kernel.moveQueued(turn.id, targetIndex);
-      }
-    }
+    _dispatch(turn, targetIndex);
     return turn.id;
+  }
+
+  void _dispatch(KernelTurn turn, int? targetIndex) {
+    _handoff?.sent(kernel.id, turn.id);
+    _layout = null;
+    if (targetIndex != null && canQueue && !_transcript.queuedInPlace) {
+      _queueOrder.insert(targetIndex.clamp(0, _queueOrder.length), turn.id);
+    }
+    _kernel.send(turn);
+    if (_kernel case final QueuesMessages kernel when targetIndex != null) {
+      kernel.moveQueued(turn.id, _liveIndex(targetIndex));
+    }
   }
 
   /// Where the agent finds [images] as files: they reach it as pictures
@@ -1705,13 +1736,110 @@ class ChatSession extends ChangeNotifier
     return '${hex(8)}-${hex(4)}-4${hex(3)}-$variant${hex(3)}-${hex(12)}';
   }
 
-  /// The messages sent while the agent works, waiting their turn, with
-  /// their ids: the next first. Not in the conversation until taken up.
-  List<(String, UserMessageItem)> get queued => _transcript.queued;
+  final _queueOrder = <String>[];
+  // Only drafts successfully withdrawn from the kernel live here.
+  final _held = <String, ({UserMessageItem item, KernelTurn turn})>{};
+  final _holding = <String>{};
+
+  int _liveIndex(int index) => _held.isEmpty
+      ? index
+      : _queueOrder.take(index).where((id) => !_held.containsKey(id)).length;
+
+  /// Unlike a held draft, these keep a scheduled run or a session tool busy.
+  bool get hasQueuedWork => _transcript.hasQueued;
+
+  /// The visual queue includes drafts no longer owned by the kernel.
+  List<(String, UserMessageItem)> get queued {
+    final live = _transcript.queued;
+    if (_held.isEmpty) return live;
+    final items = {for (final (id, item) in live) id: item};
+    return [
+      for (final id in _queueOrder)
+        if (_held[id]?.item ?? items[id] case final item?) (id, item),
+    ];
+  }
+
+  Future<bool> setQueuedHeld(String id, {required bool held}) async {
+    if (_holding.contains(id)) return false;
+    if (!held) {
+      return _held.containsKey(id) ? _resumeHeld(id) : _queueOrder.contains(id);
+    }
+    if (_held.containsKey(id)) return true;
+    final item = _transcript.queued
+        .where((row) => row.$1 == id)
+        .firstOrNull
+        ?.$2;
+    if (item == null || item.fromAgent != null || item.fromSession != null) {
+      return false;
+    }
+    final agent = switch (_kernel) {
+      final QueuesMessages queue => queue,
+      _ => null,
+    };
+    if (agent == null) return false;
+    final turn = agent.queuedTurn(id);
+    if (turn == null) return false;
+    // ItemRemoved can arrive before the cancellation reply. Don't claim the
+    // draft until the kernel confirms it wasn't already taken up.
+    _holding.add(id);
+    try {
+      if (!await agent.cancelQueued(id) ||
+          _disposed ||
+          !identical(agent, _kernel) ||
+          !_queueOrder.contains(id)) {
+        return false;
+      }
+      _held[id] = (item: item.copyWith(held: true), turn: turn);
+      notifyListeners();
+      return true;
+    } finally {
+      _holding.remove(id);
+      if (!_held.containsKey(id) &&
+          !_transcript.queued.any((row) => row.$1 == id)) {
+        _queueOrder.remove(id);
+      }
+    }
+  }
+
+  bool _resumeHeld(String id, {bool now = false}) {
+    final turn = _held[id]?.turn;
+    if (turn == null ||
+        !canSend ||
+        (turn.images.isNotEmpty && !acceptsImages)) {
+      return false;
+    }
+    final index = _queueOrder.indexOf(id);
+    if (index < 0) return false;
+    final next = KernelTurn(
+      id: newTurnId(),
+      text: turn.text,
+      images: turn.images,
+      mentions: turn.mentions,
+      notes: turn.notes,
+    );
+    _held.remove(id);
+    _queueOrder.remove(id);
+    if (_pendingContext.remove(id) case final context?) {
+      _pendingContext[next.id] = context;
+    }
+    _dispatch(next, isStreaming && !now ? index : null);
+    if (_kernel case final QueuesMessages kernel when now) {
+      kernel.sendQueuedNow(next.id);
+    }
+    notifyListeners();
+    return true;
+  }
 
   /// Takes back the queued message [id]; returns whether it was cancelled
   /// before starting.
   Future<bool> cancelQueued(String id) async {
+    if (_holding.contains(id)) return false;
+    if (_held.remove(id) != null) {
+      _queueOrder.remove(id);
+      _pendingContext.remove(id);
+      notifyListeners();
+      return true;
+    }
     if (_kernel case final QueuesMessages kernel) {
       return _cancelled(id, await kernel.cancelQueued(id));
     }
@@ -1743,15 +1871,14 @@ class ChatSession extends ChangeNotifier
   /// [draft], once taken back (not if it started meanwhile). Remembers its
   /// slot in the queue so resending restores its original order.
   Future<void> editQueued(String id) async {
-    final queued = _transcript.queued;
+    final queued = this.queued;
     final index = queued.indexWhere((item) => item.$1 == id);
     if (index < 0) return;
     final message = queued[index].$2;
     final afterIds = [
       for (var i = index + 1; i < queued.length; i++) queued[i].$1,
     ];
-    if (_kernel case final QueuesMessages kernel
-        when _cancelled(id, await kernel.cancelQueued(id)) && !_disposed) {
+    if (await cancelQueued(id) && !_disposed) {
       _editBeforeIds = afterIds;
       draft.restore(message.text, message.images);
     }
@@ -1772,6 +1899,25 @@ class ChatSession extends ChangeNotifier
         (original.images.isNotEmpty && !acceptsImages)) {
       return false;
     }
+    if (original.held) {
+      final turn = _held[id]?.turn;
+      if (turn == null) return false;
+      final edited = RemoteLocation.isRemote(kernelContext.cwd ?? '')
+          ? text.trim()
+          : PasteStore.offload(text.trim());
+      _held[id] = (
+        turn: KernelTurn(
+          id: id,
+          text: edited,
+          images: turn.images,
+          mentions: turn.mentions,
+          notes: turn.notes,
+        ),
+        item: original.copyWith(text: edited),
+      );
+      notifyListeners();
+      return true;
+    }
     final following = waiting.skip(index + 1).map((row) => row.$1).toList();
     if (!await cancelQueued(id) || _disposed) return false;
     final replacement = send(
@@ -1784,12 +1930,28 @@ class ChatSession extends ChangeNotifier
 
   /// Takes up the queued message [id] now: the turn running stops for it.
   void sendQueuedNow(String id) {
+    if (_holding.contains(id)) return;
+    if (_held.containsKey(id)) {
+      _resumeHeld(id, now: isStreaming);
+      return;
+    }
     if (_kernel case final QueuesMessages kernel) kernel.sendQueuedNow(id);
   }
 
   /// Puts the queued message [id] at [index] among those queued: the next
   /// first.
   void moveQueued(String id, int index) {
+    if (_holding.isNotEmpty) return;
+    if (_held.isNotEmpty) {
+      if (!_queueOrder.remove(id)) return;
+      final target = index.clamp(0, _queueOrder.length);
+      _queueOrder.insert(target, id);
+      if (!_held.containsKey(id)) {
+        (_kernel as QueuesMessages).moveQueued(id, _liveIndex(target));
+      }
+      notifyListeners();
+      return;
+    }
     if (_kernel case final QueuesMessages kernel) kernel.moveQueued(id, index);
   }
 
@@ -1909,6 +2071,8 @@ class ChatSession extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _held.clear();
+    _queueOrder.clear();
     _codexAgentEnabled?.removeListener(_codexAgentChanged);
     draft.removeListener(_draftChanged);
     _quietTimer?.cancel();

@@ -644,6 +644,10 @@ class _Kernel
   }
 
   @override
+  KernelTurn? queuedTurn(String turnId) =>
+      queue.where((turn) => turn.id == turnId).firstOrNull;
+
+  @override
   Future<bool> cancelQueued(String turnId) async {
     final before = queue.length;
     queue.removeWhere((turn) => turn.id == turnId);

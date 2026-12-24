@@ -342,6 +342,36 @@ void main() {
     expect(states().last, TaskRunState.done);
   });
 
+  test(
+    'a held queue item neither keeps a task running nor blocks its next run',
+    () async {
+      final thread = await mine();
+      await runner.start(task(session: 'mine'), run(), report);
+      await pumpEventQueue();
+      final chat = thread.session;
+      final first = chat.send(const ComposerMessage(text: 'first'))!;
+      final held = chat.send(const ComposerMessage(text: 'wait here'))!;
+      await pumpEventQueue();
+      expect(await chat.setQueuedHeld(held, held: true), isTrue);
+      final cli = clis.last.$2;
+      ends(cli);
+      cli.push({
+        'type': 'command_lifecycle',
+        'command_uuid': first,
+        'state': 'started',
+      });
+      await pumpEventQueue();
+      ends(cli);
+      await pumpEventQueue();
+      expect(chat.queued.single.$2.held, isTrue);
+      expect(states().last, TaskRunState.done);
+      await runner.start(task(session: 'mine'), run(), report);
+      await pumpEventQueue();
+      expect(chat.queued.single.$2.held, isTrue);
+      expect(states().last, TaskRunState.running);
+    },
+  );
+
   test('the conversation, folder, agent or model gone, it says which and '
       'leaves nothing behind', () async {
     final count = workspace.threads.length;

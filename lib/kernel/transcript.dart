@@ -122,6 +122,8 @@ class Transcript {
   InteractionRequest? get pendingInteraction =>
       _pending.isEmpty ? null : _pending.values.first;
 
+  bool get hasQueued => _queued.isNotEmpty;
+
   /// The messages waiting their turn (see [UserMessageItem.queued]), with
   /// their ids, the next first.
   List<(String, UserMessageItem)> get queued => [

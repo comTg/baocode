@@ -1571,6 +1571,24 @@ void main() {
     expect(prompts(), ['Work before pairing']);
     expect(cli.users.last['priority'], 'later');
 
+    expect(client.desktops.supportsQueueHold, isTrue);
+    await tester.tap(button(Codicons.debugPause).last);
+    await sync();
+    expect(remote.queued.last.$2.held, isTrue);
+    expect(thread.session.queued.last.$2.held, isTrue);
+    final heldId = remote.queued.last.$1;
+    await client.desktops.editQueued(remote, heldId, 'Edited while held');
+    await sync();
+    expect(remote.queued.last.$2.held, isTrue);
+    expect(queued().last, 'Edited while held');
+    await client.desktops.editQueued(remote, heldId, 'Another from the laptop');
+    await sync();
+    await tester.tap(button(Codicons.play));
+    await sync();
+    expect(remote.queued.last.$2.held, isFalse);
+    expect(remote.queued.last.$1, isNot(heldId));
+    expect(thread.session.queued.last.$2.held, isFalse);
+
     final drag = await tester.startGesture(
       tester.getCenter(find.text('Another from the laptop')),
     );

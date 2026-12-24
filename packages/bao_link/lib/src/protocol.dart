@@ -23,6 +23,7 @@ abstract final class LinkMethods {
   /// files browsed in a side panel). `"gitChanges": true` and
   /// `"taskOutput": true` offer [gitStatus]/[gitDiff] and [desktopTaskOutput].
   /// `"sessionUsage": true` offers [sessionUsage].
+  /// `"queueHold": true` offers [setQueuedHeld] and the `held` flag on queued rows.
   /// `"chatActions": true` offers [editQueued], [chatMentions] and [chatCommand].
   /// `"qoderUsage": true` opts into the model catalog refresh variant of [quota].
   static const hello = 'hello';
@@ -127,6 +128,12 @@ abstract final class LinkMethods {
   /// Desktop `chatActions`: `{"session"}` → mentionable sessions and
   /// unfinished stash titles. Only selected stash ids go back on `send`.
   static const chatMentions = 'chatMentions';
+
+  /// `{"session", "id", "held": bool}`: marks the queued message `id` as held
+  /// (待定, will not auto-send when the turn ends) or restores it to auto-send.
+  /// Answered with `{"changed": bool}`. `unknown` from a desktop
+  /// before held-queue support.
+  static const setQueuedHeld = 'setQueuedHeld';
 
   /// `{"session", "request", "answer"}`: answers what the agent asked (see
   /// [LinkSessionUpdate.interaction]).

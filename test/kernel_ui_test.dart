@@ -510,6 +510,160 @@ void main() {
     );
   });
 
+  testWidgets('a queued hold refused by the kernel leaves one live message', (
+    tester,
+  ) async {
+    final (:session, :cli) = await pumpScripted(tester);
+    final id = session.send(
+      const ComposerMessage(text: 'already being taken up'),
+    )!;
+    await tester.pump();
+    expect(await session.setQueuedHeld(id, held: true), isFalse);
+    expect(session.queued.single.$2.held, isFalse);
+    expect(session.hasQueuedWork, isTrue);
+    cli.push({
+      'type': 'command_lifecycle',
+      'command_uuid': id,
+      'state': 'started',
+    });
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.queued, isEmpty);
+    expect(await session.setQueuedHeld(id, held: true), isFalse);
+  });
+
+  testWidgets(
+    'a queued hold survives live reordering and does not duplicate on resume',
+    (tester) async {
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        ),
+      );
+      session.send(const ComposerMessage(text: 'first'));
+      final second = session.send(
+        const ComposerMessage(text: 'second'),
+        notes: ['private note'],
+      )!;
+      session.send(const ComposerMessage(text: 'third'));
+      await tester.pump();
+      expect(await session.setQueuedHeld(second, held: true), isTrue);
+      await tester.pump();
+      session.moveQueued(second, 0);
+      expect(session.queued.first.$2.held, isTrue);
+      expect(session.hasQueuedWork, isTrue);
+      expect(await session.setQueuedHeld(second, held: false), isTrue);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(session.queued.map((row) => row.$2.text), [
+        'second',
+        'first',
+        'third',
+      ]);
+      expect(cli.users.last.toString(), contains('private note'));
+      // Moving a turn ahead of the CLI's queue causes the kernel to reissue it.
+      final reissued = session.queued.first.$1;
+      expect(await session.setQueuedHeld(reissued, held: true), isTrue);
+      await tester.pump();
+      expect(session.queued.first.$2.held, isTrue);
+      expect(session.queued, hasLength(3));
+    },
+  );
+
+  testWidgets('a queued message can be marked held (待定) so it stays without auto-sending, '
+      'and resumed later', (tester) async {
+    final (:session, :cli) = await pumpScripted(
+      tester,
+      cli: FakeCli(
+        answers: {
+          'cancel_async_message': {'cancelled': true},
+        },
+      ),
+    );
+    session
+      ..send(const ComposerMessage(text: 'hold me'))
+      ..send(const ComposerMessage(text: 'auto next'));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final panel = find.byType(QueuePanel);
+    expect(panel, findsOneWidget);
+    expect(
+      [for (final (_, item) in session.queued) item.text],
+      ['hold me', 'auto next'],
+    );
+
+    // Click the Hold (pause) button on the first queued row.
+    await tester.tap(
+      find
+          .descendant(
+            of: panel,
+            matching: find.bySemanticsLabel("Hold (don't auto-send when done)"),
+          )
+          .first,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(session.queued, hasLength(2));
+    expect(session.queued[0].$2.text, 'hold me');
+    expect(session.queued[0].$2.held, isTrue);
+    expect(session.queued[1].$2.text, 'auto next');
+    expect(session.queued[1].$2.held, isFalse);
+    expect(
+      find.descendant(of: panel, matching: find.text('Hold')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: panel, matching: find.text('1 queued · 1 on hold')),
+      findsOneWidget,
+    );
+
+    // Hold the second one too -> all held, header updates.
+    await tester.tap(
+      find
+          .descendant(
+            of: panel,
+            matching: find.bySemanticsLabel("Hold (don't auto-send when done)"),
+          )
+          .first,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.queued.every((e) => e.$2.held), isTrue);
+    expect(
+      find.descendant(
+        of: panel,
+        matching: find.text("2 on hold · won't auto-send"),
+      ),
+      findsOneWidget,
+    );
+
+    // End the running turn -> held prompts stay docked and are not sent.
+    final usersBeforeEnd = cli.users.length;
+    cli.push({'type': 'result', 'is_error': false});
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.isStreaming, isFalse);
+    expect(cli.users.length, usersBeforeEnd);
+    expect(session.queued, hasLength(2));
+    expect(panel, findsOneWidget);
+
+    // Remove the second held item while idle.
+    await tester.tap(
+      find.descendant(of: panel, matching: find.byIcon(Codicons.trash)).last,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.queued, hasLength(1));
+    expect(session.queued.single.$2.text, 'hold me');
+
+    // Resume the remaining held item while idle -> sends immediately.
+    await tester.tap(
+      find.descendant(of: panel, matching: find.byIcon(Codicons.play)).first,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.queued, isEmpty);
+    expect(session.isStreaming, isTrue);
+    expect(cli.users.length, usersBeforeEnd + 1);
+  });
+
   testWidgets('an earlier conversation says it is loading until it is read', (
     tester,
   ) async {

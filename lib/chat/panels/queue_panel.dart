@@ -19,6 +19,8 @@ class QueuePanel extends StatefulWidget {
     super.key,
     required this.messages,
     this.takenUp,
+    this.isStreaming = true,
+    this.onSetHeld,
     this.enabled = true,
     this.onMove,
     this.onEdit,
@@ -32,6 +34,8 @@ class QueuePanel extends StatefulWidget {
   /// When they are taken up, as the header says; null where that is not
   /// known (a linked computer's queue, taken up as its own setting has it).
   final QueuedMessages? takenUp;
+  final bool isStreaming;
+  final void Function(String id, bool held)? onSetHeld;
 
   /// Whether queue actions can be taken (previews are always available).
   final bool enabled;
@@ -72,6 +76,8 @@ class _QueuePanelState extends State<QueuePanel> {
     final l10n = context.l10n;
     final messages = widget.messages;
     final move = widget.onMove;
+    final held = messages.where((row) => row.$2.held).length;
+    final setHeld = widget.onSetHeld;
     // UiZoom.zoomed multiplies the media ratio by the window's UI scale.
     final viewRatio = View.of(context).devicePixelRatio;
     final zoom = MediaQuery.devicePixelRatioOf(context) / viewRatio;
@@ -87,6 +93,13 @@ class _QueuePanelState extends State<QueuePanel> {
           movable: widget.onMove != null,
           enabled: widget.enabled,
           onToggle: () => _toggle(id),
+          onHold:
+              setHeld == null ||
+                  message.fromAgent != null ||
+                  message.fromSession != null
+              ? null
+              : () => setHeld(id, !message.held),
+          isStreaming: widget.isStreaming,
           onEdit: _action(widget.onEdit, id),
           onSendNow: _action(widget.onSendNow, id),
           onRemove: _action(widget.onRemove, id),
@@ -115,14 +128,17 @@ class _QueuePanelState extends State<QueuePanel> {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    switch (widget.takenUp) {
-                      QueuedMessages.afterTurn => l10n.queuedMessagesAfterTurn(
-                        messages.length,
-                      ),
-                      QueuedMessages.duringTurn =>
-                        l10n.queuedMessagesDuringTurn(messages.length),
-                      null => l10n.queuedMessages(messages.length),
-                    },
+                    held == messages.length
+                        ? l10n.queuedAllHeld(held)
+                        : held > 0
+                        ? l10n.queuedMixed(messages.length - held, held)
+                        : switch (widget.takenUp) {
+                            QueuedMessages.afterTurn =>
+                              l10n.queuedMessagesAfterTurn(messages.length),
+                            QueuedMessages.duringTurn =>
+                              l10n.queuedMessagesDuringTurn(messages.length),
+                            null => l10n.queuedMessages(messages.length),
+                          },
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -247,6 +263,8 @@ class _QueuedRow extends StatelessWidget {
     required this.enabled,
     required this.onToggle,
     required this.onEdit,
+    required this.onHold,
+    required this.isStreaming,
     required this.onSendNow,
     required this.onRemove,
   });
@@ -260,6 +278,8 @@ class _QueuedRow extends StatelessWidget {
   final bool enabled;
   final VoidCallback onToggle;
   final VoidCallback? onEdit;
+  final VoidCallback? onHold;
+  final bool isStreaming;
   final VoidCallback? onSendNow;
   final VoidCallback? onRemove;
 
@@ -281,7 +301,11 @@ class _QueuedRow extends StatelessWidget {
         Container(
           padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
           decoration: BoxDecoration(
-            color: hovered || expanded ? AppColors.bubbleHover : null,
+            color: hovered || expanded
+                ? AppColors.bubbleHover
+                : message.held
+                ? AppColors.caution.withValues(alpha: 0.08)
+                : null,
             borderRadius: BorderRadius.circular(5),
           ),
           child: Row(
@@ -308,6 +332,17 @@ class _QueuedRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 4),
+              ],
+              if (message.held) ...[
+                Text(
+                  l10n.queuedHeldBadge,
+                  style: TextStyle(
+                    color: AppColors.caution,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 6),
               ],
               Expanded(
                 // A click previews the full message in place; editing is via
@@ -364,13 +399,22 @@ class _QueuedRow extends StatelessWidget {
               ),
               if (onEdit != null || onSendNow != null || onRemove != null)
                 const SizedBox(width: 6),
+              if (onHold case final hold?)
+                _Action(
+                  icon: message.held ? Codicons.play : Codicons.debugPause,
+                  tooltip: message.held
+                      ? (isStreaming ? l10n.queuedUnhold : l10n.queuedSend)
+                      : l10n.queuedHold,
+                  onTap: enabled ? hold : null,
+                ),
               if (onEdit case final edit?)
                 _Action(
                   icon: Codicons.edit,
                   tooltip: l10n.queuedEdit,
                   onTap: enabled ? edit : null,
                 ),
-              if (onSendNow case final sendNow?)
+              if (onSendNow case final sendNow?
+                  when isStreaming || !message.held || onHold == null)
                 _Action(
                   icon: Codicons.arrowUp,
                   tooltip: l10n.queuedSendNow,

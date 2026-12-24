@@ -1577,6 +1577,14 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                   padding: const EdgeInsets.only(bottom: 6),
                   child: QueuePanel(
                     messages: current.queued,
+                    isStreaming: current.isStreaming,
+                    onSetHeld: queueActions && link.supportsQueueHold
+                        ? (id, held) => unawaited(
+                            _changeQueue(
+                              () => link.setQueuedHeld(current, id, held),
+                            ),
+                          )
+                        : null,
                     enabled: !_changingQueue && _queueEdit == null,
                     onEdit: queueActions && link.supportsChatActions
                         ? _beginQueueEdit
