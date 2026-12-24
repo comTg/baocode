@@ -167,6 +167,27 @@ typedef _RowKey = (
   int look,
 );
 
+/// Block chrome a row asks the sliver to paint behind it, merged across
+/// contiguous lines so multi-line boxes and bars have no sub-pixel seams.
+@immutable
+class _RowChrome {
+  const _RowChrome({
+    this.codeBox = false,
+    this.codeTop = false,
+    this.codeBottom = false,
+    this.codeLeft = 0,
+    this.quoteDepth = 0,
+  });
+
+  static const none = _RowChrome();
+
+  final bool codeBox;
+  final bool codeTop;
+  final bool codeBottom;
+  final double codeLeft;
+  final int quoteDepth;
+}
+
 class MarkdownEditorState extends State<MarkdownEditor>
     with SingleTickerProviderStateMixin, TextInputClient, DeltaTextInputClient {
   MarkdownController get controller => widget.controller;
@@ -183,7 +204,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
   final GlobalKey _scrollKey = GlobalKey();
 
   /// Rows built, by their lines' ids: built again when their key changes.
-  final Map<int, (_RowKey, Widget, MdLineDisplay?)> _rows = {};
+  final Map<int, (_RowKey, Widget, MdLineDisplay?, _RowChrome)> _rows = {};
 
   /// Changes when what all rows are built with does (style, scale…).
   int _look = 0;
@@ -232,6 +253,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       _highlighted.clear();
       _seenVersion = controller.textVersion;
       _seenSelection = controller.selection;
+      _look++;
       _syncRemote();
     }
     if (oldWidget.focusNode != widget.focusNode) {
@@ -557,9 +579,15 @@ class MarkdownEditorState extends State<MarkdownEditor>
     final key = _keyOf(index);
     final cached = _rows[id];
     if (cached != null && cached.$1 == key) return cached.$2;
-    final (row, display) = _buildRow(context, index, id, key);
-    _rows[id] = (key, row, display);
+    final (row, display, chrome) = _buildRow(context, index, id, key);
+    _rows[id] = (key, row, display, chrome);
     return row;
+  }
+
+  _RowChrome _chromeOf(int index) {
+    final lines = controller.lines;
+    if (index < 0 || index >= lines.lineCount) return _RowChrome.none;
+    return _rows[lines.idOf(index)]?.$4 ?? _RowChrome.none;
   }
 
   /// What [index]'s line shows now (as its row does).
@@ -613,7 +641,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
   static bool _isBlockLine(MdLineInfo info) =>
       info.isTable || info.isMath || info.kind == MdLineKind.mathLine;
 
-  (Widget, MdLineDisplay?) _buildRow(
+  (Widget, MdLineDisplay?, _RowChrome) _buildRow(
     BuildContext context,
     int index,
     int id,
@@ -634,6 +662,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       return (
         KeyedSubtree(key: ValueKey(id), child: const SizedBox.shrink()),
         null,
+        _RowChrome.none,
       );
     }
     MdLineDisplay? display;
@@ -751,29 +780,23 @@ class MarkdownEditorState extends State<MarkdownEditor>
       );
     }
 
-    // A code block's slice of its box.
+    // A code block's slice of its box (painted continuously by the sliver
+    // so adjacent rows never show sub-pixel seams).
     final top = key.$5;
     final bottom = key.$6;
-    if ((info.isFence || info.kind == MdLineKind.indentedCode) &&
-        key.$8 == null) {
+    final hasCodeBox =
+        (info.isFence || info.kind == MdLineKind.indentedCode) &&
+        key.$8 == null;
+    if (hasCodeBox) {
       final padding = style.codeBlockPadding;
-      content = CustomPaint(
-        painter: _CodeBoxPainter(
-          top: top,
-          bottom: bottom,
-          color: style.codeBlockBackground,
-          border: style.codeBlockBorder,
-          radius: style.codeBlockRadius,
+      content = Padding(
+        padding: EdgeInsets.fromLTRB(
+          padding.left,
+          top ? padding.top : 0,
+          padding.right,
+          bottom ? padding.bottom : 0,
         ),
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(
-            padding.left,
-            top ? padding.top : 0,
-            padding.right,
-            bottom ? padding.bottom : 0,
-          ),
-          child: content,
-        ),
+        child: content,
       );
       content = Padding(
         padding: EdgeInsets.only(top: top ? 4 : 0, bottom: bottom ? 4 : 0),
@@ -799,19 +822,12 @@ class MarkdownEditorState extends State<MarkdownEditor>
       );
     }
 
+    final quoteIndent =
+        info.quoteDepth * (style.quoteBarWidth + style.quoteIndent);
     if (info.quoteDepth > 0) {
-      final step = style.quoteBarWidth + style.quoteIndent;
-      content = CustomPaint(
-        painter: _QuoteBarsPainter(
-          depth: info.quoteDepth,
-          color: style.quoteBar,
-          width: style.quoteBarWidth,
-          step: step,
-        ),
-        child: Padding(
-          padding: EdgeInsets.only(left: info.quoteDepth * step),
-          child: content,
-        ),
+      content = Padding(
+        padding: EdgeInsets.only(left: quoteIndent),
+        child: content,
       );
     }
 
@@ -833,7 +849,16 @@ class MarkdownEditorState extends State<MarkdownEditor>
         );
       }
     }
-    return (KeyedSubtree(key: ValueKey(id), child: content), display);
+    final chrome = hasCodeBox || info.quoteDepth > 0
+        ? _RowChrome(
+            codeBox: hasCodeBox,
+            codeTop: top,
+            codeBottom: bottom,
+            codeLeft: quoteIndent + indent,
+            quoteDepth: info.quoteDepth,
+          )
+        : _RowChrome.none;
+    return (KeyedSubtree(key: ValueKey(id), child: content), display, chrome);
   }
 
   int? _indexOfKey(Key key) {
@@ -2434,6 +2459,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
           // A jump far off (to the caret, by the scrollbar) lays out the
           // lines it lands on, not all those before them.
           sliver: _KeepTopLine(
+            style: widget.style,
+            chromeOf: _chromeOf,
+            repaintVersion: (controller.textVersion, _look, _reveal),
             sliver: SuperSliverList(
               listController: _list,
               extentEstimation: _estimate,
@@ -2540,14 +2568,60 @@ class MarkdownEditorState extends State<MarkdownEditor>
 /// change height after they were laid out (an image shown once it is
 /// read, a diagram once drawn): the list moves the view only for lines it
 /// lays out anew, and the lines under them would jump down.
+///
+/// Also paints contiguous multi-line block chrome (code block boxes, quote
+/// bars) once per visible block behind the rows, avoiding
+/// sub-pixel anti-aliasing seams between adjacent line repaint boundaries.
 class _KeepTopLine extends SingleChildRenderObjectWidget {
-  const _KeepTopLine({required Widget sliver}) : super(child: sliver);
+  const _KeepTopLine({
+    required this.style,
+    required this.chromeOf,
+    required this.repaintVersion,
+    required Widget sliver,
+  }) : super(child: sliver);
+
+  final MarkdownEditorStyle style;
+  final _RowChrome Function(int index) chromeOf;
+  final Object repaintVersion;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderKeepTopLine();
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderKeepTopLine(style, chromeOf, repaintVersion);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderKeepTopLine renderObject,
+  ) {
+    renderObject
+      ..style = style
+      ..chromeOf = chromeOf
+      ..repaintVersion = repaintVersion;
+  }
 }
 
 class _RenderKeepTopLine extends RenderProxySliver {
+  _RenderKeepTopLine(this._style, this._chromeOf, this._repaintVersion);
+
+  MarkdownEditorStyle _style;
+  set style(MarkdownEditorStyle value) {
+    if (value == _style) return;
+    _style = value;
+    markNeedsPaint();
+  }
+
+  _RowChrome Function(int index) _chromeOf;
+  set chromeOf(_RowChrome Function(int index) value) {
+    _chromeOf = value;
+  }
+
+  Object _repaintVersion;
+  set repaintVersion(Object value) {
+    if (value == _repaintVersion) return;
+    _repaintVersion = value;
+    markNeedsPaint();
+  }
+
   @override
   void performLayout() {
     final list = child;
@@ -2577,6 +2651,155 @@ class _RenderKeepTopLine extends RenderProxySliver {
     if (shift.abs() > precisionErrorTolerance) {
       geometry = SliverGeometry(scrollOffsetCorrection: shift);
     }
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final list = child;
+    if (list is RenderSliverMultiBoxAdaptor && list.firstChild != null) {
+      final canvas = context.canvas;
+      _paintQuoteBars(canvas, list, offset);
+      _paintCodeBoxes(canvas, list, offset);
+    }
+    super.paint(context, offset);
+  }
+
+  void _paintQuoteBars(
+    Canvas canvas,
+    RenderSliverMultiBoxAdaptor list,
+    Offset offset,
+  ) {
+    final barWidth = _style.quoteBarWidth;
+    final step = barWidth + _style.quoteIndent;
+    final remaining = constraints.remainingPaintExtent;
+    Paint? paint;
+    List<double?>? openTop;
+    List<double?>? openBottom;
+    var lastIndex = -1;
+
+    void flushLevel(int level) {
+      final topY = openTop![level];
+      final bottomY = openBottom![level];
+      openTop[level] = null;
+      openBottom[level] = null;
+      if (topY == null || bottomY == null || bottomY <= topY) return;
+      if (bottomY <= 0 || topY >= remaining) return;
+      paint ??= Paint()..color = _style.quoteBar;
+      canvas.drawRect(
+        Rect.fromLTRB(
+          offset.dx + level * step,
+          offset.dy + topY,
+          offset.dx + level * step + barWidth,
+          offset.dy + bottomY,
+        ),
+        paint!,
+      );
+    }
+
+    void flushFrom(int depth) {
+      final tops = openTop;
+      if (tops == null) return;
+      for (var i = depth; i < tops.length; i++) {
+        if (tops[i] != null) flushLevel(i);
+      }
+    }
+
+    for (var box = list.firstChild; box != null; box = list.childAfter(box)) {
+      if (list.childScrollOffset(box) == null) continue;
+      final index = list.indexOf(box);
+      if (lastIndex >= 0 && index != lastIndex + 1) flushFrom(0);
+      lastIndex = index;
+      final depth = _chromeOf(index).quoteDepth;
+      flushFrom(depth);
+      if (depth <= 0) continue;
+      final y = list.childMainAxisPosition(box);
+      final endY = y + box.size.height;
+      openTop ??= [];
+      openBottom ??= [];
+      while (openTop.length < depth) {
+        openTop.add(null);
+        openBottom.add(null);
+      }
+      for (var i = 0; i < depth; i++) {
+        openTop[i] ??= y;
+        openBottom[i] = endY;
+      }
+    }
+    flushFrom(0);
+  }
+
+  void _paintCodeBoxes(
+    Canvas canvas,
+    RenderSliverMultiBoxAdaptor list,
+    Offset offset,
+  ) {
+    final remaining = constraints.remainingPaintExtent;
+    var inRun = false;
+    var lastIndex = -1;
+    var runLeft = 0.0;
+    var runRight = 0.0;
+    var runTopY = 0.0;
+    var runBottomY = 0.0;
+    var runHasTop = false;
+    var runHasBottom = false;
+
+    void flush() {
+      if (!inRun) return;
+      inRun = false;
+      if (runBottomY <= runTopY || runRight <= runLeft) return;
+      if (runBottomY <= 0 || runTopY >= remaining) return;
+      _drawCodeBox(
+        canvas,
+        Rect.fromLTRB(
+          offset.dx + runLeft,
+          offset.dy + runTopY,
+          offset.dx + runRight,
+          offset.dy + runBottomY,
+        ),
+        top: runHasTop,
+        bottom: runHasBottom,
+        color: _style.codeBlockBackground,
+        border: _style.codeBlockBorder,
+        radius: _style.codeBlockRadius,
+      );
+    }
+
+    for (var box = list.firstChild; box != null; box = list.childAfter(box)) {
+      if (list.childScrollOffset(box) == null) continue;
+      final index = list.indexOf(box);
+      final chrome = _chromeOf(index);
+      if (!chrome.codeBox) {
+        flush();
+        continue;
+      }
+      final y = list.childMainAxisPosition(box);
+      final extent = box.size.height;
+      final sliceTop = y + (chrome.codeTop ? 4.0 : 0.0);
+      final sliceBottom = y + extent - (chrome.codeBottom ? 4.0 : 0.0);
+      final sliceRight = box.size.width;
+      final continues =
+          inRun &&
+          index == lastIndex + 1 &&
+          !runHasBottom &&
+          !chrome.codeTop &&
+          chrome.codeLeft == runLeft &&
+          sliceRight == runRight;
+      if (!continues) {
+        flush();
+        inRun = true;
+        runLeft = chrome.codeLeft;
+        runRight = sliceRight;
+        runTopY = sliceTop;
+        runBottomY = sliceBottom;
+        runHasTop = chrome.codeTop;
+        runHasBottom = chrome.codeBottom;
+      } else {
+        runBottomY = sliceBottom;
+        runHasBottom = chrome.codeBottom;
+      }
+      lastIndex = index;
+    }
+    flush();
   }
 }
 
@@ -2639,124 +2862,109 @@ class _TouchHold extends LongPressGestureRecognizer {
       _allows(event) && super.isPointerAllowed(event);
 }
 
-/// A code block's box, a line's slice of it: its top (rounded) on the
-/// first line's, its bottom on the last's, its sides on all.
-class _CodeBoxPainter extends CustomPainter {
-  const _CodeBoxPainter({
-    required this.top,
-    required this.bottom,
-    required this.color,
-    required this.border,
-    required this.radius,
-  });
+/// Paints a code block's box (its rounded top and/or bottom ends when those
+/// boundaries are in view, and continuous side borders throughout).
+void _drawCodeBox(
+  Canvas canvas,
+  Rect rect, {
+  required bool top,
+  required bool bottom,
+  required Color color,
+  required Color border,
+  required double radius,
+}) {
+  if (rect.isEmpty) return;
+  final corner = Radius.circular(radius);
+  final minHeight = (top ? radius : 0.0) + (bottom ? radius : 0.0);
+  final needsClip = !(top && bottom) && rect.height < minHeight;
+  final drawRect = needsClip
+      ? (top
+            ? Rect.fromLTRB(rect.left, rect.top, rect.right, rect.top + radius)
+            : Rect.fromLTRB(
+                rect.left,
+                rect.bottom - radius,
+                rect.right,
+                rect.bottom,
+              ))
+      : rect;
 
-  final bool top;
-  final bool bottom;
-  final Color color;
-  final Color border;
-  final double radius;
+  if (needsClip) {
+    canvas
+      ..save()
+      ..clipRect(rect);
+  }
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final shape = RRect.fromRectAndCorners(
-      rect,
-      topLeft: top ? Radius.circular(radius) : Radius.zero,
-      topRight: top ? Radius.circular(radius) : Radius.zero,
-      bottomLeft: bottom ? Radius.circular(radius) : Radius.zero,
-      bottomRight: bottom ? Radius.circular(radius) : Radius.zero,
-    );
-    canvas.drawRRect(shape, Paint()..color = color);
-    final stroke = Paint()
-      ..color = border
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
+  final shape = RRect.fromRectAndCorners(
+    drawRect,
+    topLeft: top ? corner : Radius.zero,
+    topRight: top ? corner : Radius.zero,
+    bottomLeft: bottom ? corner : Radius.zero,
+    bottomRight: bottom ? corner : Radius.zero,
+  );
+  canvas.drawRRect(shape, Paint()..color = color);
+
+  if (border.a > 0) {
     final inset = shape.deflate(0.5);
-    final path = Path();
-    // The sides, and the ends this slice has.
-    if (top && bottom) {
-      path.addRRect(inset);
-    } else {
-      final left = inset.left;
-      final right = inset.right;
-      if (top) {
-        path
-          ..moveTo(left, size.height)
-          ..lineTo(left, inset.top + radius)
-          ..arcToPoint(
-            Offset(left + radius, inset.top),
-            radius: Radius.circular(radius),
-          )
-          ..lineTo(right - radius, inset.top)
-          ..arcToPoint(
-            Offset(right, inset.top + radius),
-            radius: Radius.circular(radius),
-          )
-          ..lineTo(right, size.height);
-      } else if (bottom) {
-        path
-          ..moveTo(left, 0)
-          ..lineTo(left, inset.bottom - radius)
-          ..arcToPoint(
-            Offset(left + radius, inset.bottom),
-            radius: Radius.circular(radius),
-            clockwise: false,
-          )
-          ..lineTo(right - radius, inset.bottom)
-          ..arcToPoint(
-            Offset(right, inset.bottom - radius),
-            radius: Radius.circular(radius),
-            clockwise: false,
-          )
-          ..lineTo(right, 0);
+    if (inset.width > 0 && inset.height > 0) {
+      final stroke = Paint()
+        ..color = border
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1;
+      final path = Path();
+      if (top && bottom) {
+        path.addRRect(inset);
       } else {
-        path
-          ..moveTo(left, 0)
-          ..lineTo(left, size.height)
-          ..moveTo(right, 0)
-          ..lineTo(right, size.height);
+        final left = inset.left;
+        final right = inset.right;
+        final r = math.min(math.max(0.0, radius - 0.5), inset.width / 2);
+        final arc = Radius.circular(r);
+        if (top) {
+          path
+            ..moveTo(left, drawRect.bottom)
+            ..lineTo(left, inset.top + r);
+          if (r > 0) {
+            path.arcToPoint(Offset(left + r, inset.top), radius: arc);
+          }
+          path.lineTo(right - r, inset.top);
+          if (r > 0) {
+            path.arcToPoint(Offset(right, inset.top + r), radius: arc);
+          }
+          path.lineTo(right, drawRect.bottom);
+        } else if (bottom) {
+          path
+            ..moveTo(left, drawRect.top)
+            ..lineTo(left, inset.bottom - r);
+          if (r > 0) {
+            path.arcToPoint(
+              Offset(left + r, inset.bottom),
+              radius: arc,
+              clockwise: false,
+            );
+          }
+          path.lineTo(right - r, inset.bottom);
+          if (r > 0) {
+            path.arcToPoint(
+              Offset(right, inset.bottom - r),
+              radius: arc,
+              clockwise: false,
+            );
+          }
+          path.lineTo(right, drawRect.top);
+        } else {
+          path
+            ..moveTo(left, drawRect.top)
+            ..lineTo(left, drawRect.bottom)
+            ..moveTo(right, drawRect.top)
+            ..lineTo(right, drawRect.bottom);
+        }
       }
-    }
-    canvas.drawPath(path, stroke);
-  }
-
-  @override
-  bool shouldRepaint(_CodeBoxPainter old) =>
-      old.top != top ||
-      old.bottom != bottom ||
-      old.color != color ||
-      old.border != border ||
-      old.radius != radius;
-}
-
-/// A quote's bars, one for each level it is quoted in.
-class _QuoteBarsPainter extends CustomPainter {
-  const _QuoteBarsPainter({
-    required this.depth,
-    required this.color,
-    required this.width,
-    required this.step,
-  });
-
-  final int depth;
-  final Color color;
-  final double width;
-  final double step;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = color;
-    for (var i = 0; i < depth; i++) {
-      canvas.drawRect(Rect.fromLTWH(i * step, 0, width, size.height), paint);
+      canvas.drawPath(path, stroke);
     }
   }
 
-  @override
-  bool shouldRepaint(_QuoteBarsPainter old) =>
-      old.depth != depth ||
-      old.color != color ||
-      old.width != width ||
-      old.step != step;
+  if (needsClip) {
+    canvas.restore();
+  }
 }
 
 /// A widget in the editor's text with taps of its own (a chip's): the
