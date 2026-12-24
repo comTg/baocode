@@ -36,6 +36,21 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.19.0">
+    <h2 class="plain"><a href="#v2.19.0">2.19.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>A scheduled task no longer needs a project: choose No folder under Project when you make one, for the daily news, a reminder and the like. These tasks run in ~/BaoCode/Tasks. You can ask an agent in a chat for one too.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>The macOS app is now signed with a fixed certificate, so later updates keep the permissions you gave it, such as Full Disk Access and Screen Recording. After this update you need to grant them one last time: if a switch is on but has no effect, remove BaoCode from that list in System Settings → Privacy &amp; Security, then add it again.</li>
+    <li>Much less memory used when the app stays open for long with many chats with screenshots in them.</li>
+    <li>Opening a very long chat takes far less memory at its peak, and for a project over SSH the whole transcript is no longer sent across.</li>
+    <li>The usage records no longer keep every day you have looked at in memory.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.18.0">
     <h2 class="plain"><a href="#v2.18.0">2.18.0</a></h2>
     <p>New</p>
