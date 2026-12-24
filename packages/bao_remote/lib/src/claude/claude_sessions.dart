@@ -12,6 +12,7 @@ import '../platform/app_paths.dart';
 import 'claude_environment.dart';
 import 'claude_history_page.dart';
 import 'session_index.dart';
+import 'token_estimate.dart';
 
 /// A session Claude Code kept: its title, the folder it ran in, and when
 /// it was last talked in.
@@ -175,6 +176,89 @@ class ClaudeSessions {
   /// The session's conversation along the branch it ended on.
   static Future<List<Map<String, Object?>>> read(String path) =>
       Isolate.run(() => _branch(path));
+
+  /// The session's conversation as [read] gives it, but of each line only
+  /// what its calls and their results are counted by (see [outlineOf]): read
+  /// a line at a time. Whole, a session of screenshots is hundreds of MB,
+  /// and several times that decoded.
+  static Future<List<Map<String, Object?>>> outline(
+    String path, {
+    String? indexDir,
+  }) {
+    final kept = _indexKept[path];
+    final dir = indexDir ?? indexCacheDir;
+    return Isolate.run(() {
+      final index = SessionIndexStore(cacheDir: dir)
+          .openSync(path, inMemory: kept);
+      final file = File(path).openSync();
+      try {
+        return [
+          for (final row in index.branch()) outlineOf(index.entry(file, row)),
+        ];
+      } finally {
+        file.closeSync();
+      }
+    });
+  }
+
+  /// [entry], a line of a session, with a call's name but not its input, a
+  /// result's tokens ([resultTokensKey]) but not its content, and a text's
+  /// start, which tells what the user typed from what the CLI noted.
+  static Map<String, Object?> outlineOf(Map<String, Object?> entry) {
+    const told = [
+      'type',
+      'subtype',
+      'uuid',
+      'isSidechain',
+      'isMeta',
+      'isCompactSummary',
+      'parent_tool_use_id',
+      'kernelId',
+    ];
+    String start(String text) {
+      final trimmed = text.trimLeft();
+      return trimmed.length > 40 ? trimmed.substring(0, 40) : trimmed;
+    }
+
+    return {
+      for (final key in told) key: ?entry[key],
+      if (entry['toolUseResult'] != null) 'toolUseResult': true,
+      if (entry['message'] case {'content': final Object content})
+        'message': {
+          'content': switch (content) {
+            final String text => start(text),
+            final List<Object?> blocks => [
+              for (final block in blocks)
+                ?switch (block) {
+                  {
+                    'type': 'tool_use' || 'server_tool_use',
+                    'id': final String id,
+                  } =>
+                    {
+                      'type': (block as Map)['type'],
+                      'id': id,
+                      'name': block['name'],
+                    },
+                  {'type': 'tool_result', 'tool_use_id': final String id} => {
+                    'type': 'tool_result',
+                    'tool_use_id': id,
+                    resultTokensKey: estimateToolResultTokens(
+                      (block as Map)['content'],
+                    ),
+                  },
+                  {'type': 'text', 'text': final String text} => {
+                    'type': 'text',
+                    'text': start(text),
+                  },
+                  {'type': 'image'} => const {'type': 'image'},
+                  _ => null,
+                },
+            ],
+            _ => null,
+          },
+        },
+    };
+  }
 
   /// The last [turns] of the session's conversation, along the branch it
   /// ended on; or the [turns] before the line [before] (see

@@ -820,6 +820,15 @@ class RemoteClient {
       _map(entry),
   ];
 
+  /// The session's conversation in outline (see [ClaudeSessions.outline]).
+  Future<List<Map<String, Object?>>> claudeOutline(String path) async => [
+    for (final entry in await _call<List>(RemoteProtocol.claudeRead, {
+      'path': path,
+      'outline': true,
+    }))
+      _map(entry),
+  ];
+
   /// Some of the session's conversation (see [ClaudeSessions.readPage]);
   /// all of it from a server before pages.
   Future<ClaudeHistoryPage> claudeHistoryPage(

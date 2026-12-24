@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:bao_remote/local.dart';
 import 'package:baocode/kernel/claude_code/claude_storage_io.dart';
+import 'package:baocode/kernel/claude_code/tool_result_tally.dart';
+import 'package:baocode/kernel/qoder/qoder_edition.dart';
+import 'package:baocode/kernel/qoder/qoder_rounds.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -160,6 +163,105 @@ void main() {
 
     final page = await ClaudeSessions.readPage(file.path, turns: 10);
     expect([for (final e in page.entries) e['uuid']], ['u2', 'a2']);
+  });
+
+  test('an outline counts the same results and rounds as the whole, without '
+      'their content', () async {
+    Map<String, Object?> line(
+      String type,
+      String uuid,
+      String? parent,
+      Object content, [
+      Map<String, Object?> more = const {},
+    ]) => {
+      'type': type,
+      'uuid': uuid,
+      'parentUuid': parent,
+      'message': {'role': type, 'content': content},
+      ...more,
+    };
+    Map<String, Object?> use(String uuid, String parent, String id, String n) =>
+        line(
+          'assistant',
+          uuid,
+          parent,
+          [
+            {'type': 'text', 'text': 'On it'},
+            {
+              'type': 'tool_use',
+              'id': id,
+              'name': n,
+              'input': {'big': 'i' * 9000},
+            },
+          ],
+          {'kernelId': QoderEdition.cn.kernelId},
+        );
+    Map<String, Object?> result(
+      String uuid,
+      String parent,
+      String id,
+      Object content,
+    ) => line(
+      'user',
+      uuid,
+      parent,
+      [
+        {'type': 'tool_result', 'tool_use_id': id, 'content': content},
+      ],
+      {
+        'toolUseResult': {
+          'file': {'content': 'f' * 9000},
+        },
+      },
+    );
+    final file = writeSession('outlined', [
+      user('u1', null, 'Turn 1'),
+      use('a1', 'u1', 't1', 'Read'),
+      result('r1', 'a1', 't1', 'gone with the compaction ' * 300),
+      compactBoundary('cb1', 'r1'),
+      line('user', 'u2', 'cb1', '<system-reminder>noted</system-reminder>'),
+      line('user', 'u3', 'u2', [
+        {'type': 'text', 'text': 'Turn 2, ${'long ' * 900}'},
+      ]),
+      use('a2', 'u3', 't2', 'Read'),
+      // More than a page of history has of a file read.
+      result('r2', 'a2', 't2', '一些 text ' * 2000),
+      use('a3', 'r2', 't3', 'Screenshot'),
+      result('r3', 'a3', 't3', [
+        {
+          'type': 'image',
+          'source': {
+            'type': 'base64',
+            'media_type': 'image/png',
+            'data': 'A' * 90000,
+          },
+        },
+        {'type': 'text', 'text': 'the page'},
+      ]),
+      // Rewound: on no branch.
+      use('old', 'r1', 't9', 'Bash'),
+      result('old-r', 'old', 't9', 'x' * 400),
+      line('user', 'u4', 'r3', 'Turn 3'),
+    ]);
+
+    final whole = await ClaudeSessions.read(file.path);
+    final outline = await ClaudeSessions.outline(file.path);
+    expect(
+      [for (final line in outline) line['uuid']],
+      [for (final line in whole) line['uuid']],
+    );
+    (Map<String, int>, int) counted(List<Map<String, Object?>> lines) {
+      final tally = ToolResultTally();
+      lines.forEach(tally.add);
+      final rounds = QoderRounds()..restore(lines);
+      return (tally.byTool, rounds.count(QoderEdition.cn));
+    }
+
+    final (results, rounds) = counted(outline);
+    expect((results, rounds).toString(), counted(whole).toString());
+    expect(results.keys, ['Read', 'Screenshot']);
+    expect(rounds, greaterThan(0));
+    expect(jsonEncode(outline).length, lessThan(4000));
   });
 
   test('lists sessions started with agent-message, angle-bracket text, '

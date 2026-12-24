@@ -3,3 +3,4 @@ library;
 
 export 'src/claude/claude_history_page.dart';
 export 'src/claude/claude_unavailable.dart';
+export 'src/claude/token_estimate.dart';

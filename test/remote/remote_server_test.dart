@@ -11,7 +11,12 @@ import 'package:bao_remote/client.dart';
 import 'package:bao_remote/files.dart';
 import 'package:bao_remote/git.dart';
 import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, CliLocator, ClaudeUnavailable, watchRecursively;
+    show
+        ClaudeEnvironment,
+        ClaudeSessions,
+        ClaudeUnavailable,
+        CliLocator,
+        watchRecursively;
 import 'package:bao_remote/lsp.dart';
 import 'package:bao_remote/search.dart';
 import 'package:bao_remote/server.dart' show ServerClaude;
@@ -712,6 +717,12 @@ printf '%s\n' "$line"
         // Shorter than a page: all of it.
         final whole = await client().claudeHistoryPage(path, turns: 10);
         expect(whole.entries, await client().claudeHistory(path));
+
+        // In outline: each of its lines, for its results to be counted.
+        final outline = await client().claudeOutline(path);
+        expect(outline, [
+          for (final line in whole.entries) ClaudeSessions.outlineOf(line),
+        ]);
         expect(whole.earlier, isNull);
 
         // A line that is gone (rewound meanwhile): nothing before it.

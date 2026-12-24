@@ -31,6 +31,10 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
   static Future<List<Map<String, Object?>>> read(SessionRecord session) async =>
       const [];
 
+  static Future<List<Map<String, Object?>>> outline(
+    SessionRecord session,
+  ) async => const [];
+
   static Future<ClaudeHistoryPage> readPage(
     SessionRecord session, {
     required int turns,

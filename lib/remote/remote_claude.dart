@@ -159,6 +159,20 @@ Future<List<Map<String, Object?>>> readClaudeHistory(
   return client.claudeHistory(path);
 }
 
+/// [session]'s conversation in outline, for its results to be counted (see
+/// ClaudeSessions.outline), read where it was kept.
+Future<List<Map<String, Object?>>> readClaudeOutline(
+  SessionRecord session,
+) async {
+  final host = RemoteLocation.hostOf(session.cwd);
+  final path = session.path;
+  if (host == null || path == null) {
+    return ClaudeStorage.outline(await _locateClaudeSession(session));
+  }
+  final client = await SshHosts.instance[host].ready;
+  return client.claudeOutline(path);
+}
+
 /// Some of [session]'s conversation, read where it was kept (see
 /// ClaudeSessions.readPage): only that comes from a remote project's host.
 Future<ClaudeHistoryPage> readClaudeHistoryPage(

@@ -468,6 +468,7 @@ class RemoteServer {
         );
         return page.toJson();
       }
+      if (args['outline'] == true) return ClaudeSessions.outline(path);
       return ClaudeSessions.read(path);
     };
     handlers[RemoteProtocol.claudeGoal] = (params, _) =>

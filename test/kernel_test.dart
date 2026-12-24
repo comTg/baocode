@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart' show ChangeNotifier, Icons;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bao_remote/acp.dart' show AcpExit, AcpTransport;
+import 'package:bao_remote/local.dart' show ClaudeSessions;
 import 'package:bao_remote/claude.dart'
     show ClaudeHistoryPage, ClaudeNotInstalled;
 import 'package:baocode/chat/chat_models.dart';
@@ -5596,7 +5597,11 @@ void main() {
           // Its first page has only the last call's.
           readHistoryPage: (session, {required turns, before}) async =>
               ClaudeHistoryPage(whole.sublist(2), earlier: 'a-t1'),
-          readHistory: (session) async => whole,
+          // Its outline, not the whole of it.
+          readHistory: (session) => throw StateError('read whole'),
+          readOutline: (session) async => [
+            for (final line in whole) ClaudeSessions.outlineOf(line),
+          ],
         );
         final transcript = Transcript();
         kernel.events.listen(transcript.apply);

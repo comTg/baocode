@@ -22,6 +22,7 @@ abstract final class KernelRegistry {
       // On the project's host: this machine, or a remote one's.
       start: startClaude,
       readHistory: readClaudeHistory,
+      readOutline: readClaudeOutline,
       readHistoryPage: readClaudeHistoryPage,
       readHistoryUntil: (session, {required turns, before, required until}) =>
           readClaudeHistoryPage(

@@ -159,6 +159,7 @@ class ClaudeCodeKernel
     this._context, {
     required this._start,
     ClaudeHistoryReader? readHistory,
+    ClaudeHistoryReader? readOutline,
     ClaudeHistoryPager? readHistoryPage,
     ClaudeHistoryUntilPager? readHistoryUntil,
     ClaudeEarlierSearcher? searchEarlierHistory,
@@ -253,7 +254,7 @@ class ClaudeCodeKernel
       required int turns,
       String? before,
     }) async => ClaudeHistoryPage.whole(await readHistory!(session));
-    _readHistory = readHistory;
+    _readOutline = readOutline ?? readHistory;
     final pager = readHistoryPage ?? (readHistory == null ? null : wholePage);
     if ((_context.resume, pager) case (final session?, final read?)) {
       _pager = read;
@@ -834,7 +835,10 @@ class ClaudeCodeKernel
   /// Reading the whole session for [_results]: the latest, given up on
   /// as another starts or the context changes under it.
   int _resultsReading = 0;
-  ClaudeHistoryReader? _readHistory;
+
+  /// Reads it, of each line at least what [_results] and [_qoderRounds] are
+  /// counted by: only that where it can, the whole being large.
+  ClaudeHistoryReader? _readOutline;
 
   /// [_contextDetail], its tool calls' results as counted here.
   ContextDetail? get _shownDetail => switch (_contextDetail) {
@@ -3565,7 +3569,7 @@ class ClaudeCodeKernel
   /// Counts [_results] from the whole of [session], for a resumed one
   /// whose first page did not reach back to its start or a compaction.
   Future<void> _readResults(SessionRecord session) async {
-    final read = _readHistory;
+    final read = _readOutline;
     if (read == null) return;
     final reading = ++_resultsReading;
     try {

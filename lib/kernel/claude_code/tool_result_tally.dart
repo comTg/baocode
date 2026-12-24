@@ -1,4 +1,5 @@
-import '../../usage/usage_capture.dart';
+import 'package:bao_remote/claude.dart'
+    show estimateToolResultTokens, resultTokensKey;
 
 /// The tool calls' results in the conversation's context, by call and in
 /// order, as the model is sent them: an image as one, not as its base64.
@@ -41,15 +42,16 @@ class ToolResultTally {
     var brought = false;
     for (final block in content) {
       switch (block) {
-        case {
-              'type': 'tool_use' || 'server_tool_use',
-              'id': final String id,
-            }
+        case {'type': 'tool_use' || 'server_tool_use', 'id': final String id}
             when line['type'] == 'assistant':
           _names[id] = '${block['name'] ?? 'tool'}';
         case {'type': 'tool_result', 'tool_use_id': final String id}
             when line['type'] == 'user':
-          _results[id] = estimateToolResultTokens(block['content']);
+          // Counted already, in a session's outline.
+          _results[id] = switch (block) {
+            {resultTokensKey: final int tokens} => tokens,
+            _ => estimateToolResultTokens(block['content']),
+          };
           brought = true;
       }
     }

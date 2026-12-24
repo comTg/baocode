@@ -81,8 +81,8 @@ void main() {
   // The wire's own tests, RpcError round-trips included, are in
   // rpc_error_test.dart; this pin stays here because raising the version is
   // what this file cannot see (an older app and a newer server do not talk).
-  test('RemoteProtocol.version is 14', () {
-    expect(RemoteProtocol.version, 14);
+  test('RemoteProtocol.version is 15', () {
+    expect(RemoteProtocol.version, 15);
   });
 
   group('ServerAgyRuntime environment & proxy helpers', () {

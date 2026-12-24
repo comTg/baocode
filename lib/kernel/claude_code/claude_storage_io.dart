@@ -123,6 +123,13 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
     return ClaudeSessions.read(path);
   }
 
+  /// Its calls and what their results come to (see [ClaudeSessions.outline]).
+  static Future<List<Map<String, Object?>>> outline(SessionRecord session) {
+    final path = session.path;
+    if (path == null) return Future.value(const []);
+    return ClaudeSessions.outline(path, indexDir: indexCacheDir);
+  }
+
   /// Where per-session `.idx.gz` turn indexes are kept on this machine.
   static String get indexCacheDir =>
       p.join(DataDirectory.current.cacheDir, 'session-index');
