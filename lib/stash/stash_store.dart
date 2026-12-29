@@ -25,6 +25,11 @@ class StashStore extends ChangeNotifier {
 
   final Map<int, StashNote> _notes = {};
 
+  /// The exact text last read or written. Two edits can have the same
+  /// file time and size, and encoding a note can change its whitespace.
+  final Map<int, String> _files = {};
+  final Map<int, Future<void>> _writing = {};
+
   /// Where merged stashes' numbers lead (see [merge]).
   final Map<int, int> _redirects = {};
 
@@ -61,7 +66,7 @@ class StashStore extends ChangeNotifier {
   bool _loaded = false;
   bool get loaded => _loaded;
   Future<void>? _loading;
-  StreamSubscription<void>? _watching;
+  StreamSubscription<Set<int>?>? _watching;
 
   /// All of them, newest first.
   List<StashNote> get notes => _sorted ??= List.unmodifiable(
@@ -161,9 +166,23 @@ class StashStore extends ChangeNotifier {
 
   Future<void> reload() => _read();
 
-  Future<void> _read() async {
+  Future<void> _read([Set<int>? changedIds]) async {
+    // A watcher knows which files to check. An explicit reload also catches
+    // edits with identical timestamps that the watcher missed.
+    final before = changedIds == null
+        ? Map.of(_files)
+        : {for (final id in changedIds) id: _files[id]};
     final listed = await disk.list();
     final meta = await disk.readMeta();
+    final changes = <int, String?>{};
+    for (final id in changedIds ?? {...listed.keys, ...before.keys}) {
+      if (!listed.containsKey(id)) {
+        if (before[id] != null) changes[id] = null;
+        continue;
+      }
+      final text = await disk.read(id);
+      if (text != null && text != before[id]) changes[id] = text;
+    }
     _redirects
       ..clear()
       ..addAll(_parseRedirects(meta['redirects']));
@@ -174,38 +193,27 @@ class StashStore extends ChangeNotifier {
           ...urls.whereType<String>(),
       ]);
     final order = _parseOrder(meta['order']);
-    final reordered = !listEquals(order, _order);
+    var changed = !_loaded || !listEquals(order, _order);
     _order = order;
-    final read = <int, StashNote>{};
-    for (final MapEntry(key: id, value: modified) in listed.entries) {
-      final known = _notes[id];
-      // Unchanged since it was read (or written here: its file's time comes
-      // a little after): kept as it is.
-      final seen = _writtenAt[id] ?? _readAt[id];
-      if (known != null &&
-          seen != null &&
-          !modified.isAfter(seen.add(_slack))) {
-        read[id] = known;
-        continue;
+    for (final MapEntry(key: id, value: text) in changes.entries) {
+      if (!_current(id, before[id])) continue;
+      if (text == null) {
+        _notes.remove(id);
+        _files.remove(id);
+      } else {
+        _notes[id] = StashNote.decode(id, text, modified: listed[id]);
+        _files[id] = text;
       }
-      final text = await disk.read(id);
-      if (text == null) continue;
-      read[id] = StashNote.decode(id, text, modified: modified);
-      _readAt[id] = modified;
+      changed = true;
     }
-    final changed =
-        !_loaded ||
-        reordered ||
-        read.length != _notes.length ||
-        read.entries.any((entry) => !identical(_notes[entry.key], entry.value));
-    _notes
-      ..clear()
-      ..addAll(read);
-    _sorted = null;
     _loaded = true;
-    _watching ??= disk.changes.listen((_) => unawaited(reload()));
+    _watching ??= disk.changes.listen((ids) => unawaited(_read(ids)));
     if (changed) notifyListeners();
   }
+
+  /// A read applies while the stash is still at the version it started on.
+  bool _current(int id, String? before) =>
+      _writing[id] == null && _files[id] == before;
 
   static List<int> _parseOrder(Object? json) => [
     if (json is List)
@@ -219,14 +227,6 @@ class StashStore extends ChangeNotifier {
         if (int.tryParse('$key') case final from? when value is int)
           from: value,
   };
-
-  /// When each stash was last written here, and its file's time when it
-  /// was last read.
-  final Map<int, DateTime> _writtenAt = {};
-  final Map<int, DateTime> _readAt = {};
-
-  /// How long after a write here its file's time may be.
-  static const _slack = Duration(seconds: 2);
 
   /// A new number: one past the highest ever given, never one used before.
   Future<int> _allocate() => disk.locked(() async {
@@ -284,15 +284,81 @@ class StashStore extends ChangeNotifier {
   }) async {
     final note = byId(id);
     if (note == null) return null;
+    final previous = note.copy();
     change(note);
+    if (previous.pinned != note.pinned) {
+      // A change such as marking a stash done can also unpin it.
+      previous.pinned = note.pinned;
+      if (previous.encode() == note.encode()) {
+        return _savePin(note, touch: touch);
+      }
+    }
     await save(note, touch: touch);
     return note;
   }
 
-  Future<void> _write(StashNote note) async {
-    // The file's time, not the notes' clock.
-    _writtenAt[note.id] = DateTime.now();
-    await disk.write(note.id, note.encode());
+  /// An editor's save may already be on disk while the watcher settles.
+  Future<StashNote?> _savePin(StashNote note, {required bool touch}) async {
+    final id = note.id;
+    final pinned = note.pinned;
+    final before = _files[id];
+    final text = await disk.read(id);
+    if (!_current(id, before)) {
+      final current = _notes[id];
+      if (current == null) return null;
+      current.pinned = pinned;
+      await save(current, touch: touch);
+      return current;
+    }
+    if (text == null) {
+      note.pinned = !pinned;
+      return null;
+    }
+    final latest = text == before
+        ? note
+        : (StashNote.decode(id, text, modified: note.created)..pinned = pinned);
+    if (touch) latest.updated = _clock();
+    try {
+      await _write(latest, content: touch ? null : _pinText(text, latest));
+    } on Object {
+      if (_current(id, before)) note.pinned = !pinned;
+      rethrow;
+    }
+    _notes[id] = latest;
+    notifyListeners();
+    return latest;
+  }
+
+  /// Only edit the pin in the front matter, preserving custom fields and
+  /// Markdown whitespace (including hard line breaks) from other editors.
+  static String _pinText(String text, StashNote note) {
+    final newline = text.startsWith('---\r\n') ? '\r\n' : '\n';
+    final end = text.startsWith('---$newline')
+        ? text.indexOf('$newline---', 4)
+        : -1;
+    if (end < 0) {
+      final header = (note.copy()..body = '').encode();
+      return header.substring(0, header.length - 1) + text;
+    }
+    final header = text.substring(0, end).split(newline)
+      ..removeWhere(
+        (line) =>
+            line.contains(':') && line.split(':').first.trim() == 'pinned',
+      );
+    if (note.pinned || header.length == 1) header.add('pinned: ${note.pinned}');
+    return header.join(newline) + text.substring(end);
+  }
+
+  Future<void> _write(StashNote note, {String? content}) async {
+    final id = note.id;
+    final text = content ?? note.encode();
+    final write = _writing[id] = disk.write(id, text);
+    try {
+      await write;
+      _files[id] = text;
+    } finally {
+      if (identical(_writing[id], write)) _writing.remove(id);
+    }
   }
 
   /// Deletes [id]'s stash, its pictures and files with it. Its number is
@@ -300,6 +366,7 @@ class StashStore extends ChangeNotifier {
   Future<void> delete(int id) async {
     final note = _notes.remove(id);
     if (note == null) return;
+    _files.remove(id);
     _sorted = null;
     notifyListeners();
     await disk.delete(id);
@@ -358,23 +425,14 @@ class StashStore extends ChangeNotifier {
   /// it from then on (`#5` in a text finds it); their pictures and files
   /// move into its folder.
   Future<StashNote?> merge(List<int> ids) async {
-    final merging = [for (final id in ids.toSet()) ?byId(id)]
+    final merging = {for (final id in ids) ?byId(id)}.toList()
       ..sort((a, b) => a.created.compareTo(b.created));
     if (merging.length < 2) return merging.firstOrNull;
-    final kept = merging.reduce((a, b) => a.id < b.id ? a : b);
-    final parts = <String>[];
-    for (final note in merging) {
-      var body = note.body.trim();
-      if (!identical(note, kept)) {
-        final moved = await disk.moveAssets(note.id, kept.id);
-        body = rewriteAssetPaths(body, moved);
-      }
-      if (body.isNotEmpty) parts.add(body);
-    }
+    final kept = merging.reduce((a, b) => a.id < b.id ? a : b).copy();
+    final others = merging.where((note) => note.id != kept.id).toList();
     // Their issues and conversations kept with it: an issue that was one
     // of them, a stash again, would be its double.
-    for (final note in merging) {
-      if (identical(note, kept)) continue;
+    for (final note in others) {
       final own = note.ownIssue;
       for (final link in note.issues) {
         if (kept.issueOf(link.url) != null) continue;
@@ -395,36 +453,69 @@ class StashStore extends ChangeNotifier {
       }
     }
     kept
-      ..body = parts.join('\n\n---\n\n')
       ..pinned = merging.any((note) => note.pinned)
       ..project =
           kept.project ??
           merging.map((note) => note.project).nonNulls.firstOrNull;
-    if (kept.title.isNotEmpty &&
-        merging.any((n) => !identical(n, kept) && n.title.isNotEmpty)) {
+    if (kept.title.isNotEmpty && others.any((n) => n.title.isNotEmpty)) {
       // The titles were each one's.
       kept.title = '';
     }
-    final gone = [
-      for (final note in merging)
-        if (!identical(note, kept)) note.id,
-    ];
-    await disk.locked(() async {
-      final meta = await disk.readMeta();
-      final redirects = {
-        ...?(meta['redirects'] as Map?)?.cast<String, Object?>(),
-        for (final id in gone) '$id': kept.id,
-      };
-      meta['redirects'] = redirects;
-      await disk.writeMeta(meta);
-    });
-    for (final id in gone) {
-      _redirects[id] = kept.id;
-      _notes.remove(id);
-      _sorted = null;
-      await disk.delete(id);
+    // Keep the originals in place until both the text and its redirects
+    // are on disk. A retry then starts with the same files and names.
+    final copies = <String, String>{};
+    final originals = {for (final note in merging) note.id: _files[note.id]};
+    final String merged;
+    try {
+      for (final note in others) {
+        await disk.copyAssets(note.id, kept.id, copies);
+      }
+      final parts = merging
+          .map((note) => note.body.trim())
+          .where((s) => s.isNotEmpty);
+      kept
+        ..body = rewriteAssetPaths(parts.join('\n\n---\n\n'), copies)
+        ..updated = _clock();
+      merged = kept.encode();
+      await disk.locked(() async {
+        final meta = await disk.readMeta();
+        meta['redirects'] = {
+          ...?(meta['redirects'] as Map?)?.cast<String, Object?>(),
+          for (final note in others) '${note.id}': kept.id,
+        };
+        // A large attachment may have taken a while to copy. Don't replace
+        // or delete a note another window has edited in the meantime.
+        for (final MapEntry(:key, :value) in originals.entries) {
+          if (value == null ||
+              await disk.read(key) != value ||
+              !_current(key, value)) {
+            throw StateError('Stash #$key changed during merge');
+          }
+        }
+        await disk.write(kept.id, merged);
+        try {
+          await disk.writeMeta(meta);
+        } on Object {
+          await disk.write(kept.id, originals[kept.id]!);
+          rethrow;
+        }
+      });
+    } on Object {
+      await disk.discardAssets(copies.values);
+      rethrow;
     }
-    await save(kept);
+
+    _files[kept.id] = merged;
+    _notes[kept.id] = kept;
+    for (final note in others) {
+      _redirects[note.id] = kept.id;
+      _notes.remove(note.id);
+      _files.remove(note.id);
+    }
+    notifyListeners();
+    for (final note in others) {
+      await disk.delete(note.id);
+    }
     return kept;
   }
 

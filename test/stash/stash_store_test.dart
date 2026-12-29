@@ -6,6 +6,33 @@ import 'package:baocode/stash/stash_settings.dart';
 import 'package:baocode/stash/stash_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _CountingDisk extends MemoryStashDisk {
+  final reads = <int>[];
+
+  @override
+  Future<String?> read(int id) {
+    reads.add(id);
+    return super.read(id);
+  }
+}
+
+class _MergeDisk extends MemoryStashDisk {
+  void Function(int id)? beforeWrite;
+  String? failedAsset;
+
+  @override
+  Future<void> write(int id, String text) async {
+    beforeWrite?.call(id);
+    await super.write(id, text);
+  }
+
+  @override
+  Future<String> copyAsset(int id, String source) async {
+    if (source == failedAsset) throw StateError('Disk full');
+    return super.copyAsset(id, source);
+  }
+}
+
 void main() {
   group('StashNote', () {
     test('round-trips through its file', () {
@@ -117,6 +144,93 @@ void main() {
       expect(next.id, 8);
     });
 
+    for (final seconds in [0, 1]) {
+      test('reload sees an equal-sized edit $seconds seconds later', () async {
+        final at = DateTime(2026, 12, 20, 12);
+        disk.files[1] = 'first edit';
+        disk.modified[1] = at;
+        await store.load();
+
+        disk.files[1] = 'final edit';
+        disk.modified[1] = at.add(Duration(seconds: seconds));
+        await store.reload();
+        expect(store.byId(1)!.body, 'final edit');
+
+        await store.update(1, (note) => note.pinned = true, touch: false);
+        final saved = StashNote.decode(1, disk.files[1]!);
+        expect(saved.body, 'final edit');
+        expect(saved.pinned, isTrue);
+      });
+    }
+
+    test('pinning before a reload keeps the latest file', () async {
+      final note = await store.create(body: 'first edit');
+      final edited = note.copy()
+        ..body = 'final edit'
+        ..title = 'From another window';
+      disk.files[note.id] = edited.encode();
+
+      await store.update(note.id, (n) => n.pinned = !n.pinned, touch: false);
+      final saved = StashNote.decode(note.id, disk.files[note.id]!);
+      expect(saved.pinned, isTrue);
+      expect(saved.body, edited.body);
+      expect(saved.title, edited.title);
+      expect(saved.updated, edited.updated);
+      expect(store.byId(note.id)!.body, edited.body);
+    });
+
+    test('a watcher notification reads just the changed note', () async {
+      final files = _CountingDisk();
+      final watching = StashStore(files);
+      addTearDown(watching.dispose);
+      await watching.create(body: 'unchanged');
+      final b = await watching.create(body: 'old');
+      files.reads.clear();
+      files.files[b.id] = 'new';
+      files.touch(b.id);
+      await pumpEventQueue();
+      expect(files.reads, [b.id]);
+      expect(watching.byId(b.id)!.body, 'new');
+    });
+
+    test(
+      'pin and unpin preserve external metadata and Markdown exactly',
+      () async {
+        final note = await store.create(body: 'old');
+        const raw = '---\r\ncustom: true\r\n---\r\n\r\n    code  \r\n';
+        disk.files[note.id] = raw;
+        await store.update(note.id, (n) => n.pinned = true, touch: false);
+        expect(StashNote.decode(note.id, disk.files[note.id]!).pinned, isTrue);
+        await store.update(note.id, (n) => n.pinned = false, touch: false);
+        expect(disk.files[note.id], raw);
+      },
+    );
+
+    test('a reload of our write keeps the note and stays quiet', () async {
+      final note = await store.create(body: 'typed\n');
+      var told = 0;
+      store.addListener(() => told++);
+      disk.modified[note.id] = DateTime.now().add(const Duration(minutes: 1));
+      await store.reload();
+      expect(told, 0);
+      expect(store.byId(note.id), same(note));
+      expect(note.body, 'typed\n');
+    });
+
+    test(
+      'a Forge edit can change the text without touching the date',
+      () async {
+        final note = await store.create(body: 'original');
+        final updated = note.updated;
+        note.body = 'from the issue';
+        await store.save(note, touch: false);
+        await store.reload();
+        final saved = StashNote.decode(note.id, disk.files[note.id]!);
+        expect(saved.body, 'from the issue');
+        expect(saved.updated, updated);
+      },
+    );
+
     test('merges into the lowest number, the others leading to it', () async {
       final a = await store.create(body: 'first');
       final b = await store.create(body: 'second ![](2/x.png)');
@@ -131,6 +245,101 @@ void main() {
       final again = StashStore(disk);
       await again.load();
       expect(again.byId(2)?.id, 1);
+    });
+
+    test('a failed merge keeps both originals for a retry', () async {
+      final disk = _MergeDisk();
+      final store = StashStore(disk);
+      final a = await store.create(body: 'first ![](1/x.png)');
+      final b = await store.create(body: 'second ![](2/x.png)', project: '/p');
+      const issue = 'https://github.com/o/r/issues/2';
+      const thread = StashThreadLink(session: 's', project: '/p');
+      await store.update(b.id, (note) {
+        note.pinned = true;
+        note.issue = issue;
+        note.issues.add(const StashIssueLink(url: issue));
+        note.threads.add(thread);
+      });
+      disk.assets['1/x.png'] = Uint8List.fromList([1]);
+      disk.assets['2/x.png'] = Uint8List.fromList([2]);
+      final files = {...disk.files};
+      final meta = await disk.readMeta();
+      var told = 0;
+      store.addListener(() => told++);
+
+      final failure = StateError('Disk full');
+      disk.beforeWrite = (id) {
+        expect(id, a.id);
+        expect(disk.files, files);
+        expect(disk.meta, meta);
+        expect(disk.assets['2/x.png'], [2]);
+        expect(a.encode(), files[a.id]);
+        throw failure;
+      };
+      await expectLater(store.merge([a.id, b.id]), throwsA(same(failure)));
+      final again = StashStore(disk);
+      await again.load();
+      for (final loaded in [again, store]) {
+        expect(loaded.notes, hasLength(2));
+        expect(loaded.byId(a.id)!.encode(), files[a.id]);
+        expect(loaded.byId(b.id)!.encode(), files[b.id]);
+      }
+      expect(told, 0);
+      expect(disk.files, files);
+      expect(disk.meta, meta);
+      expect(disk.assets, {
+        '1/x.png': [1],
+        '2/x.png': [2],
+      });
+
+      disk.beforeWrite = null;
+      final merged = (await store.merge([a.id, b.id]))!;
+      expect(merged.body, 'first ![](1/x.png)\n\n---\n\nsecond ![](1/x-2.png)');
+      expect(merged.issues.single.mergedFrom, b.id);
+      expect(merged.threads, [thread]);
+      expect(merged.pinned, isTrue);
+      expect(merged.project, '/p');
+      expect(told, 1);
+      expect(store.byId(b.id), same(merged));
+      expect(disk.assets, {
+        '1/x.png': [1],
+        '1/x-2.png': [2],
+      });
+      expect(await store.merge([a.id, b.id]), same(merged));
+    });
+
+    test('merge does not delete a source edited outside the app', () async {
+      final a = await store.create(body: 'first');
+      final b = await store.create(body: 'second');
+      disk.assets['2/x.png'] = Uint8List.fromList([1]);
+      disk.files[b.id] = 'new external text';
+      await expectLater(store.merge([a.id, b.id]), throwsStateError);
+      expect(disk.files[b.id], 'new external text');
+      expect(disk.assets.keys, ['2/x.png']);
+      expect(disk.meta['redirects'], isNull);
+      await store.reload();
+      await store.merge([a.id, b.id]);
+      await store.reload();
+      expect(store.notes.single.body, 'first\n\n---\n\nnew external text');
+      expect(store.byId(b.id), same(store.byId(a.id)));
+    });
+
+    test('a partial copy leaves only the original attachments', () async {
+      final disk = _MergeDisk();
+      final store = StashStore(disk);
+      final a = await store.create(body: 'first');
+      final b = await store.create(body: '![](2/x.png) ![](2/y.png)');
+      disk.assets['2/x.png'] = Uint8List.fromList([1]);
+      disk.assets['2/y.png'] = Uint8List.fromList([2]);
+      disk.failedAsset = '2/y.png';
+      await expectLater(store.merge([a.id, b.id]), throwsStateError);
+      expect(disk.assets, {
+        '2/x.png': [1],
+        '2/y.png': [2],
+      });
+      expect(disk.files.keys, unorderedEquals([a.id, b.id]));
+      expect(disk.meta['redirects'], isNull);
+      expect(store.byId(a.id)!.body, 'first');
     });
 
     test('merged, the issues each was are kept with it', () async {

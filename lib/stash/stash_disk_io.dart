@@ -90,9 +90,10 @@ class FileStashDisk implements StashDisk {
     );
     try {
       await temporary.writeAsString(text, flush: true);
-      _ownWrites.add(p.basename(file.path));
+      if (_changes?.hasListener ?? false) _ownWrites[id] = text;
       await temporary.rename(file.path);
     } on Object {
+      _ownWrites.remove(id);
       try {
         await temporary.delete();
       } on FileSystemException {
@@ -104,6 +105,7 @@ class FileStashDisk implements StashDisk {
 
   @override
   Future<void> delete(int id) async {
+    _ownWrites.remove(id);
     try {
       await _file(id).delete();
     } on FileSystemException {
@@ -232,24 +234,48 @@ class FileStashDisk implements StashDisk {
   }
 
   @override
-  Future<Map<String, String>> moveAssets(int from, int to) async {
+  Future<void> copyAssets(int from, int to, Map<String, String> copies) async {
     final source = _assets(from);
-    final moved = <String, String>{};
-    if (!await source.exists()) return moved;
+    if (!await source.exists()) return;
     final target = await _assetFolder(to);
     await for (final entity in source.list(followLinks: false)) {
       final name = p.basename(entity.path);
       final free = freeAssetName(
         name,
         (n) =>
-            FileSystemEntity.typeSync(p.join(target.path, n)) !=
+            FileSystemEntity.typeSync(
+              p.join(target.path, n),
+              followLinks: false,
+            ) !=
             FileSystemEntityType.notFound,
       );
-      await entity.rename(p.join(target.path, free));
-      moved['$from/$name'] = '$to/$free';
+      copies['$from/$name'] = '$to/$free';
+      await _copy(entity, p.join(target.path, free));
     }
-    await source.delete(recursive: true);
-    return moved;
+  }
+
+  Future<void> _copy(FileSystemEntity source, String path) async {
+    if (source is File) {
+      await source.copy(path);
+    } else if (source is Link) {
+      await Link(path).create(await source.target());
+    } else if (source is Directory) {
+      await Directory(path).create();
+      await for (final child in source.list(followLinks: false)) {
+        await _copy(child, p.join(path, p.basename(child.path)));
+      }
+    }
+  }
+
+  @override
+  Future<void> discardAssets(Iterable<String> paths) async {
+    for (final path in paths) {
+      try {
+        await File(p.join(root, path)).delete(recursive: true);
+      } on FileSystemException {
+        // A failed copy may have left no file.
+      }
+    }
   }
 
   @override
@@ -261,17 +287,22 @@ class FileStashDisk implements StashDisk {
     }
   }
 
-  /// The files this app wrote itself, not told of as another's changes.
-  final Set<String> _ownWrites = {};
+  /// The watcher can report our write and another app's edit together.
+  /// Only the exact text we wrote can be ignored.
+  final Map<int, String> _ownWrites = {};
 
-  StreamController<void>? _changes;
+  final Set<int> _changed = {};
+  StreamController<Set<int>?>? _changes;
   StreamSubscription<FileSystemEvent>? _watch;
 
   @override
-  Stream<void> get changes {
-    final controller = _changes ??= StreamController<void>.broadcast(
+  Stream<Set<int>?> get changes {
+    final controller = _changes ??= StreamController<Set<int>?>.broadcast(
       onListen: _startWatching,
       onCancel: () {
+        _settle?.cancel();
+        _changed.clear();
+        _ownWrites.clear();
         unawaited(_watch?.cancel());
         _watch = null;
       },
@@ -283,24 +314,30 @@ class FileStashDisk implements StashDisk {
 
   Future<void> _startWatching() async {
     final folder = await _folder();
+    if (_watch != null || !(_changes?.hasListener ?? false)) return;
     try {
-      _watch = _watchFolder(folder).listen((event) {
+      _watch = _watchFolder(folder).listen((event) async {
         // A file written whole and moved in place (this app's writes, an
         // agent's) is, on Windows and Linux, one move: from the temporary
         // file to the stash's.
-        var changed = false;
+        final changed = <int>{};
         for (final path in [
           event.path,
           if (event case FileSystemMoveEvent(:final destination?)) destination,
         ]) {
-          final name = p.basename(path);
-          if (_name.hasMatch(name) && !_ownWrites.remove(name)) changed = true;
+          final match = _name.firstMatch(p.basename(path));
+          if (match == null) continue;
+          final id = int.parse(match[1]!);
+          final own = _ownWrites.remove(id);
+          if (own == null || await read(id) != own) changed.add(id);
         }
-        if (!changed) return;
+        if (changed.isEmpty || _watch == null) return;
         // A burst of events (an editor's save) as one.
+        _changed.addAll(changed);
         _settle?.cancel();
         _settle = Timer(const Duration(milliseconds: 300), () {
-          _changes?.add(null);
+          _changes?.add(Set.unmodifiable(_changed));
+          _changed.clear();
         });
       }, onError: (Object _) {});
     } on FileSystemException {

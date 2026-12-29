@@ -51,15 +51,19 @@ abstract interface class StashDisk {
   /// The file's size, or null when there is none at [path].
   Future<int?> sizeOf(String path);
 
-  /// [from]'s pictures and files into [to]'s folder: the paths they had
-  /// (as the text gives them) and those they have now.
-  Future<Map<String, String>> moveAssets(int from, int to);
+  /// Copies [from]'s pictures and files into [to]'s folder for a merge.
+  /// Records each old and new path in [copies] as it goes, so even a
+  /// partial copy can be undone.
+  Future<void> copyAssets(int from, int to, Map<String, String> copies);
+
+  /// Removes just the copies made for a failed merge.
+  Future<void> discardAssets(Iterable<String> paths);
 
   /// The bytes of what the text gives as [path].
   Future<Uint8List?> readAsset(String path);
 
-  /// Something in the folder changed (another app wrote a stash).
-  Stream<void> get changes;
+  /// Files changed outside this app, or null to check the whole folder.
+  Stream<Set<int>?> get changes;
 }
 
 /// [path] as the text gives it resolved against the stash folder [root].
@@ -89,10 +93,10 @@ class MemoryStashDisk implements StashDisk {
   final Map<String, Uint8List> assets = {};
   final Map<String, int> sizes = {};
   Map<String, Object?> meta = {};
-  final StreamController<void> _changes = StreamController.broadcast();
+  final StreamController<Set<int>?> _changes = StreamController.broadcast();
 
   /// Tells [changes] something changed, as another app's write would.
-  void touch() => _changes.add(null);
+  void touch([int? id]) => _changes.add(id == null ? null : {id});
 
   @override
   Future<Map<int, DateTime>> list() async => {
@@ -153,20 +157,22 @@ class MemoryStashDisk implements StashDisk {
   Future<int?> sizeOf(String path) async => sizes[path] ?? assets[path]?.length;
 
   @override
-  Future<Map<String, String>> moveAssets(int from, int to) async {
-    final moved = <String, String>{};
+  Future<void> copyAssets(int from, int to, Map<String, String> copies) async {
     for (final path in [...assets.keys.where((k) => k.startsWith('$from/'))]) {
-      final name = path.substring('$from/'.length);
-      final free = freeAssetName(name, (n) => assets.containsKey('$to/$n'));
-      assets['$to/$free'] = assets.remove(path)!;
-      moved[path] = '$to/$free';
+      copies[path] = await copyAsset(to, path);
     }
-    return moved;
+  }
+
+  @override
+  Future<void> discardAssets(Iterable<String> paths) async {
+    for (final path in paths) {
+      assets.remove(path);
+    }
   }
 
   @override
   Future<Uint8List?> readAsset(String path) async => assets[path];
 
   @override
-  Stream<void> get changes => _changes.stream;
+  Stream<Set<int>?> get changes => _changes.stream;
 }
