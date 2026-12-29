@@ -691,14 +691,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     WindowControls.setMenuCommands(_viewId, _runMenuCommand);
     WindowControls.handleEditCommands(_viewId);
     WindowControls.handleWindowEvents(_viewId);
-    // What signing in to a host asks, asked here.
-    SshHosts.instance.passwords.ask = _askSshPassword;
+    // Only the currently viewed remote host may prompt during automatic
+    // restores. Unregister the prompt and the window's host together.
+    SshHosts.instance.passwords.addAskHandler(
+      _askSshPassword,
+      activeHost: _activeSshHost,
+    );
     // The servers saved with the host picker's form.
     SshHosts.instance.savedServers = () => _workspace.sshServers;
-    // Only the currently viewed remote host may pop an interactive sign-in
-    // dialog during automatic startup restores; background hosts connect
-    // silently if cached credentials suffice and wait for Reconnect otherwise.
-    SshHosts.instance.activeHost = _activeSshHost;
     unawaited(_loadSshConfigHosts());
     FileDrops.listen(_viewId);
     if (_windows?.started ?? false) {
@@ -996,12 +996,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     for (final edits in _ideAgentEdits.values) {
       edits.dispose();
     }
-    if (SshHosts.instance.passwords.ask == _askSshPassword) {
-      SshHosts.instance.passwords.ask = null;
-    }
-    if (SshHosts.instance.activeHost == _activeSshHost) {
-      SshHosts.instance.activeHost = null;
-    }
+    SshHosts.instance.passwords.removeAskHandler(_askSshPassword);
     if (StashController.current case final stash?
         when stash.showPage == _showStash) {
       stash.showPage = null;
