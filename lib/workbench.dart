@@ -3606,7 +3606,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         _closeCustomize();
         onOpened?.call();
       },
-      onOpenFolder: WindowControls.canPickDirectory ? _openFolder : null,
+      onOpenFolder: !WindowControls.canPickDirectory
+          ? null
+          : link?.filteredHost != null
+          ? _openLocalProject
+          : _openFolder,
       onAddSshHost: WindowControls.canPickDirectory
           ? () => _openRemoteProject(switchTo: true)
           : null,
@@ -4242,6 +4246,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     final path = await WindowControls.pickDirectory();
     if (path == null || !mounted) return;
+    await _openedFolder(path);
+  }
+
+  /// A paired computer cannot browse arbitrary folders. Leave its conversation
+  /// only once the user has chosen a folder on this computer, not on Cancel.
+  Future<void> _openLocalProject() async {
+    final path = await WindowControls.pickDirectory();
+    if (path == null || !mounted) return;
+    _workspace.sidebarHost = null;
+    _desktopLink?.selectHost(null);
     await _openedFolder(path);
   }
 

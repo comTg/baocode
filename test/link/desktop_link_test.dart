@@ -1710,7 +1710,8 @@ void main() {
     expect(find.byIcon(Codicons.starFull), findsOneWidget);
     await tester.tapAt(const Offset(800, 400));
     await tester.pumpAndSettle();
-    await tester.tap(sidebar(find.text('All')));
+    // The compact buttons use icons but retain the same accessible labels.
+    await tester.tap(sidebar(find.bySemanticsLabel('All')));
     await tester.pumpAndSettle();
     expect(link.filteredHost, isNull);
     expect(link.session?.id, session);
@@ -1718,7 +1719,7 @@ void main() {
     await tester.tap(sidebar(find.text('Studio')).first);
     await tester.pumpAndSettle();
     expect(link.filteredHost?.id, id);
-    await tester.tap(sidebar(find.text('This Computer')));
+    await tester.tap(sidebar(find.bySemanticsLabel('This Computer')));
     await tester.pumpAndSettle();
     expect(link.host, isNull);
     expect(clientWorkspace.sidebarAllSelected, isFalse);

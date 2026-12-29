@@ -2,6 +2,8 @@ import 'package:bao_link/bao_link.dart';
 import 'package:baocode/base/give_way_row.dart';
 import 'package:baocode/link/desktop_link.dart';
 import 'package:baocode/sidebar/sidebar.dart';
+import 'package:baocode/sidebar/sidebar_attention.dart';
+import 'package:baocode/sidebar/sidebar_menu.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -22,8 +24,17 @@ class _FakeDesktopLink extends DesktopLink {
 
   final List<LinkedDesktop> hostList;
   final Map<String, LinkState> states;
-  final LinkedDesktop? filtered;
-  final LinkedDesktop? active;
+  LinkedDesktop? filtered;
+  LinkedDesktop? active;
+
+  @override
+  void selectHost(String? id) {
+    filtered = active = id == null
+        ? null
+        : hostList.singleWhere((host) => host.id == id);
+    notifyListeners();
+  }
+
   final opened = <(String, String)>[];
 
   @override
@@ -138,6 +149,121 @@ double _top(WidgetTester tester, String title) =>
 
 void main() {
   final base = DateTime(2026, 1, 1, 12);
+
+  for (final width in [200.0, 260.0, 320.0, 420.0]) {
+    testWidgets(
+      'device tabs stay on the left and tools on the right at width $width',
+      (tester) async {
+        final host = _host('desk', 'Studio');
+        final link = _FakeDesktopLink(hostList: [host], states: {});
+        final workspace = Workspace(
+          projects: const [
+            Project('Alpha', '/alpha'),
+            Project('Beta', '/beta'),
+          ],
+        )..setFavoriteHost('desktop:desk', true);
+        addTearDown(workspace.dispose);
+        addTearDown(link.dispose);
+        var openedSkills = false;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.centerLeft,
+                child: SizedBox(
+                  width: width,
+                  child: ListenableBuilder(
+                    listenable: link,
+                    builder: (context, _) => Sidebar(
+                      workspace: workspace,
+                      linkedDesktop: link,
+                      onConnectDesktop: () {},
+                      leaveLinkedDesktop: () => link.selectHost(null),
+                      onOpenFolder: () {},
+                      onSearch: () {},
+                      onCustomize: () => openedSkills = true,
+                      onSchedule: () {},
+                      onStash: () {},
+                      onCollapse: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final remote = _inSidebar(find.text('Studio'));
+        final local = _inSidebar(find.bySemanticsLabel('This Computer'));
+        final menu = find.ancestor(
+          of: remote,
+          matching: find.byType(SidebarMenu),
+        );
+        final bounds = tester.getRect(menu);
+        final bell = find.byKey(sidebarAttentionButtonKey);
+        final collapse = _inSidebar(find.bySemanticsLabel('Collapse All'));
+        final toolbar = find
+            .ancestor(of: bell, matching: find.byType(GiveWayRow))
+            .first;
+        final grouping = find
+            .descendant(of: toolbar, matching: find.byType(SidebarMenu))
+            .last;
+        expect(bounds.left, 8);
+        expect(bounds.right, lessThanOrEqualTo(tester.getTopLeft(bell).dx));
+        expect(
+          tester.getCenter(bell).dx,
+          lessThan(tester.getCenter(collapse).dx),
+        );
+        expect(
+          tester.getCenter(collapse).dx,
+          lessThan(tester.getCenter(grouping).dx),
+        );
+        expect(tester.getTopRight(grouping).dx, width - 6);
+        final buttons = [local, remote, bell];
+        final navigation = [
+          for (final label in [
+            'New Chat',
+            'Open Project',
+            'Search',
+            'Skills',
+            'Scheduled',
+            'Stash',
+          ])
+            _inSidebar(find.text(label)),
+        ];
+        final original = [
+          for (final row in [...buttons, ...navigation]) tester.getCenter(row),
+        ];
+        void checkPositions() {
+          expect(tester.getRect(menu), bounds);
+          expect([
+            for (final button in buttons) tester.getCenter(button),
+          ], original.take(buttons.length).toList());
+        }
+
+        await tester.tap(remote);
+        await tester.pumpAndSettle();
+        expect(link.filteredHost, host);
+        checkPositions();
+        expect([
+          for (final row in navigation) tester.getCenter(row),
+        ], original.skip(buttons.length).toList());
+        await tester.tap(_inSidebar(find.text('Search')));
+        await tester.pumpAndSettle();
+        expect(_inSidebar(find.byType(TextField)), findsOneWidget);
+        checkPositions();
+        await tester.tapAt(original.first);
+        await tester.pumpAndSettle();
+        expect(link.filteredHost, isNull);
+        checkPositions();
+        await tester.tapAt(original[1]);
+        await tester.pumpAndSettle();
+        await tester.tap(_inSidebar(find.text('Skills')));
+        await tester.pumpAndSettle();
+        expect(openedSkills, isTrue);
+        expect(link.filteredHost, isNull);
+      },
+    );
+  }
 
   testWidgets('merged view lists asides under their parent, the last active '
       'first', (tester) async {

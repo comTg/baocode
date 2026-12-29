@@ -1257,9 +1257,9 @@ class _SidebarState extends State<Sidebar>
               key: ValueKey(link.filteredHost!.id),
               link: link,
               workspace: _workspace,
-              hostSwitcher: ListenableBuilder(
-                listenable: _workspace,
-                builder: (context, _) => _buildHostSwitcher(),
+              header: (search, collapse) => _buildNavigation(
+                linkedSearch: search,
+                linkedCollapse: collapse,
               ),
               onNewChat: widget.onNewLinkedChat,
               onOpened: widget.onOpened,
@@ -1279,94 +1279,123 @@ class _SidebarState extends State<Sidebar>
             // The toggle lives in the window's header on Windows (see
             // window_header/), which is where this row would have been.
             if (!WindowControls.drawsHeader) _buildTopBar(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                8,
-                AppMetrics.contentInset,
-                8,
-                6,
-              ),
-              // A new chat picks its folder over its input (see
-              // NewChatFolderBar): a folder first only without any.
-              child: _NewAgentButton(
-                onTap: switch (_workspace.sidebarHost) {
-                  final host? when _workspace.sidebarProjectsOn(host).isEmpty =>
-                    () => widget.onOpenFolderOn?.call(host),
-                  null when _workspace.sidebarProjectsHere.isEmpty =>
-                    widget.onOpenFolder ?? () {},
-                  _ => _create,
-                },
-              ),
-            ),
-            if (switch (_workspace.sidebarHost) {
-                  final host? when widget.onOpenFolderOn != null =>
-                    () => widget.onOpenFolderOn!(host),
-                  null => widget.onOpenFolder,
-                  _ => null,
-                }
-                case final open?)
-              _NavRow(
-                icon: Codicons.folderOpened,
-                label: context.l10n.sidebarOpenProject,
-                onTap: open,
-              ),
-            if (widget.onSearch case final search?)
-              _NavRow(
-                icon: Codicons.search,
-                label: context.l10n.sidebarSearch,
-                hover: ChatKeys.titleWithKey(
-                  context.l10n.cmdChatSearch,
-                  ChatCommandIds.search,
-                  ChatKeys.chatLayout,
-                ),
-                onTap: search,
-              ),
-            if (widget.onCustomize case final customize?)
-              _NavRow(
-                icon: Codicons.plug,
-                label: context.l10n.sidebarCustomize,
-                selected: widget.customizing,
-                onTap: customize,
-              ),
-            if (widget.onSchedule case final schedule?)
-              _NavRow(
-                icon: Codicons.calendar,
-                label: context.l10n.scheduleTitle,
-                selected: widget.scheduling,
-                onTap: schedule,
-              ),
-            if (widget.onStash case final stash?)
-              switch (widget.stashes) {
-                final stashes? => ListenableBuilder(
-                  listenable: stashes.changes,
-                  builder: (context, _) => _NavRow(
-                    icon: Codicons.note,
-                    label: context.l10n.stashTitle,
-                    selected: widget.stashing,
-                    badge: stashes.news(),
-                    badgeHover: context.l10n.stashNewsSidebar(stashes.news()),
-                    onTap: stash,
-                  ),
-                ),
-                null => _NavRow(
-                  icon: Codicons.note,
-                  label: context.l10n.stashTitle,
-                  selected: widget.stashing,
-                  onTap: stash,
-                ),
-              },
-            if (widget.onSearch != null ||
-                widget.onCustomize != null ||
-                widget.onSchedule != null ||
-                widget.onStash != null)
-              const SizedBox(height: 4),
-            _buildGroupingBar(),
+            _buildNavigation(),
             Expanded(child: _buildList()),
             _buildFooter(),
           ],
         );
       },
     );
+  }
+
+  /// The navigation and switcher stay under the pointer when moving between
+  /// this machine and a paired desktop. Only New Chat and Search run there.
+  Widget _buildNavigation({Widget? linkedSearch, Widget? linkedCollapse}) {
+    final linked = linkedSearch != null;
+    final l10n = context.l10n;
+    final host = linked ? null : _workspace.sidebarHost;
+    final open = switch (host) {
+      final host? when widget.onOpenFolderOn != null =>
+        () => widget.onOpenFolderOn!(host),
+      null => widget.onOpenFolder,
+      _ => null,
+    };
+    final newChat = widget.onNewLinkedChat;
+    final VoidCallback? create = linked
+        ? widget.linkedDesktop!.canCreateSession && newChat != null
+              ? () => newChat(null)
+              : null
+        : switch (host) {
+            final host? when _workspace.sidebarProjectsOn(host).isEmpty => open,
+            null when _workspace.sidebarProjectsHere.isEmpty => open,
+            _ => _create,
+          };
+    String? localHint(String label) =>
+        linked ? '$label · ${l10n.sidebarThisMachine}' : null;
+    VoidCallback onLocal(VoidCallback action) => !linked
+        ? action
+        : () {
+            _selectSidebarHost(null);
+            action();
+          };
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, AppMetrics.contentInset, 8, 6),
+          child: _NewAgentButton(onTap: create),
+        ),
+        if (open != null)
+          _NavRow(
+            icon: Codicons.folderOpened,
+            label: l10n.sidebarOpenProject,
+            hover: localHint(l10n.sidebarOpenProject),
+            onTap: open,
+          ),
+        if (linkedSearch != null)
+          linkedSearch
+        else if (widget.onSearch case final search?)
+          _NavRow(
+            icon: Codicons.search,
+            label: context.l10n.sidebarSearch,
+            hover: ChatKeys.titleWithKey(
+              context.l10n.cmdChatSearch,
+              ChatCommandIds.search,
+              ChatKeys.chatLayout,
+            ),
+            onTap: search,
+          ),
+        if (widget.onCustomize case final customize?)
+          _NavRow(
+            icon: Codicons.plug,
+            label: l10n.sidebarCustomize,
+            hover: localHint(l10n.sidebarCustomize),
+            selected: widget.customizing,
+            onTap: onLocal(customize),
+          ),
+        if (widget.onSchedule case final schedule?)
+          _NavRow(
+            icon: Codicons.calendar,
+            label: l10n.scheduleTitle,
+            hover: localHint(l10n.scheduleTitle),
+            selected: widget.scheduling,
+            onTap: onLocal(schedule),
+          ),
+        if (widget.onStash case final stash?)
+          _buildStashRow(onLocal(stash), localHint(l10n.stashTitle)),
+        if (linked ||
+            widget.onSearch != null ||
+            widget.onCustomize != null ||
+            widget.onSchedule != null ||
+            widget.onStash != null)
+          const SizedBox(height: 4),
+        _buildGroupingBar(linked: linked, linkedCollapse: linkedCollapse),
+      ],
+    );
+  }
+
+  Widget _buildStashRow(VoidCallback onTap, String? hover) {
+    final stashes = widget.stashes;
+    Widget row() {
+      final news = stashes?.news() ?? 0;
+      return _NavRow(
+        icon: Codicons.note,
+        label: context.l10n.stashTitle,
+        hover: hover,
+        selected: widget.stashing,
+        badge: news,
+        badgeHover: news == 0 ? null : context.l10n.stashNewsSidebar(news),
+        onTap: onTap,
+      );
+    }
+
+    return stashes == null
+        ? row()
+        : ListenableBuilder(
+            listenable: stashes.changes,
+            builder: (context, _) => row(),
+          );
   }
 
   /// Under the window's traffic lights; the collapse button on the side
@@ -1395,57 +1424,63 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
-  Widget _buildGroupingBar() {
+  Widget _buildGroupingBar({required bool linked, Widget? linkedCollapse}) {
     // Searching, the filter is the whole row.
-    if (_speedQuery.isNotEmpty) {
+    if (!linked && _speedQuery.isNotEmpty) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(8, 5, 8, 1),
         child: _buildSpeedHeading(),
       );
     }
-    final collapseAll = _buildCollapseAll();
+    final collapse = linked ? linkedCollapse : _buildCollapseAll();
     final shortcuts = _workspace.favoriteHosts.any(
       (key) => key.startsWith('ssh:') || widget.onConnectDesktop != null,
     );
+    final attention = SidebarAttentionButton(
+      workspace: _workspace,
+      surface: widget.surface,
+      onSelect: _open,
+    );
+    final heading = !_hasAllHosts && widget.onConnectDesktop == null
+        ? Text(
+            context.l10n.sidebarAgents,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: AppColors.textFaint,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+            ),
+          )
+        : _buildHostSwitcher();
+    // A paired desktop only lists by project. Reserve the local menu's
+    // width so switching hosts doesn't move the buttons or fit extra tabs.
+    Widget grouping({required bool compact}) => Visibility(
+      visible: !linked,
+      maintainState: true,
+      maintainAnimation: true,
+      maintainSize: true,
+      child: _buildGroupingMenu(compact: compact),
+    );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 6, 6, 2),
+      padding: shortcuts
+          ? const EdgeInsets.fromLTRB(8, 5, 6, 5)
+          : const EdgeInsets.fromLTRB(14, 6, 6, 2),
       child: GiveWayRow(
         children: [
           GiveWay.fill(
-            // Three compact buttons (22 each) and the first favorite (60).
-            minWidth: shortcuts ? 126 : 44,
-            !_hasAllHosts && widget.onConnectDesktop == null
-                ? Text(
-                    context.l10n.sidebarAgents,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: AppColors.textFaint,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  )
-                : Align(
-                    alignment: Alignment.centerLeft,
-                    child: _buildHostSwitcher(),
-                  ),
+            minWidth: shortcuts ? 158 : 44,
+            Align(alignment: Alignment.centerLeft, child: heading),
           ),
-          GiveWay(
-            SidebarAttentionButton(
-              workspace: _workspace,
-              surface: widget.surface,
-              onSelect: _open,
+          if (!linked || shortcuts) GiveWay(attention),
+          if (collapse != null || shortcuts)
+            GiveWay(collapse ?? const SizedBox(width: 22)),
+          if (!linked || shortcuts)
+            GiveWay(
+              grouping(compact: false),
+              priority: 0,
+              compact: grouping(compact: true),
             ),
-          ),
-          GiveWay(
-            collapseAll ?? const SizedBox.shrink(),
-            priority: shortcuts ? 1 : null,
-          ),
-          GiveWay(
-            _buildGroupingMenu(compact: false),
-            priority: 0,
-            compact: _buildGroupingMenu(compact: true),
-          ),
         ],
       ),
     );
@@ -1495,7 +1530,9 @@ class _SidebarState extends State<Sidebar>
             onTap: menu.open,
             child: Container(
               height: 20,
-              padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
+              padding: compact
+                  ? const EdgeInsets.symmetric(horizontal: 3.5)
+                  : const EdgeInsets.only(left: 6, right: 2),
               decoration: BoxDecoration(
                 color: hovered || menu.isOpen
                     ? AppColors.hover
@@ -1507,7 +1544,7 @@ class _SidebarState extends State<Sidebar>
                 children: [
                   if (compact)
                     Icon(_grouping.icon, size: 13, color: AppColors.textMuted)
-                  else
+                  else ...[
                     Text(
                       label,
                       style: TextStyle(
@@ -1515,11 +1552,12 @@ class _SidebarState extends State<Sidebar>
                         fontSize: 11.5,
                       ),
                     ),
-                  Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 14,
-                    color: AppColors.textFaint,
-                  ),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 14,
+                      color: AppColors.textFaint,
+                    ),
+                  ],
                 ],
               ),
             ),

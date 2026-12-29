@@ -79,12 +79,15 @@ extension _HostShortcuts on _SidebarState {
         choices[key] = _HostButton(
           label: host.name,
           hint: '${host.name} · $status',
-          leading: Icon(
-            Codicons.circleFilled,
-            size: 7,
-            color: connected
-                ? themeColors['charts.green']
-                : AppColors.textFaint,
+          leading: Container(
+            width: 5,
+            height: 5,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: connected
+                  ? themeColors['charts.green']
+                  : AppColors.textFaint,
+            ),
           ),
           selected: filtered?.id == host.id,
           onTap: () {
@@ -135,10 +138,11 @@ extension _HostShortcuts on _SidebarState {
     }
 
     return IntrinsicWidth(
-      child: DecoratedBox(
+      child: Container(
+        padding: const EdgeInsets.all(2),
         decoration: BoxDecoration(
-          color: AppColors.hover,
-          borderRadius: BorderRadius.circular(6),
+          color: AppColors.text.withValues(alpha: 0.055),
+          borderRadius: BorderRadius.circular(7),
         ),
         child: GiveWayRow(
           children: [
@@ -146,7 +150,13 @@ extension _HostShortcuts on _SidebarState {
             base(l10n.sidebarThisMachine, here, () => _selectSidebarHost(null)),
             for (final button in favorites)
               if (button == (selected ?? favorites.first))
-                GiveWay.fill(button, minWidth: 60)
+                GiveWay.fill(
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 58),
+                    child: button,
+                  ),
+                  minWidth: 58,
+                )
               else
                 GiveWay(button, priority: 0),
             GiveWay(
@@ -192,9 +202,13 @@ class _HostButton extends StatelessWidget {
     final color = selected ? AppColors.text : AppColors.textMuted;
     return IdeHover(
       message: hint ?? label,
+      excludeFromSemantics: true,
       child: Semantics(
+        label: label,
         button: true,
         selected: selected,
+        excludeSemantics: true,
+        onTap: onTap,
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
@@ -203,10 +217,16 @@ class _HostButton extends StatelessWidget {
             child: Container(
               height: 20,
               constraints: const BoxConstraints(maxWidth: 100),
-              padding: EdgeInsets.symmetric(horizontal: icon == null ? 5 : 4),
+              padding: EdgeInsets.symmetric(
+                horizontal: icon != null
+                    ? 3
+                    : leading == null
+                    ? 6
+                    : 5,
+              ),
               decoration: BoxDecoration(
                 color: selected
-                    ? AppColors.surfaceRaised
+                    ? AppColors.code
                     : hovered
                     ? AppColors.hover
                     : null,
@@ -214,8 +234,8 @@ class _HostButton extends StatelessWidget {
                 boxShadow: selected
                     ? const [
                         BoxShadow(
-                          color: Color(0x20000000),
-                          blurRadius: 3,
+                          color: Color(0x18000000),
+                          blurRadius: 2,
                           offset: Offset(0, 1),
                         ),
                       ]
@@ -257,9 +277,10 @@ class _HostButton extends StatelessWidget {
                         style: TextStyle(
                           color: color,
                           fontSize: 11.5,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w500,
+                          height: 1.15,
+                          leadingDistribution: TextLeadingDistribution.even,
+                          // A weight change also changes the width of the tab.
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),

@@ -380,14 +380,14 @@ class _LinkedConversations extends StatefulWidget {
     super.key,
     required this.link,
     required this.workspace,
-    required this.hostSwitcher,
+    required this.header,
     this.onNewChat,
     this.onOpened,
   });
 
   final DesktopLink link;
   final Workspace workspace;
-  final Widget hostSwitcher;
+  final Widget Function(Widget search, Widget? collapse) header;
   final ValueChanged<ProjectInfo?>? onNewChat;
   final VoidCallback? onOpened;
 
@@ -474,61 +474,14 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, AppMetrics.contentInset, 8, 6),
-          child: _NewAgentButton(
-            onTap: newChat == null ? null : () => newChat(null),
-          ),
-        ),
-        if (_searching)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: CallbackShortcuts(
-              bindings: {
-                const SingleActivator(LogicalKeyboardKey.escape): _closeSearch,
-              },
-              child: TextField(
-                autofocus: true,
-                style: const TextStyle(fontSize: 12.5),
-                onChanged: _filter,
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: l10n.sidebarSearch,
-                  prefixIcon: const Icon(Codicons.search, size: 14),
-                  suffixIcon: SidebarIconButton(
-                    icon: Codicons.close,
-                    tooltip: l10n.sidePanelCloseSearch,
-                    onTap: _closeSearch,
-                  ),
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-            ),
-          )
-        else
-          _NavRow(
-            icon: Codicons.search,
-            label: l10n.sidebarSearch,
-            onTap: () => setState(() => _searching = true),
-          ),
-        const SizedBox(height: 4),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 6, 6, 2),
-          child: Row(
-            children: [
-              Expanded(
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: widget.hostSwitcher,
-                ),
-              ),
-              if (_query.isEmpty && groups.length > 1)
-                _CollapseGroupsButton(
+        widget.header(
+          _buildSearch(l10n),
+          _query.isEmpty && groups.length > 1
+              ? _CollapseGroupsButton(
                   expand: expand,
                   onTap: () => _workspace.setCollapsed(groups, !expand),
-                ),
-            ],
-          ),
+                )
+              : null,
         ),
         if (snapshot != null && projects.isEmpty)
           Padding(
@@ -555,6 +508,48 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildSearch(AppLocalizations l10n) {
+    if (!_searching) {
+      return _NavRow(
+        icon: Codicons.search,
+        label: l10n.sidebarSearch,
+        onTap: () => setState(() => _searching = true),
+      );
+    }
+    // Replace the search row in place, without moving the device switcher.
+    const size = IdeListColors.rowHeight;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): _closeSearch,
+        },
+        child: TextField(
+          autofocus: true,
+          style: const TextStyle(fontSize: 12.5),
+          textAlignVertical: TextAlignVertical.center,
+          onChanged: _filter,
+          decoration: InputDecoration(
+            isDense: true,
+            constraints: const BoxConstraints.tightFor(height: size),
+            contentPadding: EdgeInsets.zero,
+            hintText: l10n.sidebarSearch,
+            prefixIconConstraints: const BoxConstraints.tightFor(width: size),
+            prefixIcon: const Icon(Codicons.search, size: 14),
+            suffixIconConstraints: const BoxConstraints.tightFor(width: size),
+            suffixIcon: SidebarIconButton(
+              icon: Codicons.close,
+              size: size,
+              tooltip: l10n.sidePanelCloseSearch,
+              onTap: _closeSearch,
+            ),
+            border: const OutlineInputBorder(),
+          ),
+        ),
+      ),
     );
   }
 
