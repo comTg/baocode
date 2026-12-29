@@ -221,7 +221,6 @@ class AgentLoop {
       } on MissingCredentials {
         return _failed(MissingCredentials.message);
       }
-      compactedForLength = false;
       if (answer.stopReason == 'refusal') {
         return _failed(
           _describeRefusal(answer),
@@ -231,12 +230,31 @@ class AgentLoop {
         );
       }
       if (answer.stopReason == 'model_context_window_exceeded') {
+        if (isMain && !compactedForLength) {
+          final compaction = Compaction(session);
+          if (compaction.autoEnabled) {
+            compactedForLength = true;
+            try {
+              if (await compaction.compact(
+                store,
+                trigger: 'auto',
+                tooLong: true,
+                cancel: cancel,
+              )) {
+                continue;
+              }
+            } on Cancelled {
+              return _interrupted(during: false);
+            }
+          }
+        }
         return _failed(
           _describeContextWindowExceeded(answer),
           stopReason: 'model_context_window_exceeded',
           requestId: answer.requestId,
         );
       }
+      compactedForLength = false;
       final calls = [
         for (final block in answer.blocks)
           if (block['type'] == 'tool_use')
