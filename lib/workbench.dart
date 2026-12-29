@@ -5785,7 +5785,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// could not be made.
   void _askBeside(AgentThread thread, ComposerMessage question) {
     if (!_workspace.canAskBeside(thread)) {
-      thread.session.send(question);
+      thread.session.send(question, fromUser: true);
       return;
     }
     unawaited(

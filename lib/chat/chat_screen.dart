@@ -598,7 +598,8 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   /// Compacts the conversation: the CLI's `/compact`, sent as a message.
-  void _compact() => _session.send(const ComposerMessage(text: '/compact'));
+  void _compact() =>
+      _session.send(const ComposerMessage(text: '/compact'), fromUser: true);
 
   void _answer(InteractionAnswer answer) {
     _session.answer(answer);
@@ -893,6 +894,7 @@ class _ChatScreenState extends State<ChatScreen>
           ComposerMessage(text: said),
           editor: widget.openEditor,
           from: UserPlace.computer,
+          fromUser: true,
         );
       },
     );
@@ -1287,7 +1289,7 @@ class _ChatScreenState extends State<ChatScreen>
         (trimmed.length == prefix.length ||
             !RegExp(r'[A-Za-z0-9_-]').hasMatch(trimmed[prefix.length]));
     final payload = alreadyPrefixed ? trimmed : '$prefix $trimmed';
-    final sent = _session.send(ComposerMessage(text: payload));
+    final sent = _session.send(ComposerMessage(text: payload), fromUser: true);
     if (sent != null) _back(0);
   }
 

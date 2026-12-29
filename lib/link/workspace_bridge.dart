@@ -700,6 +700,7 @@ class WorkspaceBridge {
       now: params['now'] == true,
       from: _from(thread),
       notes: notes,
+      fromUser: true,
       suggestReplies: switch (params['suggest']) {
         final bool wanted when desktop => wanted,
         _ => null,
@@ -958,7 +959,10 @@ class WorkspaceBridge {
               throw const LinkRemoteException('bad', 'Invalid goal');
             }
           case 'compact':
-            session.send(const ComposerMessage(text: '/compact'));
+            session.send(
+              const ComposerMessage(text: '/compact'),
+              fromUser: true,
+            );
           default:
             throw const LinkRemoteException(
               LinkErrors.unsupported,

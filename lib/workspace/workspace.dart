@@ -4721,7 +4721,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final session = thread.session;
     if (session.loadingHistory) await _historyRead(session);
     if (_disposed || !_threads.contains(thread)) return;
-    session.send(message);
+    session.send(message, fromUser: true);
     notifyListeners();
   }
 
@@ -4950,7 +4950,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final session = aside.session;
     if (session.loadingHistory) await _historyRead(session);
     if (_disposed || !_threads.contains(aside)) return aside;
-    session.send(question, notes: const [asideNote]);
+    session.send(question, notes: const [asideNote], fromUser: true);
     _titleAfter(aside, question.text, question.images);
     notifyListeners();
     return aside;

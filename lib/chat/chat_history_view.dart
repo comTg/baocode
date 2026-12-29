@@ -177,6 +177,47 @@ final Expando<_LeftAt> _leftAt = Expando('chat history left at');
 /// first frame, not a few frames on, once it is laid out.
 final Expando<bool> _longFeeds = Expando('chat history long');
 
+typedef _HistoryEditDraft = ({
+  String? itemId,
+  String originalText,
+  ComposerDraft draft,
+});
+
+class _HistoryEditDrafts {
+  _HistoryEditDrafts(this.userSendSeq, this.prependedCount);
+
+  int userSendSeq;
+  int prependedCount;
+
+  // Index minus prependedCount, so a page does not move drafts even when
+  // this conversation has no mounted history view.
+  final byIndex = <int, _HistoryEditDraft>{};
+}
+
+final _historyEditDrafts = Expando<_HistoryEditDrafts>('history edit drafts');
+
+_HistoryEditDrafts _draftsFor(ChatSession session) {
+  final seq = session.userSendSeq;
+  final prepended = session.prependedCount;
+  final drafts = _historyEditDrafts[session] ??= _HistoryEditDrafts(
+    seq,
+    prepended,
+  );
+  if (drafts.userSendSeq != seq) {
+    drafts.userSendSeq = seq;
+    drafts.byIndex.clear();
+    session.editing = null;
+  } else if (session.editing case (:final index, :final draft)
+      when drafts.prependedCount != prepended) {
+    session.editing = (
+      index: index + prepended - drafts.prependedCount,
+      draft: draft,
+    );
+  }
+  drafts.prependedCount = prepended;
+  return drafts;
+}
+
 class _ChatHistoryViewState extends State<ChatHistoryView>
     with TickerProviderStateMixin, ChatKeyTarget {
   final _BottomAnchoredScrollController _scrollController =
@@ -840,6 +881,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// edited (e.g. a subagent's), it opens read only, in a viewer in the
   /// editor's place ([_viewerScroll] scrolling it).
   int? _editingIndex;
+  ComposerDraft? _editingDraft;
   String _editingText = '';
   List<ImageAttachment> _editingImages = const [];
   final GlobalKey _editorPlaceholderKey = GlobalKey();
@@ -1213,7 +1255,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         : (
             index: shown.index,
             above: shown.above,
-            prepended: _session?.prependedCount ?? 0,
+            prepended: feed is ChatSession ? feed.prependedCount : 0,
             expanded: {..._expanded},
             folds: {..._foldOpen},
             unfolded: {..._unfoldedTurns},
@@ -1248,17 +1290,41 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Opens the editor again on the message it was left open on, with what
   /// was typed in it.
   void _resumeEditing() {
+    if (_session case final session?) _pruneEditDrafts(session);
     final editing = _feed.editing;
     if (editing == null) return;
-    if (editing.index >= _feed.itemCount ||
+    if (editing.index < 0 ||
+        editing.index >= _feed.itemCount ||
         _feed.itemAt(editing.index) is! UserMessageItem) {
       _feed.editing = null;
       return;
     }
     final item = _feed.itemAt(editing.index) as UserMessageItem;
     _editingIndex = editing.index;
+    _editingDraft = editing.draft;
     _editingText = item.text;
     _editingImages = item.images;
+    _editComposerKey = GlobalKey();
+  }
+
+  // A rewind can replace a row with another user message at the same index.
+  // Do not restore the old draft onto the replacement.
+  void _pruneEditDrafts(ChatSession session) {
+    final drafts = _draftsFor(session).byIndex;
+    drafts.removeWhere((key, saved) {
+      final index = key + session.prependedCount;
+      final item = index >= 0 && index < session.itemCount
+          ? session.itemAt(index)
+          : null;
+      final valid =
+          item is UserMessageItem &&
+          item.text == saved.originalText &&
+          session.itemIdAt(index) == saved.itemId;
+      if (!valid && identical(session.editing?.draft, saved.draft)) {
+        session.editing = null;
+      }
+      return !valid;
+    });
   }
 
   @override
@@ -1277,6 +1343,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _stickyKeys.clear();
       _stickyIndices = const {};
       _editingIndex = null;
+      _editingDraft = null;
       _closingIndex = null;
       _clearEditorScrollTracking();
       _foldOpen.clear();
@@ -1288,6 +1355,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _leaving.clear();
       _entering.clear();
       _wasLive = widget.feed.isStreaming;
+      _prependedSeen = _session?.prependedCount ?? 0;
       _usageSessionId = null;
       _usageSessionVersion = -1;
       _usageCalls = const [];
@@ -1588,9 +1656,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     if (_editingIndex case final index?) _editingIndex = index + count;
     if (_closingIndex case final index?) _closingIndex = index + count;
-    if (_feed.editing case (:final index, :final draft)) {
-      _feed.editing = (index: index + count, draft: draft);
-    }
     _selection.shiftItems(count);
   }
 
@@ -2902,15 +2967,22 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (ended && !_atBottom) {
       if (_lastTurnWork() case final fold?) _unfoldedTurns.add(fold.start);
     }
+    if (_session case final session?) _pruneEditDrafts(session);
     final editing = _editingIndex;
     if (startedStreaming) _closingIndex = null;
-    if (startedStreaming ||
-        (editing != null &&
-            (editing >= _feed.itemCount ||
-                _feed.itemAt(editing) is! UserMessageItem))) {
+    final closedEdit =
+        editing != null &&
+        (editing >= count ||
+            _feed.itemAt(editing) is! UserMessageItem ||
+            (_editingDraft != null &&
+                !identical(_feed.editing?.draft, _editingDraft)) ||
+            // The linked editor and read-only viewers keep their own behavior.
+            (startedStreaming && (_session == null || _editingDraft == null)));
+    if (closedEdit) {
+      if (identical(_feed.editing?.draft, _editingDraft)) _feed.editing = null;
       _editingIndex = null;
+      _editingDraft = null;
       _clearEditorScrollTracking();
-      _feed.editing = null;
     }
     // Sending a message always brings the live turn into view.
     if (startedStreaming && sent) {
@@ -2920,6 +2992,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (ended) _toReplyStart = false;
     final wordsOnly =
         _feed.isStreaming &&
+        !closedEdit &&
         !startedStreaming &&
         moved == 0 &&
         count == _itemCountSeen &&
@@ -2941,11 +3014,29 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   void _startEditing(int index) {
     final item = _feed.itemAt(index);
-    if (item is! UserMessageItem) return;
+    if (item is! UserMessageItem || index == _editingIndex) return;
     // Until the editor reports its height, hold the message's.
     final laidOut = _laidOutItems().where((box) => _indexOf(box) == index);
     if (_feed.canEditMessages) {
-      _feed.editing = (index: index, draft: ComposerDraft());
+      var draft = ComposerDraft();
+      if (_session case final session?) {
+        _pruneEditDrafts(session);
+        final drafts = _draftsFor(session).byIndex;
+        final key = index - session.prependedCount;
+        final previous = session.editing;
+        if (previous != null && !previous.draft.hasEditChanges) {
+          drafts.remove(previous.index - session.prependedCount);
+        }
+        if (drafts[key]?.draft case final saved? when saved.hasEditChanges) {
+          draft = saved;
+        }
+        drafts[key] = (
+          itemId: session.itemIdAt(index),
+          originalText: item.text,
+          draft: draft,
+        );
+      }
+      _feed.editing = (index: index, draft: draft);
     }
     _editorClose.stop();
     // Not following the end as the editor grows: that would push its top out
@@ -2976,6 +3067,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     setState(() {
       _closingIndex = null;
       _editingIndex = index;
+      _editingDraft = _feed.canEditMessages ? _feed.editing?.draft : null;
       _editingText = item.text;
       _editingImages = item.images;
       _editComposerKey = GlobalKey();
@@ -3000,15 +3092,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
   }
 
-  /// A press elsewhere in this conversation's column (its title bar, its
-  /// history, the composer below) closes the editor. One beside it (the
-  /// sidebar, to go to another conversation) leaves it open, to find again.
+  /// A press in this column closes an unchanged editor, not an unsent edit.
+  /// A press beside it (e.g. in the sidebar) leaves it open to find again.
   void _handleTapOutsideEditor(PointerDownEvent event) {
+    if (_editingIndex == null) return;
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final column = box.localToGlobal(Offset.zero) & box.size;
     final x = event.position.dx;
-    if (x >= column.left && x <= column.right) _cancelEditing();
+    if (x < column.left || x > column.right) return;
+    if (_editingDraft?.hasEditChanges == true) return;
+    _cancelEditing();
   }
 
   /// Whether the list followed its end when the editor opened.
@@ -3057,7 +3151,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   void _cancelEditing() {
-    _feed.editing = null;
+    if (_session case final session?) {
+      if (_editingIndex case final index?) {
+        final drafts = _draftsFor(session).byIndex;
+        final key = index - session.prependedCount;
+        if (identical(drafts[key]?.draft, _editingDraft)) drafts.remove(key);
+      }
+    }
+    if (identical(_feed.editing?.draft, _editingDraft)) _feed.editing = null;
+    _editingDraft = null;
     _revealEditor = false;
     // A click on text below the editor closes it on pointer down, right after
     // [_handlePointerDown] remembered [_dragRow]: keeping that anchor while the
@@ -3593,11 +3695,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                       session: session,
                                       initialText: _editingText,
                                       initialImages: _editingImages,
-                                      draft: _feed.editing?.draft,
+                                      draft: _editingDraft,
                                       tapRegionGroupId: _editorTapRegion,
-                                      onSubmit: (message) => unawaited(
-                                        _submitEdit(index, message),
-                                      ),
+                                      onSubmit: (message) =>
+                                          unawaited(_submitEdit(message)),
                                       onCancel: _cancelEditing,
                                     ),
                                   final feed
@@ -3609,9 +3710,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                       text: _editingText,
                                       images: _editingImages,
                                       tapRegionGroupId: _editorTapRegion,
-                                      onSubmit: (message) => unawaited(
-                                        _submitEdit(index, message),
-                                      ),
+                                      onSubmit: (message) =>
+                                          unawaited(_submitEdit(message)),
                                       onCancel: _cancelEditing,
                                     ),
                                   _ => UserMessageViewer(
@@ -3720,25 +3820,41 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether the edited message waits on whether the files go back.
   bool _askingRewind = false;
 
-  Future<void> _submitEdit(int index, ComposerMessage message) async {
-    if (_askingRewind) return;
+  Future<void> _submitEdit(ComposerMessage message) async {
+    final openingIndex = _editingIndex;
+    if (_askingRewind || openingIndex == null) return;
     _askingRewind = true;
     final feed = _feed;
+    final editor = _editComposerKey;
     final bool? revertFiles;
     try {
       revertFiles = feed is RewindsFiles
-          ? await askRewindFiles(context, () => feed.rewindPlanAt(index))
+          ? await askRewindFiles(context, () => feed.rewindPlanAt(openingIndex))
           : false;
     } finally {
       _askingRewind = false;
     }
-    // Turned down: still being edited.
-    if (revertFiles == null || !mounted || _editingIndex != index) return;
-    _feed.editing = null;
+    // The same editor may have moved if earlier pages arrived meanwhile.
+    final index = _editingIndex;
+    if (revertFiles == null ||
+        !mounted ||
+        !identical(_feed, feed) ||
+        !identical(_editComposerKey, editor) ||
+        !identical(feed.editing?.draft, _editingDraft) ||
+        index == null ||
+        !feed.canEditMessages) {
+      return;
+    }
+    if (feed is ChatSession) {
+      final key = index - feed.prependedCount;
+      _draftsFor(feed).byIndex.removeWhere((i, _) => i >= key);
+    }
+    feed.editing = null;
     _clearEditorScrollTracking();
     if (!_scrolledPast(index)) _animateItem(index);
     setState(() {
       _editingIndex = null;
+      _editingDraft = null;
       _closingIndex = null;
       // Everything after the message is replaced; so are its steps.
       _expanded.removeWhere((i, _) => i > index);

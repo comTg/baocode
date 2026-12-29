@@ -1177,7 +1177,7 @@ class ChatSession extends ChangeNotifier
   void startPlan(String text) {
     if (!canStartPlan) return;
     (_kernel as StartsPlans).startBuilding();
-    send(ComposerMessage(text: text));
+    send(ComposerMessage(text: text), fromUser: true);
   }
 
   /// Sequence of the last turn to end, to tell whether it was seen.
@@ -1397,12 +1397,18 @@ class ChatSession extends ChangeNotifier
   /// Sets [condition] as the goal, in place of any there is, and sets the
   /// agent to work toward it. At once: Claude Code takes up `/goal` only
   /// between turns.
-  void setGoal(String condition) =>
-      send(ComposerMessage(text: '/goal ${condition.trim()}'), now: true);
+  void setGoal(String condition) => send(
+    ComposerMessage(text: '/goal ${condition.trim()}'),
+    now: true,
+    fromUser: true,
+  );
 
   /// Clears the goal there is, at once.
-  void clearGoal() =>
-      send(const ComposerMessage(text: '/goal clear'), now: true);
+  void clearGoal() => send(
+    const ComposerMessage(text: '/goal clear'),
+    now: true,
+    fromUser: true,
+  );
 
   /// The project's directory, which [fileChanges]' paths are in (on its
   /// host, for a remote one).
@@ -1625,6 +1631,11 @@ class ChatSession extends ChangeNotifier
     return [editor?.note ?? OpenEditor.closedNote];
   }
 
+  /// Only direct user submissions invalidate unsent history edits. Background
+  /// wakeups, scheduled tasks, queue promotion and edit resends do not.
+  int get userSendSeq => _userSendSeq;
+  int _userSendSeq = 0;
+
   /// Sends [message]; [now], taken up at once, the turn running stopped
   /// for it (rather than queued behind it). With a plan awaiting (see
   /// [awaitingPlan]), it says what should change in it.
@@ -1642,6 +1653,7 @@ class ChatSession extends ChangeNotifier
     UserPlace? from,
     List<String> notes = const [],
     bool? suggestReplies,
+    bool fromUser = false,
     List<String>? beforeQueued,
   }) {
     if (message.isEmpty || !canSend) return null;
@@ -1691,7 +1703,10 @@ class ChatSession extends ChangeNotifier
     if (context != null) {
       _pendingContext[turn.id] = (kernel: kernel.id, through: context.through);
     }
+    final direct = fromUser && !isAgentMessage;
+    if (direct) _userSendSeq++;
     _dispatch(turn, targetIndex);
+    if (direct && !_disposed) notifyListeners();
     return turn.id;
   }
 

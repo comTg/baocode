@@ -234,7 +234,11 @@ class ChatComposerState extends State<ChatComposer>
 
   Map<int, ImageAttachment> _initialPool() {
     if (widget.draft case final draft? when draft.saved) {
-      return {for (final image in draft.images) ?image.number: image};
+      return {
+        // A removed original image can still be referred to after reopening.
+        for (final image in draft.originalEditImages) ?image.number: image,
+        for (final image in draft.images) ?image.number: image,
+      };
     }
     final pool = <int, ImageAttachment>{};
     var next = widget.session.lastImageNumber + 1;
@@ -416,6 +420,10 @@ class ChatComposerState extends State<ChatComposer>
     _padTrailingTokens();
     _images = _referredImages();
     _hasContent = _controller.text.trim().isNotEmpty;
+    if (widget.draft case final draft?
+        when widget.onSubmit != null && !draft.saved) {
+      draft.rememberEditBaseline(_controller.text, _images);
+    }
     _controller.addListener(_handleEditorChanged);
     _focusNode.addListener(_handleFocusChanged);
     widget.draft?.addListener(_handleDraftChanged);
@@ -804,6 +812,9 @@ class ChatComposerState extends State<ChatComposer>
     _focusNode.requestFocus();
   }
 
+  // An identifier the draft can keep without retaining a closed editor.
+  final _draftWriter = Object();
+
   /// Keeps what is typed, and where the caret is, in the draft.
   void _saveDraft() {
     if (_takingDraft) return;
@@ -811,7 +822,7 @@ class ChatComposerState extends State<ChatComposer>
       _controller.text,
       _controller.selection,
       _images,
-      by: this,
+      by: _draftWriter,
     );
   }
 
@@ -826,7 +837,9 @@ class ChatComposerState extends State<ChatComposer>
     if (draft != null && draft.pendingCode.isNotEmpty) _takeDraftCode();
     if (draft != null && draft.pendingQuotes.isNotEmpty) _takeDraftQuotes();
     if (draft?.pendingMessage != null) _takeDraftMessage();
-    if (draft == null || identical(draft.savedBy, this) || !draft.saved) {
+    if (draft == null ||
+        identical(draft.savedBy, _draftWriter) ||
+        !draft.saved) {
       return;
     }
     final current = _controller.text;
@@ -1712,6 +1725,7 @@ class ChatComposerState extends State<ChatComposer>
       message,
       editor: widget.openEditor,
       from: UserPlace.computer,
+      fromUser: true,
     );
     if (turn == null) return;
     _pool = {};
