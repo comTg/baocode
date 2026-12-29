@@ -493,10 +493,12 @@ class AgentSession {
 
   ApiConfig apiConfig() {
     final env = environment;
-    var apiKey = asText(env['ANTHROPIC_API_KEY']);
+    final apiKey = asText(env['ANTHROPIC_API_KEY']);
     final authToken = asText(env['ANTHROPIC_AUTH_TOKEN']);
-    if (apiKey == null && authToken == null) apiKey = _keyFromHelper();
-    if (apiKey == null && authToken == null) throw const MissingCredentials();
+    final hasHelper = settings.apiKeyHelper != null;
+    if (apiKey == null && authToken == null && !hasHelper) {
+      throw const MissingCredentials();
+    }
     final headers = <String, String>{};
     for (final line in (env['ANTHROPIC_CUSTOM_HEADERS'] ?? '').split('\n')) {
       final colon = line.indexOf(':');
@@ -509,11 +511,17 @@ class AgentSession {
       baseUrl: asText(env['ANTHROPIC_BASE_URL']) ?? ApiConfig.defaultBaseUrl,
       apiKey: apiKey,
       authToken: authToken,
+      resolveApiKey: apiKey == null && authToken == null && hasHelper
+          ? _resolveKeyFromHelper
+          : null,
       headers: headers,
       environment: env,
       maxRetries: asInt(env['CLAUDE_CODE_MAX_RETRIES']) ?? 10,
+      headerTimeout: Duration(
+        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 360000,
+      ),
       idleTimeout: Duration(
-        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 300000,
+        milliseconds: asInt(env['API_TIMEOUT_MS']) ?? 180000,
       ),
       userAgent: 'baocode-agent/1.0 (dart)',
       // As the CLI gives it (JSON with a `session_id`): what our model
@@ -530,7 +538,9 @@ class AgentSession {
       randomHex(32);
 
   /// The key the settings' `apiKeyHelper` prints, kept for five minutes.
-  String? _keyFromHelper() {
+  /// Runs asynchronously with a hard timeout so a stalled helper never
+  /// freezes the engine isolate.
+  Future<String?> _resolveKeyFromHelper() async {
     final helper = settings.apiKeyHelper;
     if (helper == null) return null;
     final ttl = Duration(
@@ -542,15 +552,32 @@ class AgentSession {
         DateTime.now().difference(_helperAt!) < ttl) {
       return _helperKey;
     }
+    final timeout = Duration(
+      milliseconds:
+          asInt(environment['CLAUDE_CODE_API_KEY_HELPER_TIMEOUT_MS']) ?? 15000,
+    );
     try {
-      final result = Process.runSync(
+      final process = await Process.start(
         shell.executable,
         shell.run(helper),
         environment: commandEnvironment,
         includeParentEnvironment: false,
       );
-      final key = '${result.stdout}'.trim();
-      if (result.exitCode == 0 && key.isNotEmpty) {
+      final bytes = <int>[];
+      final output = ProcessOutput(process, bytes.addAll, (_) {});
+      final exitCode = await process.exitCode.timeout(
+        timeout,
+        onTimeout: () async {
+          await killTree(process.pid, force: true);
+          return -1;
+        },
+      );
+      // A detached child may still hold the pipes open. Stop reading them
+      // after a bounded grace period; never kill an already exited PID.
+      await output.ended();
+      if (exitCode != 0) return null;
+      final key = utf8.decode(bytes, allowMalformed: true).trim();
+      if (key.isNotEmpty) {
         _helperKey = key;
         _helperAt = DateTime.now();
         return key;

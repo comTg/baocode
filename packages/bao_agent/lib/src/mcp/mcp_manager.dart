@@ -233,7 +233,11 @@ class McpManager {
           }
         },
       );
-      await transport.start();
+      final connectTimeout = _timeout(env, 'MCP_TIMEOUT', 30000);
+      await transport.start().timeout(
+        connectTimeout,
+        onTimeout: () => throw JsonRpcTimeout('start', connectTimeout),
+      );
       final init = await peer.request('initialize', {
         'protocolVersion': mcpProtocolVersion,
         'capabilities': {
@@ -241,7 +245,7 @@ class McpManager {
           'elicitation': <String, Object?>{},
         },
         'clientInfo': {'name': 'baocode-agent', 'version': '1.0.0'},
-      }, _timeout(env, 'MCP_TIMEOUT', 30000));
+      }, connectTimeout);
       if (transport case final StreamableHttpTransport http) {
         http.protocolVersion =
             asString(init['protocolVersion']) ?? mcpProtocolVersion;
@@ -287,6 +291,7 @@ class McpManager {
           url,
           headers: strings(config['headers']),
           environment: env,
+          toolRequestTimeout: _timeout(env, 'MCP_TOOL_TIMEOUT', 100000000),
           auth: () => oauth.headers(McpOAuth.keyOf(server.name, url)),
         );
       case 'sse':
@@ -295,6 +300,7 @@ class McpManager {
           url,
           headers: strings(config['headers']),
           environment: env,
+          toolRequestTimeout: _timeout(env, 'MCP_TOOL_TIMEOUT', 100000000),
           auth: () => oauth.headers(McpOAuth.keyOf(server.name, url)),
         );
       default:

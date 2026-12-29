@@ -1,0 +1,1401 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:bao_agent/bao_agent.dart';
+import 'package:baocode/models/antigravity/antigravity_accounts_io.dart';
+import 'package:baocode/models/antigravity/antigravity_api.dart';
+import 'package:baocode/models/codex/codex_accounts_io.dart';
+import 'package:baocode/models/codex/codex_api.dart';
+import 'package:baocode/models/codex/codex_service.dart';
+import 'package:baocode/models/model_provider.dart';
+import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/models/proxy/model_proxy.dart';
+import 'package:baocode/models/secret_store.dart';
+import 'package:baocode/network/http_timeout.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// Posts a JSON body to [url] and reads the entire response status + body.
+Future<({int status, String body})> _postRaw(
+  Uri url,
+  Map<String, Object?> payload, {
+  Map<String, String> headers = const {},
+}) async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(url);
+    req.headers.contentType = ContentType.json;
+    headers.forEach(req.headers.set);
+    req.write(jsonEncode(payload));
+    final res = await req.close();
+    final body = await utf8.decodeStream(res);
+    return (status: res.statusCode, body: body);
+  } finally {
+    client.close(force: true);
+  }
+}
+
+void main() {
+  setUp(() {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previous);
+  });
+
+  test(
+    'a failed request setup releases the only connection in the pool',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) => request.response.close());
+      final client = HttpClient()..maxConnectionsPerHost = 1;
+      addTearDown(() => client.close(force: true));
+      final url = Uri.parse('http://127.0.0.1:${server.port}/');
+      await expectLater(
+        sendHttpRequest(
+          client,
+          'POST',
+          url,
+          timeout: const Duration(seconds: 2),
+          prepare: (_) => throw const FormatException('bad header'),
+        ),
+        throwsFormatException,
+      );
+      final result = await fetchHttpText(
+        client,
+        'GET',
+        url,
+        timeout: const Duration(seconds: 2),
+      );
+      expect(result.statusCode, 200);
+    },
+  );
+
+  test(
+    'cancelling while waiting for a connection does not leak a late request',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var received = 0;
+      server.listen((request) {
+        received++;
+        request.response.close();
+      });
+      final client = HttpClient()..maxConnectionsPerHost = 1;
+      addTearDown(() => client.close(force: true));
+      final url = Uri.parse('http://127.0.0.1:${server.port}/');
+      final occupied = await client.getUrl(url);
+      final cancel = Completer<void>();
+      const timeout = Duration(seconds: 2);
+      final pending = sendHttpRequest(
+        client,
+        'GET',
+        url,
+        timeout: timeout,
+        cancel: cancel.future,
+      );
+      cancel.complete();
+      await expectLater(pending, throwsA(isA<HttpException>()));
+      await (await occupied.close()).drain<void>();
+      expect(
+        (await fetchHttpText(client, 'GET', url, timeout: timeout)).statusCode,
+        200,
+      );
+      expect(received, 2);
+    },
+  );
+
+  test('a failed upstream ends both stream wrappers even for non-cancelling listeners', () async {
+    for (final stream in [
+      watchHttpResponseStream(
+        Stream<List<int>>.error(StateError('lost')),
+        idleTimeout: const Duration(seconds: 2),
+      ),
+      watchProgressStream(
+        Stream<List<int>>.error(StateError('lost')),
+        idleTimeout: const Duration(seconds: 2),
+        isProgress: (_) => true,
+      ),
+    ]) {
+      final done = Completer<void>();
+      final errors = <Object>[];
+      stream.listen((_) {}, onError: errors.add, onDone: done.complete);
+      await done.future.timeout(const Duration(seconds: 1));
+      expect(errors.single, isStateError);
+    }
+  });
+
+  group('ModelProxy timeout, stream error & pool reset E2E', () {
+    test('returns 504 on upstream header (TTFB) stall across Anthropic, OpenAI Chat, Responses, and Gemini', () async {
+      final rawServer = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      final sockets = <Socket>[];
+      rawServer.listen((socket) {
+        sockets.add(socket);
+        socket.listen((_) {}, onError: (_) {});
+      });
+      addTearDown(() async {
+        for (final s in sockets) {
+          s.destroy();
+        }
+        await rawServer.close();
+      });
+
+      final base = 'http://127.0.0.1:${rawServer.port}/v1';
+      final providers = {
+        'anth': ModelProvider(
+          id: 'anth',
+          name: 'AnthropicStall',
+          protocol: ProviderProtocol.anthropic,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'claude-sonnet-4-5')],
+        ),
+        'oai': ModelProvider(
+          id: 'oai',
+          name: 'OpenAIStall',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'gpt-5')],
+        ),
+        'resp': ModelProvider(
+          id: 'resp',
+          name: 'ResponsesStall',
+          protocol: ProviderProtocol.openaiResponses,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'gpt-5')],
+        ),
+        'gem': ModelProvider(
+          id: 'gem',
+          name: 'GeminiStall',
+          protocol: ProviderProtocol.gemini,
+          baseUrl: 'http://127.0.0.1:${rawServer.port}',
+          models: const [ProviderModel(id: 'gemini-2.5-pro')],
+        ),
+      };
+      final proxy = ModelProxy(
+        provider: (id) => providers[id],
+        key: (_) async => 'sk-test',
+        findProxy: (_) => 'DIRECT',
+        requestTimeout: const Duration(milliseconds: 220),
+        streamIdleTimeout: const Duration(milliseconds: 220),
+        errorBodyTimeout: const Duration(milliseconds: 200),
+        token: 'tok',
+      );
+      addTearDown(proxy.close);
+
+      for (final entry in providers.entries) {
+        final endpoint = await proxy.endpoint(entry.key);
+        final watch = Stopwatch()..start();
+        final res = await _postRaw(
+          Uri.parse('${endpoint.baseUrl}/v1/messages'),
+          {
+            'model': entry.value.models.first.id,
+            'stream': true,
+            'messages': [
+              {'role': 'user', 'content': 'hello'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        watch.stop();
+        expect(
+          res.status,
+          504,
+          reason: '${entry.key} should return 504 on header stall',
+        );
+        expect(
+          watch.elapsed,
+          lessThan(const Duration(seconds: 2)),
+          reason: '${entry.key} must not hang',
+        );
+      }
+    });
+
+    test('emits retryable SSE timeout_error (never synthetic message_stop) on mid-stream stall', () async {
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final open = <HttpResponse>[];
+      upstream.listen((request) async {
+        await request.drain<void>();
+        final res = request.response
+          ..statusCode = 200
+          ..bufferOutput = false
+          ..headers.contentType = ContentType('text', 'event-stream');
+        open.add(res);
+        if (request.uri.path.contains('chat/completions')) {
+          res.write(
+            'data: {"id":"c1","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Half"},"finish_reason":null}]}\n\n',
+          );
+        } else if (request.uri.path.contains('responses')) {
+          res.write(
+            'data: {"type":"response.created","response":{"id":"r1","model":"gpt-5"}}\n\n'
+            'data: {"type":"response.output_text.delta","delta":"Half","output_index":0}\n\n',
+          );
+        } else if (request.uri.path.contains('streamGenerateContent')) {
+          res.write(
+            'data: ${jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'role': 'model',
+                    'parts': [
+                      {'text': 'Half'},
+                    ],
+                  },
+                },
+              ],
+            })}\n\n',
+          );
+        } else {
+          res.write(
+            'event: message_start\n'
+            'data: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
+          );
+        }
+        await res.flush();
+        // Stall mid-stream without closing.
+      });
+      addTearDown(() async {
+        for (final r in open) {
+          await r.close().catchError((_) {});
+        }
+        await upstream.close(force: true);
+      });
+
+      final base = 'http://127.0.0.1:${upstream.port}/v1';
+      final providers = {
+        'anth': ModelProvider(
+          id: 'anth',
+          name: 'AnthropicMid',
+          protocol: ProviderProtocol.anthropic,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'claude-sonnet-4-5')],
+        ),
+        'oai': ModelProvider(
+          id: 'oai',
+          name: 'OpenAIMid',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'gpt-5')],
+        ),
+        'resp': ModelProvider(
+          id: 'resp',
+          name: 'ResponsesMid',
+          protocol: ProviderProtocol.openaiResponses,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'gpt-5')],
+        ),
+        'gem': ModelProvider(
+          id: 'gem',
+          name: 'GeminiMid',
+          protocol: ProviderProtocol.gemini,
+          baseUrl: 'http://127.0.0.1:${upstream.port}',
+          models: const [ProviderModel(id: 'gemini-2.5-pro')],
+        ),
+      };
+      final proxy = ModelProxy(
+        provider: (id) => providers[id],
+        key: (_) async => 'sk-test',
+        findProxy: (_) => 'DIRECT',
+        requestTimeout: const Duration(seconds: 2),
+        streamIdleTimeout: const Duration(milliseconds: 220),
+        token: 'tok',
+      );
+      addTearDown(proxy.close);
+
+      for (final entry in providers.entries) {
+        final endpoint = await proxy.endpoint(entry.key);
+        final watch = Stopwatch()..start();
+        final res = await _postRaw(
+          Uri.parse('${endpoint.baseUrl}/v1/messages'),
+          {
+            'model': entry.value.models.first.id,
+            'stream': true,
+            'messages': [
+              {'role': 'user', 'content': 'hello'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        watch.stop();
+        expect(res.status, 200);
+        expect(
+          res.body,
+          contains('event: error'),
+          reason: '${entry.key} must emit SSE error event on mid-stream stall',
+        );
+        expect(
+          res.body,
+          contains('"timeout_error"'),
+          reason: '${entry.key} error type should be retryable timeout_error',
+        );
+        expect(
+          res.body,
+          isNot(contains('event: message_stop')),
+          reason: '${entry.key} must NOT forge message_stop on stalled stream',
+        );
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      }
+    });
+
+    test(
+      'returns upstream error status promptly even when error body stalls',
+      () async {
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final open = <HttpResponse>[];
+        upstream.listen((request) async {
+          await request.drain<void>();
+          final res = request.response
+            ..statusCode = 503
+            ..bufferOutput = false;
+          open.add(res);
+          res.write('{"error":{"message":"partial');
+          await res.flush();
+          // Never close the 503 error body.
+        });
+        addTearDown(() async {
+          for (final r in open) {
+            await r.close().catchError((_) {});
+          }
+          await upstream.close(force: true);
+        });
+
+        final provider = ModelProvider(
+          id: 'gw',
+          name: 'Gateway',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: 'http://127.0.0.1:${upstream.port}/v1',
+          models: const [ProviderModel(id: 'gpt-5')],
+        );
+        final proxy = ModelProxy(
+          provider: (id) => id == 'gw' ? provider : null,
+          key: (_) async => 'sk-test',
+          findProxy: (_) => 'DIRECT',
+          errorBodyTimeout: const Duration(milliseconds: 200),
+          token: 'tok',
+        );
+        addTearDown(proxy.close);
+
+        final endpoint = await proxy.endpoint('gw');
+        final watch = Stopwatch()..start();
+        final res = await _postRaw(
+          Uri.parse('${endpoint.baseUrl}/v1/messages'),
+          {
+            'model': 'gpt-5',
+            'stream': true,
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        watch.stop();
+        expect(res.status, 503);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      },
+    );
+
+    test(
+      'resetConnections forces fresh TCP sockets after proxy route change',
+      () async {
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final clientPorts = <int>[];
+        upstream.listen((request) async {
+          clientPorts.add(request.connectionInfo!.remotePort);
+          await request.drain<void>();
+          request.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'id': 'c1',
+                'model': 'gpt-5',
+                'choices': [
+                  {
+                    'index': 0,
+                    'message': {'role': 'assistant', 'content': 'ok'},
+                    'finish_reason': 'stop',
+                  },
+                ],
+              }),
+            );
+          await request.response.close();
+        });
+        addTearDown(() => upstream.close(force: true));
+
+        final provider = ModelProvider(
+          id: 'gw',
+          name: 'Gateway',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: 'http://127.0.0.1:${upstream.port}/v1',
+          models: const [ProviderModel(id: 'gpt-5')],
+        );
+        final proxy = ModelProxy(
+          provider: (id) => id == 'gw' ? provider : null,
+          key: (_) async => 'sk-test',
+          findProxy: (_) => 'DIRECT',
+          token: 'tok',
+        );
+        addTearDown(proxy.close);
+
+        final endpoint = await proxy.endpoint('gw');
+        Future<void> callOnce() async {
+          final res = await _postRaw(
+            Uri.parse('${endpoint.baseUrl}/v1/messages'),
+            {
+              'model': 'gpt-5',
+              'stream': false,
+              'messages': [
+                {'role': 'user', 'content': 'hi'},
+              ],
+            },
+            headers: {'authorization': 'Bearer tok'},
+          );
+          expect(res.status, 200);
+        }
+
+        await callOnce();
+        await callOnce();
+        expect(clientPorts[0], clientPorts[1]);
+
+        proxy.resetConnections();
+        await callOnce();
+        expect(clientPorts[2], isNot(clientPorts[1]));
+      },
+    );
+
+    test(
+      'Codex first-frame probe stall returns 504 instead of hanging forever',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final open = <HttpResponse>[];
+        server.listen((request) async {
+          await request.drain<void>();
+          final res = request.response;
+          if (request.uri.path == '/oauth/token') {
+            res
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode({'access_token': 'codex-tok', 'expires_in': 3600}),
+              );
+            await res.close();
+            return;
+          }
+          // /backend-api/codex/responses: send 200 SSE headers, never send a data line.
+          res
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          open.add(res);
+          res.write(': keepalive\n');
+          await res.flush();
+        });
+        addTearDown(() async {
+          for (final r in open) {
+            await r.close().catchError((_) {});
+          }
+          await server.close(force: true);
+        });
+
+        const account = ProviderAccount(
+          id: 'c1',
+          email: 'c@test.com',
+          accountId: 'ws-1',
+        );
+        const provider = ModelProvider(
+          id: 'cx',
+          name: 'ChatGPT',
+          protocol: ProviderProtocol.codex,
+          accounts: [account],
+          models: [ProviderModel(id: 'gpt-5')],
+        );
+        final providers = ModelProviders.memory(
+          secrets: MemorySecretStore({
+            ModelProvider.accountRefFor('cx', 'c1'): 'refresh-c1',
+          }),
+          providers: [provider],
+        );
+        final codex = CodexAccounts(
+          providers: () => providers,
+          endpoints: CodexEndpoints(
+            auth: 'http://127.0.0.1:${server.port}',
+            backend: 'http://127.0.0.1:${server.port}/backend-api',
+          ),
+          requestTimeout: const Duration(seconds: 2),
+        );
+        addTearDown(codex.close);
+
+        final proxy = ModelProxy(
+          provider: (id) => providers.provider(id),
+          key: (_) async => null,
+          findProxy: (_) => 'DIRECT',
+          codex: codex,
+          requestTimeout: const Duration(seconds: 2),
+          streamIdleTimeout: const Duration(milliseconds: 220),
+          token: 'tok',
+        );
+        addTearDown(proxy.close);
+
+        final endpoint = await proxy.endpoint('cx');
+        final watch = Stopwatch()..start();
+        final res = await _postRaw(
+          Uri.parse('${endpoint.baseUrl}/v1/messages'),
+          {
+            'model': 'gpt-5',
+            'stream': true,
+            'messages': [
+              {'role': 'user', 'content': 'hello'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        watch.stop();
+        expect(res.status, 504);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      },
+    );
+
+    test('Antigravity stream stall emits SSE timeout_error without forging message_stop', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final open = <HttpResponse>[];
+      server.listen((request) async {
+        await request.drain<void>();
+        final res = request.response;
+        if (request.uri.path == '/token') {
+          res
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'access_token': 'ag-tok', 'expires_in': 3600}));
+          await res.close();
+          return;
+        }
+        if (request.uri.path == '/feed') {
+          res
+            ..statusCode = 200
+            ..write('version: 2.10.0\n');
+          await res.close();
+          return;
+        }
+        if (request.uri.path.contains('fetchAvailableModels')) {
+          res
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'models': {
+                  'gemini-4-neon-high': {'displayName': 'Gemini 4 Neon (High)'},
+                },
+              }),
+            );
+          await res.close();
+          return;
+        }
+        if (request.uri.path.contains('streamGenerateContent')) {
+          res
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          open.add(res);
+          res.write(
+            'data: ${jsonEncode({
+              'response': {
+                'responseId': 'ag1',
+                'candidates': [
+                  {
+                    'content': {
+                      'role': 'model',
+                      'parts': [
+                        {'text': 'Partial'},
+                      ],
+                    },
+                  },
+                ],
+              },
+            })}\n\n',
+          );
+          await res.flush();
+          return;
+        }
+        res
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write('{}');
+        await res.close();
+      });
+      addTearDown(() async {
+        for (final r in open) {
+          await r.close().catchError((_) {});
+        }
+        await server.close(force: true);
+      });
+
+      const account = ProviderAccount(
+        id: 'u@g',
+        email: 'u@g',
+        accountId: 'proj-ag',
+      );
+      const provider = ModelProvider(
+        id: 'ag',
+        name: 'Antigravity',
+        protocol: ProviderProtocol.antigravity,
+        accounts: [account],
+        models: [ProviderModel(id: 'gemini-4-neon')],
+      );
+      final providers = ModelProviders.memory(
+        secrets: MemorySecretStore({
+          ModelProvider.accountRefFor('ag', 'u@g'): 'refresh-ag',
+        }),
+        providers: [provider],
+      );
+      final ag = AntigravityAccounts(
+        providers: () => providers,
+        endpoints: AntigravityEndpoints(
+          token: 'http://127.0.0.1:${server.port}/token',
+          userInfo: 'http://127.0.0.1:${server.port}/userinfo',
+          base: 'http://127.0.0.1:${server.port}',
+          loadBase: 'http://127.0.0.1:${server.port}',
+          versionFeed: 'http://127.0.0.1:${server.port}/feed',
+        ),
+        requestTimeout: const Duration(seconds: 2),
+      );
+      addTearDown(ag.close);
+
+      final proxy = ModelProxy(
+        provider: (id) => providers.provider(id),
+        key: (_) async => null,
+        findProxy: (_) => 'DIRECT',
+        antigravity: ag,
+        requestTimeout: const Duration(seconds: 2),
+        streamIdleTimeout: const Duration(milliseconds: 220),
+        token: 'tok',
+      );
+      addTearDown(proxy.close);
+
+      final endpoint = await proxy.endpoint('ag');
+      final watch = Stopwatch()..start();
+      final res = await _postRaw(
+        Uri.parse('${endpoint.baseUrl}/v1/messages'),
+        {
+          'model': 'gemini-4-neon',
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'authorization': 'Bearer tok'},
+      );
+      watch.stop();
+      expect(res.status, 200);
+      expect(res.body, contains('event: error'));
+      expect(res.body, contains('"timeout_error"'));
+      expect(res.body, isNot(contains('event: message_stop')));
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    });
+
+    test('client disconnect during pre-upstream key lookup aborts before hitting upstream', () async {
+      var upstreamHits = 0;
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((request) async {
+        upstreamHits++;
+        await request.drain<void>();
+        request.response.statusCode = 200;
+        await request.response.close();
+      });
+      addTearDown(() => upstream.close(force: true));
+
+      final slowKey = Completer<String?>();
+      final provider = ModelProvider(
+        id: 'gw',
+        name: 'Gateway',
+        protocol: ProviderProtocol.openaiChat,
+        baseUrl: 'http://127.0.0.1:${upstream.port}/v1',
+        models: const [ProviderModel(id: 'gpt-5')],
+      );
+      final proxy = ModelProxy(
+        provider: (id) => id == 'gw' ? provider : null,
+        key: (_) => slowKey.future,
+        findProxy: (_) => 'DIRECT',
+        token: 'tok',
+      );
+      addTearDown(proxy.close);
+
+      final endpoint = await proxy.endpoint('gw');
+      final client = HttpClient();
+      final req = await client.postUrl(
+        Uri.parse('${endpoint.baseUrl}/v1/messages'),
+      );
+      req.headers
+        ..contentType = ContentType.json
+        ..set('authorization', 'Bearer tok');
+      req.write(
+        jsonEncode({
+          'model': 'gpt-5',
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'abort me'},
+          ],
+        }),
+      );
+      final responseFuture = req.close();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      // Client aborts while proxy is still blocked on key().
+      req.abort();
+      client.close(force: true);
+      await responseFuture
+          .catchError((_) => throw StateError('ignored'))
+          .then<void>((_) {}, onError: (_) {});
+
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      slowKey.complete('sk-late');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(upstreamHits, 0);
+    });
+  });
+
+  group('Built-in HTTP client + ModelProxy stall recovery E2E', () {
+    test('built-in core through ModelProxy recovers from header stall AND mid-stream stall', () async {
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final open = <HttpResponse>[];
+      var mainAttempts = 0;
+      upstream.listen((request) async {
+        final raw = await utf8.decodeStream(request);
+        final res = request.response;
+        // Auto-title background request from AgentEngine carries no tools:
+        // answer quickly so only the main turn exercises the stall sequence.
+        final decoded = jsonDecode(raw) as Map<String, Object?>;
+        if (decoded['tools'] == null) {
+          res
+            ..statusCode = 200
+            ..headers.contentType = ContentType('text', 'event-stream')
+            ..write(
+              'data: {"id":"t1","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Greeting"},"finish_reason":"stop"}]}\n\n'
+              'data: [DONE]\n\n',
+            );
+          await res.close();
+          return;
+        }
+        mainAttempts++;
+        if (mainAttempts == 1) {
+          // Attempt 1: true TTFB header stall.
+          open.add(res);
+          return;
+        }
+        res
+          ..statusCode = 200
+          ..bufferOutput = false
+          ..headers.contentType = ContentType('text', 'event-stream');
+        if (mainAttempts == 2) {
+          // Attempt 2: mid-stream stall after sending partial text.
+          open.add(res);
+          res.write(
+            'data: {"id":"c2","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Broken half "},"finish_reason":null}]}\n\n',
+          );
+          await res.flush();
+          return;
+        }
+        // Attempt 3: healthy complete stream.
+        res.write(
+          'data: {"id":"c3","model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"Recovered cleanly!"},"finish_reason":"stop"}]}\n\n'
+          'data: [DONE]\n\n',
+        );
+        await res.close();
+      });
+      addTearDown(() async {
+        for (final r in open) {
+          await r.close().catchError((_) {});
+        }
+        await upstream.close(force: true);
+      });
+
+      final provider = ModelProvider(
+        id: 'gw',
+        name: 'Gateway',
+        protocol: ProviderProtocol.openaiChat,
+        baseUrl: 'http://127.0.0.1:${upstream.port}/v1',
+        models: const [ProviderModel(id: 'gpt-5')],
+      );
+      final proxy = ModelProxy(
+        provider: (id) => id == 'gw' ? provider : null,
+        key: (_) async => 'sk-test',
+        findProxy: (_) => 'DIRECT',
+        requestTimeout: const Duration(milliseconds: 250),
+        streamIdleTimeout: const Duration(milliseconds: 250),
+        token: 'tok',
+      );
+      addTearDown(proxy.close);
+
+      final endpoint = await proxy.endpoint('gw');
+      final client = AnthropicClient(
+        ApiConfig(
+          baseUrl: endpoint.baseUrl,
+          authToken: endpoint.token,
+          maxRetries: 2,
+          headerTimeout: const Duration(seconds: 5),
+          idleTimeout: const Duration(seconds: 5),
+          environment: const {'NO_PROXY': '127.0.0.1,localhost'},
+        ),
+      );
+      final retries = <RetryInfo>[];
+      final events = await client
+          .stream(
+            const ModelRequest({
+              'model': 'gpt-5',
+              'max_tokens': 64,
+              'messages': [
+                {'role': 'user', 'content': 'Say hello'},
+              ],
+              'tools': [
+                {
+                  'name': 'Test',
+                  'input_schema': {'type': 'object'},
+                },
+              ],
+            }),
+            onRetry: retries.add,
+          )
+          .toList()
+          .timeout(const Duration(seconds: 10));
+
+      expect(mainAttempts, 3);
+      expect(retries, hasLength(2));
+      final lastRestart = events.lastIndexWhere(
+        (e) => e['type'] == 'stream_restart',
+      );
+      expect(lastRestart, greaterThanOrEqualTo(0));
+      final finalEvents = events.skip(lastRestart + 1);
+      expect(jsonEncode(finalEvents.toList()), contains('Recovered cleanly!'));
+      expect(finalEvents.last['type'], 'message_stop');
+    });
+  });
+
+  group('OAuth / Account body-stall Singleflight recovery E2E', () {
+    test('CodexAccounts releases singleflight token lock when OAuth body stalls, and succeeds next call', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final open = <HttpResponse>[];
+      var tokenCalls = 0;
+      server.listen((request) async {
+        await request.drain<void>();
+        tokenCalls++;
+        final res = request.response;
+        if (tokenCalls == 1) {
+          // Return 200 header, send half of JSON, then stall body forever.
+          res
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType.json;
+          open.add(res);
+          res.write('{"access_token":"half');
+          await res.flush();
+          return;
+        }
+        res
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode({
+              'access_token': 'fresh-codex-token',
+              'expires_in': 3600,
+            }),
+          );
+        await res.close();
+      });
+      addTearDown(() async {
+        for (final r in open) {
+          await r.close().catchError((_) {});
+        }
+        await server.close(force: true);
+      });
+
+      const account = ProviderAccount(id: 'acc-1', email: 'a@test.com');
+      final provider = const ModelProvider(
+        id: 'cx',
+        name: 'ChatGPT',
+        protocol: ProviderProtocol.codex,
+        accounts: [account],
+      );
+      final providers = ModelProviders.memory(
+        secrets: MemorySecretStore({
+          ModelProvider.accountRefFor('cx', 'acc-1'): 'refresh-1',
+        }),
+        providers: [provider],
+      );
+      final codex = CodexAccounts(
+        providers: () => providers,
+        endpoints: CodexEndpoints(
+          auth: 'http://127.0.0.1:${server.port}',
+          backend: 'http://127.0.0.1:${server.port}/backend-api',
+        ),
+        requestTimeout: const Duration(milliseconds: 220),
+      );
+      addTearDown(codex.close);
+
+      // Two concurrent callers share the same singleflight Future; both must
+      // fail cleanly on timeout rather than deadlocking forever.
+      final watch = Stopwatch()..start();
+      final both = await Future.wait([
+        codex
+            .accessToken(provider, account)
+            .then<Object?>((v) => v, onError: (Object e) => e),
+        codex
+            .accessToken(provider, account)
+            .then<Object?>((v) => v, onError: (Object e) => e),
+      ]);
+      watch.stop();
+      expect(tokenCalls, 1);
+      expect(both, everyElement(isA<CodexException>()));
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+
+      // Singleflight lock must be cleared so the next attempt succeeds.
+      final token = await codex.accessToken(provider, account);
+      expect(token, 'fresh-codex-token');
+      expect(tokenCalls, 2);
+    });
+
+    test('AntigravityAccounts releases singleflight lock when OAuth/loadCodeAssist body stalls', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final open = <HttpResponse>[];
+      var tokenCalls = 0;
+      server.listen((request) async {
+        await request.drain<void>();
+        final res = request.response;
+        if (request.uri.path == '/token') {
+          tokenCalls++;
+          if (tokenCalls == 1) {
+            res
+              ..statusCode = 200
+              ..bufferOutput = false
+              ..headers.contentType = ContentType.json;
+            open.add(res);
+            res.write('{"access_token":"partial');
+            await res.flush();
+            return;
+          }
+          res
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(
+              jsonEncode({
+                'access_token': 'fresh-ag-token',
+                'expires_in': 3600,
+              }),
+            );
+          await res.close();
+          return;
+        }
+        res.statusCode = 404;
+        await res.close();
+      });
+      addTearDown(() async {
+        for (final r in open) {
+          await r.close().catchError((_) {});
+        }
+        await server.close(force: true);
+      });
+
+      const account = ProviderAccount(
+        id: 'a@g',
+        email: 'a@g',
+        accountId: 'proj-1',
+      );
+      final provider = const ModelProvider(
+        id: 'ag',
+        name: 'Antigravity',
+        protocol: ProviderProtocol.antigravity,
+        accounts: [account],
+      );
+      final providers = ModelProviders.memory(
+        secrets: MemorySecretStore({
+          ModelProvider.accountRefFor('ag', 'a@g'): 'refresh-ag',
+        }),
+        providers: [provider],
+      );
+      final ag = AntigravityAccounts(
+        providers: () => providers,
+        endpoints: AntigravityEndpoints(
+          token: 'http://127.0.0.1:${server.port}/token',
+          userInfo: 'http://127.0.0.1:${server.port}/userinfo',
+          base: 'http://127.0.0.1:${server.port}',
+          loadBase: 'http://127.0.0.1:${server.port}',
+          versionFeed: 'http://127.0.0.1:${server.port}/feed',
+        ),
+        requestTimeout: const Duration(milliseconds: 220),
+      );
+      addTearDown(ag.close);
+
+      final results = await Future.wait([
+        ag
+            .accessToken(provider, account)
+            .then<Object?>((v) => v, onError: (Object e) => e),
+        ag
+            .accessToken(provider, account)
+            .then<Object?>((v) => v, onError: (Object e) => e),
+      ]);
+      expect(tokenCalls, 1);
+      expect(results, everyElement(isA<CodexException>()));
+
+      final token = await ag.accessToken(provider, account);
+      expect(token, 'fresh-ag-token');
+      expect(tokenCalls, 2);
+    });
+  });
+
+  group('ModelProxy premature EOF, keep-alive immunity & firstTokenTimeout E2E', () {
+    test(
+      'Gemini partial EOF and upstream error do not finish successfully',
+      () async {
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => upstream.close(force: true));
+        var sendsError = false;
+        upstream.listen((request) async {
+          await request.drain<void>();
+          final response = request.response
+            ..headers.contentType = ContentType('text', 'event-stream')
+            ..write(
+              'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\n',
+            );
+          if (sendsError) {
+            response.write('data: {"error":{"message":"upstream failed"}}\n\n');
+          }
+          await response.close();
+        });
+        final provider = ModelProvider(
+          id: 'gemini',
+          name: 'Gemini',
+          protocol: ProviderProtocol.gemini,
+          baseUrl: 'http://127.0.0.1:${upstream.port}/v1beta',
+          models: const [ProviderModel(id: 'gemini-test')],
+        );
+        final proxy = ModelProxy(
+          provider: (_) => provider,
+          key: (_) async => 'test-key',
+          token: 'tok',
+        );
+        addTearDown(proxy.close);
+        final endpoint = await proxy.endpoint(provider.id);
+        for (final shouldError in [false, true]) {
+          sendsError = shouldError;
+          final result = await _postRaw(
+            Uri.parse('${endpoint.baseUrl}/v1/messages'),
+            {
+              'model': 'gemini-test',
+              'stream': true,
+              'messages': [
+                {'role': 'user', 'content': 'hello'},
+              ],
+            },
+            headers: {'x-api-key': endpoint.token},
+          );
+          expect(result.status, 200);
+          expect(result.body, contains('event: error'));
+          expect(result.body, isNot(contains('event: message_stop')));
+          expect(
+            result.body,
+            contains(shouldError ? 'upstream failed' : 'before finishReason'),
+          );
+        }
+      },
+    );
+
+    test('Responses and Anthropic passthrough emit SSE error (not silent 200 EOF) when stream ends before completion', () async {
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      upstream.listen((request) async {
+        await request.drain<void>();
+        final res = request.response
+          ..statusCode = 200
+          ..bufferOutput = false
+          ..headers.contentType = ContentType('text', 'event-stream');
+        if (request.uri.path.contains('responses')) {
+          // Reproduces exact bug report: ListAgents output_item.done followed
+          // by clean EOF with no response.completed.
+          res.write(
+            'data: {"type":"response.created","response":{"id":"resp_trunc","model":"gpt-6.3-astra"}}\n\n'
+            'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_1","name":"ListAgents","arguments":""}}\n\n'
+            'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}\n\n'
+            'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_1","name":"ListAgents","arguments":"{}"}}\n\n',
+          );
+        } else {
+          res.write(
+            'event: message_start\n'
+            'data: {"type":"message_start","message":{"id":"msg_trunc","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n'
+            'event: content_block_start\n'
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"ListAgents","input":{}}}\n\n'
+            'event: content_block_stop\n'
+            'data: {"type":"content_block_stop","index":0}\n\n',
+          );
+        }
+        await res.flush();
+        await res.close();
+      });
+      addTearDown(() => upstream.close(force: true));
+
+      final base = 'http://127.0.0.1:${upstream.port}/v1';
+      final providers = {
+        'resp': ModelProvider(
+          id: 'resp',
+          name: 'ResponsesTrunc',
+          protocol: ProviderProtocol.openaiResponses,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'gpt-6.3-astra')],
+        ),
+        'anth': ModelProvider(
+          id: 'anth',
+          name: 'AnthropicTrunc',
+          protocol: ProviderProtocol.anthropic,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'claude-sonnet-4-5')],
+        ),
+      };
+      final proxy = ModelProxy(
+        provider: (id) => providers[id],
+        key: (_) async => 'sk-test',
+        findProxy: (_) => 'DIRECT',
+        token: 'tok',
+      );
+      addTearDown(proxy.close);
+
+      for (final entry in providers.entries) {
+        final endpoint = await proxy.endpoint(entry.key);
+        final res = await _postRaw(
+          Uri.parse('${endpoint.baseUrl}/v1/messages'),
+          {
+            'model': entry.value.models.first.id,
+            'stream': true,
+            'messages': [
+              {'role': 'user', 'content': 'check agents'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        expect(res.status, 200);
+        expect(
+          res.body,
+          contains('event: error'),
+          reason: '${entry.key} must emit SSE error on truncated stream',
+        );
+        expect(
+          res.body,
+          isNot(contains('event: message_stop')),
+          reason: '${entry.key} must not emit message_stop on truncated stream',
+        );
+      }
+    });
+
+    test('SSE keep-alive comments, pings, and empty deltas cannot defeat ModelProxy progress timeout', () async {
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final timers = <Timer>[];
+      final open = <HttpResponse>[];
+      upstream.listen((request) async {
+        await request.drain<void>();
+        final res = request.response
+          ..statusCode = 200
+          ..bufferOutput = false
+          ..headers.contentType = ContentType('text', 'event-stream');
+        open.add(res);
+        if (request.uri.path.contains('responses')) {
+          res.write(
+            'data: {"type":"response.created","response":{"id":"resp_ka","model":"gpt-6.3-astra"}}\n\n'
+            'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_ka","name":"ListAgents","arguments":"{}"}}\n\n',
+          );
+          await res.flush();
+          timers.add(
+            Timer.periodic(const Duration(milliseconds: 40), (timer) {
+              try {
+                res.write(
+                  ': keep-alive\n\n'
+                  'data: {"type":"response.output_text.delta","delta":""}\n\n',
+                );
+                unawaited(res.flush().catchError((_) {}));
+              } on Object {
+                timer.cancel();
+              }
+            }),
+          );
+        } else {
+          res.write(
+            request.uri.path.contains('chat/completions')
+                ? 'data: {"id":"chat_ka","choices":[{"delta":{"content":"hello"}}]}\n\n'
+                : 'event: message_start\n'
+                      'data: {"type":"message_start","message":{"id":"msg_ka","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
+          );
+          await res.flush();
+          timers.add(
+            Timer.periodic(const Duration(milliseconds: 40), (timer) {
+              try {
+                res.write(
+                  request.uri.path.contains('chat/completions')
+                      ? 'data: {"choices":[{"delta":{}}],"usage":{"output_tokens":0}}\n\n'
+                      : 'event: ping\ndata: {"type":"ping"}\n\n'
+                            'event: message_delta\ndata: {"type":"message_delta","delta":{}}\n\n',
+                );
+                unawaited(res.flush().catchError((_) {}));
+              } on Object {
+                timer.cancel();
+              }
+            }),
+          );
+        }
+      });
+      addTearDown(() async {
+        for (final t in timers) {
+          t.cancel();
+        }
+        for (final r in open) {
+          try {
+            await r.close();
+          } on Object {
+            // Already closed or bound by in-flight flush.
+          }
+        }
+        await upstream.close(force: true);
+      });
+
+      final base = 'http://127.0.0.1:${upstream.port}/v1';
+      final providers = {
+        'resp': ModelProvider(
+          id: 'resp',
+          name: 'ResponsesKA',
+          protocol: ProviderProtocol.openaiResponses,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'gpt-6.3-astra')],
+        ),
+        'chat': ModelProvider(
+          id: 'chat',
+          name: 'ChatKA',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'chat')],
+        ),
+        'anth': ModelProvider(
+          id: 'anth',
+          name: 'AnthropicKA',
+          protocol: ProviderProtocol.anthropic,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'claude-sonnet-4-5')],
+        ),
+      };
+      final proxy = ModelProxy(
+        provider: (id) => providers[id],
+        key: (_) async => 'sk-test',
+        findProxy: (_) => 'DIRECT',
+        requestTimeout: const Duration(seconds: 2),
+        streamIdleTimeout: const Duration(milliseconds: 220),
+        token: 'tok',
+      );
+      addTearDown(proxy.close);
+
+      for (final entry in providers.entries) {
+        final endpoint = await proxy.endpoint(entry.key);
+        final watch = Stopwatch()..start();
+        final res = await _postRaw(
+          Uri.parse('${endpoint.baseUrl}/v1/messages'),
+          {
+            'model': entry.value.models.first.id,
+            'stream': true,
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        watch.stop();
+        expect(res.status, 200);
+        expect(res.body, contains('"timeout_error"'));
+        expect(res.body, isNot(contains('event: message_stop')));
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      }
+    });
+
+    test('firstTokenTimeout allows slow reasoning TTFT while streamIdleTimeout still catches post-content stalls', () async {
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final open = <HttpResponse>[];
+      var call = 0;
+      upstream.listen((request) async {
+        await request.drain<void>();
+        call++;
+        final res = request.response
+          ..statusCode = 200
+          ..bufferOutput = false
+          ..headers.contentType = ContentType('text', 'event-stream');
+        res.write(
+          'data: {"type":"response.created","response":{"id":"r_$call","model":"gpt-6.3-astra"}}\n\n',
+        );
+        await res.flush();
+        if (call == 1) {
+          // Slow TTFT (320ms > streamIdleTimeout 160ms, < firstTokenTimeout 700ms).
+          await Future<void>.delayed(const Duration(milliseconds: 320));
+          res.write(
+            'data: {"type":"response.output_text.delta","delta":"Slow reasoning reply","output_index":0}\n\n'
+            'data: {"type":"response.completed","response":{"id":"r_1","status":"completed","usage":{"input_tokens":10,"output_tokens":5}}}\n\n',
+          );
+          await res.close();
+        } else {
+          // Fast first token, then post-content stall (> streamIdleTimeout 160ms).
+          open.add(res);
+          res.write(
+            'data: {"type":"response.output_text.delta","delta":"Half","output_index":0}\n\n',
+          );
+          await res.flush();
+        }
+      });
+      addTearDown(() async {
+        for (final r in open) {
+          await r.close().catchError((_) {});
+        }
+        await upstream.close(force: true);
+      });
+
+      final provider = ModelProvider(
+        id: 'resp',
+        name: 'SlowReasoning',
+        protocol: ProviderProtocol.openaiResponses,
+        baseUrl: 'http://127.0.0.1:${upstream.port}/v1',
+        models: const [ProviderModel(id: 'gpt-6.3-astra')],
+      );
+      final proxy = ModelProxy(
+        provider: (id) => id == 'resp' ? provider : null,
+        key: (_) async => 'sk-test',
+        findProxy: (_) => 'DIRECT',
+        requestTimeout: const Duration(seconds: 2),
+        firstTokenTimeout: const Duration(milliseconds: 700),
+        streamIdleTimeout: const Duration(milliseconds: 160),
+        token: 'tok',
+      );
+      addTearDown(proxy.close);
+
+      final endpoint = await proxy.endpoint('resp');
+      final okRes = await _postRaw(
+        Uri.parse('${endpoint.baseUrl}/v1/messages'),
+        {
+          'model': 'gpt-6.3-astra',
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'think slowly'},
+          ],
+        },
+        headers: {'authorization': 'Bearer tok'},
+      );
+      expect(okRes.status, 200);
+      expect(okRes.body, contains('Slow reasoning reply'));
+      expect(okRes.body, contains('event: message_stop'));
+
+      final watch = Stopwatch()..start();
+      final stalledRes = await _postRaw(
+        Uri.parse('${endpoint.baseUrl}/v1/messages'),
+        {
+          'model': 'gpt-6.3-astra',
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'stall mid-stream'},
+          ],
+        },
+        headers: {'authorization': 'Bearer tok'},
+      );
+      watch.stop();
+      expect(stalledRes.status, 200);
+      expect(stalledRes.body, contains('"timeout_error"'));
+      expect(watch.elapsed, lessThan(const Duration(milliseconds: 600)));
+    });
+  });
+}
