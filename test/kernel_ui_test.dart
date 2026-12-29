@@ -155,6 +155,30 @@ Map<String, Object?> result(
   'tool_use_result': ?structured,
 };
 
+class _PartialCancelCli extends FakeCli {
+  String? stuck;
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (message['request'] case {
+      'subtype': 'cancel_async_message',
+      'message_uuid': final String id,
+    }) {
+      written.add(message);
+      push({
+        'type': 'control_response',
+        'response': {
+          'subtype': 'success',
+          'request_id': message['request_id'],
+          'response': {'cancelled': id != stuck},
+        },
+      });
+      return;
+    }
+    super.write(message);
+  }
+}
+
 void main() {
   testWidgets('Enter in the empty composer while the agent works sends the '
       'queued message now; with none queued, does nothing (#160)', (
@@ -232,6 +256,11 @@ void main() {
     expect(session.queued, isEmpty);
     expect(find.byType(QueuePanel), findsNothing);
     expect(session.isStreaming, isTrue);
+    cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await tester.pump();
+    expect(session.isStreaming, isFalse);
+    // Flush the usage ledger's debounced notification for the new turn.
+    await tester.pump(const Duration(milliseconds: 300));
   });
 
   testWidgets('the queue says when its messages are taken up, where known', (
@@ -330,7 +359,7 @@ void main() {
       find.descendant(of: panel, matching: find.byIcon(Codicons.edit)).first,
     );
     await tester.pump(const Duration(milliseconds: 100));
-    expect(cli.requests('cancel_async_message'), hasLength(1));
+    expect(cli.requests('cancel_async_message'), isEmpty);
     final composer = tester.widget<MarkdownEditor>(
       find.byType(MarkdownEditor).last,
     );
@@ -447,8 +476,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(order(), ['and lint', 'then the tests']);
-      // The one given the CLI taken back, all sent again in the new order.
-      expect(cli.requests('cancel_async_message'), hasLength(1));
+      // Locally queued: no need to cancel in the CLI.
+      expect(cli.requests('cancel_async_message'), isEmpty);
       expect(cli.requests('interrupt'), isEmpty);
     });
   }
@@ -513,6 +542,8 @@ void main() {
   testWidgets('a queued hold refused by the kernel leaves one live message', (
     tester,
   ) async {
+    QueuedMessages.current = () => QueuedMessages.duringTurn;
+    addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
     final (:session, :cli) = await pumpScripted(tester);
     final id = session.send(
       const ComposerMessage(text: 'already being taken up'),
@@ -534,6 +565,8 @@ void main() {
   testWidgets(
     'a queued hold survives live reordering and does not duplicate on resume',
     (tester) async {
+      QueuedMessages.current = () => QueuedMessages.duringTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
       final (:session, :cli) = await pumpScripted(
         tester,
         cli: FakeCli(
@@ -561,13 +594,185 @@ void main() {
         'first',
         'third',
       ]);
-      expect(cli.users.last.toString(), contains('private note'));
+      expect(
+        cli.users
+            .lastWhere((m) => m['uuid'] == session.queued.first.$1)
+            .toString(),
+        contains('private note'),
+      );
       // Moving a turn ahead of the CLI's queue causes the kernel to reissue it.
       final reissued = session.queued.first.$1;
       expect(await session.setQueuedHeld(reissued, held: true), isTrue);
       await tester.pump();
       expect(session.queued.first.$2.held, isTrue);
       expect(session.queued, hasLength(3));
+    },
+  );
+
+  testWidgets(
+    'resending queued items keeps held slots anchored and preserves metadata',
+    (tester) async {
+      QueuedMessages.current = () => QueuedMessages.duringTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        ),
+      );
+      session
+        ..send(
+          const ComposerMessage(text: 'live A'),
+          notes: const ['<system-reminder>note A</system-reminder>'],
+        )
+        ..send(const ComposerMessage(text: 'hold B'))
+        ..send(
+          const ComposerMessage(text: 'live C'),
+          notes: const ['<system-reminder>note C</system-reminder>'],
+        );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idB = session.queued[1].$1;
+      final idC = session.queued[2].$1;
+
+      // Hold the middle item B so visual order is [live A, hold B, live C].
+      final heldB = await session.setQueuedHeld(idB, held: true);
+      expect(heldB, isTrue);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('live A', false), ('hold B', true), ('live C', false)],
+      );
+
+      // Move live C ahead of live A (index 0): triggers kernel _resendQueued.
+      session.moveQueued(idC, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Visual order must be [live C, live A, hold B] — hold B must NOT jump
+      // ahead of the resent live items.
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('live C', false), ('live A', false), ('hold B', true)],
+      );
+
+      // Holding and resuming the resent live C must still preserve its notes.
+      final newIdC = session.queued[0].$1;
+      expect(newIdC, isNot(idC));
+      final heldC = await session.setQueuedHeld(newIdC, held: true);
+      expect(heldC, isTrue);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final resumedC = await session.setQueuedHeld(newIdC, held: false);
+      expect(resumedC, isTrue);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final sentC = cli.users.lastWhere((u) {
+        final text = ((u['message'] as Map)['content'] as List)
+            .whereType<Map>()
+            .map((part) => part['text'] as String? ?? '')
+            .join('\n');
+        return text.contains('live C');
+      });
+      final contentC = ((sentC['message'] as Map)['content'] as List)
+          .whereType<Map>()
+          .map((part) => part['text'] as String? ?? '')
+          .join('\n');
+      expect(contentC, contains('live C'));
+      expect(contentC, contains('<system-reminder>note C</system-reminder>'));
+    },
+  );
+
+  testWidgets(
+    'sendQueuedNow on a held item interrupts and jumps ahead of active items '
+    'in afterTurn mode',
+    (tester) async {
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        ),
+      );
+      session
+        ..send(const ComposerMessage(text: 'active A'))
+        ..send(const ComposerMessage(text: 'held B'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idB = session.queued[1].$1;
+      expect(await session.setQueuedHeld(idB, held: true), isTrue);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('active A', false), ('held B', true)],
+      );
+
+      final interruptsBefore = cli.requests('interrupt').length;
+      session.sendQueuedNow(idB);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // The running turn is interrupted and held B is sent ahead of active A
+      // instead of waiting behind it; active A was never prematurely pushed
+      // to the CLI in afterTurn mode.
+      expect(cli.requests('cancel_async_message'), isEmpty);
+      expect(cli.requests('interrupt').length, interruptsBefore + 1);
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('held B', false), ('active A', false)],
+      );
+      final lastContent =
+          ((cli.users.last['message'] as Map)['content'] as List)
+              .whereType<Map>()
+              .map((part) => part['text'] as String? ?? '')
+              .join('\n');
+      expect(lastContent, contains('held B'));
+
+      // Old held id resolves via alias to the resent live item.
+      expect(await session.setQueuedHeld(idB, held: true), isTrue);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(session.queued[0].$2.text, 'held B');
+      expect(session.queued[0].$2.held, isTrue);
+      // With the preempting turn withdrawn, A cannot run on a clean result.
+      expect(session.queued[1].$2.held, isTrue);
+      expect(session.hasQueuedWork, isFalse);
+      // Detaching the idle chat releases the CLI and ends usage metering.
+      await tester.pumpWidget(const SizedBox());
+      expect(cli.closed, isTrue);
+      await tester.pump(const Duration(milliseconds: 300));
+    },
+  );
+
+  testWidgets(
+    'partial cancel failure during resend keeps session.queued aligned with '
+    'kernel order',
+    (tester) async {
+      QueuedMessages.current = () => QueuedMessages.duringTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
+      final cli = _PartialCancelCli();
+      final session = (await pumpScripted(tester, cli: cli)).session;
+      session
+        ..send(const ComposerMessage(text: 'stuck A'))
+        ..send(const ComposerMessage(text: 'movable B'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idA = session.queued[0].$1;
+      final idB = session.queued[1].$1;
+      cli.stuck = idA;
+
+      // Attempt to move B ahead of A: A fails to cancel in the CLI so only B
+      // is cancelled/resent (turns.length == 1). QueueReordered must emit the
+      // full kernel order [idA, newIdB] and roll back the optimistic swap.
+      session.moveQueued(idB, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        [for (final (id, item) in session.queued) (id == idA, item.text)],
+        [(true, 'stuck A'), (false, 'movable B')],
+      );
+      expect(session.queued.last.$1, isNot(idB));
+      expect(cli.users.last['uuid'], session.queued.last.$1);
     },
   );
 

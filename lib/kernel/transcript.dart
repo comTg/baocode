@@ -234,8 +234,11 @@ class Transcript {
         if (!_streaming.remove(id) && item == null) return false;
       case ItemRemoved(:final id):
         if (!_remove(id)) return false;
-      case QueueReordered(:final ids):
-        if (!_reorderQueued(ids)) return false;
+      case QueueReordered(:final ids, :final replacements):
+        for (final MapEntry(:key, :value) in replacements.entries) {
+          if (_queued.remove(key) case final item?) _queued[value] = item;
+        }
+        if (!_reorderQueued(ids) && replacements.isEmpty) return false;
       case HistoryPrepended(:final items):
         if (!_prepend(items)) return false;
       case InteractionRequested(:final request):

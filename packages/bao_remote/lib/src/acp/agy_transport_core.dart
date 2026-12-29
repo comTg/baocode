@@ -823,7 +823,9 @@ class AgyTransportCore {
       'state': 'idle',
     });
     _idleSoon();
-    _next();
+    // On error the host withdraws pending steers before offering Retry.
+    // An explicit interrupt can instead be making way for Send Now.
+    if (turn.cancelled || (error == null && !interrupted)) _next();
   }
 
   static final _slashCommandPattern = RegExp(

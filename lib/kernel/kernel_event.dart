@@ -114,17 +114,25 @@ final class ItemCompleted extends KernelEvent {
 
 /// The item [id] is gone (e.g. a queued message taken back).
 final class ItemRemoved extends KernelEvent {
-  const ItemRemoved(super.seq, this.id);
+  const ItemRemoved(super.seq, this.id, {this.hold});
 
   final String id;
+
+  /// A withdrawn follow-up to keep in the composer's paused queue. Carry the
+  /// original turn so mentions, images and private notes survive a retry.
+  final KernelTurn? hold;
 }
 
 /// The queued messages, in the order [ids] gives: the next first. Those
 /// not named keep their places after them.
 final class QueueReordered extends KernelEvent {
-  const QueueReordered(super.seq, this.ids);
+  const QueueReordered(super.seq, this.ids, {this.replacements = const {}});
 
   final List<String> ids;
+
+  /// A CLI may need queued messages withdrawn and reissued under new ids.
+  /// Remap the old slots before ordering them, even on a partial withdrawal.
+  final Map<String, String> replacements;
 }
 
 final class InteractionRequested extends KernelEvent {

@@ -145,10 +145,13 @@ const builtInCommands = [
 
 /// A message of the user's, sent and not yet taken up.
 class _Queued {
-  _Queued(this.message)
+  _Queued(this.message, {this.fromHost = false})
     : uuid = asString(message['uuid']) ?? newUuid(),
       priority = asString(message['priority']) ?? 'later';
 
+  /// Only these can be withdrawn by the host. A scheduled prompt is read
+  /// as the user's, but its UUID is local to this engine.
+  final bool fromHost;
   final Map<String, Object?> message;
   final String uuid;
 
@@ -195,6 +198,7 @@ class _Queued {
 
 /// A turn under way.
 class _Turn {
+  bool failed = false;
   final CancelToken cancel = CancelToken();
   final DateTime started = DateTime.now();
 }
@@ -339,7 +343,7 @@ class AgentEngine {
     if (_closed) return;
     switch (message['type']) {
       case 'user':
-        final queued = _Queued(message);
+        final queued = _Queued(message, fromHost: true);
         _enqueue(queued);
         // To be taken up at once: the turn running stops for it.
         if (queued.priority == 'now') _interrupt();
@@ -496,6 +500,7 @@ class AgentEngine {
           'command_uuid': uuid,
           'state': 'cancelled',
         });
+        _pump(waitForHost: true);
         return {'cancelled': true};
       case 'rewind_conversation':
         return _rewindConversation(request);
@@ -795,13 +800,15 @@ class AgentEngine {
 
   void _enqueue(_Queued queued) {
     _queue.add(queued);
-    _pump();
+    _pump(waitForHost: !queued.fromHost);
   }
 
   /// Starts the next turn, if none runs: the messages waiting, together
-  /// (a command alone).
-  void _pump() {
+  /// (a command alone). After an error, a background notification or a
+  /// partial withdrawal must not take up the host's remaining messages.
+  void _pump({required bool waitForHost}) {
     if (_turn != null || _closed || _queue.isEmpty) return;
+    if (waitForHost && _queue.any((q) => q.fromHost)) return;
     final batch = <_Queued>[];
     if (_queue.first.command != null && options.slashCommands) {
       batch.add(_queue.removeAt(0));
@@ -920,7 +927,9 @@ class AgentEngine {
     } finally {
       _turn = null;
       _state('idle');
-      _pump();
+      // A failed request leaves the host a chance to withdraw pending user
+      // messages. A deliberate interrupt (Send Now) still hands off at once.
+      _pump(waitForHost: turn.failed);
     }
   }
 
@@ -1014,6 +1023,7 @@ class AgentEngine {
       _ => 'success',
     };
     final error = result.reason == 'error';
+    turn.failed = error || result.reason == 'max_turns';
     session.emit({
       'type': 'result',
       'subtype': subtype,

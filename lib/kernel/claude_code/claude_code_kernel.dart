@@ -405,6 +405,7 @@ class ClaudeCodeKernel
 
   String? _turn;
   bool _turnUnprompted = false;
+  bool _turnError = false;
 
   /// Whether the CLI took up the message [_turn] is of (`started`): until
   /// then it may still be at a turn of its own (see [_othersResult]).
@@ -418,7 +419,16 @@ class ClaudeCodeKernel
   /// When [_turn] began, to time it if the CLI does not.
   DateTime? _turnStarted;
   final Map<String, KernelTurn> _sent = {};
-  final Set<String> _queued = {};
+  // Keep submission order and the mode of each prompt, including those
+  // already in the CLI. A reorder must not change an Ask into an Agent run.
+  final _queuedModes = <String, bool>{};
+  Iterable<String> get _queued => _queuedModes.keys;
+  // A subset of the above: still local and safe to withdraw without an RPC.
+  final _held = <String>{};
+
+  // The CLI itself is interrupting the active turn to deliver this message,
+  // without stopping background tasks. Its interruption is not an API error.
+  String? _preempting;
 
   /// Turns stopped here: the CLI's word that it took one up (sent just
   /// before, it may not have yet) does not start it again.
@@ -1265,33 +1275,48 @@ class ClaudeCodeKernel
     _releaseWanted = false;
   }
 
-  /// Runs [write] once ready and after the writes before it; a failure to
-  /// start ends the turn.
-  void _whenReady(
-    FutureOr<void> Function(ClaudeCodeTransport transport) write,
-  ) {
-    _writes = _writes
-        .then((_) => _ensureStarted())
-        .then((_) async {
-          if (_transport case final transport?) await write(transport);
-        })
-        .catchError((Object error) {
-          if (_turn case final turn?) {
-            if (_transport == null &&
-                _turnKernels.isNotEmpty &&
-                _turnKernels.last.promptId == turn) {
-              _turnKernels.removeLast();
-            }
-            emit(
-              ItemUpserted(
-                nextSeq,
-                'error:$turn',
-                NoticeItem(NoticeKind.error, _health.message ?? '$error'),
-              ),
-            );
-            _endTurn(interrupted: true);
-          }
-        });
+  // A cancelled write must not launch a new process after a failed start.
+  // Switching providers may also enqueue the same id on a new transport.
+  final _pendingWrites = <String, Object>{};
+
+  void _whenReady(String id, void Function(ClaudeCodeTransport) write) {
+    final token = _pendingWrites[id] = Object();
+    bool current() =>
+        !_disposed &&
+        _pendingWrites[id] == token &&
+        (_turn == id || _queued.contains(id));
+    _writes = _writes.then((_) async {
+      try {
+        if (!current()) return;
+        await _ensureStarted();
+        if (_grokActive) await _settledChanges();
+        if (!current()) return;
+        final transport = _transport;
+        if (transport == null) throw StateError('Transport unavailable');
+        _pendingWrites.remove(id);
+        write(transport);
+      } on Object catch (error) {
+        if (_disposed || (_turn != id && !_queued.contains(id))) return;
+        if (_turn != id) {
+          _withdraw(id, hold: true);
+          return;
+        }
+        if (_transport == null && _turnKernels.lastOrNull?.promptId == id) {
+          _turnKernels.removeLast();
+        }
+        emit(
+          ItemUpserted(
+            nextSeq,
+            'error:$id',
+            NoticeItem(NoticeKind.error, _health.message ?? '$error'),
+          ),
+        );
+        _holdQueuedAfterError();
+        _endTurn(interrupted: true);
+      } finally {
+        if (_pendingWrites[id] == token) _pendingWrites.remove(id);
+      }
+    });
   }
 
   Future<Map<String, Object?>> _request(
@@ -1323,6 +1348,7 @@ class ClaudeCodeKernel
   @override
   void restart() {
     _teardown();
+    _translator.endTasks();
     _setHealth(KernelHealth.idle);
     prepare();
   }
@@ -1455,88 +1481,100 @@ class ClaudeCodeKernel
       // on the one before, behind that turn. The turn stops, and the process
       // with it (as the switch's confirmation says it restarts); the
       // messages queued go again after, on the new one.
-      final queued = [..._queued];
-      cancel();
-      _queued.clear();
+      final queued = {..._queuedModes};
+      _cancelTurn();
+      _pendingWrites.clear();
+      _queuedModes.clear();
       _held.clear();
       _teardown();
       _translator.endTasks();
       _setHealth(KernelHealth.idle);
-      for (final id in [...queued, turn.id]) {
-        if (_sent[id] case final queuedTurn?) _submit(queuedTurn);
+      for (final MapEntry(key: id, value: ask) in queued.entries) {
+        _submit(_sent[id]!, queuedAsk: ask);
       }
+      _submit(turn);
       return;
     }
     _submit(turn);
   }
 
-  /// Starts a turn with [turn], or queues it behind the one running.
-  void _submit(KernelTurn turn) {
-    final busy = _turn != null;
-    final sent = _sentItem(turn, queued: busy);
-    final hold = busy && _holds;
-    if (busy) {
-      _queued.add(turn.id);
-    } else {
-      // A context picked since it started: taken up now, while idle.
-      _applyWindow();
-      final nextKernel = _activeKernelId;
-      final prevKernel = _turnKernels.lastOrNull?.kernelId ?? _initialKernel;
-      if (prevKernel != null && prevKernel != nextKernel) {
-        emit(
-          ItemUpserted(
-            nextSeq,
-            ClaudeTranslator.kernelSwitchItemId(turn.id),
-            KernelSwitchItem(fromKernel: prevKernel, toKernel: nextKernel),
-          ),
-        );
-      }
-      _turnKernels.add((promptId: turn.id, kernelId: nextKernel));
-      _beginTurn(turn.id);
+  void _startTurn(KernelTurn turn, {required bool ask}) {
+    // A context picked since it started: taken up now, while idle.
+    _applyWindow();
+    final nextKernel = _activeKernelId;
+    final prevKernel = _turnKernels.lastOrNull?.kernelId ?? _initialKernel;
+    if (prevKernel != null && prevKernel != nextKernel) {
+      emit(
+        ItemUpserted(
+          nextSeq,
+          ClaudeTranslator.kernelSwitchItemId(turn.id),
+          KernelSwitchItem(fromKernel: prevKernel, toKernel: nextKernel),
+        ),
+      );
     }
-    emit(ItemUpserted(nextSeq, turn.id, sent));
-    // Taken now, as the message was sent.
-    final ask = !_onQoder && !_grokActive && _work == 'ask';
-    if (hold) {
-      _held[turn.id] = ask;
-    } else {
-      _write(turn, ask: ask);
-    }
+    _turnKernels.add((promptId: turn.id, kernelId: nextKernel));
+    _beginTurn(turn.id);
+    emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn)));
+    _write(turn, ask: ask);
   }
 
-  /// Queued messages not given to the CLI yet, with whether each was sent
-  /// to be answered only ([_askNote]). The CLI takes up all it queued as one
-  /// turn: one of them waits there at a time (see [_holds]), the rest here.
-  final Map<String, bool> _held = {};
-
-  /// Whether a message queued now waits in [_held]: while another waits in
-  /// the CLI, unless messages join the turn running (then all wait there,
-  /// but for one sent now, to be taken up alone).
-  bool get _holds {
-    final waiting = _queued.where((id) => !_held.containsKey(id));
-    return waiting.any((id) => _sent[id]?.now ?? false) ||
-        (waiting.isNotEmpty && queuedMessages == QueuedMessages.afterTurn);
+  /// Keep after-turn messages here until success. Sending them to the CLI
+  /// early lets it start the next turn before we can react to a 429 or crash.
+  void _submit(KernelTurn turn, {bool? queuedAsk}) {
+    final ask = !_onQoder && !_grokActive && (queuedAsk ?? _work == 'ask');
+    // A clean result can arrive during a reorder. New messages still go
+    // behind that batch; a retry after an error instead waits on _writes.
+    final reordering = _resending.isNotEmpty && _holdingOnError.isEmpty;
+    if (_turn == null && (!reordering || _queued.isEmpty)) {
+      _startTurn(turn, ask: ask);
+      return;
+    }
+    final hold = reordering || _shouldHold(now: turn.now);
+    _queuedModes[turn.id] = ask;
+    if (hold) _held.add(turn.id);
+    emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: true)));
+    if (hold) return;
+    if (turn.now && _queued.length > 1) {
+      _reorderHere([turn.id, ..._queued.where((id) => id != turn.id)]);
+    }
+    _write(turn, ask: ask);
   }
 
-  /// Gives the CLI the messages held for it, as far as [_holds] lets it: one
-  /// waiting there was taken up, or taken back.
+  bool _shouldHold({bool now = false}) {
+    // Qoder and Grok do not steer mid-turn: they drain their own queues at
+    // completion. Keep their follow-ups cancellable here in either mode.
+    if (queuedMessages == QueuedMessages.afterTurn || _onQoder || _onGrok) {
+      return !now || _queuedModes.length != _held.length;
+    }
+    return _queued.any((id) => !_held.contains(id) && _sent[id]!.now);
+  }
+
   void _release() {
-    while (_held.isNotEmpty && !_holds) {
-      final MapEntry(key: id, value: ask) = _held.entries.first;
+    if (_turn == null || _resending.isNotEmpty || _held.isEmpty) return;
+    for (final id in _queued.where(_held.contains)) {
+      final turn = _sent[id]!;
+      if (_shouldHold(now: turn.now)) return;
       _held.remove(id);
-      if (_sent[id] case final turn?) _write(turn, ask: ask);
+      _write(turn, ask: _queuedModes[id]!);
     }
+  }
+
+  void _startNextQueued() {
+    if (_disposed ||
+        _turn != null ||
+        _queued.isEmpty ||
+        _resending.isNotEmpty) {
+      return;
+    }
+    final id = _queued.first;
+    if (!_held.remove(id)) return; // Already sent: wait for command_lifecycle.
+    _startTurn(_sent[id]!, ask: _queuedModes.remove(id)!);
   }
 
   void _write(KernelTurn turn, {required bool ask}) {
-    // The message may wait for the CLI to start.
-    final askEnded = _inAsk && !ask;
-    _inAsk = ask;
-    _whenReady((transport) async {
-      if (_grokActive) {
-        await _settledChanges();
-        if (!identical(_transport, transport)) return;
-      }
+    _whenReady(turn.id, (transport) {
+      final askEnded = _inAsk && !ask;
+      _inAsk = ask;
       // Queued to go now, with tasks in the background: the CLI's interrupt
       // ends those too, so the CLI stops the turn for it itself, once the
       // call under way is done.
@@ -1544,6 +1582,7 @@ class ClaudeCodeKernel
           turn.now &&
           _queued.contains(turn.id) &&
           _translator.workingInBackground;
+      if (spareBackground) _preempting = turn.id;
       _results.mark(turn.id);
       transport.write({
         'type': 'user',
@@ -1589,7 +1628,9 @@ class ClaudeCodeKernel
       });
       // Queued behind the turn running: stopped once it is sent, so it is
       // taken up next, as when the user stops the turn.
-      if (turn.now && _queued.contains(turn.id) && !spareBackground) cancel();
+      if (turn.now && _queued.contains(turn.id) && !spareBackground) {
+        _cancelTurn();
+      }
     });
   }
 
@@ -1613,7 +1654,9 @@ class ClaudeCodeKernel
     String? continuesTurnId,
   }) {
     _turn = id;
+    _preempting = null;
     _turnUnprompted = unprompted;
+    _turnError = false;
     _turnTakenUp = false;
     _turnContinuesId = continuesTurnId;
     _pendingTaskNotification = false;
@@ -1750,8 +1793,16 @@ class ClaudeCodeKernel
 
   @override
   void cancel() {
+    if (_turn == null) return;
+    _holdQueuedAfterError();
+    _cancelTurn();
+  }
+
+  // Preemption and a deliberate provider switch preserve the other turns.
+  void _cancelTurn() {
     final turn = _turn;
     if (turn == null) return;
+    _pendingWrites.remove(turn);
     _stoppedTurns.add(turn);
     _tell('interrupt');
     _endTurn(interrupted: true);
@@ -1771,37 +1822,115 @@ class ClaudeCodeKernel
   KernelTurn? queuedTurn(String turnId) =>
       _queued.contains(turnId) ? _sent[turnId] : null;
 
+  // A cancellation may be acknowledged by command_lifecycle before the
+  // control response. Share a single request with concurrent hold/edit actions.
+  final _cancelling = <String, Future<bool>>{};
+  final _holdingOnError = <String>{};
+  final _resending = <String>{};
+  // Confirmed withdrawals only, until the request (or reorder) settles.
+  // _stoppedTurns also includes messages taken up and then interrupted.
+  final _withdrawn = <String>{};
+
+  void _withdraw(String id, {bool hold = false}) {
+    if (_queuedModes.remove(id) == null) return;
+    if (_preempting == id) _preempting = null;
+    _pendingWrites.remove(id);
+    _held.remove(id);
+    _stoppedTurns.add(id);
+    emit(ItemRemoved(nextSeq, id, hold: hold ? _sent[id] : null));
+  }
+
+  void _cancelled(String id) {
+    if (!_queued.contains(id)) return;
+    if (_cancelling.containsKey(id)) _withdrawn.add(id);
+    if (_resending.contains(id) && !_holdingOnError.contains(id)) return;
+    _withdraw(id, hold: _holdingOnError.contains(id));
+    if (_holdingOnError.isNotEmpty || _resending.isNotEmpty) return;
+    // Send Now interrupted the old turn but was withdrawn before 'started'.
+    // Nothing can now release the local queue, and no turn succeeded.
+    if (_turn == null && _queued.every(_held.contains)) {
+      _holdQueuedAfterError();
+    } else {
+      _release();
+    }
+  }
+
+  /// Pause only prompts we still own or the backend confirms it withdrew.
+  /// Issue all withdrawals immediately, and put Retry behind their replies.
+  void _holdQueuedAfterError() {
+    final pending = <Future<bool>>[];
+    for (final id in _queued.toList()) {
+      if (!_running ||
+          _held.contains(id) ||
+          _pendingWrites.containsKey(id) ||
+          _withdrawn.contains(id)) {
+        _withdraw(id, hold: true);
+      } else {
+        _holdingOnError.add(id);
+        pending.add(_cancelInFlight(id));
+      }
+    }
+    if (pending.isNotEmpty) {
+      _writes = _writes.then((_) async {
+        await Future.wait(pending);
+      });
+    }
+  }
+
+  Future<bool> _cancelInFlight(String id) {
+    if (_cancelling[id] case final pending?) return pending;
+    final done = Completer<bool>();
+    _cancelling[id] = done.future;
+    done.complete(
+      _requestCancellation(id).whenComplete(() {
+        _cancelling.remove(id);
+        _holdingOnError.remove(id);
+        if (!_resending.contains(id)) _withdrawn.remove(id);
+      }),
+    );
+    return done.future;
+  }
+
+  Future<bool> _requestCancellation(String id) async {
+    final control = _control;
+    if (!_running || control == null) return false;
+    try {
+      final response = await control.request('cancel_async_message', {
+        'message_uuid': id,
+      });
+      if (!identical(_control, control)) return false;
+      if (response['cancelled'] == true) _cancelled(id);
+    } on Object {
+      // A lifecycle acknowledgement can still have arrived first.
+    }
+    return _withdrawn.contains(id);
+  }
+
   @override
   Future<bool> cancelQueued(String turnId) async {
+    if (_resending.contains(turnId)) return false;
+    if (_cancelling[turnId] case final pending?) return pending;
     if (!_queued.contains(turnId)) return false;
-    if (_held.remove(turnId) != null) {
-      _queued.remove(turnId);
-      emit(ItemRemoved(nextSeq, turnId));
+    if (_held.contains(turnId) || _pendingWrites.containsKey(turnId)) {
+      _withdraw(turnId);
+      _release();
       return true;
     }
-    if (!_running) return false;
-    try {
-      final response = await _control!.request('cancel_async_message', {
-        'message_uuid': turnId,
-      });
-      if (response['cancelled'] != true) return false;
-    } on Object {
-      return false;
-    }
-    // The CLI tells of it as cancelled before it answers: then already
-    // taken out (see _lifecycle).
-    if (_queued.remove(turnId)) emit(ItemRemoved(nextSeq, turnId));
-    _release();
-    return true;
+    return _cancelInFlight(turnId);
   }
 
   @override
   void sendQueuedNow(String turnId) {
-    if (!_queued.contains(turnId)) return;
+    if (!_queued.contains(turnId) ||
+        _preempting == turnId ||
+        _cancelling.containsKey(turnId) ||
+        _resending.isNotEmpty) {
+      return;
+    }
     if (!_running) {
       // The queue is shown before the process finishes starting. Keep the
       // request behind its pending writes, then check the queue again.
-      _whenReady((_) {
+      _writes = _writes.then((_) {
         if (_running) sendQueuedNow(turnId);
       });
       return;
@@ -1810,27 +1939,45 @@ class ClaudeCodeKernel
       for (final id in _queued)
         if (id != turnId) id,
     ];
+    if (_turn == null) {
+      if (_held.contains(turnId)) {
+        _reorderHere([turnId, ...others]);
+        _startNextQueued();
+      }
+      return;
+    }
+    if (_pendingWrites.containsKey(turnId) && _sent[turnId]!.now) return;
+    if (_queued.every(_held.contains)) {
+      if (_queued.first != turnId) _reorderHere([turnId, ...others]);
+      final turn = _sent[turnId]!;
+      final now = _sent[turnId] = _reissue(turn, turnId, now: true);
+      _held.remove(turnId);
+      _write(now, ask: _queuedModes[turnId]!);
+      return;
+    }
     // The only one in the CLI, the others held: next anyway, only the turn
     // running is in the way. Not with tasks in the background, which an
     // interrupt ends too: it is sent again to be taken up next (see
     // [_write]).
     if (!_translator.workingInBackground &&
-        !_held.containsKey(turnId) &&
-        others.every(_held.containsKey)) {
-      cancel();
+        !_held.contains(turnId) &&
+        others.every(_held.contains)) {
+      _cancelTurn();
       return;
     }
     // Given the CLI, none before it there: the CLI makes way for it itself,
     // the tasks in the background left at work. Taking it back to send it
     // again could fail (the CLI keeping it), and then nothing was sent.
-    final given = _queued.where((id) => !_held.containsKey(id));
+    final given = _queued.where((id) => !_held.contains(id));
     if (_sendsNow && given.firstOrNull == turnId) {
+      _preempting = turnId;
       unawaited(
         _control!
             .request('interrupt', {'send_now': true, 'message_uuid': turnId})
             .then<void>(
               (_) {},
               onError: (Object _) {
+                if (_preempting == turnId) _preempting = null;
                 if (_queued.contains(turnId)) {
                   _resendQueued([turnId, ...others], now: turnId);
                 }
@@ -1847,6 +1994,7 @@ class ClaudeCodeKernel
 
   @override
   void moveQueued(String turnId, int index) {
+    if (_resending.isNotEmpty || _cancelling.isNotEmpty) return;
     final order = [..._queued];
     if (!order.remove(turnId)) return;
     order.insert(index.clamp(0, order.length), turnId);
@@ -1854,7 +2002,7 @@ class ClaudeCodeKernel
     if (!_running) {
       // The queue is shown before the process finishes starting. Keep the
       // request behind its pending writes, then check the queue again.
-      _whenReady((_) {
+      _writes = _writes.then((_) {
         if (_running) moveQueued(turnId, index);
       });
       return;
@@ -1869,58 +2017,84 @@ class ClaudeCodeKernel
   bool _reorderHere(List<String> order) {
     final given = [
       for (final id in _queued)
-        if (!_held.containsKey(id)) id,
+        if (!_held.contains(id)) id,
     ];
     final nowGiven = [
       for (final id in order)
-        if (!_held.containsKey(id)) id,
+        if (!_held.contains(id)) id,
     ];
     // The ones held here may go in any order among themselves, but none
     // may go before those given the CLI, which take their turn first.
     if (!listEquals(given, nowGiven)) return false;
-    if (!order.take(nowGiven.length).every((id) => !_held.containsKey(id))) {
+    if (!order.take(nowGiven.length).every((id) => !_held.contains(id))) {
       return false;
     }
-    _queued
+    final reordered = {for (final id in order) id: _queuedModes[id]!};
+    _queuedModes
       ..clear()
-      ..addAll(order);
-    final held = {
-      for (final id in order)
-        if (_held.containsKey(id)) id: _held[id]!,
-    };
-    _held
-      ..clear()
-      ..addAll(held);
+      ..addAll(reordered);
     emit(QueueReordered(nextSeq, order));
     return true;
   }
 
-  /// Takes back what is queued and sends it again in [order]: the one [now]
-  /// (if any) to be taken up at once, the turn running stopped for it.
-  /// Those held here first, for none to be given the CLI meanwhile.
-  void _resendQueued(List<String> order, {String? now}) {
-    unawaited(() async {
-      final taken = {
-        for (final id in [
-          ...order.where(_held.containsKey),
-          ...order.where((id) => !_held.containsKey(id)),
-        ])
-          if (await cancelQueued(id)) id,
-      };
-      for (final id in order.where(taken.contains)) {
-        final turn = _sent[id]!;
-        send(
-          KernelTurn(
-            id: _newSessionId(),
-            text: turn.text,
-            mentions: turn.mentions,
-            images: turn.images,
-            notes: turn.notes,
-            now: id == now,
-          ),
-        );
+  KernelTurn _reissue(KernelTurn turn, String id, {required bool now}) =>
+      KernelTurn(
+        id: id,
+        text: turn.text,
+        mentions: turn.mentions,
+        images: turn.images,
+        notes: turn.notes,
+        now: now,
+      );
+
+  /// Remap ids and reorder in one event. Until every cancellation settles,
+  /// the old slots remain visible and a failure can still hold them all.
+  void _resendQueued(List<String> order, {String? now}) async {
+    if (_disposed || _resending.isNotEmpty || _cancelling.isNotEmpty) return;
+    _resending.addAll(order);
+    final transport = _transport;
+    try {
+      final pending = <Future<bool>>[];
+      for (final id in order) {
+        if (!_queued.contains(id)) continue;
+        if (_held.contains(id) || _pendingWrites.remove(id) != null) {
+          _withdrawn.add(id);
+        } else {
+          pending.add(_cancelInFlight(id));
+        }
       }
-    }());
+      await Future.wait(pending);
+      if (_disposed || !identical(_transport, transport)) return;
+      final replacements = <String, String>{};
+      final reissued = <String, bool>{};
+      for (final id in order) {
+        if (!_withdrawn.contains(id)) continue;
+        final ask = _queuedModes.remove(id);
+        if (ask == null) continue; // Already held on error or taken up.
+        _held.remove(id);
+        _stoppedTurns.add(id);
+        final next = _newSessionId();
+        replacements[id] = next;
+        reissued[next] = ask;
+        _sent[next] = _reissue(_sent[id]!, next, now: id == now);
+      }
+      // A refused withdrawal stays with the CLI, ahead of the replacements.
+      // Messages arriving during the requests wait behind them, not before.
+      final later = {
+        for (final id in _queued.where(_held.contains)) id: _queuedModes[id]!,
+      };
+      _queuedModes
+        ..removeWhere((id, _) => _held.contains(id))
+        ..addAll(reissued)
+        ..addAll(later);
+      _held.addAll(reissued.keys);
+      emit(QueueReordered(nextSeq, [..._queued], replacements: replacements));
+    } finally {
+      _resending.clear();
+      _withdrawn.removeAll(order);
+    }
+    _startNextQueued();
+    _release();
   }
 
   /// Dropped here only once the CLI has: turned down, it goes on with all
@@ -2700,6 +2874,10 @@ class ClaudeCodeKernel
           _toldContext = usage.mainContextTokens ?? told;
         }
         if (_toldContext != told) _reportContext();
+        if (message['parent_tool_use_id'] == null) {
+          final error = message['error'];
+          _turnError = error is String && error.isNotEmpty;
+        }
         if (message['error'] == 'rate_limit') {
           _limitSaid(message['message']);
           _accountsLimited();
@@ -2936,7 +3114,9 @@ class ClaudeCodeKernel
     if (id == null) return;
     switch (message['state']) {
       case 'started':
-        if (_queued.remove(id)) {
+        if (_stoppedTurns.contains(id)) return;
+        _held.remove(id);
+        if (_queuedModes.remove(id) != null) {
           emit(
             ItemUpserted(nextSeq, id, switch (_sent[id]) {
               final turn? => _sentItem(turn),
@@ -2944,16 +3124,13 @@ class ClaudeCodeKernel
             }),
           );
         }
-        if (_turn != id &&
-            _sent.containsKey(id) &&
-            !_stoppedTurns.contains(id)) {
+        if (_turn != id && _sent.containsKey(id)) {
           _beginTurn(id);
         }
         if (_turn == id) _turnTakenUp = true;
         _release();
       case 'cancelled':
-        if (_queued.remove(id)) emit(ItemRemoved(nextSeq, id));
-        _release();
+        _cancelled(id);
     }
   }
 
@@ -3013,8 +3190,20 @@ class ClaudeCodeKernel
       final credits? when credits >= 0 => credits.toDouble(),
       _ => null,
     };
+    final active = _turn != null;
+    final subtype = message['subtype'];
+    final interrupted =
+        message['is_error'] == true ||
+        _turnError ||
+        (subtype == null ? message['is_error'] != false : subtype != 'success');
+    final preempted =
+        _preempting != null &&
+        !_turnError &&
+        message['is_error'] == false &&
+        (subtype == 'error_during_execution' || subtype == 'cancelled');
+    if (active && interrupted && !preempted) _holdQueuedAfterError();
     _endTurn(
-      interrupted: message['subtype'] != 'success',
+      interrupted: interrupted,
       worked: switch (message['duration_ms']) {
         final num ms => Duration(milliseconds: ms.round()),
         _ => null,
@@ -3035,6 +3224,7 @@ class ClaudeCodeKernel
         _ => TurnUsage(costUsd: turnCost, qoderCredits: qoderCredits),
       },
     );
+    if (active && !interrupted) _startNextQueued();
     unawaited(_refreshContext(completed: _custom == null || _onAcp));
   }
 
@@ -3663,6 +3853,7 @@ class ClaudeCodeKernel
       _tooOldExit = (executable, stderr);
       return;
     }
+    _holdQueuedAfterError();
     if (_turn != null) {
       emit(
         ItemUpserted(
@@ -3676,11 +3867,6 @@ class ClaudeCodeKernel
       );
       _endTurn(interrupted: true);
     }
-    for (final id in _queued) {
-      emit(ItemRemoved(nextSeq, id));
-    }
-    _queued.clear();
-    _held.clear();
     _translator.endTasks();
     if (_disposed) return;
     if (code == 0 && wasReady) {

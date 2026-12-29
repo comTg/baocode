@@ -718,6 +718,54 @@ void main() {
     transport.close();
   });
 
+  test(
+    'an ACP failure leaves the next prompt cancellable before retry',
+    () async {
+      var prompts = 0;
+      final fallback = agentSaying('Done.');
+      final runtime = FakeRuntime(
+        () => FakeAgent((agent, method, params) async {
+          if (method == 'session/prompt' && ++prompts == 1) {
+            throw StateError('upstream failed');
+          }
+          return fallback(agent, method, params);
+        }),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: runtime,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+      final sent = kernel.send('first');
+      transport.write({
+        'type': 'user',
+        'uuid': 'later-1',
+        'priority': 'later',
+        'message': {'role': 'user', 'content': 'second'},
+      });
+      await sent;
+      expect(kernel.results.single['is_error'], isTrue);
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'cancel-1',
+        'request': {
+          'subtype': 'cancel_async_message',
+          'message_uuid': 'later-1',
+        },
+      });
+      await kernel.send('retry');
+      expect(
+        kernel.seen
+            .where((m) => m['command_uuid'] == 'later-1')
+            .map((m) => m['state']),
+        ['cancelled'],
+      );
+      expect(prompts, 2);
+      expect(kernel.results.last['is_error'], isFalse);
+    },
+  );
+
   test('an app MCP tool\'s result shown as its server gave it', () async {
     // flutter_test's own HttpClient answers all with 400.
     final overrides = HttpOverrides.current;
