@@ -37,6 +37,7 @@ import 'package:baocode/ide/git/ide_git_log_view.dart';
 import 'package:baocode/ide/ide_code_diff.dart';
 import 'package:baocode/ide/editor_word_wrap.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
+import 'package:baocode/ide/ide_find_widget.dart';
 import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_list.dart';
@@ -3182,6 +3183,120 @@ void main() {
     await dragFrom(tester.getCenter(find.byType(IslandTab).first));
     expect(drags, 1);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+    'clicking the side-panel code editor from outside focuses it on the '
+    'first click, and Ctrl+F opens find seeded with the selection',
+    (tester) async {
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {'/p/a.dart': 'alpha(1)\r\nbeta\r\nalpha(1)\r\nbeta\r\n'},
+      );
+      panel.open(session, const FileOpenRequest('/p/a.dart'));
+      await tester.pumpAndSettle();
+
+      // Start with focus outside the side panel (in the chat composer).
+      final composer = find.byType(ChatComposer);
+      await tester.tap(composer);
+      await tester.pump();
+      expect(panel.focusNode.hasFocus, isFalse);
+
+      // Single click on the code editor focuses the editor itself, not the
+      // outer panel node, so Ctrl+F opens find immediately.
+      final editor = find.byType(IdeCodeEditor);
+      await tester.tapAt(tester.getCenter(editor));
+      await tester.pump();
+      final editorFocus = tester.widget<EditorSurface>(
+        find.descendant(of: editor, matching: find.byType(EditorSurface)),
+      );
+      expect(editorFocus.focusNode!.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(find.byType(IdeFindWidget), findsOneWidget);
+
+      // Escape returns focus to the editor text.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.byType(IdeFindWidget), findsNothing);
+      expect(editorFocus.focusNode!.hasPrimaryFocus, isTrue);
+
+      // Single-line selection seeds find.
+      final controller = tester.widget<IdeCodeEditor>(editor).controller;
+      controller.select(0, 8);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      TextField findField() => tester.widget<TextField>(
+        find
+            .descendant(
+              of: find.byType(IdeFindWidget),
+              matching: find.byType(TextField),
+            )
+            .first,
+      );
+      expect(findField().controller!.text, 'alpha(1)');
+      expect(
+        tester
+            .widget<EditorSurface>(
+              find.descendant(of: editor, matching: find.byType(EditorSurface)),
+            )
+            .decorations,
+        hasLength(2),
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'clicking a non-focusable area in the side panel still focuses the panel',
+    (tester) async {
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {'/p/a.dart': 'hello\n'},
+      );
+      panel.open(session, const FileOpenRequest('/p/a.dart'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(ChatComposer));
+      await tester.pump();
+      expect(panel.focusNode.hasFocus, isFalse);
+
+      // Click the file preview header bar (non-focusable).
+      final header = find.descendant(
+        of: find.byType(FilePreview),
+        matching: find.text('a.dart'),
+      );
+      await tester.tap(header);
+      await tester.pump();
+      expect(panel.focusNode.hasPrimaryFocus, isTrue);
+    },
+  );
+
+  test('open with listAway false clears stale listAway when hidden, '
+      'and keeps list away when panel is already shown', () {
+    final session = Object();
+    final panel = AgentSidePanel();
+    addTearDown(panel.dispose);
+
+    panel.open(session, const FileOpenRequest('/p/a.dart'), listAway: true);
+    expect(panel.shown, isTrue);
+    expect(panel.listShown, isFalse);
+
+    // Still shown (e.g. Go to Definition inside a link preview): stays away.
+    panel.open(session, const FileOpenRequest('/p/b.dart'));
+    expect(panel.listShown, isFalse);
+
+    // Closing the panel and opening with listAway: false clears stale flag.
+    panel.hide();
+    expect(panel.shown, isFalse);
+    panel.open(session, const FileOpenRequest('/p/c.dart'));
+    expect(panel.shown, isTrue);
+    expect(panel.listShown, isTrue);
+  });
 }
 
 /// A conversation the kernel has given its id.

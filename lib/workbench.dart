@@ -618,10 +618,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ? _sidePanel.shownIn(thread.session) &&
             !_sidePanelHidden &&
             !_sidePanel.gaveWay(thread.session)
-      : _sidePanelShown &&
-            !_sidePanelHidden &&
-            !_sidePanel.gaveWay() &&
+      : _windowSidePanelShown &&
             (_agentThread != null || identical(thread, _workspace.current));
+
+  /// Whether the window's one side panel shows, whosever it is.
+  bool get _windowSidePanelShown =>
+      _sidePanelShown && !_sidePanelHidden && !_sidePanel.gaveWay();
 
   /// [thread]'s pane's side panel: hidden where it is its agent's already,
   /// else shown for it, focused first.
@@ -1287,7 +1289,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (link.type == TerminalLinkType.localFile) {
       final line = link.line;
       final range = line == null ? null : FileLineRange(line, line);
-      if (_openInSidePanel(FileOpenRequest(link.path!, range: range))) return;
+      if (_openInSidePanel(
+        FileOpenRequest(link.path!, range: range),
+        listAway: true,
+      )) {
+        return;
+      }
     }
     switch (link.type) {
       case TerminalLinkType.url:
@@ -3195,7 +3202,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                       size: 22,
                     ),
               // From the conversation: the file alone, its list out of the
-              // way, as a local conversation's.
+              // way unless the panel shows already, as a local
+              // conversation's.
               onOpenInPanel: linked == null
                   ? null
                   : (request) {
@@ -3203,7 +3211,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                       _sidePanel.open(
                         linked.conversation,
                         request,
-                        listAway: true,
+                        listAway: !_windowSidePanelShown,
                       );
                     },
               // A background command's output, as its tasks page shows it.
@@ -4935,11 +4943,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return FileLinkTarget(
       open: embedded
           ? (request) => _openRequestInIde(thread, request)
-          // From the conversation: the file alone, its list out of the way.
+          // From the conversation: the file alone, its list out of the
+          // way while the panel is not shown for this conversation; once
+          // shown, the list stays as the user has it.
           : (request) => _sidePanel.open(
               thread.session,
               _agentChangeIn(thread.session, request),
-              listAway: true,
+              listAway: !_sidePanelShownFor(thread),
             ),
       inPanel: !embedded,
       openInIde: embedded
@@ -5001,11 +5011,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Opens [request] in the side panel of the agent shown, as a file its
   /// conversation names does (Customize or the stashes give way to it);
   /// false where the IDE shows or no agent does.
-  bool _openInSidePanel(FileOpenRequest request) {
+  bool _openInSidePanel(FileOpenRequest request, {bool listAway = false}) {
     final thread = _agentThread ?? _workspace.current;
     if (_showsIde || thread == null) return false;
     _closeCustomize();
-    _sidePanel.open(thread.session, request, listAway: true);
+    _sidePanel.open(thread.session, request, listAway: listAway);
     return true;
   }
 
