@@ -27,6 +27,7 @@ ViewportLayout layout(
   TextDirection direction = TextDirection.ltr,
   HiddenLineRanges? hidden,
   List<ViewportZone> zones = const [],
+  int? tabSize,
 }) => ViewportLayout(
   snapshot: DocumentSnapshot(text),
   style: style,
@@ -40,6 +41,7 @@ ViewportLayout layout(
   verticalScrollOffset: vertical,
   hiddenLines: hidden,
   zones: zones,
+  tabSize: tabSize,
 );
 
 void main() {
@@ -872,6 +874,181 @@ void main() {
       addTearDown(zoned.dispose);
       expect(zoned.zoneTop(0), h);
       expect(zoned.lineTop(4), 2 * h);
+    });
+  });
+
+  group('large documents wrap without shaping every line', () {
+    test('past 5,000 lines wrap as the same lines do on a small document', () {
+      final head = [
+        'WW WW WW WW WW WW WW WW',
+        '中😀中😀中😀 mix a\tb\tc',
+        'a\tb\tc\td\te\tf',
+        '',
+        List.filled(30, 'word').join(' '),
+        'x',
+      ].join('\n');
+      final filler = List.filled(5000, 'x').join('\n');
+      for (final scaler in [TextScaler.noScaling, const TextScaler.linear(2)]) {
+        for (final size in const [
+          Size(40, 200),
+          Size(60, 200),
+          Size(200, 200),
+        ]) {
+          final small = ViewportLayout(
+            snapshot: DocumentSnapshot(head),
+            style: style,
+            textScaler: scaler,
+            viewportSize: size,
+            wrap: true,
+            tabSize: 4,
+          );
+          final big = ViewportLayout(
+            snapshot: DocumentSnapshot('$head\n$filler'),
+            style: style,
+            textScaler: scaler,
+            viewportSize: size,
+            wrap: true,
+            tabSize: 4,
+          );
+          addTearDown(small.dispose);
+          addTearDown(big.dispose);
+          expect(big.rows.length, greaterThan(5000));
+          // The 5,000 one-row filler lines were counted, not shaped.
+          expect(big.shapedLineCount, lessThanOrEqualTo(20));
+          for (var line = 1; line <= 6; line++) {
+            expect(
+              big.lineTop(line),
+              closeTo(small.lineTop(line), 1e-9),
+              reason: 'line $line top, $scaler, $size',
+            );
+            expect(
+              big.lineRowsHeight(line),
+              closeTo(small.lineRowsHeight(line), 1e-9),
+              reason: 'line $line height, $scaler, $size',
+            );
+          }
+          for (var i = 0; i < small.rows.length; i++) {
+            final a = small.rows[i];
+            final b = big.rows[i];
+            expect(b.lineNumber, a.lineNumber);
+            expect(b.startOffset, a.startOffset);
+            expect(b.endOffset, a.endOffset);
+            expect(b.top, closeTo(a.top, 1e-9));
+            expect(b.height, closeTo(a.height, 1e-9));
+            expect(b.left, closeTo(a.left, 1e-9));
+            expect(b.width, closeTo(a.width, 1e-9));
+          }
+          expect(
+            big.lineTop(5006),
+            closeTo(small.contentHeight + 4999 * small.lineHeight, 1e-9),
+          );
+          final row = small.rows[small.rows.length ~/ 2];
+          final at = Offset(1, row.top + row.height / 2);
+          expect(big.hitTest(at), small.hitTest(at));
+          for (
+            var offset = 0;
+            offset < small.snapshot.text.length;
+            offset += 7
+          ) {
+            expect(
+              big.caretRect(offset).top,
+              closeTo(small.caretRect(offset).top, 1e-9),
+              reason: 'caret at $offset, $scaler, $size',
+            );
+          }
+        }
+      }
+    });
+  });
+
+  group('large documents with wide or long lines', () {
+    const wide = '第一行，处理完成';
+    String text(List<String> lines) => lines.join('\n');
+
+    test('full-width lines that fit are counted, not shaped', () {
+      final big = layout(
+        text([for (var i = 0; i < 6000; i++) '\t$wide $i']),
+        viewport: const Size(600, 200),
+        wrap: true,
+        tabSize: 4,
+      );
+      addTearDown(big.dispose);
+      expect(big.wrap, isTrue);
+      expect(big.rows.length, 6000);
+      expect(big.shapedLineCount, lessThan(50));
+    });
+
+    test('an edit shapes the lines it changed, not the other long ones', () {
+      final long = List.filled(30, 'word').join(' ');
+      final lines = [
+        for (var i = 0; i < 9000; i++) i.isEven ? '$long $i' : 'x',
+      ];
+      ViewportLayout next(ViewportLayout? previous) => layout(
+        text(lines),
+        viewport: const Size(400, 200),
+        wrap: true,
+        previous: previous,
+      );
+      final first = next(null);
+      addTearDown(first.dispose);
+      expect(first.shapedLineCount, greaterThanOrEqualTo(4500));
+
+      // One line changed, and one more put in: those after it have moved.
+      lines[4000] = '${lines[4000]} $long';
+      lines.insert(4001, long);
+      final edited = next(first);
+      addTearDown(edited.dispose);
+      expect(edited.shapedLineCount, lessThan(50));
+
+      final fresh = next(null);
+      addTearDown(fresh.dispose);
+      expect(edited.rows.length, fresh.rows.length);
+      expect(edited.contentHeight, fresh.contentHeight);
+      for (final line in [1, 4000, 4001, 4002, 4003, 9001]) {
+        expect(edited.lineTop(line), fresh.lineTop(line));
+        expect(edited.lineRowsHeight(line), fresh.lineRowsHeight(line));
+      }
+    });
+
+    test('rows kept go by the width and by what decorates a line', () {
+      final long = List.filled(30, 'word').join(' ');
+      final lines = text([long, for (var i = 0; i < 6000; i++) 'x']);
+      final first = layout(lines, viewport: const Size(400, 200), wrap: true);
+      addTearDown(first.dispose);
+      final narrow = layout(
+        lines,
+        viewport: const Size(200, 200),
+        wrap: true,
+        previous: first,
+      );
+      addTearDown(narrow.dispose);
+      expect(narrow.lineRowsHeight(1), greaterThan(first.lineRowsHeight(1)));
+      final large = layout(
+        lines,
+        viewport: const Size(400, 200),
+        wrap: true,
+        previous: first,
+        styledLines: {
+          1: [TextSpan(text: long, style: const TextStyle(fontSize: 40))],
+        },
+      );
+      addTearDown(large.dispose);
+      expect(large.lineRowsHeight(1), greaterThan(first.lineRowsHeight(1)));
+    });
+
+    test('too many long lines do not wrap, and none of them is shaped', () {
+      final long = List.filled(30, 'word').join(' ');
+      final many = layout(
+        text([
+          for (var i = 0; i <= ViewportLayout.maxShapedWrappedLines; i++) long,
+        ]),
+        viewport: const Size(400, 200),
+        wrap: true,
+      );
+      addTearDown(many.dispose);
+      expect(many.wrap, isFalse);
+      expect(many.rows.length, ViewportLayout.maxShapedWrappedLines + 1);
+      expect(many.shapedLineCount, lessThan(50));
     });
   });
 

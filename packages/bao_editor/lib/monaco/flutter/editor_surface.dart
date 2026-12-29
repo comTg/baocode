@@ -169,12 +169,9 @@ class EditorSurface extends StatefulWidget {
   final Color selectionColor;
   final Color caretColor;
 
-  /// Whether long lines wrap at the text area's width; documents longer
-  /// than [maxWrappedLines] do not (a wrapped layout shapes every line).
+  /// Whether long lines wrap at the text area's width; a document with too
+  /// many long ones does not (see [ViewportLayout.maxShapedWrappedLines]).
   final bool wrap;
-
-  /// The most lines a document may have and still wrap.
-  static const maxWrappedLines = 5000;
 
   /// Optional one-based token spans, supplied by the active theme/tokenizer.
   /// Read lazily for painted lines; spans whose text no longer matches a
@@ -2599,10 +2596,7 @@ class _EditorSurfaceState extends State<EditorSurface>
       for (final zone in _zones)
         ViewportZone(zone.afterLineNumber, zone.heightInLines * lineHeight),
     ];
-    final wrap =
-        widget.wrap &&
-        size.width > 0 &&
-        snapshot.lineCount <= EditorSurface.maxWrappedLines;
+    final wrap = widget.wrap && size.width > 0;
     // Lines are decorated only while some decoration changes their layout.
     final decorations = _decorationsAffectLayout ? _decorations : null;
     final current = _layout;

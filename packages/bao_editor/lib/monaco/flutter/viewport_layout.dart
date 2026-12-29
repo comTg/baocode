@@ -437,7 +437,7 @@ class ViewportLayout {
     required this.snapshot,
     required this.style,
     required this.viewportSize,
-    this.wrap = false,
+    bool wrap = false,
     this.textDirection = TextDirection.ltr,
     this.textScaler = TextScaler.noScaling,
     this.devicePixelRatio,
@@ -460,36 +460,31 @@ class ViewportLayout {
       horizontal: horizontalScrollOffset,
       vertical: verticalScrollOffset,
     );
-    final wrapWidth = wrap ? viewportSize.width : double.infinity;
-    final previous = previousLayout;
-    if (previous != null &&
-        !previous._disposed &&
-        previous.stopRenderingLineAfter == stopRenderingLineAfter &&
-        previous._cache.isCompatible(
-          style,
-          wrapWidth,
-          textDirection,
-          textScaler,
-          tabSize,
-          devicePixelRatio,
-        )) {
-      _cache = previous._cache;
-    } else {
-      _cache = _ShapeCache(
-        style,
-        wrapWidth,
-        textDirection,
-        textScaler,
-        tabSize,
-        devicePixelRatio,
-      );
-    }
-    _cache.layouts++;
+    final previous =
+        previousLayout != null &&
+            !previousLayout._disposed &&
+            previousLayout.stopRenderingLineAfter == stopRenderingLineAfter
+        ? previousLayout
+        : null;
     viewLineCount = this.hiddenLines.viewLineCount(snapshot.lineCount);
+    var cache = _cacheFor(
+      wrap ? viewportSize.width : double.infinity,
+      previous,
+    );
+    if (wrap && viewLineCount > maxShapedWrappedLines) {
+      _fittingLines = _findFittingLines(cache);
+      if (_fittingLines == null) {
+        wrap = false;
+        cache = _cacheFor(double.infinity, previous, measured: cache);
+      }
+    }
+    this.wrap = wrap;
+    _cache = cache;
+    _cache.layouts++;
     _placeZones();
     try {
       if (wrap) {
-        _layoutWrapped();
+        _layoutWrapped(previous);
       } else {
         rows = _LazyRows(this);
         contentHeight =
@@ -514,7 +509,7 @@ class ViewportLayout {
   final DocumentSnapshot snapshot;
   final TextStyle style;
   final Size viewportSize;
-  final bool wrap;
+  late final bool wrap;
   final TextDirection textDirection;
   final TextScaler textScaler;
 
@@ -595,7 +590,11 @@ class ViewportLayout {
   }
 
   /// Unscrolled top of [rows]`[index]`.
-  double rowTop(int index) => wrap ? rows[index].top : _viewTop(index);
+  double rowTop(int index) {
+    if (!wrap) return _viewTop(index);
+    RangeError.checkValidIndex(index, rows);
+    return _wrappedRowTop(index);
+  }
 
   /// When set, tabs advance to the next multiple of [tabSize] visible columns
   /// (Monaco renders a tab as that many spaces; full-width characters count
@@ -635,9 +634,29 @@ class ViewportLayout {
   final Map<int, _LineShape> _lineShapes = {};
   static const int _lineShapeLimit = 2048;
 
-  // Wrapped layouts only: per view line.
-  List<_LineShape> _viewShapes = const [];
-  List<double> _viewTops = const [];
+  // Wrapped layouts only: per view line. A line's rows share [lineHeight]
+  // in total (a multi-row paragraph's rows may differ by a fraction of a
+  // pixel), so a line's top advances by its row count times [lineHeight].
+  // Every line's rows are stored instead of a row list built for every
+  // line: only the rows asked for shape their line.
+  Int32List _viewRowCounts = Int32List(0);
+  Int32List _viewRowStarts = Int32List(1);
+  Float64List _viewTops = Float64List(0);
+  int _wrappedRowCount = 0;
+
+  /// The most lines a wrapped layout shapes to count their rows. Documents
+  /// up to this many shape every line; longer ones only those not known to
+  /// fit in one row, and with more than this many of these, do not wrap.
+  static const int maxShapedWrappedLines = 5000;
+
+  /// Wrapped layouts of long documents only: per view line, 1 where it is
+  /// known to fit in one row.
+  Uint8List? _fittingLines;
+
+  /// Wrapped layouts of long documents only: the rows of each model line
+  /// shaped, where nothing but its text decided them; else 0. The layout
+  /// after an edit takes over those of the lines it left alone.
+  Int32List _plainRowCounts = Int32List(0);
 
   int _shapedLineCount = 0;
   double _maxMeasuredWidth = 0;
@@ -689,12 +708,76 @@ class ViewportLayout {
     return math.max(_maxMeasuredWidth, longest! * averageCharWidth);
   }
 
-  void _layoutWrapped() {
-    final shapes = <_LineShape>[];
-    final tops = <double>[];
-    final built = <ViewportRow>[];
+  /// The shapes [previous] keeps, where they are of this typography and
+  /// [wrapWidth]; else a new cache, with the character widths [previous] or
+  /// [measured] know already.
+  _ShapeCache _cacheFor(
+    double wrapWidth,
+    ViewportLayout? previous, {
+    _ShapeCache? measured,
+  }) {
+    final kept = previous?._cache;
+    if (kept != null &&
+        kept.wrapWidth == wrapWidth &&
+        kept.hasTypography(
+          style,
+          textDirection,
+          textScaler,
+          tabSize,
+          devicePixelRatio,
+        )) {
+      return kept;
+    }
+    final cache = _ShapeCache(
+      style,
+      wrapWidth,
+      textDirection,
+      textScaler,
+      tabSize,
+      devicePixelRatio,
+    );
+    for (final other in [measured, kept]) {
+      if (other != null &&
+          other.hasTypography(
+            style,
+            textDirection,
+            textScaler,
+            tabSize,
+            devicePixelRatio,
+          )) {
+        cache.advances ??= other.advances;
+      }
+    }
+    return cache;
+  }
+
+  /// Which view lines surely fit in one row; null where more than
+  /// [maxShapedWrappedLines] would have to be shaped to know.
+  Uint8List? _findFittingLines(_ShapeCache cache) {
+    final fitting = Uint8List(viewLineCount);
+    var unknown = 0;
+    for (var view = 0; view < viewLineCount; view++) {
+      if (_fitsOneRow(_modelLineOfView(view), cache)) {
+        fitting[view] = 1;
+      } else if (++unknown > maxShapedWrappedLines) {
+        return null;
+      }
+    }
+    return fitting;
+  }
+
+  void _layoutWrapped(ViewportLayout? previous) {
+    final counts = Int32List(viewLineCount);
+    final starts = Int32List(viewLineCount + 1);
+    final tops = Float64List(viewLineCount);
+    final fitting = _fittingLines;
+    if (fitting != null) _plainRowCounts = Int32List(snapshot.lineCount);
+    final kept = previous != null && identical(previous._cache, _cache)
+        ? previous
+        : null;
     var top = 0.0;
     var zone = 0;
+    var total = 0;
     void placeZonesAbove(int view) {
       for (; zone < _zoneOrder.length && _zoneViews[zone] <= view; zone++) {
         _zoneTops[_zoneOrder[zone]] = top;
@@ -705,31 +788,178 @@ class ViewportLayout {
     for (var view = 0; view < viewLineCount; view++) {
       placeZonesAbove(view);
       final line = _modelLineOfView(view);
-      final shape = _shapeForLine(line, retain: true);
-      shapes.add(shape);
-      tops.add(top);
-      final start = snapshot.lineStarts[line];
-      for (final row in shape.rows) {
-        built.add(
-          ViewportRow(
-            lineNumber: line + 1,
-            visualLineIndex: row.visualLineIndex,
-            startOffset: start + row.startOffset,
-            endOffset: start + row.endOffset,
-            top: top + row.top,
-            height: row.height,
-            left: row.left,
-            width: row.width,
-          ),
-        );
-      }
-      top += shape.height;
+      final count = fitting == null
+          ? _shapeForLine(line, retain: true).rowCount
+          : fitting[view] == 1
+          ? 1
+          : _rowCountForLine(line, kept);
+      tops[view] = top;
+      starts[view] = total;
+      counts[view] = count;
+      total += count;
+      top += count * lineHeight;
     }
     placeZonesAbove(viewLineCount);
-    _viewShapes = shapes;
+    starts[viewLineCount] = total;
+    _viewRowCounts = counts;
+    _viewRowStarts = starts;
     _viewTops = tops;
+    _wrappedRowCount = total;
     contentHeight = top;
-    rows = List<ViewportRow>.unmodifiable(built);
+    rows = _LazyWrappedRows(this);
+  }
+
+  /// Rows [line] takes when wrapped: those it took in [kept], if its text
+  /// is the same there; else it is shaped.
+  int _rowCountForLine(int line, ViewportLayout? kept) {
+    if (!_isPlain(line)) return _shapeForLine(line).rowCount;
+    return _plainRowCounts[line] =
+        (kept == null ? null : _keptRowCount(line, kept)) ??
+        _shapeForLine(line).rowCount;
+  }
+
+  /// The rows of [line] in [kept], looked for as many lines from the start,
+  /// then as many from the end: an edit moves the lines after it.
+  int? _keptRowCount(int line, ViewportLayout kept) {
+    final counts = kept._plainRowCounts;
+    final moved = line + kept.snapshot.lineCount - snapshot.lineCount;
+    for (final from in [line, if (moved != line) moved]) {
+      if (from < 0 || from >= counts.length || counts[from] == 0) continue;
+      if (_sameLine(line, kept.snapshot, from)) return counts[from];
+    }
+    return null;
+  }
+
+  bool _sameLine(int line, DocumentSnapshot other, int otherLine) {
+    final start = snapshot.lineStarts[line];
+    final otherStart = other.lineStarts[otherLine];
+    final length = snapshot.contentEnds[line] - start;
+    if (other.contentEnds[otherLine] - otherStart != length) return false;
+    final text = snapshot.text;
+    final otherText = other.text;
+    for (var i = 0; i < length; i++) {
+      if (text.codeUnitAt(start + i) != otherText.codeUnitAt(otherStart + i)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Whether nothing but [line]'s text and the typography decides its width.
+  bool _isPlain(int line) {
+    if (lineDecorations?.call(line + 1) case final d? when !d.isEmpty) {
+      return false;
+    }
+    final spans = styledLines?[line + 1];
+    return spans == null || !_spansAlterGeometry(spans);
+  }
+
+  /// Whether [line] surely fits in one row, told without shaping it. ASCII
+  /// measures as the sum of its advances and full-width characters as at
+  /// most the widest of a sample; a line within a margin of the wrap width
+  /// is not sure, so kerning cannot make it wrap after all.
+  bool _fitsOneRow(int line, _ShapeCache cache) {
+    final start = snapshot.lineStarts[line];
+    final end = snapshot.contentEnds[line];
+    if (renderedLength(line + 1) < end - start || !_isPlain(line)) return false;
+    final text = snapshot.text;
+    final (:ascii, :wide) = cache.advances ??= cache.measureAdvances();
+    final space = cache.spaceWidth;
+    final tabSize = this.tabSize;
+    final maxWidth =
+        viewportSize.width - math.min(4 * space, viewportSize.width / 10);
+    var width = 0.0;
+    var column = 0;
+    for (var i = start; i < end; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit >= 0x20 && unit <= 0x7E) {
+        width += ascii[unit];
+        column++;
+      } else if (unit == 0x09) {
+        if (tabSize == null) return false;
+        final size = tabSize < 1 ? 1 : tabSize;
+        final advance = size - column % size;
+        width += advance * space;
+        column += advance;
+      } else if (_isWide(unit)) {
+        width += wide;
+        column += 2;
+      } else {
+        return false;
+      }
+      if (width > maxWidth) return false;
+    }
+    return width <= maxWidth;
+  }
+
+  /// Whether [unit] is a CJK character or punctuation drawn at most one em
+  /// wide, as the ones [_ShapeCache.measureAdvances] samples.
+  static bool _isWide(int unit) =>
+      (unit >= 0x4E00 && unit <= 0x9FFF) || // Ideographs.
+      (unit >= 0x3001 && unit <= 0x3029) || // Punctuation.
+      (unit >= 0x3041 && unit <= 0x3096) || // Hiragana.
+      (unit >= 0x30A1 && unit <= 0x30FE) || // Katakana.
+      (unit >= 0xAC00 && unit <= 0xD7A3) || // Hangul.
+      (unit >= 0xFF01 && unit <= 0xFF5E) || // Full-width ASCII.
+      unit == 0x2014 || // —
+      unit == 0x2026 || // …
+      (unit >= 0x2018 && unit <= 0x201D); // Quotes.
+
+  /// Whether styling [spans] could change their glyph advances.
+  static bool _spansAlterGeometry(List<TextSpan> spans) {
+    for (final span in spans) {
+      if (span.children != null) return true;
+      final style = span.style;
+      if (style == null) continue;
+      if (style.fontFamily != null ||
+          style.fontFamilyFallback != null ||
+          style.fontSize != null ||
+          style.fontWeight != null ||
+          style.fontStyle != null ||
+          style.letterSpacing != null ||
+          style.wordSpacing != null ||
+          style.fontFeatures != null ||
+          style.fontVariations != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The view line of wrapped row [index] (0 <= index < _wrappedRowCount).
+  int _viewAtRow(int index) {
+    var low = 0;
+    var high = viewLineCount - 1;
+    while (low < high) {
+      final mid = (low + high + 1) >> 1;
+      if (_viewRowStarts[mid] <= index) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return low;
+  }
+
+  /// Unscrolled top of wrapped row [index].
+  double _wrappedRowTop(int index) {
+    final view = _viewAtRow(index);
+    final local = index - _viewRowStarts[view];
+    final top = _viewTops[view];
+    if (local == 0) return top;
+    final shape = _shapeForLine(_modelLineOfView(view));
+    return top + shape.rows[local].top;
+  }
+
+  /// Unscrolled bottom of wrapped row [index].
+  double _wrappedRowBottom(int index) {
+    final view = _viewAtRow(index);
+    final local = index - _viewRowStarts[view];
+    final top = _viewTops[view];
+    if (local == 0 && _viewRowCounts[view] == 1) return top + lineHeight;
+    final shape = _shapeForLine(_modelLineOfView(view));
+    final row = shape.rows[local];
+    return top + row.top + row.height;
   }
 
   /// Zero-based model line of zero-based [view] line.
@@ -756,9 +986,9 @@ class ViewportLayout {
 
   /// Unscrolled height of all rows of the one-based model [lineNumber].
   double lineRowsHeight(int lineNumber) {
-    if (!wrap) return lineHeight;
     final view = _viewLineOfModel(lineNumber.clamp(1, snapshot.lineCount) - 1);
-    return _viewShapes[view].height;
+    if (wrap) return _viewRowCounts[view] * lineHeight;
+    return lineHeight;
   }
 
   _LineShape _shapeForLine(int line, {bool retain = false}) {
@@ -982,10 +1212,10 @@ class ViewportLayout {
   /// The one-based model line of the first row whose bottom is strictly
   /// below unscrolled [y] (the last line's past the end).
   int lineNumberAt(double y) {
-    final count = wrap ? rows.length : viewLineCount;
+    final count = wrap ? _wrappedRowCount : viewLineCount;
     if (count == 0) return 1;
     final index = math.min(_rowIndexAt(y), count - 1);
-    return wrap ? rows[index].lineNumber : _modelLineOfView(index) + 1;
+    return _modelLineOfView(wrap ? _viewAtRow(index) : index) + 1;
   }
 
   /// Index of the first row whose bottom is strictly below document [y].
@@ -1017,10 +1247,10 @@ class ViewportLayout {
       return index;
     }
     var low = 0;
-    var high = rows.length;
+    var high = _wrappedRowCount;
     while (low < high) {
       final mid = (low + high) ~/ 2;
-      if (rows[mid].top + rows[mid].height <= y) {
+      if (_wrappedRowBottom(mid) <= y) {
         low = mid + 1;
       } else {
         high = mid;
@@ -1033,7 +1263,7 @@ class ViewportLayout {
   /// empty range. A zero-height viewport contains no rows.
   VisibleRowRange get visibleRowRange {
     if (viewportSize.height == 0) return const VisibleRowRange(0, 0);
-    final count = wrap ? rows.length : viewLineCount;
+    final count = wrap ? _wrappedRowCount : viewLineCount;
     final first = math.min(_rowIndexAt(verticalScrollOffset), count);
     final bottom = verticalScrollOffset + viewportSize.height;
     if (!wrap && _zoneViews.isNotEmpty) {
@@ -1064,7 +1294,7 @@ class ViewportLayout {
     var high = count;
     while (low < high) {
       final mid = (low + high) ~/ 2;
-      if (rows[mid].top < bottom) {
+      if (_wrappedRowTop(mid) < bottom) {
         low = mid + 1;
       } else {
         high = mid;
@@ -1083,12 +1313,17 @@ class ViewportLayout {
   /// One-based model lines with at least one visible row, in view order.
   Iterable<int> get visibleLineNumbers sync* {
     final range = visibleRowRange;
-    var previous = -1;
-    for (var i = range.start; i < range.end; i++) {
-      final line = wrap ? rows[i].lineNumber : _modelLineOfView(i) + 1;
-      if (line == previous) continue;
-      previous = line;
-      yield line;
+    if (range.start >= range.end) return;
+    if (!wrap) {
+      for (var i = range.start; i < range.end; i++) {
+        yield _modelLineOfView(i) + 1;
+      }
+      return;
+    }
+    final first = _viewAtRow(range.start);
+    final last = _viewAtRow(range.end - 1);
+    for (var view = first; view <= last; view++) {
+      yield _modelLineOfView(view) + 1;
     }
   }
 
@@ -1104,9 +1339,9 @@ class ViewportLayout {
   /// outside the viewport (useful when dragging a selection beyond an edge).
   int hitTest(Offset point) {
     final documentY = point.dy + verticalScrollOffset;
-    final count = wrap ? rows.length : viewLineCount;
+    final count = wrap ? _wrappedRowCount : viewLineCount;
     final index = math.min(_rowIndexAt(documentY), count - 1);
-    final line = wrap ? rows[index].lineNumber - 1 : _modelLineOfView(index);
+    final line = _modelLineOfView(wrap ? _viewAtRow(index) : index);
     final top = wrap ? _viewTops[_viewLineOfModel(line)] : _viewTop(index);
     final shape = _shapeForLine(line);
     final localY = wrap
@@ -1130,11 +1365,11 @@ class ViewportLayout {
   ViewportInjectionHit? injectionAt(Offset point) {
     if (lineDecorations == null) return null;
     final documentY = point.dy + verticalScrollOffset;
-    final count = wrap ? rows.length : viewLineCount;
+    final count = wrap ? _wrappedRowCount : viewLineCount;
     if (count == 0) return null;
     final index = _rowIndexAt(documentY);
     if (index >= count) return null;
-    final line = wrap ? rows[index].lineNumber - 1 : _modelLineOfView(index);
+    final line = _modelLineOfView(wrap ? _viewAtRow(index) : index);
     final shape = _shapeForLine(line);
     if (shape.injections.isEmpty) return null;
     final top = wrap ? _viewTops[_viewLineOfModel(line)] : _viewTop(index);
@@ -1383,6 +1618,46 @@ class _LazyRows extends ListBase<ViewportRow> {
       throw UnsupportedError('Unmodifiable rows');
 }
 
+/// Wrapped rows, materialized lazily: row [index] shapes its line on demand.
+/// Per-line row counts and tops were computed when the layout was made.
+class _LazyWrappedRows extends ListBase<ViewportRow> {
+  _LazyWrappedRows(this._layout);
+
+  final ViewportLayout _layout;
+
+  @override
+  int get length => _layout._wrappedRowCount;
+
+  @override
+  set length(int value) => throw UnsupportedError('Unmodifiable rows');
+
+  @override
+  ViewportRow operator [](int index) {
+    RangeError.checkValidIndex(index, this);
+    final layout = _layout;
+    final view = layout._viewAtRow(index);
+    final local = index - layout._viewRowStarts[view];
+    final line = layout._modelLineOfView(view);
+    final shape = layout._shapeForLine(line);
+    final row = shape.rows[local];
+    final start = layout.snapshot.lineStarts[line];
+    return ViewportRow(
+      lineNumber: line + 1,
+      visualLineIndex: row.visualLineIndex,
+      startOffset: start + row.startOffset,
+      endOffset: start + row.endOffset,
+      top: layout._viewTops[view] + row.top,
+      height: row.height,
+      left: row.left,
+      width: row.width,
+    );
+  }
+
+  @override
+  void operator []=(int index, ViewportRow value) =>
+      throw UnsupportedError('Unmodifiable rows');
+}
+
 /// LRU of shaped paragraphs for one typography, shared by successive layouts.
 class _ShapeCache {
   _ShapeCache(
@@ -1457,9 +1732,38 @@ class _ShapeCache {
   int _bytes = 0;
   int layouts = 0;
 
-  bool isCompatible(
+  /// What [measureAdvances] measured, once some layout needed it.
+  ({Float64List ascii, double wide})? advances;
+
+  /// The width of each printable ASCII character (by code unit), and of the
+  /// widest full-width one of a sample.
+  ({Float64List ascii, double wide}) measureAdvances() {
+    final table = Float64List(128);
+    var wide = 0.0;
+    final painter = TextPainter(
+      textDirection: textDirection,
+      textScaler: textScaler,
+      strutStyle: strut,
+    );
+    try {
+      for (var unit = 0x20; unit <= 0x7E; unit++) {
+        painter.text = TextSpan(text: String.fromCharCode(unit), style: style);
+        painter.layout();
+        table[unit] = painter.width;
+      }
+      for (final char in '中国，。「あアー한Ａ—…‘’“”'.split('')) {
+        painter.text = TextSpan(text: char, style: style);
+        painter.layout();
+        wide = math.max(wide, painter.width);
+      }
+    } finally {
+      painter.dispose();
+    }
+    return (ascii: table, wide: wide);
+  }
+
+  bool hasTypography(
     TextStyle style,
-    double wrapWidth,
     TextDirection textDirection,
     TextScaler textScaler,
     int? tabSize,
@@ -1468,7 +1772,6 @@ class _ShapeCache {
       this.tabSize == tabSize &&
       this.devicePixelRatio == devicePixelRatio &&
       this.style == style &&
-      this.wrapWidth == wrapWidth &&
       this.textDirection == textDirection &&
       this.textScaler == textScaler;
 
@@ -1903,6 +2206,12 @@ class _LineShape {
   late final double width;
   List<ui.LineMetrics> _metrics = const [];
   int references = 0;
+
+  /// Visual rows the shaped paragraph takes.
+  int get rowCount =>
+      (content.isEmpty && injections.isEmpty) || _metrics.isEmpty
+      ? 1
+      : _metrics.length;
 
   void release() {
     if (--references > 0) return;
