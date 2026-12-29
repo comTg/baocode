@@ -1197,6 +1197,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
                           QuietView(
                             key: ValueKey(window.viewId),
                             view: view,
+                            shown: window.shown,
                             child: _app(window),
                           ),
                     ],
