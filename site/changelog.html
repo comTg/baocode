@@ -36,6 +36,30 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.21.0">
+    <h2 class="plain"><a href="#v2.21.0">2.21.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Star computers and SSH hosts in the sidebar menu to switch between them and this computer in one click. Returning to a paired computer reopens your last conversation. Choosing All keeps the current conversation open.</li>
+    <li>The sidebar shows the five most recently active sub-conversations first. Open, running and waiting conversations stay visible. Choose Show more for the rest.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Reply suggestions can be skipped when there’s no natural next step.</li>
+    <li>File mentions show indexed matches without waiting for slow folders. The input method candidate window follows the caret more closely.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>You can use /btw and /fork while a reply is in progress. If the copy fails, your text goes back into the composer.</li>
+    <li>Unsent edits to earlier messages keep their text and images when you change focus or switch conversations.</li>
+    <li>Stopping a task or hitting an error no longer causes queued messages to be sent twice or out of order. Images in queued and held messages are restored after a restart.</li>
+    <li>Stalled requests time out, and retries after an interrupted reply discard incomplete tool calls.</li>
+    <li>SSH reconnection is more reliable, and password prompts follow the right host when switching windows.</li>
+    <li>Failed remote downloads leave the original local file intact. Stash better protects attachments and custom fields when merging or pinning notes.</li>
+    <li>On Windows, a frozen window can recover after waking from sleep or changing displays.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.20.0">
     <h2 class="plain"><a href="#v2.20.0">2.20.0</a></h2>
     <p>New</p>
