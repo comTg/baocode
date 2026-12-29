@@ -39,16 +39,17 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  /// Frames and real time in turn, for what reads and writes files here
-  /// (the menu's choice is made once it has closed).
-  Future<void> settle(WidgetTester tester) async {
-    for (var i = 0; i < 10; i++) {
+  /// Alternate frames and real I/O until the dialog or the files are ready.
+  Future<void> settle(WidgetTester tester, bool Function() ready) async {
+    final elapsed = Stopwatch()..start();
+    while (elapsed.elapsed < const Duration(seconds: 5)) {
       await tester.pumpAndSettle();
+      if (ready()) return;
       await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
     }
-    await tester.pumpAndSettle();
+    fail('Timed out waiting for the download or its confirmation');
   }
 
   /// The system's clipboard: what it holds, as files.
@@ -226,10 +227,10 @@ void main() {
       'Downloading files... 0/1 0%',
     );
     gate.complete();
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 200)),
+    await settle(
+      tester,
+      () => held.isNotEmpty && notifications.notifications.isEmpty,
     );
-    await tester.pump();
     expect(notifications.notifications, isEmpty);
     expect(p.basename(held.single), 'README.md');
     expect(File(held.single).readAsStringSync(), 'r');
@@ -269,20 +270,36 @@ void main() {
     Future<void> download() async {
       await rightClick(tester, row('lib'));
       await tester.tap(find.text('Download...'));
-      await settle(tester);
     }
 
+    final lib = Directory(p.join(into.path, 'lib'));
+    final a = File(p.join(lib.path, 'a.dart'));
+    final util = File(p.join(lib.path, 'util.dart'));
+    bool downloaded() =>
+        util.existsSync() &&
+        util.readAsStringSync() == 'u' &&
+        lib.listSync().length == 2;
+
     await download();
-    expect(File(p.join(into.path, 'lib', 'a.dart')).readAsStringSync(), 'a');
-    expect(File(p.join(into.path, 'lib', 'util.dart')).readAsStringSync(), 'u');
+    await settle(tester, downloaded);
+    expect(a.readAsStringSync(), 'a');
+    expect(util.readAsStringSync(), 'u');
 
     // Again: asked first.
-    File(p.join(into.path, 'lib', 'a.dart')).writeAsStringSync('mine');
+    a.writeAsStringSync('mine');
+    util.writeAsStringSync('old');
     await download();
+    await settle(
+      tester,
+      () => tester.any(find.textContaining('Replace them?')),
+    );
     expect(find.textContaining('Replace them?'), findsOneWidget);
+    expect(a.readAsStringSync(), 'mine');
+    expect(util.readAsStringSync(), 'old');
     await tester.tap(find.text('Replace'));
-    await settle(tester);
-    expect(File(p.join(into.path, 'lib', 'a.dart')).readAsStringSync(), 'a');
+    await settle(tester, downloaded);
+    expect(a.readAsStringSync(), 'a');
+    expect(util.readAsStringSync(), 'u');
   }, variant: windows);
 
   testWidgets('a remote project\'s file dragged out of the window is '
@@ -313,11 +330,13 @@ void main() {
     // Not this machine's yet: the window only watches.
     expect(calls.single.method, 'armFileDrag');
     expect(calls.single.arguments, {'paths': null});
-    await tester.runAsync(() async {
-      await FileDrops.handle(const MethodCall('dragOut', {'began': false}));
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-    });
-    await tester.pump();
+    await tester.runAsync(
+      () => FileDrops.handle(const MethodCall('dragOut', {'began': false})),
+    );
+    await settle(
+      tester,
+      () => calls.any((call) => call.method == 'startFileDrag'),
+    );
     final drag = calls.singleWhere((call) => call.method == 'startFileDrag');
     final paths = ((drag.arguments as Map)['paths'] as List).cast<String>();
     expect(p.basename(paths.single), 'README.md');
