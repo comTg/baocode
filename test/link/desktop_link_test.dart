@@ -1689,6 +1689,54 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('a desktop favorite switches back to its session and draft; '
+      'All keeps it open', (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final composer = await openLinkedDesktop(tester);
+    final link = client.desktops;
+    final id = link.host!.id;
+    final session = link.session!.id;
+    await _enterDraft(tester, composer, 'unfinished');
+    Finder sidebar(Finder finder) =>
+        find.descendant(of: find.byType(Sidebar), matching: finder);
+    await tester.tap(sidebar(find.text('Studio')).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Codicons.starEmpty));
+    await tester.pumpAndSettle();
+    expect(clientWorkspace.favoriteHosts, {'desktop:$id'});
+    expect(link.session?.id, session);
+    expect(find.byIcon(Codicons.starFull), findsOneWidget);
+    await tester.tapAt(const Offset(800, 400));
+    await tester.pumpAndSettle();
+    await tester.tap(sidebar(find.text('All')));
+    await tester.pumpAndSettle();
+    expect(link.filteredHost, isNull);
+    expect(link.session?.id, session);
+    expect(clientWorkspace.sidebarAllSelected, isTrue);
+    await tester.tap(sidebar(find.text('Studio')).first);
+    await tester.pumpAndSettle();
+    expect(link.filteredHost?.id, id);
+    await tester.tap(sidebar(find.text('This Computer')));
+    await tester.pumpAndSettle();
+    expect(link.host, isNull);
+    expect(clientWorkspace.sidebarAllSelected, isFalse);
+    expect(link.isConnected(id), isFalse);
+    await tester.tap(sidebar(find.text('Studio')).first);
+    await tester.pumpAndSettle();
+    expect(link.filteredHost?.id, id);
+    expect(link.session?.id, session);
+    await waitForAsync(tester, () => link.session?.ready == true);
+    await tester.pumpAndSettle();
+    expect(link.draftFor(id, session).text, 'unfinished');
+    expect(tester.widget<MarkdownEditor>(composer).controller.text, 'unfinished');
+    await link.forget(id);
+    await tester.pumpAndSettle();
+    expect(clientWorkspace.favoriteHosts, isEmpty);
+    await closeLinkedDesktop(tester);
+  });
+
   testWidgets('clears linked unread only after the conversation is shown', (
     tester,
   ) async {

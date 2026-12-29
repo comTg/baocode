@@ -9666,7 +9666,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarThisMachine => 'This Computer';
 
   @override
-  String get sidebarSwitchHost => 'Switch between this computer and SSH hosts';
+  String get sidebarSwitchHost => 'Switch computers or SSH hosts';
+
+  @override
+  String get sidebarFavoriteHost => 'Add to Favorites';
+
+  @override
+  String get sidebarUnfavoriteHost => 'Remove from Favorites';
 
   @override
   String get sidebarAddSshHost => 'Add SSH Host...';

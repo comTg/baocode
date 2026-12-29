@@ -132,7 +132,6 @@ import 'settings/pages/upstream_import_dialog.dart';
 import 'settings/settings_dialog.dart';
 import 'settings/shell_command_actions.dart';
 import 'sidebar/sidebar.dart';
-import 'sidebar/sidebar_menu.dart';
 import 'theme/code_font.dart';
 import 'theme/codicons.dart';
 import 'icons/project_icon_view.dart';
@@ -3584,31 +3583,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final agent = _agentThread;
     final link = _desktopLink;
     final desktop = link?.host;
-    final l10n = context.l10n;
     return Sidebar(
       linkedDesktop: link,
       onNewLinkedChat: _newLinkedChat,
-      linkedDesktopItems: [
-        if (link != null && widget.settings!.link!.ready) ...[
-          const SidebarMenuItem.divider(),
-          for (final linked in link.hosts)
-            SidebarMenuItem(
-              linked.name,
-              icon: Codicons.deviceDesktop,
-              checked: link.filteredHost?.id == linked.id,
-              onSelected: () {
-                _closeCustomize();
-                _closeDrawer();
-                link.selectHost(linked.id);
-              },
-            ),
-          SidebarMenuItem(
-            l10n.desktopLinkConnect,
-            icon: Codicons.add,
-            onSelected: () => unawaited(showDesktopPairing(context, link)),
-          ),
-        ],
-      ],
+      onConnectDesktop: link != null && widget.settings!.link!.ready
+          ? () => unawaited(showDesktopPairing(context, link))
+          : null,
       leaveLinkedDesktop: desktop == null ? null : () => link!.selectHost(null),
       surface: onWindow ? Colors.transparent : null,
       atRight: _sidebarAtRight,

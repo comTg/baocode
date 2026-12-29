@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -2385,6 +2386,20 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     });
   }
 
+  /// Sidebar shortcuts in the order starred. Keep SSH aliases and paired
+  /// desktop IDs in separate namespaces, even if their names are identical.
+  final Set<String> _favoriteHosts = {};
+  late final Set<String> favoriteHosts = UnmodifiableSetView(_favoriteHosts);
+
+  void setFavoriteHost(String key, bool favorite) {
+    final changed = favorite
+        ? _favoriteHosts.add(key)
+        : _favoriteHosts.remove(key);
+    if (!changed) return;
+    _save();
+    notifyListeners();
+  }
+
   // --- SSH hosts ------------------------------------------------------------
 
   /// The SSH hosts the user added, in that order.
@@ -2426,6 +2441,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// nothing of them is deleted. What the form saved of it goes.
   void removeSshHost(String host) {
     _sshHosts.remove(host);
+    _favoriteHosts.remove('ssh:$host');
     _sshServers.remove(host);
     final now = DateTime.now();
     for (final project in _projects) {
@@ -3693,6 +3709,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _projectOrder.addAll(list('projectOrder'));
       _pinnedProjects.addAll(list('pinnedProjects'));
       _sshHosts.addAll(list('sshHosts'));
+      _favoriteHosts.addAll(list('favoriteHosts'));
       _hostNames.addAll(strings(sidebar['hostNames']));
       _projectNames.addAll(strings(sidebar['projectNames']));
       if (sidebar['sshServers'] case final Map<Object?, Object?> servers) {
@@ -3857,6 +3874,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         'projectOrder': [..._projectOrder],
         'pinnedProjects': [..._pinnedProjects],
         'sshHosts': [..._sshHosts],
+        if (_favoriteHosts.isNotEmpty) 'favoriteHosts': [..._favoriteHosts],
         'hostNames': {..._hostNames},
         'projectNames': {..._projectNames},
         'sshServers': {

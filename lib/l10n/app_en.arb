@@ -6989,7 +6989,9 @@
   "extsTabLanguageServers": "Language Servers",
   "sidebarAllHosts": "All",
   "sidebarThisMachine": "This Computer",
-  "sidebarSwitchHost": "Switch between this computer and SSH hosts",
+  "sidebarSwitchHost": "Switch computers or SSH hosts",
+  "sidebarFavoriteHost": "Add to Favorites",
+  "sidebarUnfavoriteHost": "Remove from Favorites",
   "sidebarAddSshHost": "Add SSH Host...",
   "sidebarOpenFolderOn": "Open Folder on {host}...",
   "@sidebarOpenFolderOn": {

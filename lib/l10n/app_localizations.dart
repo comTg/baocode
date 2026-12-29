@@ -15522,8 +15522,20 @@ abstract class AppLocalizations {
   /// No description provided for @sidebarSwitchHost.
   ///
   /// In en, this message translates to:
-  /// **'Switch between this computer and SSH hosts'**
+  /// **'Switch computers or SSH hosts'**
   String get sidebarSwitchHost;
+
+  /// No description provided for @sidebarFavoriteHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to Favorites'**
+  String get sidebarFavoriteHost;
+
+  /// No description provided for @sidebarUnfavoriteHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from Favorites'**
+  String get sidebarUnfavoriteHost;
 
   /// No description provided for @sidebarAddSshHost.
   ///

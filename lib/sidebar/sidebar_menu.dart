@@ -15,6 +15,7 @@ class SidebarMenuItem {
     this.destructive = false,
     this.detail,
     this.leading,
+    this.trailing,
   }) : divider = false;
 
   /// A line between items.
@@ -26,6 +27,7 @@ class SidebarMenuItem {
       destructive = false,
       detail = null,
       leading = null,
+      trailing = null,
       divider = true;
 
   static void _none() {}
@@ -41,6 +43,9 @@ class SidebarMenuItem {
 
   /// In place of [icon].
   final Widget? leading;
+
+  /// An independent action that can be used without selecting the row.
+  final Widget Function(bool hovered, Color foreground)? trailing;
   final bool divider;
 }
 
@@ -150,20 +155,26 @@ class SidebarMenuState extends State<SidebarMenu> {
           ),
         ],
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final item in items)
-            if (item.divider)
-              Container(
-                height: 1,
-                margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-                color: colors['menu.separatorBackground'],
-              )
-            else
-              _MenuRow(item: item, onTap: () => _select(item)),
-        ],
+      child: SingleChildScrollView(
+        primary: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final item in items)
+              if (item.divider)
+                Container(
+                  height: 1,
+                  margin: const EdgeInsets.symmetric(
+                    vertical: 4,
+                    horizontal: 4,
+                  ),
+                  color: colors['menu.separatorBackground'],
+                )
+              else
+                _MenuRow(item: item, onTap: () => _select(item)),
+          ],
+        ),
       ),
     );
   }
@@ -236,15 +247,24 @@ class _MenuRowState extends State<_MenuRow> {
               ),
               if (item.detail case final detail?) ...[
                 const SizedBox(width: 8),
-                Text(
-                  detail,
-                  style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 100),
+                  child: Text(
+                    detail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.textFaint,
+                      fontSize: 11.5,
+                    ),
+                  ),
                 ),
               ],
               if (item.checked) ...[
                 const SizedBox(width: 6),
                 Icon(Icons.check_rounded, size: 14, color: color),
               ],
+              if (item.trailing case final trailing?) trailing(_hovered, color),
             ],
           ),
         ),

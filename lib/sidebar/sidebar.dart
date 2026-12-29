@@ -6,6 +6,7 @@ import 'package:bao_link/bao_link.dart'
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RendererBinding;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -62,6 +63,7 @@ import 'sidebar_times.dart';
 import '../theme/svg_icons.dart';
 
 part 'linked_conversations.dart';
+part 'host_shortcuts.dart';
 
 enum SidebarGrouping {
   project('Project', Icons.folder_outlined),
@@ -288,7 +290,7 @@ class Sidebar extends StatefulWidget {
     this.setup,
     this.linkedDesktop,
     this.onNewLinkedChat,
-    this.linkedDesktopItems = const [],
+    this.onConnectDesktop,
     this.leaveLinkedDesktop,
     this.surface,
     this.atRight = false,
@@ -310,7 +312,7 @@ class Sidebar extends StatefulWidget {
 
   final DesktopLink? linkedDesktop;
   final ValueChanged<ProjectInfo?>? onNewLinkedChat;
-  final List<SidebarMenuItem> linkedDesktopItems;
+  final VoidCallback? onConnectDesktop;
   final VoidCallback? leaveLinkedDesktop;
 
   /// The app's updates: while one waits to be installed
@@ -1255,7 +1257,10 @@ class _SidebarState extends State<Sidebar>
               key: ValueKey(link.filteredHost!.id),
               link: link,
               workspace: _workspace,
-              hostSwitcher: _buildHostSwitcher(),
+              hostSwitcher: ListenableBuilder(
+                listenable: _workspace,
+                builder: (context, _) => _buildHostSwitcher(),
+              ),
               onNewChat: widget.onNewLinkedChat,
               onOpened: widget.onOpened,
             ),
@@ -1399,13 +1404,17 @@ class _SidebarState extends State<Sidebar>
       );
     }
     final collapseAll = _buildCollapseAll();
+    final shortcuts = _workspace.favoriteHosts.any(
+      (key) => key.startsWith('ssh:') || widget.onConnectDesktop != null,
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 6, 6, 2),
       child: GiveWayRow(
         children: [
           GiveWay.fill(
-            minWidth: 44,
-            _workspace.sshHosts.isEmpty && widget.linkedDesktopItems.isEmpty
+            // Three compact buttons (22 each) and the first favorite (60).
+            minWidth: shortcuts ? 126 : 44,
+            !_hasAllHosts && widget.onConnectDesktop == null
                 ? Text(
                     context.l10n.sidebarAgents,
                     maxLines: 1,
@@ -1428,7 +1437,10 @@ class _SidebarState extends State<Sidebar>
               onSelect: _open,
             ),
           ),
-          GiveWay(collapseAll ?? const SizedBox.shrink()),
+          GiveWay(
+            collapseAll ?? const SizedBox.shrink(),
+            priority: shortcuts ? 1 : null,
+          ),
           GiveWay(
             _buildGroupingMenu(compact: false),
             priority: 0,
@@ -1607,79 +1619,90 @@ class _SidebarState extends State<Sidebar>
           width: 240,
           placement: (side: FloatingSide.bottom, align: FloatingAlign.start),
           items: () => _hostItems(l10n),
-          builder: (context, menu) => HoverBuilder(
-            cursor: SystemMouseCursors.click,
-            builder: (context, hovered) => _RowHover(
-              content: (context) => Text(
-                [
-                  if (linked == null && current != null && label != current)
-                    current,
-                  for (final host in down)
-                    '${_workspace.hostLabel(host)}: '
-                        '${_hostStateLabel(l10n, hosts[host])}',
-                  if (linked != null)
-                    l10n.settingsSectionDevices
-                  else if (elsewhere.isEmpty)
-                    l10n.sidebarSwitchHost
-                  else
-                    l10n.sidebarElsewhereNeedsYou(elsewhere.length),
-                ].join('\n'),
-              ),
-              child: GestureDetector(
-                onTap: menu.open,
-                child: Container(
-                  height: 20,
-                  padding: const EdgeInsets.only(left: 4, right: 2),
-                  decoration: BoxDecoration(
-                    color: hovered || menu.isOpen
-                        ? AppColors.hover
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      icon,
-                      const SizedBox(width: 5),
-                      Flexible(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppColors.textMuted,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
+          builder: (context, menu) {
+            final favorites = _favoriteTargets(menu);
+            if (favorites.isNotEmpty) {
+              return _hostShortcuts(
+                menu,
+                favorites,
+                label,
+                _mostUrgent(elsewhere),
+              );
+            }
+            return HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) => _RowHover(
+                content: (context) => Text(
+                  [
+                    if (linked == null && current != null && label != current)
+                      current,
+                    for (final host in down)
+                      '${_workspace.hostLabel(host)}: '
+                          '${_hostStateLabel(l10n, hosts[host])}',
+                    if (linked != null)
+                      l10n.settingsSectionDevices
+                    else if (elsewhere.isEmpty)
+                      l10n.sidebarSwitchHost
+                    else
+                      l10n.sidebarElsewhereNeedsYou(elsewhere.length),
+                  ].join('\n'),
+                ),
+                child: GestureDetector(
+                  onTap: menu.open,
+                  child: Container(
+                    height: 20,
+                    padding: const EdgeInsets.only(left: 4, right: 2),
+                    decoration: BoxDecoration(
+                      color: hovered || menu.isOpen
+                          ? AppColors.hover
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        icon,
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: AppColors.textMuted,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                            ),
                           ),
                         ),
-                      ),
-                      if (linked != null) ...[
-                        const SizedBox(width: 5),
+                        if (linked != null) ...[
+                          const SizedBox(width: 5),
+                          Icon(
+                            Codicons.circleFilled,
+                            size: 7,
+                            color: widget.linkedDesktop?.connected == true
+                                ? const Color(0xff61bf6b)
+                                : AppColors.textFaint,
+                          ),
+                        ] else if (current != null) ...[
+                          const SizedBox(width: 5),
+                          _HostDot(hosts[current]),
+                        ] else if (all && down.isNotEmpty) ...[
+                          const SizedBox(width: 5),
+                          const _HostDot.down(),
+                        ],
                         Icon(
-                          Codicons.circleFilled,
-                          size: 7,
-                          color: widget.linkedDesktop?.connected == true
-                              ? const Color(0xff61bf6b)
-                              : AppColors.textFaint,
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 14,
+                          color: AppColors.textFaint,
                         ),
-                      ] else if (current != null) ...[
-                        const SizedBox(width: 5),
-                        _HostDot(hosts[current]),
-                      ] else if (all && down.isNotEmpty) ...[
-                        const SizedBox(width: 5),
-                        const _HostDot.down(),
                       ],
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 14,
-                        color: AppColors.textFaint,
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );
@@ -1717,11 +1740,6 @@ class _SidebarState extends State<Sidebar>
     final ssh = current == null ? null : hosts[current];
     final all = _allHosts;
     final local = widget.linkedDesktop?.filteredHost == null;
-    void selectLocal(VoidCallback select) {
-      select();
-      widget.leaveLinkedDesktop?.call();
-    }
-
     return [
       if (_hasAllHosts)
         SidebarMenuItem(
@@ -1733,15 +1751,14 @@ class _SidebarState extends State<Sidebar>
             attention: null,
           ),
           checked: local && all,
-          onSelected: () =>
-              selectLocal(() => _workspace.sidebarAllHosts = true),
+          onSelected: _selectAllHosts,
         ),
       SidebarMenuItem(
         l10n.sidebarThisMachine,
         leading: _HostIcon(workspace: _workspace, host: null, attention: null),
         detail: waiting(null),
         checked: local && current == null && !all,
-        onSelected: () => selectLocal(() => _workspace.sidebarHost = null),
+        onSelected: () => _selectSidebarHost(null),
       ),
       for (final host in _workspace.sshHosts)
         SidebarMenuItem(
@@ -1756,15 +1773,34 @@ class _SidebarState extends State<Sidebar>
               ? _hostStateLabel(l10n, hosts[host])
               : waiting(host) ?? _hostStateLabel(l10n, hosts[host]),
           checked: local && current == host,
-          onSelected: () => selectLocal(() => _workspace.sidebarHost = host),
+          trailing: _favoriteAction('ssh:$host'),
+          onSelected: () => _selectSidebarHost(host),
         ),
-      ...widget.linkedDesktopItems,
+      if (widget.onConnectDesktop case final connect?) ...[
+        const SidebarMenuItem.divider(),
+        for (final desktop in widget.linkedDesktop!.hosts)
+          SidebarMenuItem(
+            desktop.name,
+            icon: Codicons.deviceDesktop,
+            checked: widget.linkedDesktop?.filteredHost?.id == desktop.id,
+            trailing: _favoriteAction('desktop:${desktop.id}'),
+            onSelected: () => _selectDesktop(desktop.id),
+          ),
+        SidebarMenuItem(
+          l10n.desktopLinkConnect,
+          icon: Codicons.add,
+          onSelected: connect,
+        ),
+      ],
       if (add != null) ...[
         const SidebarMenuItem.divider(),
         SidebarMenuItem(
           l10n.sidebarAddSshHost,
           icon: Codicons.add,
-          onSelected: () => selectLocal(add),
+          onSelected: () {
+            add();
+            widget.leaveLinkedDesktop?.call();
+          },
         ),
       ],
       if (local && current != null && ssh != null) ...[

@@ -87,18 +87,22 @@ class DesktopLink extends ChangeNotifier {
     required this._identity,
     required this._device,
     required this._save,
+    this._onRemoved,
   });
 
   final Future<LinkConnection> Function(LinkAddress) _connect;
   final LinkIdentity Function() _identity;
   final DeviceInfo Function() _device;
   final Future<void> Function() _save;
+  final void Function(String id)? _onRemoved;
   final Map<String, LinkedDesktop> _hosts = {};
   final Map<String, _DesktopConnection> _connections = {};
   final Set<String> _dials = {};
   final Set<LinkPeer> _pairingPeers = {};
   final Map<String, LinkPeer> _confirming = {};
   final Map<(String, String), LinkedDraft> _drafts = {};
+  // Only the identity, never a live subscription to a background conversation.
+  final _lastSessions = <String, ({String id, String? draftProject})>{};
   static const _maxDrafts = 50;
   static const _maxDraftBytes = 32 * 1024 * 1024;
 
@@ -118,6 +122,7 @@ class DesktopLink extends ChangeNotifier {
   Object? get connectionError => _active?.error;
   bool get connecting => _peer == null && _dials.contains(_activeId);
   bool get connected => _active?.connected ?? false;
+  bool isConnected(String id) => _connections[id]?.connected ?? false;
 
   DesktopSession? session;
   Object? sessionError;
@@ -412,7 +417,16 @@ class DesktopLink extends ChangeNotifier {
 
   void _activate(String? id, {bool reset = false}) {
     if (_activeId == id && !reset) return;
-    if (session case final previous?) _unfollow(previous);
+    if (session case final previous?) {
+      if (_activeId case final old? when _hosts.containsKey(old)) {
+        _lastSessions[old] = (
+          id: previous.id,
+          draftProject: previous.draftProject,
+        );
+      }
+      _unfollow(previous);
+    }
+    _lastSessions.remove(id);
     if (_active case final previous? when previous.liveState == null) {
       previous.state = null;
     }
@@ -424,9 +438,29 @@ class DesktopLink extends ChangeNotifier {
   /// Null clears both, without dropping the live summaries in All mode.
   void selectHost(String? id) {
     if (_disposed || (id != null && !_hosts.containsKey(id))) return;
-    if (_activeId == id && _filteredId == id) return;
+    if (_activeId == id && _filteredId == id) {
+      if (id != null) reconnect();
+      return;
+    }
+    final resume = _lastSessions[id];
     _filteredId = id;
     _activate(id);
+    _syncConnections();
+    final live = _active?.liveState;
+    if (resume != null &&
+        (live == null ||
+            live.sessions.any((s) => s.id == resume.id) ||
+            live.projects.any((p) => p.id == resume.draftProject))) {
+      _selectSession(resume.id, draftProject: resume.draftProject);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  /// Remove the sidebar filter without leaving the conversation in view.
+  void showAllHosts() {
+    if (_disposed || _filteredId == null) return;
+    _filteredId = null;
     _syncConnections();
     notifyListeners();
   }
@@ -509,10 +543,12 @@ class DesktopLink extends ChangeNotifier {
   void _removeHost(String id) {
     if (_hosts.remove(id) == null) return;
     _drafts.removeWhere((key, _) => key.$1 == id);
+    _lastSessions.remove(id);
     if (_activeId == id) _activate(null);
     if (_filteredId == id) _filteredId = null;
     _connections.remove(id)?.detach();
     _syncConnections();
+    _onRemoved?.call(id);
     unawaited(_save());
     notifyListeners();
   }

@@ -313,6 +313,7 @@ class LinkHost extends ChangeNotifier {
     identity: () => _identity,
     device: _deviceInfo,
     save: _save,
+    onRemoved: (id) => workspace.setFavoriteHost('desktop:$id', false),
   );
 
   void _syncDesktopSidebar() =>

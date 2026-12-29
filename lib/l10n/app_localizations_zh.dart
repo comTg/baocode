@@ -9107,7 +9107,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarThisMachine => '本机';
 
   @override
-  String get sidebarSwitchHost => '在本机和 SSH 主机之间切换';
+  String get sidebarSwitchHost => '切换电脑或 SSH 主机';
+
+  @override
+  String get sidebarFavoriteHost => '收藏设备';
+
+  @override
+  String get sidebarUnfavoriteHost => '取消收藏';
 
   @override
   String get sidebarAddSshHost => '添加 SSH 主机...';
