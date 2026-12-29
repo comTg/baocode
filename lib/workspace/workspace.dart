@@ -1864,6 +1864,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// The sidebar's key for the group of [path]'s project.
   static String projectGroup(String path) => 'project:$path';
 
+  /// The sidebar's key for the asides listed under the conversation
+  /// [session] (see [isExpanded]).
+  static String asidesGroup(String session) => 'asides:$session';
+
+  /// As [asidesGroup], for a conversation of the linked computer [host].
+  static String linkedAsidesGroup(String host, String session) =>
+      'linkedAsides:${_linkedAsideKey(host, session)}';
+
   /// Sessions pinned, by id, in the order the sidebar lists them; and
   /// archived. Claude Code keeps neither.
   final Set<String> _pinned = {}, _archived = {};
@@ -5027,12 +5035,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Forgets the asides of sessions gone, and those whose parent is.
   bool _forgetGoneAsides(Set<String> ids) {
-    final count = _asides.length + _foldedAsides.length;
+    int size() =>
+        _asides.length + _foldedAsides.length + _expandedGroups.length;
+    final before = size();
     _asides.removeWhere(
       (id, aside) => !ids.contains(id) || !ids.contains(aside.parent),
     );
     _foldedAsides.retainAll(ids);
-    return _asides.length + _foldedAsides.length != count;
+    final group = asidesGroup('');
+    _expandedGroups.removeWhere(
+      (key) =>
+          key.startsWith(group) && !ids.contains(key.substring(group.length)),
+    );
+    return size() != before;
   }
 
   static bool _isUntouched(AgentThread thread) => thread.untouched;

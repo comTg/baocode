@@ -139,9 +139,8 @@ double _top(WidgetTester tester, String title) =>
 void main() {
   final base = DateTime(2026, 1, 1, 12);
 
-  testWidgets('merged view lists newer asides under their parent, in order', (
-    tester,
-  ) async {
+  testWidgets('merged view lists asides under their parent, the last active '
+      'first', (tester) async {
     final host = _host('host-a', 'Studio');
     final link = _FakeDesktopLink(
       hostList: [host],
@@ -181,6 +180,14 @@ void main() {
               parentId: 'parent',
               asideOrder: 0,
             ),
+            _session(
+              'child-last',
+              project: _projectPath,
+              title: 'Last Child',
+              updatedAt: base.add(const Duration(minutes: 7)),
+              parentId: 'parent',
+              asideOrder: 2,
+            ),
           ],
         ),
       },
@@ -192,8 +199,9 @@ void main() {
     expect(_inSidebar(find.text('First Child')), findsOneWidget);
     expect(_inSidebar(find.text('Later Child')), findsOneWidget);
     expect(_top(tester, 'Newer Root'), lessThan(_top(tester, 'Parent')));
-    expect(_top(tester, 'Parent'), lessThan(_top(tester, 'First Child')));
-    expect(_top(tester, 'First Child'), lessThan(_top(tester, 'Later Child')));
+    expect(_top(tester, 'Parent'), lessThan(_top(tester, 'Later Child')));
+    expect(_top(tester, 'Later Child'), lessThan(_top(tester, 'Last Child')));
+    expect(_top(tester, 'Last Child'), lessThan(_top(tester, 'First Child')));
     expect(_left(tester, 'First Child') - _left(tester, 'Parent'), 16.0);
     expect(_left(tester, 'Later Child') - _left(tester, 'Parent'), 16.0);
     expect(_inSidebar(find.text('Beta · Studio')), findsNWidgets(2));
@@ -469,6 +477,137 @@ void main() {
       ),
     ],
   );
+
+  for (final merged in [true, false]) {
+    testWidgets('${merged ? 'merged' : 'host'} view lists a conversation\'s '
+        'five most recent children, the rest on asking', (tester) async {
+      final host = _host('host-a', 'Studio');
+      final link = _FakeDesktopLink(
+        hostList: [host],
+        filtered: merged ? null : host,
+        active: host,
+        states: {
+          host.id: LinkState(
+            device: host.device,
+            projects: const [
+              ProjectInfo(id: _projectPath, name: 'Alpha', path: _projectPath),
+            ],
+            sessions: [
+              _session(
+                'parent',
+                project: _projectPath,
+                title: 'Parent',
+                updatedAt: base,
+              ),
+              for (var i = 1; i <= 9; i++)
+                _session(
+                  'kid-$i',
+                  project: _projectPath,
+                  title: 'Kid $i',
+                  updatedAt: base.subtract(Duration(minutes: i)),
+                  parentId: 'parent',
+                  asideOrder: 9 - i,
+                  status: i == 8
+                      ? LinkSessionStatus.running
+                      : LinkSessionStatus.idle,
+                ),
+              _session(
+                'other',
+                project: _projectPath,
+                title: 'Other',
+                updatedAt: base.subtract(const Duration(hours: 1)),
+              ),
+            ],
+          ),
+        },
+      );
+      final workspace = await _pump(tester, link, allHosts: merged);
+      List<String> listed() => [
+        for (final text in tester.widgetList<Text>(
+          _inSidebar(find.textContaining(RegExp('^(Kid|Other|Show)'))),
+        ))
+          text.data!,
+      ]..sort((a, b) => _top(tester, a).compareTo(_top(tester, b)));
+
+      // The one at work too, past the five.
+      const recent = ['Kid 1', 'Kid 2', 'Kid 3', 'Kid 4', 'Kid 5'];
+      expect(listed(), [...recent, 'Show more (3)', 'Kid 8', 'Other']);
+      expect(
+        _left(tester, 'Show more (3)'),
+        greaterThan(_left(tester, 'Parent')),
+      );
+
+      final toggle = _top(tester, 'Show more (3)');
+      await tester.tap(_inSidebar(find.text('Show more (3)')));
+      await tester.pump();
+      expect(listed(), [
+        ...recent,
+        'Show less',
+        for (var i = 6; i <= 9; i++) 'Kid $i',
+        'Other',
+      ]);
+      expect(_top(tester, 'Show less'), toggle);
+
+      await tester.tap(_inSidebar(find.text('Show less')));
+      await tester.pump();
+      expect(listed(), [...recent, 'Show more (3)', 'Kid 8', 'Other']);
+
+      // The open one too.
+      link.show('kid-7');
+      await tester.pump();
+      expect(listed(), [...recent, 'Show more (2)', 'Kid 7', 'Kid 8', 'Other']);
+
+      // Folded, no toggle.
+      workspace.toggleLinkedAsidesFolded('host-a', 'parent');
+      await tester.pump();
+      expect(listed(), ['Kid 7', 'Other']);
+
+      if (merged) return;
+      // Searching, every match is listed.
+      await tester.tap(_inSidebar(find.text('Search')));
+      await tester.pump();
+      await tester.enterText(_inSidebar(find.byType(TextField)), 'Alp');
+      await tester.pump();
+      expect(listed(), [for (var i = 1; i <= 9; i++) 'Kid $i', 'Other']);
+    });
+  }
+
+  testWidgets('host view expands a long project, then folds it back', (
+    tester,
+  ) async {
+    final host = _host('host-a', 'Studio');
+    final link = _FakeDesktopLink(
+      hostList: [host],
+      filtered: host,
+      active: host,
+      states: {
+        host.id: LinkState(
+          device: host.device,
+          projects: const [
+            ProjectInfo(id: _projectPath, name: 'Alpha', path: _projectPath),
+          ],
+          sessions: [
+            for (var i = 1; i <= 7; i++)
+              _session(
+                'root-$i',
+                project: _projectPath,
+                title: 'Root $i',
+                updatedAt: base.subtract(Duration(minutes: i)),
+              ),
+          ],
+        ),
+      },
+    );
+    await _pump(tester, link, allHosts: false);
+    expect(_inSidebar(find.text('Root 6')), findsNothing);
+    await tester.tap(_inSidebar(find.text('Show more (2)')));
+    await tester.pump();
+    expect(_inSidebar(find.text('Root 7')), findsOneWidget);
+    await tester.tap(_inSidebar(find.text('Show less')));
+    await tester.pump();
+    expect(_inSidebar(find.text('Root 7')), findsNothing);
+    expect(_inSidebar(find.text('Show more (2)')), findsOneWidget);
+  });
 
   ThreadStatus statusLeftOf(WidgetTester tester, String title) {
     final row = find.ancestor(

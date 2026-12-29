@@ -1547,6 +1547,73 @@ void main() {
     );
   });
 
+  testWidgets('a conversation lists its five most recent asides, the last '
+      'active first, the rest on asking; kept between runs', (tester) async {
+    final store = MemoryPreferenceStore();
+    final catalog = KeptCatalog([
+      for (var i = 1; i <= 9; i++) kept('a$i', '/tmp/a', i),
+    ]);
+    var workspace = await pumpKept(tester, catalog, preferences: store);
+    // Started in another order than they were last active in.
+    for (final i in [4, 8, 2, 6, 9, 3, 7, 5]) {
+      workspace.attachChild(
+        keptThread(workspace, 'a$i'),
+        keptThread(workspace, 'a1'),
+      );
+    }
+    await tester.pump();
+    List<String> listed() => [
+      for (final thread
+          in tester.widget<Sidebar>(find.byType(Sidebar)).link!.visibleThreads!)
+        ?thread.record?.id,
+    ];
+    const recent = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
+    final group = Workspace.asidesGroup('a1');
+    expect(listed(), recent);
+    for (var i = 1; i < 6; i++) {
+      expect(
+        top(tester, 'Chat a$i'),
+        lessThan(top(tester, 'Chat a${i + 1}')),
+        reason: '$i',
+      );
+    }
+    expect(inSidebar(find.text('Chat a7')), findsNothing);
+
+    // The toggle stays after the five.
+    final toggle = top(tester, 'Show more (3)');
+    expect(toggle, greaterThan(top(tester, 'Chat a6')));
+    await tester.tap(inSidebar(find.text('Show more (3)')));
+    await tester.pump();
+    expect(workspace.isExpanded(group), isTrue);
+    expect(listed(), [...recent, 'a7', 'a8', 'a9']);
+    expect(top(tester, 'Show less'), toggle);
+    expect(top(tester, 'Chat a7'), greaterThan(toggle));
+
+    // The next run.
+    await tester.pumpWidget(const SizedBox());
+    workspace = await pumpKept(tester, catalog, preferences: store);
+    expect(workspace.isExpanded(group), isTrue);
+    expect(inSidebar(find.text('Chat a9')), findsOneWidget);
+    await tester.tap(inSidebar(find.text('Show less')));
+    await tester.pump();
+    expect(workspace.isExpanded(group), isFalse);
+    expect(listed(), recent);
+
+    // The open one shows wherever it is.
+    workspace.select(keptThread(workspace, 'a8'));
+    await tester.pump();
+    expect(listed(), [...recent, 'a8']);
+    expect(inSidebar(find.text('Show more (2)')), findsOneWidget);
+    workspace.select(keptThread(workspace, 'a1'));
+    await tester.pump();
+
+    // Folded, there is nothing to ask for.
+    workspace.toggleAsidesFolded(keptThread(workspace, 'a1'));
+    await tester.pump();
+    expect(listed(), ['a1']);
+    expect(inSidebar(find.textContaining('Show more')), findsNothing);
+  });
+
   testWidgets('show less stays where show more was in a long project', (
     tester,
   ) async {

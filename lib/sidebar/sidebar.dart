@@ -132,8 +132,11 @@ class _Group {
 
 const _pinnedGroup = 'pinned';
 
-/// The recent sessions a project shows before expanding its list.
+/// The recent sessions a project shows before expanding its list, and the
+/// asides a conversation does.
 const _recentSessions = 5;
+
+const _moreRowHeight = 24.0;
 
 /// How much further in an aside's row is than the one it was asked
 /// beside (see [Workspace.askBeside]).
@@ -173,6 +176,43 @@ typedef _Rows = ({
   bool less,
 });
 
+/// What the list shows of the asides under a conversation: [head], then the
+/// toggle, then [tail]. [more] is how many are not listed (shown on asking),
+/// 0 when all are and can be fewer again, null without a toggle.
+typedef _Asides<T> = ({List<T> head, int? more, List<T> tail});
+
+/// The most recent of [asides] (newest first), unless [expanded]: the [open]
+/// one too, and those at work or waiting on the user, as a project's agents
+/// (see [_SidebarState._rows]). [folded], none but the [open] one.
+_Asides<T> _asidesShown<T>(
+  List<T> asides, {
+  required bool folded,
+  required bool expanded,
+  required bool Function(T aside) open,
+  required ThreadStatus Function(T aside) statusOf,
+}) {
+  if (folded) {
+    return (head: [...asides.where(open)], more: null, tail: const []);
+  }
+  if (asides.length <= _recentSessions) {
+    return (head: asides, more: null, tail: const []);
+  }
+  final older = asides.sublist(_recentSessions);
+  final tail = [
+    for (final aside in older)
+      if (expanded ||
+          open(aside) ||
+          statusOf(aside).index <= ThreadStatus.running.index)
+        aside,
+  ];
+  final more = older.length - tail.length;
+  return (
+    head: asides.sublist(0, _recentSessions),
+    more: expanded || more > 0 ? more : null,
+    tail: tail,
+  );
+}
+
 enum _ListRowKind { header, thread, linked, more, pinZone }
 
 /// Visible row data, independent of whether the list built its widget.
@@ -194,7 +234,10 @@ class _ListRow {
   final double extent;
   final AgentThread? thread;
   final _LinkedRow? linked;
-  final _Rows? more;
+
+  /// The toggle's: the group it expands (see [Workspace.isExpanded]), and
+  /// how many more that shows, 0 to show fewer again.
+  final ({String group, int count})? more;
 
   /// Whether this row is listed under the one it follows.
   final bool aside;
@@ -566,19 +609,24 @@ class _SidebarState extends State<Sidebar>
     for (final group in _groups())
       for (final thread in _rows(group).threads) ...[
         thread,
-        ..._asidesListed(thread),
+        if (_asidesListed(thread) case (:final head, more: _, :final tail)) ...[
+          ...head,
+          ...tail,
+        ],
       ],
   ];
 
-  /// The asides listed under [thread]: folded, none but the one shown.
-  List<AgentThread> _asidesListed(AgentThread thread) {
-    final asides = _asides[thread] ?? const <AgentThread>[];
-    if (!_workspace.asidesFolded(thread)) return asides;
-    return [
-      for (final aside in asides)
-        if (identical(aside, _current)) aside,
-    ];
-  }
+  static String _asidesGroup(AgentThread thread) =>
+      Workspace.asidesGroup(thread.id ?? '');
+
+  /// The asides listed under [thread].
+  _Asides<AgentThread> _asidesListed(AgentThread thread) => _asidesShown(
+    _asides[thread] ?? const [],
+    folded: _workspace.asidesFolded(thread),
+    expanded: _workspace.isExpanded(_asidesGroup(thread)),
+    open: (aside) => identical(aside, _current),
+    statusOf: (aside) => aside.shownStatus,
+  );
 
   /// Whether [group] folds: not the only project's, which is all there is.
   bool _collapsible(_Group group) => !group.isProject || _projectsShown;
@@ -1046,7 +1094,8 @@ class _SidebarState extends State<Sidebar>
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     // Sub-conversations (/btw asides and delegated child conversations)
     // nested under their parent whenever the parent is listed with them
-    // (both archived, or neither), including cross-project children.
+    // (both archived, or neither), including cross-project children; the
+    // last active first.
     final listed = threads.toSet();
     _asides = {
       for (final MapEntry(key: parent, value: asides)
@@ -1057,7 +1106,7 @@ class _SidebarState extends State<Sidebar>
               if (_workspace.listsInSidebar(aside) &&
                   aside.archived == parent.archived)
                 aside,
-          ],
+          ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)),
     }..removeWhere((_, asides) => asides.isEmpty);
     final nested = {for (final asides in _asides.values) ...asides};
     threads.removeWhere(nested.contains);
@@ -2093,10 +2142,31 @@ class _SidebarState extends State<Sidebar>
               _ListRowKind.more,
               group,
               ValueKey('${group.id}.more'),
-              24,
-              more: shown,
+              _moreRowHeight,
+              more: (group: group.id, count: shown.more),
             )
           : null;
+      void addAsides<T>(
+        String id,
+        _Asides<T> asides,
+        _ListRow Function(T aside) row,
+      ) {
+        rows.addAll(asides.head.map(row));
+        if (asides.more case final count?) {
+          rows.add(
+            _ListRow(
+              _ListRowKind.more,
+              group,
+              ValueKey('$id.more'),
+              _moreRowHeight,
+              more: (group: id, count: count),
+              aside: true,
+            ),
+          );
+        }
+        rows.addAll(asides.tail.map(row));
+      }
+
       var sessionCount = 0;
       void finishSession() {
         if (++sessionCount == _recentSessions && toggle != null) {
@@ -2116,18 +2186,18 @@ class _SidebarState extends State<Sidebar>
             linked: row,
           ),
         );
-        for (final child in row.childrenListed(_workspace, _isLinkedSelected)) {
-          rows.add(
-            _ListRow(
-              _ListRowKind.linked,
-              group,
-              child.key,
-              _rowHeight,
-              linked: child,
-              aside: true,
-            ),
-          );
-        }
+        addAsides(
+          row.childrenGroup,
+          row.childrenListed(_workspace, _isLinkedSelected),
+          (child) => _ListRow(
+            _ListRowKind.linked,
+            group,
+            child.key,
+            _rowHeight,
+            linked: child,
+            aside: true,
+          ),
+        );
         finishSession();
       }
 
@@ -2152,18 +2222,18 @@ class _SidebarState extends State<Sidebar>
             thread: thread,
           ),
         );
-        for (final aside in _asidesListed(thread)) {
-          rows.add(
-            _ListRow(
-              _ListRowKind.thread,
-              group,
-              ObjectKey(aside),
-              _rowHeight,
-              thread: aside,
-              aside: true,
-            ),
-          );
-        }
+        addAsides(
+          _asidesGroup(thread),
+          _asidesListed(thread),
+          (aside) => _ListRow(
+            _ListRowKind.thread,
+            group,
+            ObjectKey(aside),
+            _rowHeight,
+            thread: aside,
+            aside: true,
+          ),
+        );
         finishSession();
       }
       while (linkedIndex < shown.linked.length) {
@@ -2300,11 +2370,10 @@ class _SidebarState extends State<Sidebar>
                             active: _spot?.group.id == row.group.id,
                           ),
                           _ListRowKind.more => _MoreRow(
-                            label: row.more!.less
-                                ? context.l10n.sidebarShowLess
-                                : context.l10n.sidebarShowMore(row.more!.more),
+                            count: row.more!.count,
+                            aside: row.aside,
                             onTap: () =>
-                                _workspace.toggleExpanded(row.group.id),
+                                _workspace.toggleExpanded(row.more!.group),
                           ),
                         };
                         final spot = _spot;
@@ -4045,11 +4114,19 @@ class _CollapseGroupsButton extends StatelessWidget {
   );
 }
 
-/// Under a project's most recent agents: the rest, or fewer again.
+/// Under a project's most recent agents, or a conversation's most recent
+/// [aside]s: the rest, or fewer again.
 class _MoreRow extends StatelessWidget {
-  const _MoreRow({required this.label, required this.onTap});
+  const _MoreRow({
+    super.key,
+    required this.count,
+    required this.onTap,
+    this.aside = false,
+  });
 
-  final String label;
+  /// How many more it shows, 0 to show fewer again.
+  final int count;
+  final bool aside;
   final VoidCallback onTap;
 
   @override
@@ -4059,11 +4136,13 @@ class _MoreRow extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        height: 24,
-        padding: const EdgeInsets.only(left: 28),
+        height: _moreRowHeight,
+        padding: EdgeInsets.only(left: aside ? 28 + _asideIndent : 28),
         alignment: Alignment.centerLeft,
         child: Text(
-          label,
+          count > 0
+              ? context.l10n.sidebarShowMore(count)
+              : context.l10n.sidebarShowLess,
           style: TextStyle(
             color: hovered ? AppColors.textMuted : AppColors.textFaint,
             fontSize: 11.5,

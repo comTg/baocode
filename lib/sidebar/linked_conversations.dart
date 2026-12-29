@@ -28,7 +28,7 @@ class _LinkedRow {
   final _LinkedProject project;
   final SessionSummary session;
 
-  /// The conversations listed under this one, in creation order.
+  /// The conversations listed under this one, the last active first.
   final List<_LinkedRow> children = [];
 
   Key get key => ValueKey((project.host.id, session.id));
@@ -48,11 +48,20 @@ class _LinkedRow {
       children.isNotEmpty &&
       workspace.linkedAsidesFolded(project.host.id, session.id);
 
-  /// The [children] listed under it: folded, none but the one [open].
-  Iterable<_LinkedRow> childrenListed(
+  String get childrenGroup =>
+      Workspace.linkedAsidesGroup(project.host.id, session.id);
+
+  /// The [children] listed under it.
+  _Asides<_LinkedRow> childrenListed(
     Workspace workspace,
     bool Function(_LinkedRow row) open,
-  ) => foldedIn(workspace) ? children.where(open) : children;
+  ) => _asidesShown(
+    children,
+    folded: foldedIn(workspace),
+    expanded: workspace.isExpanded(childrenGroup),
+    open: open,
+    statusOf: (child) => child.status,
+  );
 
   /// What it needs, its folded children's too: the most pressing (see
   /// [ThreadStatus]'s order).
@@ -81,9 +90,8 @@ class _LinkedRow {
 
 /// [host]'s [infos] with [sessions] under them, at most one level deep:
 /// a session whose [SessionSummary.parentId] names another listed session of
-/// the same host follows it (across projects too), in
-/// [SessionSummary.asideOrder]. Orphans, self-references and cycles stay
-/// top-level.
+/// the same host follows it (across projects too), the last active first.
+/// Orphans, self-references and cycles stay top-level.
 List<_LinkedProject> _groupLinkedSessions(
   LinkedDesktop host,
   List<ProjectInfo> infos,
@@ -101,8 +109,7 @@ List<_LinkedProject> _groupLinkedSessions(
     rows.add(row);
     byId[session.id] = row;
   }
-  final childrenByParent = <_LinkedRow, List<(int, _LinkedRow)>>{};
-  for (final (index, row) in rows.indexed) {
+  for (final row in rows) {
     final parentId = row.session.parentId;
     final parent = parentId != null && parentId != row.session.id
         ? byId[parentId]
@@ -116,22 +123,11 @@ List<_LinkedProject> _groupLinkedSessions(
     if (parent == null || parentHasParent) {
       row.project.rows.add(row);
     } else {
-      (childrenByParent[parent] ??= []).add((index, row));
+      parent.children.add(row);
     }
   }
-  for (final MapEntry(key: parent, value: children)
-      in childrenByParent.entries) {
-    children.sort((a, b) {
-      final (ao, bo) = (a.$2.session.asideOrder, b.$2.session.asideOrder);
-      if (ao != null || bo != null) {
-        if (ao == null) return 1;
-        if (bo == null) return -1;
-        final byOrder = ao.compareTo(bo);
-        if (byOrder != 0) return byOrder;
-      }
-      return a.$1.compareTo(b.$1);
-    });
-    parent.children.addAll([for (final (_, child) in children) child]);
+  for (final row in rows) {
+    row.children.sort(_newerLinkedFirst);
   }
   return projects.values.toList();
 }
@@ -626,52 +622,72 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
                 row,
           ];
     final shown = expanded ? roots : recent;
-    Iterable<({_LinkedRow row, bool aside})> entries(
+    // Each conversation, [more] null; and the toggle of [row]'s children,
+    // [more] how many it shows, 0 to show fewer again.
+    Iterable<({_LinkedRow row, bool aside, int? more})> entries(
       Iterable<_LinkedRow> roots,
     ) sync* {
       for (final root in roots) {
-        yield (row: root, aside: false);
+        yield (row: root, aside: false, more: null);
         // Searching, every match is listed, folded or not.
-        final children = filtering
-            ? root.children
+        final (:head, :more, :tail) = filtering
+            ? (head: root.children, more: null, tail: const <_LinkedRow>[])
             : root.childrenListed(
                 _workspace,
                 (child) => child.session.id == selected,
               );
-        for (final child in children) {
-          yield (row: child, aside: true);
+        for (final child in head) {
+          yield (row: child, aside: true, more: null);
+        }
+        if (more != null) yield (row: root, aside: true, more: more);
+        for (final child in tail) {
+          yield (row: child, aside: true, more: null);
         }
       }
     }
 
-    Widget sessionRows(List<({_LinkedRow row, bool aside})> rows, String key) =>
-        SliverFixedExtentList.builder(
-          key: ValueKey(key),
-          itemExtent: IdeListColors.rowHeight,
-          itemCount: rows.length,
-          itemBuilder: (context, index) {
-            final (:row, :aside) = rows[index];
-            final session = row.session;
-            return _LinkedSessionRow(
-              key: ValueKey(session.id),
-              session: session,
-              aside: aside,
-              selected: session.id == selected,
-              status: filtering ? row.status : row.statusIn(_workspace),
-              asides: aside || filtering ? null : row.asidesIn(_workspace),
-              menu: () => _linkedSessionMenu(
-                context,
-                widget.link,
-                widget.link.host!,
-                session,
-              ),
-              onTap: () {
-                widget.link.openSession(session.id);
-                widget.onOpened?.call();
-              },
-            );
+    Widget sessionRows(
+      List<({_LinkedRow row, bool aside, int? more})> rows,
+      String key,
+    ) => SliverVariedExtentList.builder(
+      key: ValueKey(key),
+      itemExtentBuilder: (index, _) => index >= rows.length
+          ? null
+          : rows[index].more == null
+          ? IdeListColors.rowHeight
+          : _moreRowHeight,
+      itemCount: rows.length,
+      itemBuilder: (context, index) {
+        final (:row, :aside, :more) = rows[index];
+        if (more != null) {
+          return _MoreRow(
+            key: ValueKey(row.childrenGroup),
+            count: more,
+            aside: true,
+            onTap: () => _workspace.toggleExpanded(row.childrenGroup),
+          );
+        }
+        final session = row.session;
+        return _LinkedSessionRow(
+          key: ValueKey(session.id),
+          session: session,
+          aside: aside,
+          selected: session.id == selected,
+          status: filtering ? row.status : row.statusIn(_workspace),
+          asides: aside || filtering ? null : row.asidesIn(_workspace),
+          menu: () => _linkedSessionMenu(
+            context,
+            widget.link,
+            widget.link.host!,
+            session,
+          ),
+          onTap: () {
+            widget.link.openSession(session.id);
+            widget.onOpened?.call();
           },
         );
+      },
+    );
     final more = roots.length - recent.length;
     final toggle =
         more > 0 || (!filtering && expanded && roots.length > _recentSessions);
@@ -684,9 +700,7 @@ class _LinkedConversationsState extends State<_LinkedConversations> {
     yield SliverToBoxAdapter(
       key: ValueKey('$id.more'),
       child: _MoreRow(
-        label: expanded
-            ? context.l10n.sidebarShowLess
-            : context.l10n.sidebarShowMore(more),
+        count: expanded ? 0 : more,
         onTap: () => _workspace.toggleExpanded(id),
       ),
     );
