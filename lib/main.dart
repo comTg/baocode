@@ -279,6 +279,9 @@ Future<void> main(List<String> arguments) async {
             await pluginManager.ensureLegacyAntigravityMigrated(
               hasLegacyProvider: hasLegacy,
             );
+            await pluginManager.ensureLegacyPluginsInstalled(
+              providers.pluginsToInstall,
+            );
           })
           .catchError((Object error, StackTrace stack) {
             debugPrint('Kernel plugins failed to initialize: $error\n$stack');

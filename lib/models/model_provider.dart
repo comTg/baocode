@@ -40,6 +40,14 @@ enum ProviderProtocol {
   /// (now migrated to the bundled `antigravity` agent plugin).
   static const legacyAgyIds = {'antigravity-cli', 'agy'};
 
+  /// The ids this fork's own Qoder and Grok Build upstreams had, and the
+  /// bundled plugin that each is now. Qoder CN has none yet.
+  static const legacyPluginIds = {
+    'qoder-acp': 'qoder',
+    'qoder-cn-acp': null,
+    'grok-acp': 'grok',
+  };
+
   /// Spoken to through the proxy ([ModelProxy]).
   bool get proxied => this != anthropic;
 
@@ -1057,6 +1065,9 @@ class ModelProvider {
   static ModelProvider? fromJson(Object? json) {
     if (json is! Map) return null;
     if (ProviderProtocol.legacyAgyIds.contains(json['protocol'])) return null;
+    if (ProviderProtocol.legacyPluginIds.containsKey(json['protocol'])) {
+      return null;
+    }
     final id = json['id'];
     if (id is! String || id.isEmpty || id.contains('/')) return null;
     return ModelProvider(

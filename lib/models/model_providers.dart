@@ -66,6 +66,10 @@ class ModelProviders extends ChangeNotifier {
   static const providersKey = 'models.providers';
   static const providersOrderedKey = 'models.providers.ordered';
   static const legacyAgyProviderIdsKey = 'models.legacyAgyProviderIds';
+
+  /// The upstreams that became plugins ([ProviderProtocol.legacyPluginIds]):
+  /// their ids, and each one's plugin.
+  static const legacyPluginProvidersKey = 'models.legacyPluginProviders';
   static const builtinHiddenKey = 'models.builtin.hidden';
   static const defaultKey = 'models.default';
   static const auxiliaryKey = 'models.auxiliary';
@@ -85,6 +89,8 @@ class ModelProviders extends ChangeNotifier {
   List<ModelProvider>? _cache;
   bool? _orderedOverride;
   Set<String> _migratedAgyIds = const {};
+  Map<String, String> _movedToPlugins = const {};
+  Set<String> _pluginsToInstall = const {};
   bool _sawRawLegacyAgy = false;
   bool _migrationScheduled = false;
   bool _migrationAttempted = false;
@@ -102,6 +108,17 @@ class ModelProviders extends ChangeNotifier {
   static bool isLegacyAgyProtocol(Object? protocol) =>
       ProviderProtocol.legacyAgyIds.contains(protocol);
 
+  static bool _isRetired(Object? protocol) =>
+      isLegacyAgyProtocol(protocol) ||
+      ProviderProtocol.legacyPluginIds.containsKey(protocol);
+
+  /// The plugins to install in place of the upstreams found in settings this
+  /// time: those the user had not turned off.
+  Set<String> get pluginsToInstall {
+    providers;
+    return Set.unmodifiable(_pluginsToInstall);
+  }
+
   /// Legacy Antigravity CLI provider ids detected and migrated to
   /// `@plugin:antigravity/<model>`.
   Set<String> get migratedAgyProviderIds {
@@ -116,24 +133,31 @@ class ModelProviders extends ChangeNotifier {
   }
 
   /// Remaps a saved `@<legacyAgyId>/<model>` reference to
-  /// `@plugin:antigravity/<model>`, returning [ref] unchanged otherwise.
+  /// `@plugin:antigravity/<model>`, and one of an upstream that became a
+  /// plugin to that plugin's, returning [ref] unchanged otherwise.
   String? remapLegacyModelRef(String? ref) {
     if (ref == null || ref.isEmpty) return ref;
     final current = providers;
-    if (_migratedAgyIds.isEmpty) return ref;
+    if (_migratedAgyIds.isEmpty && _movedToPlugins.isEmpty) return ref;
     final parsed = parseModelRef(ref);
-    if (parsed == null || !_migratedAgyIds.contains(parsed.provider)) {
-      return ref;
-    }
+    if (parsed == null) return ref;
+    final plugin = _migratedAgyIds.contains(parsed.provider)
+        ? 'antigravity'
+        : _movedToPlugins[parsed.provider];
+    if (plugin == null) return ref;
     if (current.any((p) => p.id == parsed.provider)) return ref;
-    return pluginModelRef('antigravity', parsed.model);
+    return pluginModelRef(plugin, parsed.model);
   }
 
   /// Persists removal of legacy Antigravity CLI providers and remapped model
   /// preferences once. Safe to call repeatedly.
   Future<void> migrateLegacyAgy() {
     providers;
-    if (!_sawRawLegacyAgy && _migratedAgyIds.isEmpty) return Future.value();
+    if (!_sawRawLegacyAgy &&
+        _migratedAgyIds.isEmpty &&
+        _movedToPlugins.isEmpty) {
+      return Future.value();
+    }
     return _migrationFuture ??= _persistLegacyAgyMigration();
   }
 
@@ -158,20 +182,19 @@ class ModelProviders extends ChangeNotifier {
       };
       final keptRaw = <Object?>[];
       final foundIds = <String>{..._migratedAgyIds};
+      final moved = <String, String>{..._movedToPlugins};
       var removedAny = false;
       for (final entry in rawProviders) {
-        if (entry is Map && isLegacyAgyProtocol(entry['protocol'])) {
+        if (entry is Map && _isRetired(entry['protocol'])) {
           removedAny = true;
-          if (entry['id'] case final String id
-              when id.isNotEmpty && !id.contains('/')) {
-            foundIds.add(id);
-          }
+          _noteRetired(entry, foundIds, moved);
         } else {
           keptRaw.add(entry);
         }
       }
-      if (!removedAny && foundIds.isEmpty) return;
+      if (!removedAny && foundIds.isEmpty && moved.isEmpty) return;
       _migratedAgyIds = foundIds;
+      _movedToPlugins = moved;
 
       final storedIds = switch (_read(legacyAgyProviderIdsKey)) {
         final List list => {
@@ -186,6 +209,9 @@ class ModelProviders extends ChangeNotifier {
           !sortedIds.every(storedIds.contains);
       if (idsChanged) {
         await _write(legacyAgyProviderIdsKey, sortedIds);
+      }
+      if (!mapEquals(moved, _storedMovedToPlugins)) {
+        await _write(legacyPluginProvidersKey, moved);
       }
       if (removedAny) {
         await _write(providersKey, keptRaw);
@@ -207,6 +233,31 @@ class ModelProviders extends ChangeNotifier {
     }
   }
 
+  Map<String, String> get _storedMovedToPlugins =>
+      switch (_read(legacyPluginProvidersKey)) {
+        final Map map => {
+          for (final MapEntry(:key, :value) in map.entries)
+            if (key is String && value is String) key: value,
+        },
+        _ => const {},
+      };
+
+  /// Keeps the id of a retired upstream's [entry], for what still names it.
+  static void _noteRetired(
+    Map<Object?, Object?> entry,
+    Set<String> agyIds,
+    Map<String, String> moved,
+  ) {
+    final id = entry['id'];
+    if (id is! String || id.isEmpty || id.contains('/')) return;
+    final protocol = entry['protocol'];
+    if (isLegacyAgyProtocol(protocol)) {
+      agyIds.add(id);
+    } else if (ProviderProtocol.legacyPluginIds[protocol] case final plugin?) {
+      moved[id] = plugin;
+    }
+  }
+
   /// All of them, in the order they were added (or kept by [reorder]).
   List<ModelProvider> get providers {
     if (_cache case final cached?) return cached;
@@ -218,6 +269,8 @@ class ModelProviders extends ChangeNotifier {
       _ => const <String>{},
     };
     final migrated = <String>{..._migratedAgyIds, ...storedLegacy};
+    final moved = {..._movedToPlugins, ..._storedMovedToPlugins};
+    final toInstall = {..._pluginsToInstall};
     final kept = <ModelProvider>[];
     var sawRawLegacy = false;
     final raw = switch (_read(providersKey)) {
@@ -225,12 +278,11 @@ class ModelProviders extends ChangeNotifier {
       _ => const <Object?>[],
     };
     for (final json in raw) {
-      if (json is Map && isLegacyAgyProtocol(json['protocol'])) {
+      if (json is Map && _isRetired(json['protocol'])) {
         sawRawLegacy = true;
-        if (json['id'] case final String id
-            when id.isNotEmpty && !id.contains('/')) {
-          migrated.add(id);
-        }
+        _noteRetired(json, migrated, moved);
+        final plugin = ProviderProtocol.legacyPluginIds[json['protocol']];
+        if (plugin != null && json['enabled'] != false) toInstall.add(plugin);
         continue;
       }
       if (ModelProvider.fromJson(json) case final provider?) {
@@ -238,9 +290,11 @@ class ModelProviders extends ChangeNotifier {
       }
     }
     _migratedAgyIds = migrated;
+    _movedToPlugins = moved;
+    _pluginsToInstall = toInstall;
     _sawRawLegacyAgy = sawRawLegacy;
     _cache = kept;
-    if ((sawRawLegacy || _needsLegacyRefRemap(migrated)) &&
+    if ((sawRawLegacy || _needsLegacyRefRemap({...migrated, ...moved.keys})) &&
         !_migrationScheduled &&
         !_migrationAttempted &&
         !_disposed) {

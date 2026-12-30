@@ -822,6 +822,18 @@ class IoKernelPluginManager extends KernelPluginManager {
     }
   }
 
+  @override
+  Future<void> ensureLegacyPluginsInstalled(Set<String> ids) async {
+    for (final id in ids) {
+      if (_find(id) != null || _findCatalog(id)?.bundled != true) continue;
+      try {
+        await install(BundledPluginSource(id));
+      } on Object catch (error) {
+        debugPrint('Could not install the $id plugin: $error');
+      }
+    }
+  }
+
   Future<void> _writeAntigravityMigrationMarker() async {
     try {
       await Directory(kernelsDirPath).create(recursive: true);

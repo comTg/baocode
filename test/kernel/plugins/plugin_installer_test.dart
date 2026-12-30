@@ -1074,6 +1074,13 @@ void main() {
       expect(updated.version, '0.2.0');
       expect(updated.source, 'bundled:demo');
       expect(updated.resolvedRef, startsWith('bundled:api1:'));
+
+      // In place of an upstream the user had; one no plugin stands in for is
+      // passed over.
+      await manager.uninstall('demo');
+      expect(manager.installed, isEmpty);
+      await manager.ensureLegacyPluginsInstalled({'gone', 'demo'});
+      expect(manager.installed.map((plugin) => plugin.id), ['demo']);
     });
 
     test('rejects update that changes plugin id, ignores unknown updateConfig, and honors missing explicit binaryPath', () async {
