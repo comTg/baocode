@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import '../chat/chat_models.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
+import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'attention_host.dart';
 import 'attention_settings.dart';
@@ -64,6 +65,14 @@ class AttentionService {
   final Expando<String> _ids = Expando();
   int _nextId = 0;
 
+  /// The agents whose turn is over but whose work is not: not told of as
+  /// done until it is.
+  final Map<AgentThread, _Held> _held = {};
+
+  /// How long an agent has to take up what it waited for by itself, before
+  /// it is taken to be done.
+  static const takesUp = Duration(seconds: 2);
+
   AppLifecycleListener? _lifecycle;
   int? _badge;
   TrayState? _tray;
@@ -84,6 +93,10 @@ class AttentionService {
     host.onOpen = null;
     workspace.removeListener(_update);
     settingsChanges?.removeListener(_update);
+    for (final held in _held.values) {
+      held.timer?.cancel();
+    }
+    _held.clear();
     _lifecycle?.dispose();
     _lifecycle = null;
   }
@@ -120,6 +133,18 @@ class AttentionService {
     for (final thread in threads) {
       final status = thread.status;
       final before = _statuses[thread];
+      final over = switch (status) {
+        ThreadStatus.unread || ThreadStatus.idle => true,
+        _ => false,
+      };
+      if (over && before == ThreadStatus.running && _holds(thread)) {
+        if (status == ThreadStatus.unread &&
+            !thread.archived &&
+            !workspace.isAppFolder(thread.project.path)) {
+          badge++;
+        }
+        continue;
+      }
       _statuses[thread] = status;
       // A bot's conversation (see Bots) is the phone's, never shown here:
       // not counted, nor told of.
@@ -139,26 +164,56 @@ class AttentionService {
       if (before == null || before == status) continue;
       if (status == ThreadStatus.needsInput) {
         _notify(thread, AttentionEvent.needsInput);
-      } else if (before == ThreadStatus.running &&
-          (status == ThreadStatus.unread || status == ThreadStatus.idle) &&
-          !thread.session.lastTurnInterrupted) {
-        // What the agent did about a background subagent's report (a
-        // turn it took up on its own): shown, but without a sound.
+      } else if (before == ThreadStatus.running && over) {
+        final held = _held.remove(thread);
+        held?.timer?.cancel();
+        if (thread.session.lastTurnInterrupted ||
+            // The agent it did it for is told, and tells the user.
+            SessionTools.reportsBack(thread)) {
+          continue;
+        }
+        // What the agent did on its own once it was told of as done:
+        // shown, but without a sound.
         _notify(
           thread,
           AttentionEvent.finished,
-          sound: !thread.session.lastTurnUnprompted,
+          sound: held != null || !thread.session.lastTurnUnprompted,
         );
       }
     }
     if (_statuses.length > threads.length) {
       _statuses.removeWhere((thread, _) => !threads.contains(thread));
+      _held.removeWhere((thread, held) {
+        if (threads.contains(thread)) return false;
+        held.timer?.cancel();
+        return true;
+      });
     }
     if (badge != _badge) {
       _badge = badge;
       unawaited(host.setBadge(badge));
     }
     _updateTray(waiting, running);
+  }
+
+  /// Whether [thread], its turn over, is to go on by itself: a subagent runs
+  /// on, or other conversations work for it. As the last of them ends, it
+  /// has a moment ([takesUp]) to.
+  bool _holds(AgentThread thread) {
+    final turn = thread.session.lastTurnEndSeq;
+    final held = _held[thread];
+    if (thread.runsSubagents || SessionTools.awaitsReports(thread)) {
+      held?.timer?.cancel();
+      _held[thread] = _Held(turn);
+      return true;
+    }
+    // Not of this turn: it took up what it waited for, and is done.
+    if (held == null || held.turn != turn || held.over) return false;
+    held.timer ??= Timer(takesUp, () {
+      held.over = true;
+      _update();
+    });
+    return true;
   }
 
   void _updateTray(List<AgentThread> waiting, int running) {
@@ -271,4 +326,18 @@ class AttentionService {
         final reply? => oneLineExcerpt(reply),
         null => null,
       };
+}
+
+/// An agent waiting on others, its turn over: since the turn that ended at
+/// [turn].
+class _Held {
+  _Held(this.turn);
+
+  final int turn;
+
+  /// Runs once it waits on none.
+  Timer? timer;
+
+  /// It did not go on.
+  bool over = false;
 }

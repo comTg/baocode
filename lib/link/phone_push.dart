@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show VoidCallback;
 
 import '../bots/bots.dart';
 import '../chat/chat_session.dart';
+import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'workspace_bridge.dart';
 
@@ -218,6 +219,10 @@ class PushWatcher {
       }
       final id = WorkspaceBridge.idOf(thread);
       final status = switch (thread.shownStatus) {
+        // Its turn over, it goes on once those it handed work are done.
+        ThreadStatus.unread || ThreadStatus.idle
+            when SessionTools.awaitsReports(thread) =>
+          ThreadStatus.running,
         ThreadStatus.unread => ThreadStatus.idle,
         final status => status,
       };
@@ -231,6 +236,8 @@ class PushWatcher {
           !(status == ThreadStatus.idle && was == ThreadStatus.running)) {
         continue;
       }
+      // Done, for the agent that handed it the work: that one tells of it.
+      if (!asking && SessionTools.reportsBack(thread)) continue;
       final title = thread.localizedTitle(l10n);
       events.add(
         _AgentEvent(

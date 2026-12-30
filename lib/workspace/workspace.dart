@@ -273,6 +273,13 @@ class AgentThread {
   /// that started it over or not.
   bool get runsInBackground => _session?.tasks?.isNotEmpty ?? false;
 
+  /// A subagent still running in the background: the agent takes up by
+  /// itself what it comes back with. Not so a command, which may run on for
+  /// good (a dev server).
+  bool get runsSubagents =>
+      _session?.tasks?.any((task) => task.kind == KernelTaskKind.agent) ??
+      false;
+
   /// [status] as the lists show it: running too while something it started
   /// runs on in the background. What tells the user a turn ended (a
   /// notification, the window's attention) goes by [status].
@@ -296,6 +303,7 @@ class AgentThread {
   _Snapshot get _snapshot => (
     status: status,
     background: runsInBackground,
+    subagents: runsSubagents,
     lastCompletedSeq: _completedSeq,
     title: title,
     diff: diff,
@@ -313,6 +321,7 @@ class AgentThread {
 typedef _Snapshot = ({
   ThreadStatus status,
   bool background,
+  bool subagents,
   int lastCompletedSeq,
   String title,
   ({int added, int removed})? diff,

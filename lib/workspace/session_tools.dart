@@ -121,6 +121,16 @@ abstract final class SessionTools {
     _sent.clear();
   }
 
+  /// Whether [thread]'s last turn, over or not, was for another agent, which
+  /// is told of its end: the user hears of it from that one.
+  static bool reportsBack(AgentThread thread) =>
+      _reports?.reportsBack(thread) ?? false;
+
+  /// Whether [thread] has work of its own out with other conversations, or
+  /// back and not taken up yet: its turn over, it goes on by itself.
+  static bool awaitsReports(AgentThread thread) =>
+      _reports?.awaitsReports(thread) ?? false;
+
   /// A project's agent's with the setting on; a bot's whatever it says
   /// (its abilities decide, [ClaudeSdkTools.gate]).
   static bool _offeredIn(Workspace workspace, String cwd) =>
@@ -1058,6 +1068,36 @@ class _Reports {
   final List<(String, AgentThread, ({String text, String note}))> _undelivered =
       [];
 
+  /// The turn each was last told of the end of, as that turn's end.
+  Expando<int> _toldEnd = Expando();
+
+  /// The agents given a report, with their last turn's end then: the turn
+  /// that takes it up is to come, or under way.
+  Expando<int> _given = Expando();
+
+  bool reportsBack(AgentThread thread) {
+    if (_told[thread]?.any(_listens) ?? false) return true;
+    return switch (_toldEnd[thread]) {
+      final end? => thread.isOpen && thread.session.lastTurnEndSeq == end,
+      null => false,
+    };
+  }
+
+  /// Whether the agent of session [by] is there to be told.
+  bool _listens(String by) =>
+      !(workspace.threadOfSession(by)?.archived ?? true);
+
+  bool awaitsReports(AgentThread thread) {
+    if (_given[thread] case final end?) {
+      if (thread.isOpen && thread.session.lastTurnEndSeq == end) return true;
+      _given[thread] = null;
+    }
+    if (_told.isEmpty && _undelivered.isEmpty) return false;
+    bool its(String by) => workspace.holdsSession(thread, by);
+    return _told.values.any((told) => told.any(its)) ||
+        _undelivered.any((report) => its(report.$1));
+  }
+
   void follow(String by, AgentThread thread) {
     (mine[by] ??= {}).add(thread);
     (_told[thread] ??= {}).add(by);
@@ -1101,6 +1141,8 @@ class _Reports {
         _told.clear();
         _was.clear();
         _undelivered.clear();
+        _toldEnd = Expando();
+        _given = Expando();
         mine.clear();
       }
       return;
@@ -1128,6 +1170,9 @@ class _Reports {
       };
       if (!tell) continue;
       final report = SessionTools._report(thread, thread.session);
+      if (now != _State.waiting && told.any(_listens)) {
+        _toldEnd[thread] = thread.session.lastTurnEndSeq;
+      }
       for (final by in [...told]) {
         // Told it once: until written to again; but what it waits on the
         // user for, it goes on from.
@@ -1158,6 +1203,7 @@ class _Reports {
         continue;
       }
       _undelivered.remove(report);
+      _given[agent] = session.lastTurnEndSeq;
       session.send(
         ComposerMessage(
           text: SessionTools.agentMessage(
