@@ -2389,7 +2389,7 @@ void main() {
     );
     expect(
       [for (final file in await settled(files.list(at('lib')))) file.path],
-      [at('lib/main.dart')],
+      [at(p.join('lib', 'main.dart'))],
     );
     expect(await settled(files.read(at('lib/main.dart'))), 'void main() {}');
     await expectLater(
