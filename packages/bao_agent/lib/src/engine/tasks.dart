@@ -180,7 +180,10 @@ class TaskManager {
       environment: session.shellEnvironment,
       includeParentEnvironment: false,
     );
-    final childJob = WindowsChildJob.attach(process.pid);
+    final childJob = WindowsChildJob.attach(
+      process.pid,
+      sparesStartedApart: true,
+    );
     if (childJob == null) {
       trackManagedChildProcess(process.pid);
     }

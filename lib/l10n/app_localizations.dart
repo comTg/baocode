@@ -28577,6 +28577,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'It is deleted on that computer and can\'t be restored from here.'**
   String get desktopLinkDeleteDetail;
+
+  /// No description provided for @generalSettingsLoginItem.
+  ///
+  /// In en, this message translates to:
+  /// **'Start in the tray at login'**
+  String get generalSettingsLoginItem;
 }
 
 class _AppLocalizationsDelegate

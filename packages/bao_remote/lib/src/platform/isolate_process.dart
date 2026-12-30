@@ -90,6 +90,7 @@ class IsolateProcess implements Process {
   /// the background isolate attaches a dedicated `KILL_ON_JOB_CLOSE`
   /// [WindowsChildJob] immediately after `Process.start` returns (falling back
   /// to [trackManagedChildProcess] if job attachment is unavailable).
+  /// [sparesStartedApart] for an agent's process: see [WindowsChildJob].
   ///
   /// If the shared background isolate cannot be spawned, falls back cleanly to
   /// calling [Process.start] directly so callers never lose functionality.
@@ -102,6 +103,7 @@ class IsolateProcess implements Process {
     bool runInShell = false,
     ProcessStartMode mode = ProcessStartMode.normal,
     bool attachChildJob = true,
+    bool sparesStartedApart = false,
   }) async {
     if (mode == ProcessStartMode.detached ||
         mode == ProcessStartMode.inheritStdio) {
@@ -125,6 +127,7 @@ class IsolateProcess implements Process {
       mode: mode,
       attachChildJob: attachChildJob && mode == ProcessStartMode.normal,
       simulateChildJob: false,
+      sparesStartedApart: sparesStartedApart,
     );
   }
 
@@ -139,6 +142,7 @@ class IsolateProcess implements Process {
     Map<String, String>? environment,
     bool includeParentEnvironment = true,
     bool runInShell = false,
+    bool sparesStartedApart = false,
   }) async {
     final process = await _startOnIsolate(
       executable,
@@ -150,6 +154,7 @@ class IsolateProcess implements Process {
       mode: ProcessStartMode.normal,
       attachChildJob: true,
       simulateChildJob: true,
+      sparesStartedApart: sparesStartedApart,
     );
     return process as IsolateProcess;
   }
@@ -164,6 +169,7 @@ class IsolateProcess implements Process {
     required ProcessStartMode mode,
     required bool attachChildJob,
     required bool simulateChildJob,
+    required bool sparesStartedApart,
   }) async {
     if (!await ensureProcessIsolateStarted()) {
       // Fall back to direct Process.start without creating an unowned
@@ -214,6 +220,7 @@ class IsolateProcess implements Process {
           modeCode: modeCode,
           attachChildJob: attachChildJob,
           simulateChildJob: simulateChildJob,
+          sparesStartedApart: sparesStartedApart,
         ),
       );
     } on Object {
@@ -695,6 +702,7 @@ _spawnManagedProcess(
   required int modeCode,
   required bool attachChildJob,
   required bool simulateChildJob,
+  required bool sparesStartedApart,
 }) async {
   final process = await Process.start(
     executable,
@@ -720,9 +728,13 @@ _spawnManagedProcess(
         closeHandle: (_) {
           events.send((_evTestJobClosed,));
         },
+        releaseHandle: sparesStartedApart ? (_) {} : null,
       );
     } else {
-      childJob = WindowsChildJob.attach(process.pid);
+      childJob = WindowsChildJob.attach(
+        process.pid,
+        sparesStartedApart: sparesStartedApart,
+      );
     }
   }
   var trackedManagedProcess = false;

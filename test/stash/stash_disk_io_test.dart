@@ -105,6 +105,59 @@ void main() {
     },
   );
 
+  test(
+    'a failed redirect write restores the exact files before retry',
+    () async {
+      final disk = FileStashDisk(root.path, (_) => const Stream.empty());
+      const original = '---\ncustom: "keep me"\n---\n\nfirst\n';
+      await disk.write(1, original);
+      await disk.write(2, 'second ![](2/x.png)');
+      await disk.write(3, 'third ![](3/x.png)');
+      for (final id in [1, 2, 3]) {
+        await File(p.join(root.path, '$id.md'))
+            .setLastModified(DateTime(2026, 1, id));
+        await disk.writeAsset(id, 'x.png', Uint8List.fromList([id]));
+      }
+      final store = StashStore(disk);
+      addTearDown(store.dispose);
+      await store.load();
+
+      final blocker = Directory(p.join(root.path, '.stash.json.tmp'));
+      await blocker.create();
+      await expectLater(
+        store.merge([1, 2, 3]),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(await disk.read(1), original);
+      expect(await disk.read(2), 'second ![](2/x.png)');
+      expect(await disk.read(3), 'third ![](3/x.png)');
+      expect(store.notes, hasLength(3));
+      expect(store.byId(1)!.body, 'first');
+      for (final id in [1, 2, 3]) {
+        expect(await disk.readAsset('$id/x.png'), [id]);
+      }
+      expect(await disk.readAsset('1/x-2.png'), isNull);
+      expect(await disk.readAsset('1/x-3.png'), isNull);
+
+      await blocker.delete();
+      await store.merge([1, 2, 3]);
+      final again = StashStore(disk);
+      addTearDown(again.dispose);
+      await again.load();
+      expect(
+        again.notes.single.body,
+        'first\n\n---\n\nsecond ![](1/x-2.png)\n\n---\n\nthird ![](1/x-3.png)',
+      );
+      expect(again.byId(2), same(again.byId(1)));
+      expect(again.byId(3), same(again.byId(1)));
+      expect(await disk.readAsset('1/x.png'), [1]);
+      for (final id in [2, 3]) {
+        expect(await disk.readAsset('1/x-$id.png'), [id]);
+        expect(Directory(p.join(root.path, '$id')).existsSync(), isFalse);
+      }
+    },
+  );
+
   test('discardAssets rejects traversal paths and removes files, directories, '
       'symlinks, and missing entries safely', () async {
     final disk = FileStashDisk(root.path, (_) => const Stream.empty());
@@ -203,6 +256,14 @@ void main() {
       events.add(FileSystemMoveEvent(at('4.md.1-0-1.tmp'), false, at('4.md')));
       await settle();
       expect(told, 0);
+      events.add(FileSystemModifyEvent(at('4.md'), false, true));
+      await settle();
+      expect(told, 1);
+    });
+
+    test('a single event for our write and a later edit is told of', () async {
+      await disk.write(4, 'mine');
+      await File(at('4.md')).writeAsString('edit');
       events.add(FileSystemModifyEvent(at('4.md'), false, true));
       await settle();
       expect(told, 1);

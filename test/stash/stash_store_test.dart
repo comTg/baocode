@@ -7,6 +7,16 @@ import 'package:baocode/stash/stash_settings.dart';
 import 'package:baocode/stash/stash_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _CountingDisk extends MemoryStashDisk {
+  final reads = <int>[];
+
+  @override
+  Future<String?> read(int id) {
+    reads.add(id);
+    return super.read(id);
+  }
+}
+
 class _MergeDisk extends MemoryStashDisk {
   void Function(int id)? beforeWrite;
   void Function(Map<String, Object?> meta)? beforeWriteMeta;
@@ -169,6 +179,93 @@ void main() {
       expect(store.byId(7)?.body, 'from elsewhere');
       final next = await store.create();
       expect(next.id, 8);
+    });
+
+    for (final seconds in [0, 1]) {
+      test('reload sees an equal-sized edit $seconds seconds later', () async {
+        final at = DateTime(2026, 12, 20, 12);
+        disk.files[1] = 'first edit';
+        disk.modified[1] = at;
+        await store.load();
+
+        disk.files[1] = 'final edit';
+        disk.modified[1] = at.add(Duration(seconds: seconds));
+        await store.reload();
+        expect(store.byId(1)!.body, 'final edit');
+
+        await store.update(1, (note) => note.pinned = true, touch: false);
+        final saved = StashNote.decode(1, disk.files[1]!);
+        expect(saved.body, 'final edit');
+        expect(saved.pinned, isTrue);
+      });
+    }
+
+    test('pinning before a reload keeps the latest file', () async {
+      final note = await store.create(body: 'first edit');
+      final edited = note.copy()
+        ..body = 'final edit'
+        ..title = 'From another window';
+      disk.files[note.id] = edited.encode();
+
+      await store.update(note.id, (n) => n.pinned = !n.pinned, touch: false);
+      final saved = StashNote.decode(note.id, disk.files[note.id]!);
+      expect(saved.pinned, isTrue);
+      expect(saved.body, edited.body);
+      expect(saved.title, edited.title);
+      expect(saved.updated, edited.updated);
+      expect(store.byId(note.id)!.body, edited.body);
+    });
+
+    test('a watcher notification reads just the changed note', () async {
+      final files = _CountingDisk();
+      final watching = StashStore(files);
+      addTearDown(watching.dispose);
+      await watching.create(body: 'unchanged');
+      final b = await watching.create(body: 'old');
+      files.reads.clear();
+      files.files[b.id] = 'new';
+      files.touch(b.id);
+      await pumpEventQueue();
+      expect(files.reads, [b.id]);
+      expect(watching.byId(b.id)!.body, 'new');
+    });
+
+    test('pin and unpin preserve external metadata and Markdown '
+        'exactly', () async {
+      final note = await store.create(body: 'old');
+      const raw = '---\r\ncustom: true\r\n---\r\n\r\n    code  \r\n';
+      disk.files[note.id] = raw;
+      await store.update(note.id, (n) => n.pinned = true, touch: false);
+      expect(StashNote.decode(note.id, disk.files[note.id]!).pinned, isTrue);
+      await store.update(note.id, (n) => n.pinned = false, touch: false);
+      expect(disk.files[note.id], raw);
+    });
+
+    test('a reload of our write keeps the note and stays quiet', () async {
+      final note = await store.create(body: 'typed\n');
+      var told = 0;
+      store.addListener(() => told++);
+      disk.modified[note.id] = DateTime.now().add(const Duration(minutes: 1));
+      await store.reload();
+      expect(told, 0);
+      expect(store.byId(note.id), same(note));
+      expect(note.body, 'typed\n');
+    });
+
+    test('merge does not delete a source edited outside the app', () async {
+      final a = await store.create(body: 'first');
+      final b = await store.create(body: 'second');
+      disk.assets['2/x.png'] = Uint8List.fromList([1]);
+      disk.files[b.id] = 'new external text';
+      await expectLater(store.merge([a.id, b.id]), throwsStateError);
+      expect(disk.files[b.id], 'new external text');
+      expect(disk.assets.keys, ['2/x.png']);
+      expect(disk.meta['redirects'], isNull);
+      await store.reload();
+      await store.merge([a.id, b.id]);
+      await store.reload();
+      expect(store.notes.single.body, 'first\n\n---\n\nnew external text');
+      expect(store.byId(b.id), same(store.byId(a.id)));
     });
 
     test('merges into the lowest number, the others leading to it', () async {

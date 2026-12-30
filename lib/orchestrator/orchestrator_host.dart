@@ -1382,12 +1382,17 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     // Path A: In-place switch preserving full conversation context.
     if (hasLiveThread && !requiresRestart) {
       final session = existing.session;
-      final matched = applyModelSelection(
-        session,
-        agentId: targetAgent,
-        modelId: targetModel,
-        effort: targetEffort.isNotEmpty ? targetEffort : null,
-      );
+      KernelOption? matched;
+      // The orchestrator's pick, in a conversation of the user's it took in
+      // too: not what their next new agents start with.
+      workspace.pickFor(existing, () {
+        matched = applyModelSelection(
+          session,
+          agentId: targetAgent,
+          modelId: targetModel,
+          effort: targetEffort.isNotEmpty ? targetEffort : null,
+        );
+      });
       final resolvedModel = _stripPluginPrefix(
         matched?.id ?? targetModel,
         targetAgent,

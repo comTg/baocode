@@ -4743,5 +4743,6 @@
   "desktopLinkAllowAlways": "Always allow",
   "desktopLinkSessionActionError": "Unable to change this conversation on {name}.",
   "desktopLinkDeletePrompt": "Delete “{title}” on {name}?",
-  "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here."
+  "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here.",
+  "generalSettingsLoginItem": "Khởi động vào khay hệ thống khi đăng nhập"
 }

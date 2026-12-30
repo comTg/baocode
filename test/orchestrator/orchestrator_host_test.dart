@@ -715,6 +715,45 @@ void main() {
       expect(after.sessionId, isNot(cross.sessionId));
     });
 
+    test('an in-place switch in a conversation of the user\'s is not what '
+        'their next one starts with', () async {
+      setupWorkspace();
+      // One of the user's own, listed, on a model they picked there.
+      final mine = workspace.startAgent(workspace.projectAt('/mine'));
+      final models = mine.session.models!;
+      final kernel = spawnedKernels.last;
+      // The fake tells of no pick by itself: a turn does.
+      Future<void> turn() async {
+        mine.session.send(const ComposerMessage(text: 'go'));
+        kernel.finishLastTurn(reply: 'done');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+
+      models.onSelected(
+        models.options.firstWhere((o) => o.id == '@plugin:codex/gpt-6.3-astra'),
+      );
+      await turn();
+      expect(workspace.newAgentModel, '@plugin:codex/gpt-6.3-astra');
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: kernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Implement service',
+        adopted: true,
+      );
+      host.attachWorkerThread('后端', mine);
+
+      await runtime.switchMemberModel(
+        nameOrSession: '后端',
+        agent: 'claude-code',
+        model: 'gpt-6.3-astra',
+      );
+      expect(mine.session.models!.selected.id, '@provider/gpt-6.3-astra');
+      await turn();
+      expect(workspace.newAgentModel, '@plugin:codex/gpt-6.3-astra');
+    });
+
     test('explanatory reason on same-kernel switch preserves context (Path A) and still records reason', () async {
       setupWorkspace();
       final project = workspace.projectAt('/repo');

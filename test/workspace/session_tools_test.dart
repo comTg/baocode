@@ -652,6 +652,109 @@ void main() {
     );
   });
 
+  /// The user picks [id] of [thread]'s models, or of its model's efforts.
+  void pickModel(AgentThread thread, String id) {
+    final models = thread.session.models!;
+    models.onSelected(models.options.firstWhere((o) => o.id == id));
+  }
+
+  void pickEffort(AgentThread thread, String model, String id) {
+    final effort = thread.session
+        .modelSettings(model)
+        .firstWhere((s) => s.kind == KernelChoiceKind.effort);
+    effort.onSelected(effort.options.firstWhere((o) => o.id == id));
+  }
+
+  String? effortOf(AgentThread thread, String model) => thread.session
+      .modelSettings(model)
+      .firstWhere((s) => s.kind == KernelChoiceKind.effort)
+      .selected
+      ?.id;
+
+  /// A new agent of the user's, sent something: started, its efforts known.
+  Future<AgentThread> newAgent() async {
+    final next = workspace.startAgent(workspace.projectAt(app));
+    next.session.send(const ComposerMessage(text: 'mine (quick)'));
+    await settle(next);
+    return next;
+  }
+
+  test('what an agent starts a conversation on is not what the user\'s next '
+      'one starts with', () async {
+    final boss = await lead(permission: 'bypassPermissions');
+    // The user's own picks since.
+    final mine = await lead(permission: 'default');
+    pickModel(mine, 'opus');
+    pickEffort(mine, 'opus', 'high');
+    expect(workspace.newAgentModel, 'opus');
+
+    final lint = started(
+      await call('session_new', {
+        'text': 'lint (quick)',
+        'title': 'Lint',
+        'model': 'sonnet',
+        'effort': 'low',
+      }, from: boss.id),
+    );
+    await settle(lint);
+    expect(
+      lint.session.selected(KernelChoiceKind.permission),
+      'bypassPermissions',
+    );
+    expect(lint.session.selected(KernelChoiceKind.model), 'sonnet');
+    expect(lint.session.selected(KernelChoiceKind.effort), 'low');
+
+    expect(workspace.newAgentModel, 'opus');
+    final next = await newAgent();
+    expect(next.session.selected(KernelChoiceKind.permission), 'default');
+    expect(next.session.selected(KernelChoiceKind.model), 'opus');
+    expect(next.session.selected(KernelChoiceKind.effort), 'high');
+    // Nor is the other model's own what the agent gave it: none picked.
+    expect(effortOf(next, 'sonnet'), isNull);
+  });
+
+  test('a model or effort an agent sends work with is not the user\'s, '
+      'whose own picks there still are', () async {
+    final boss = await lead();
+    final mine = await lead(permission: 'default');
+    pickModel(mine, 'opus');
+    pickEffort(mine, 'opus', 'high');
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(mine),
+        'text': 'and the docs (quick)',
+        'model': 'sonnet',
+        'effort': 'low',
+      }, from: boss.id),
+      startsWith('Sent'),
+    );
+    expect(mine.session.selected(KernelChoiceKind.model), 'sonnet');
+    expect(mine.session.selected(KernelChoiceKind.effort), 'low');
+    await until(() => fromAgents(boss).isNotEmpty);
+    await settle(mine);
+    expect(workspace.newAgentModel, 'opus');
+
+    // Effort alone, the same.
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(mine),
+        'text': 'quick check (quick)',
+        'effort': 'medium',
+      }, from: boss.id),
+      startsWith('Sent'),
+    );
+    await settle(mine);
+    final next = await newAgent();
+    expect(next.session.selected(KernelChoiceKind.model), 'opus');
+    expect(next.session.selected(KernelChoiceKind.effort), 'high');
+    // Nor is the other model's own what the agent gave it: none picked.
+    expect(effortOf(next, 'sonnet'), isNull);
+
+    // Picked there by the user's own hand, kept as ever.
+    pickModel(mine, 'haiku');
+    expect(workspace.newAgentModel, 'haiku');
+  });
+
   test('session_new and session_send forward /goal unwrapped while keeping attribution in notes', () async {
     final boss = await lead();
 

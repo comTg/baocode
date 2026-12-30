@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:bao_agent/bao_agent.dart' show ProcessOutput;
 import 'package:bao_remote/local.dart'
     show
         ClaudeEnvironment,
@@ -268,6 +270,8 @@ abstract final class LocalTools {
         ],
         workingDirectory: cwd,
         environment: environment,
+        // What it starts apart is the user's to keep.
+        sparesStartedApart: true,
       );
     } else {
       final shell = environment['SHELL'] ?? '/bin/sh';
@@ -282,12 +286,10 @@ abstract final class LocalTools {
       trackManagedChildProcess(process.pid);
     }
     unawaited(process.stdin.close().catchError((Object _) {}));
-    final stdout = process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join();
-    final stderr = process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join();
+    final stdout = BytesBuilder(copy: false);
+    final stderr = BytesBuilder(copy: false);
+    // A program it started apart may hold the pipes open long after it.
+    final output = ProcessOutput(process, stdout.add, stderr.add);
     String? stopped;
     void stop(String why) {
       if (stopped != null) return;
@@ -302,8 +304,10 @@ abstract final class LocalTools {
     unawaited(cancelled?.then((_) => stop('stopped')));
     final code = await process.exitCode;
     timer.cancel();
-    final out = (await stdout).trimRight();
-    final err = (await stderr).trimRight();
+    await output.ended();
+    const decoder = Utf8Decoder(allowMalformed: true);
+    final out = decoder.convert(stdout.takeBytes()).trimRight();
+    final err = decoder.convert(stderr.takeBytes()).trimRight();
     final text = [
       if (stopped != null) 'The command was $stopped.',
       'Exit code: $code',

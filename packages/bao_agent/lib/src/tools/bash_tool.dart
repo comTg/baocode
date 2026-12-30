@@ -190,7 +190,10 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
         'Could not start ${shell.executable}: ${error.message}',
       );
     }
-    final childJob = WindowsChildJob.attach(process.pid);
+    final childJob = WindowsChildJob.attach(
+      process.pid,
+      sparesStartedApart: true,
+    );
     if (childJob == null) {
       trackManagedChildProcess(process.pid);
     }

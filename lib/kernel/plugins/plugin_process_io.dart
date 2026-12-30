@@ -158,8 +158,10 @@ class PluginProcess {
     runtime.acpPath,
   ];
 
+  // A plugin runs an agent: what that starts apart outlives the app.
   static final ChildProcessRegistry registry = ChildProcessRegistry(
     file: File(DataDirectory.current.processRegistryFile('kernel-plugins')),
+    holdsInAppJob: false,
   );
 
   static final Set<PluginProcess> _live = {};
@@ -407,6 +409,7 @@ class PluginProcess {
           runInShell:
               Platform.isWindows &&
               RegExp(r'\.(cmd|bat)$', caseSensitive: false).hasMatch(bun),
+          sparesStartedApart: true,
         );
       } on ProcessException catch (error) {
         throw StateError(
@@ -416,7 +419,7 @@ class PluginProcess {
 
       final childJob = process is IsolateProcess
           ? null
-          : WindowsChildJob.attach(process.pid);
+          : WindowsChildJob.attach(process.pid, sparesStartedApart: true);
       if (process is! IsolateProcess && childJob == null) {
         trackManagedChildProcess(process.pid);
       }

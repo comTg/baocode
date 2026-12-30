@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:baocode/ide/lsp/lsp_process_io.dart';
+import 'package:baocode/kernel/claude_code/process_transport_io.dart';
+import 'package:baocode/kernel/plugins/plugin_process_io.dart';
 import 'package:baocode/platform/child_process_registry.dart';
 import 'package:path/path.dart' as p;
 
@@ -87,6 +90,30 @@ void main() {
   test('flush of a list never used writes nothing', () async {
     await registry().flush();
     expect(names(), isEmpty);
+  });
+
+  // The app's job (Windows) ends all in it as the app goes: what a terminal
+  // or an agent started apart is to go on past that.
+  test('helpers are put in the app\'s job, terminals and agents are '
+      'not', () async {
+    final bound = <int>[];
+    ChildProcessRegistry list(String name, {required bool holds}) =>
+        ChildProcessRegistry(
+          file: File(p.join(dir.path, name)),
+          lookup: (_) async => null,
+          signal: (_) => false,
+          holdsInAppJob: holds,
+          bindToAppJob: (child) {
+            bound.add(child);
+            return true;
+          },
+        );
+    await list('helpers.json', holds: true).add(7, command: 'language-server');
+    await list('agents.json', holds: false).add(8, command: 'claude');
+    expect(bound, [7]);
+    expect(LspProcesses.registry.holdsInAppJob, isTrue);
+    expect(ProcessTransport.registry.holdsInAppJob, isFalse);
+    expect(PluginProcess.registry.holdsInAppJob, isFalse);
   });
 
   group('POSIX isolated PGID orphan reaping', () {

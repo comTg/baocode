@@ -16565,4 +16565,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkDeleteDetail => '会话会在那台电脑上删除，无法从这里恢复。';
+
+  @override
+  String get generalSettingsLoginItem => '登录系统时启动到托盘';
 }

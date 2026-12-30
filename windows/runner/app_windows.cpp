@@ -3,6 +3,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
+#include <cwchar>
 #include <utility>
 
 #include "attention.h"
@@ -71,6 +72,12 @@ struct KeptFrame {
 // windows before it shows after all.
 constexpr UINT_PTR kHoldBackTimer = 0x4242;
 constexpr UINT kHoldBackMilliseconds = 10000;
+
+// The app started as the user signed in, to wait in the tray (lib/window/
+// code_args.dart's backgroundFlag): Flutter shows no window until asked to.
+bool StartedInBackground() {
+  return ::wcsstr(::GetCommandLineW(), L" --baocode-background") != nullptr;
+}
 
 // The one AppWindows (the main window's), for the timer above.
 AppWindows* g_app_windows = nullptr;
@@ -427,8 +434,9 @@ void CALLBACK AppWindows::HoldBackTimer(HWND window, UINT message,
     return;
   }
   // Flutter never started its windows, or none of them showed: the main
-  // window is what the user has.
-  if (!windows->started_ || windows->ShownWindows().empty()) {
+  // window is what the user has. Unless none is to.
+  if (!windows->started_ ||
+      (windows->ShownWindows().empty() && !StartedInBackground())) {
     BringToFront(windows->main_, windows->MainShowCommand(SW_SHOW));
   }
 }
