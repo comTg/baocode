@@ -231,7 +231,6 @@ class PluginRegistryIndex {
   factory PluginRegistryIndex.fromJson(
     Object? decoded, {
     required Uri manifestUrl,
-    bool verifyUrls = true,
   }) {
     if (decoded is! Map) {
       throw const PluginRegistryException('Index must be a JSON object.');
@@ -247,13 +246,9 @@ class PluginRegistryIndex {
     if (rawPlugins is! Map) {
       throw const PluginRegistryException('Index must contain a plugins map.');
     }
-    final isDefault =
-        manifestUrl == defaultPluginRegistryIndexUrl(hostApi: hostApi);
-    final policy = !verifyUrls
-        ? UpdateUrlPolicy.forManifest(manifestUrl)
-        : isDefault
-        ? const UpdateUrlPolicy()
-        : UpdateUrlPolicy.forManifest(manifestUrl);
+    // The archives are beside the index, which is upstream's: not where this
+    // app's own releases are, all that UpdateUrlPolicy allows by itself.
+    final policy = UpdateUrlPolicy.forManifest(manifestUrl);
     final plugins = <String, PluginRegistryEntry>{};
     for (final MapEntry(:key, :value) in rawPlugins.entries) {
       if (key is! String || value is! Map) {
