@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -2640,9 +2641,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     ];
   }
 
-  /// [projects] by their latest agent's time, the most recent first; those
-  /// with none yet (their agents not read yet, say) after, as they were.
-  List<Project> _byActivity(List<Project> projects) {
+  /// The latest conversation activity of each project, for sidebar sorting.
+  Map<Project, DateTime> sidebarProjectActivity() {
     final latest = <Project, DateTime>{};
     for (final thread in _threads) {
       // Only one asked something: a new agent, still empty, is no activity.
@@ -2652,6 +2652,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         latest[thread.project] = thread.updatedAt;
       }
     }
+    return latest;
+  }
+
+  /// [projects] by their latest agent's time, the most recent first; those
+  /// with none yet (their agents not read yet, say) after, as they were.
+  List<Project> _byActivity(List<Project> projects) {
+    final latest = sidebarProjectActivity();
     final at = {for (final (i, project) in projects.indexed) project: i};
     return [...projects]..sort((a, b) {
       final (ta, tb) = (latest[a], latest[b]);
@@ -2659,6 +2666,20 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if ((ta == null) != (tb == null)) return ta == null ? 1 : -1;
       return at[a]!.compareTo(at[b]!);
     });
+  }
+
+  /// Sidebar shortcuts in the order starred. Keep SSH aliases and paired
+  /// desktop IDs in separate namespaces, even if their names are identical.
+  final Set<String> _favoriteHosts = {};
+  late final Set<String> favoriteHosts = UnmodifiableSetView(_favoriteHosts);
+
+  void setFavoriteHost(String key, bool favorite) {
+    final changed = favorite
+        ? _favoriteHosts.add(key)
+        : _favoriteHosts.remove(key);
+    if (!changed) return;
+    _save();
+    notifyListeners();
   }
 
   // --- SSH hosts ------------------------------------------------------------
@@ -2704,6 +2725,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// nothing of them is deleted. What the form saved of it goes.
   void removeSshHost(String host) {
     _sshHosts.remove(host);
+    _favoriteHosts.remove('ssh:$host');
     _sshServers.remove(host);
     final now = DateTime.now();
     for (final project in _projects) {
@@ -2741,7 +2763,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Whether the sidebar lists the projects and agents of this machine and
   /// of every SSH host together (while there are hosts).
-  bool get sidebarAllHosts => _sidebarAll && _isSshHost(null);
+  bool get sidebarAllHosts => sidebarAllSelected && _isSshHost(null);
+
+  /// The saved All selection, including when only paired desktops are listed.
+  bool get sidebarAllSelected => _sidebarAll;
   bool _sidebarAll = false;
 
   /// Whether [host] is among [sshHosts] (any is, for null), without
@@ -4313,6 +4338,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _projectOrder.addAll(list('projectOrder'));
       _pinnedProjects.addAll(list('pinnedProjects'));
       _sshHosts.addAll(list('sshHosts'));
+      _favoriteHosts.addAll(list('favoriteHosts'));
       _hostNames.addAll(strings(sidebar['hostNames']));
       _projectNames.addAll(strings(sidebar['projectNames']));
       if (sidebar['sshServers'] case final Map<Object?, Object?> servers) {
@@ -4516,6 +4542,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         'projectOrder': [..._projectOrder],
         'pinnedProjects': [..._pinnedProjects],
         'sshHosts': [..._sshHosts],
+        if (_favoriteHosts.isNotEmpty) 'favoriteHosts': [..._favoriteHosts],
         'hostNames': {..._hostNames},
         'projectNames': {..._projectNames},
         'sshServers': {

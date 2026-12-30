@@ -21,6 +21,7 @@ class SidebarMenuItem {
     this.destructive = false,
     this.detail,
     this.leading,
+    this.trailing,
   }) : divider = false,
        customBuilder = null;
 
@@ -33,6 +34,7 @@ class SidebarMenuItem {
       destructive = false,
       detail = null,
       leading = null,
+      trailing = null,
       divider = true,
       customBuilder = null;
 
@@ -47,6 +49,7 @@ class SidebarMenuItem {
        destructive = false,
        detail = null,
        leading = null,
+       trailing = null,
        divider = false,
        customBuilder = builder;
 
@@ -63,6 +66,9 @@ class SidebarMenuItem {
 
   /// In place of [icon].
   final Widget? leading;
+
+  /// At the end of the row, an action of its own, used without picking it.
+  final Widget Function(bool hovered, Color foreground)? trailing;
 
   final bool divider;
 
@@ -487,6 +493,8 @@ class _MenuRowState extends State<_MenuRow> {
                     color: style != null ? style.selectedTimeColor : color,
                   ),
                 ],
+                if (item.trailing case final trailing?)
+                  trailing(_hovered, color),
               ],
             ),
           ),
