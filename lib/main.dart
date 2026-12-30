@@ -287,8 +287,10 @@ Future<void> main(List<String> arguments) async {
             await pluginManager.ensureLegacyAntigravityMigrated(
               hasLegacyProvider: hasLegacy,
             );
-            await pluginManager.ensureLegacyPluginsInstalled(
-              providers.pluginsToInstall,
+            await providers.pluginsInstalled(
+              await pluginManager.ensureLegacyPluginsInstalled(
+                providers.pluginsToInstall,
+              ),
             );
           })
           .catchError((Object error, StackTrace stack) {

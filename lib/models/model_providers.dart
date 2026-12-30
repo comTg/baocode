@@ -70,6 +70,9 @@ class ModelProviders extends ChangeNotifier {
   /// The upstreams that became plugins ([ProviderProtocol.legacyPluginIds]):
   /// their ids, and each one's plugin.
   static const legacyPluginProvidersKey = 'models.legacyPluginProviders';
+
+  /// [pluginsToInstall], till they are: one may first need Bun downloaded.
+  static const pluginsToInstallKey = 'models.pluginsToInstall';
   static const builtinHiddenKey = 'models.builtin.hidden';
   static const defaultKey = 'models.default';
   static const auxiliaryKey = 'models.auxiliary';
@@ -112,11 +115,20 @@ class ModelProviders extends ChangeNotifier {
       isLegacyAgyProtocol(protocol) ||
       ProviderProtocol.legacyPluginIds.containsKey(protocol);
 
-  /// The plugins to install in place of the upstreams found in settings this
-  /// time: those the user had not turned off.
+  /// The plugins to install in place of the upstreams found in settings:
+  /// those the user had not turned off, until [pluginsInstalled].
   Set<String> get pluginsToInstall {
     providers;
     return Set.unmodifiable(_pluginsToInstall);
+  }
+
+  /// [ids] are there now, or never will be: not asked for as the app next
+  /// starts.
+  Future<void> pluginsInstalled(Set<String> ids) async {
+    final left = pluginsToInstall.difference(ids);
+    if (left.length == _pluginsToInstall.length) return;
+    _pluginsToInstall = left;
+    await _write(pluginsToInstallKey, left.isEmpty ? null : left.toList());
   }
 
   /// Legacy Antigravity CLI provider ids detected and migrated to
@@ -213,6 +225,9 @@ class ModelProviders extends ChangeNotifier {
       if (!mapEquals(moved, _storedMovedToPlugins)) {
         await _write(legacyPluginProvidersKey, moved);
       }
+      if (!_storedPluginsToInstall.containsAll(_pluginsToInstall)) {
+        await _write(pluginsToInstallKey, _pluginsToInstall.toList());
+      }
       if (removedAny) {
         await _write(providersKey, keptRaw);
         _sawRawLegacyAgy = false;
@@ -242,6 +257,11 @@ class ModelProviders extends ChangeNotifier {
         _ => const {},
       };
 
+  Set<String> get _storedPluginsToInstall => {
+    if (_read(pluginsToInstallKey) case final List ids)
+      ...ids.whereType<String>(),
+  };
+
   /// Keeps the id of a retired upstream's [entry], for what still names it.
   static void _noteRetired(
     Map<Object?, Object?> entry,
@@ -270,7 +290,7 @@ class ModelProviders extends ChangeNotifier {
     };
     final migrated = <String>{..._migratedAgyIds, ...storedLegacy};
     final moved = {..._movedToPlugins, ..._storedMovedToPlugins};
-    final toInstall = {..._pluginsToInstall};
+    final toInstall = {..._pluginsToInstall, ..._storedPluginsToInstall};
     final kept = <ModelProvider>[];
     var sawRawLegacy = false;
     final raw = switch (_read(providersKey)) {

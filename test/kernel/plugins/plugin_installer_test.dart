@@ -1014,6 +1014,7 @@ void main() {
       });
 
       var extractedVersion = '0.1.0';
+      var failsToExtract = false;
       final assets = _FakeAssets(
         entries: const [
           CatalogEntry(
@@ -1027,6 +1028,7 @@ void main() {
           ),
         ],
         onExtract: (id, destDir) async {
+          if (failsToExtract) throw const FileSystemException('disk full');
           Directory(destDir).createSync(recursive: true);
           File(p.join(destDir, 'package.json'))
               .writeAsStringSync(_pkgJson(id: id, version: extractedVersion));
@@ -1079,8 +1081,16 @@ void main() {
       // passed over.
       await manager.uninstall('demo');
       expect(manager.installed, isEmpty);
-      await manager.ensureLegacyPluginsInstalled({'gone', 'demo'});
+      expect(await manager.ensureLegacyPluginsInstalled({'gone', 'demo'}), {
+        'gone',
+        'demo',
+      });
       expect(manager.installed.map((plugin) => plugin.id), ['demo']);
+
+      // One that fails to install is to be tried again.
+      await manager.uninstall('demo');
+      failsToExtract = true;
+      expect(await manager.ensureLegacyPluginsInstalled({'demo'}), isEmpty);
     });
 
     test('rejects update that changes plugin id, ignores unknown updateConfig, and honors missing explicit binaryPath', () async {

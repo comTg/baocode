@@ -79,6 +79,17 @@ void main() {
     );
     expect(providers.pluginsToInstall, {'qoder'});
 
+    // It could not be installed (no network for Bun, say): asked for again
+    // as the app next opens, till it is.
+    final offline = settings.open();
+    addTearDown(offline.dispose);
+    expect(offline.pluginsToInstall, {'qoder'});
+    await offline.pluginsInstalled(const {});
+    expect(settings.values[ModelProviders.pluginsToInstallKey], ['qoder']);
+    await offline.pluginsInstalled({'qoder'});
+    expect(offline.pluginsToInstall, isEmpty);
+    expect(settings.values[ModelProviders.pluginsToInstallKey], isNull);
+
     // The next time the app opens: old conversations' models still lead to
     // the plugin, nothing is written or installed again.
     final writes = settings.writes;
