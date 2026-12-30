@@ -37,6 +37,13 @@ const _typeProperties = {
         'it (false).',
   },
   'submit': {'type': 'boolean', 'description': 'Press Enter after.'},
+  'keys': {
+    'type': 'boolean',
+    'description':
+        'Key by key, as on a keyboard, not all at once: for a field that '
+        'answers each key (suggestions as you type) and did not answer the '
+        'text put in.',
+  },
 };
 
 // The aim's own "text" is the words typed in a type step: its element is
@@ -184,6 +191,7 @@ final _actionTools = [
         'into': _typeStepProperties['into'],
         'clear': _typeProperties['clear'],
         'submit': _typeProperties['submit'],
+        'keys': _typeProperties['keys'],
         'screenshot': _screenshotProperty,
       },
       'required': ['tabId', 'text'],
@@ -245,7 +253,8 @@ final _actionTools = [
         'stops at the first that fails, saying why. Then says what changed '
         'overall. Steps: {action: "click", ref | text, role, near, nth | x, '
         'y}; {action: "type", text, ref | into (the field\'s words), role, '
-        'near, clear, submit; sets a color, date or slider input too}; '
+        'near, clear, submit, keys (true: key by key, for suggestions as '
+        'you type); sets a color, date or slider input too}; '
         '{action: "press", key}; {action: "scroll", '
         'deltaY | ref | text}; {action: "wait", text (until the page says '
         'it) | ms}; {action: "navigate", url | back | forward | reload: '
@@ -799,12 +808,113 @@ Future<String> _type(
     if (step['clear'] != false) await _bao(browser, tabId, 'selectFocused()');
     into = ' into ${_elementName((focused ?? element).cast())}';
   }
-  await browser.cdp(tabId, 'Input.insertText', {'text': text});
+  if (step['keys'] == true) {
+    await _typeKeys(browser, tabId, text);
+  } else {
+    await browser.cdp(tabId, 'Input.insertText', {'text': text});
+  }
   if (step['submit'] == true) {
     await BrowserTools._press(browser, tabId, 'Enter');
   }
   return 'Typed$into${step['submit'] == true ? ', then pressed Enter' : ''}.';
 }
+
+/// [text] key by key, each pressed and let go. What no key of a US keyboard
+/// types (你, é) is put in as an input method does; a new line too, whose
+/// Enter would send a chat's message half written.
+Future<void> _typeKeys(
+  BrowserConnection browser,
+  int tabId,
+  String text,
+) async {
+  final others = StringBuffer();
+  Future<void> putIn() async {
+    if (others.isEmpty) return;
+    final text = '$others';
+    others.clear();
+    await browser.cdp(tabId, 'Input.insertText', {'text': text});
+  }
+
+  for (final rune in text.runes) {
+    final char = String.fromCharCode(rune);
+    final key = _keyOf(char);
+    if (key == null) {
+      others.write(char);
+      continue;
+    }
+    await putIn();
+    final (code, keyCode, shift) = key;
+    for (final type in ['keyDown', 'keyUp']) {
+      await browser.cdp(tabId, 'Input.dispatchKeyEvent', {
+        'type': type,
+        'modifiers': shift ? 8 : 0,
+        'code': code,
+        'key': char,
+        'windowsVirtualKeyCode': keyCode,
+        if (type == 'keyDown') 'text': char,
+      });
+    }
+  }
+  await putIn();
+}
+
+/// The key of a US keyboard that types [char]: its code, its Windows key
+/// code and whether Shift is held; null for none.
+(String, int, bool)? _keyOf(String char) {
+  if (RegExp(r'^[a-zA-Z]$').hasMatch(char)) {
+    final upper = char.toUpperCase();
+    return ('Key$upper', upper.codeUnitAt(0), char == upper);
+  }
+  final plain = _shifted[char] ?? char;
+  final shift = plain != char;
+  if (RegExp(r'^[0-9]$').hasMatch(plain)) {
+    return ('Digit$plain', plain.codeUnitAt(0), shift);
+  }
+  return switch (_marks[plain]) {
+    (final code, final keyCode) => (code, keyCode, shift),
+    null => null,
+  };
+}
+
+const _marks = {
+  ' ': ('Space', 32),
+  ';': ('Semicolon', 186),
+  '=': ('Equal', 187),
+  ',': ('Comma', 188),
+  '-': ('Minus', 189),
+  '.': ('Period', 190),
+  '/': ('Slash', 191),
+  '`': ('Backquote', 192),
+  '[': ('BracketLeft', 219),
+  r'\': ('Backslash', 220),
+  ']': ('BracketRight', 221),
+  "'": ('Quote', 222),
+};
+
+/// What a key types with Shift, by what it types without.
+const _shifted = {
+  '!': '1',
+  '@': '2',
+  '#': '3',
+  r'$': '4',
+  '%': '5',
+  '^': '6',
+  '&': '7',
+  '*': '8',
+  '(': '9',
+  ')': '0',
+  ':': ';',
+  '+': '=',
+  '<': ',',
+  '_': '-',
+  '>': '.',
+  '?': '/',
+  '~': '`',
+  '{': '[',
+  '|': r'\',
+  '}': ']',
+  '"': "'",
+};
 
 Future<String> _pressStep(
   BrowserConnection browser,

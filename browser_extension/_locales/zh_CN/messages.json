@@ -1,4 +1,8 @@
 {
   "name": { "message": "BaoCode" },
-  "description": { "message": "让 BaoCode 的 agent 使用你共享给它的标签页：打开、阅读、点击和输入，全程在你眼前。" }
+  "description": { "message": "让 BaoCode 的 agent 使用你共享给它的标签页：打开、阅读、点击和输入，全程在你眼前。" },
+  "connected": { "message": "BaoCode：已连接" },
+  "notConnected": { "message": "BaoCode：未连接" },
+  "watching": { "message": "BaoCode 正在看你操作：完成后点这里" },
+  "openFirst": { "message": "打开 BaoCode 后再点一次。如果已经打开，请在“设置 → 浏览器”里开启“允许 agent 使用浏览器”。" }
 }

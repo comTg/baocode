@@ -116,6 +116,9 @@ abstract final class BrowserTools {
             // What the page logs and loads, kept from now on.
             if (tool.name != 'browser_close') await _watchTab(tab);
             _blocked(tool.name, tab);
+            if (!_whileStopped.contains(tool.name)) {
+              await BrowserRecords.instance.keepAwake(tab);
+            }
             // The dialogs its page opens meanwhile answered (see
             // BrowserRecords.acting).
             return BrowserRecords.instance.acting(
@@ -457,11 +460,35 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
           'use these; the user shares more with the BaoCode button of the '
           'browser toolbar, or you can open new ones in any connected browser '
           'or profile with browser_open.',
-      inputSchema: {'type': 'object', 'properties': <String, Object?>{}},
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'show': {
+            'type': 'integer',
+            'description':
+                "A tab's id: brings it in front first, for the user to look "
+                'at or to do something there themselves (sign in). You need '
+                'none in front to use it.',
+          },
+          'browser': {
+            'type': 'string',
+            'description':
+                'Optional, with show: which connected browser or profile the '
+                'tab is in, when two share its id.',
+          },
+        },
+      },
       run: (input, call) async {
         final bridge = BrowserBridge.instance;
         final connected = bridge.browsers;
         if (connected.isEmpty) _defaultBrowser();
+        if (input['show'] case final int tabId) {
+          final tab = await _resolveTab(
+            tabId,
+            browser: input['browser'] as String?,
+          );
+          await tab.browser.request('tabs.activate', {'tabId': tabId});
+        }
         final listed = await _refreshAllTabs(connected);
         if (listed.length == 1) {
           final (browser, tabs) = listed.single;
@@ -499,7 +526,8 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
       description:
           "Opens a URL in a new tab of the user's browser (the default "
           'connected browser, or a specific connected browser/profile matched '
-          'by `browser`), in the BaoCode tab group, and waits for it to load. '
+          'by `browser`), in the BaoCode tab group, behind the tab they are at '
+          '(in front with show), and waits for it to load. '
           'Returns the tab id and what is on screen: the elements to act on '
           '(refs) and the words. Close the tabs you open (browser_close) once '
           'done with them, unless the user is to look at what is in them.',
@@ -518,6 +546,12 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
                 'email, or label from browser_tabs). Defaults to the active '
                 'default browser.',
           },
+          'show': {
+            'type': 'boolean',
+            'description':
+                'In front, for the user to look at or use: when they asked '
+                'to see the page. Else what they are doing is not disturbed.',
+          },
         },
         'required': ['url'],
       },
@@ -529,11 +563,14 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
           _ => _defaultBrowser(),
         };
         // Blank first: its console and requests kept from the start.
-        final tab =
-            await browser.request('tabs.create', {'url': 'about:blank'}) as Map;
+        final tab = await browser.request('tabs.create', {
+          'url': 'about:blank',
+          'active': input['show'] == true,
+        }) as Map;
         final tabId = tab['tabId'] as int;
         _recordTab(browser, tabId);
         await _watchTab(BrowserTab(browser, tabId));
+        await BrowserRecords.instance.keepAwake(BrowserTab(browser, tabId));
         final url = await _reachable(
           browser,
           call.cwd,

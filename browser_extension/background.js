@@ -5,7 +5,9 @@
 // messages to BaoCode (lib/browser/browser_bridge.dart) and back.
 //
 // BaoCode asks {id, method, params} and is answered {id, result} or
-// {id, error}; what happens is told as {type: "event", event, ...}.
+// {id, error}; what happens is told as {type: "event", event, ...}. What
+// is more than the browser takes from a host at once (1 MB, or it lets the
+// host go) comes in {type: "part", text, last}, one after the other.
 //
 // Kept thin, so that BaoCode grows without it: what an agent does in a page
 // is BaoCode's, through the DevTools protocol passed on as it is (cdp, with
@@ -24,34 +26,53 @@ const PROTOCOL = '1.3';
 const BRIDGE = 1;
 // What BaoCode may ask of this version, beyond BRIDGE 1's first methods
 // (tabs.*, cdp, detach, watch): told in the hello.
-const CAPABILITIES = ['cdp.session', 'call', 'subscribe', 'configure'];
-// What the toolbar button opens while BaoCode is not there to connect to.
+const CAPABILITIES = ['cdp.session', 'call', 'subscribe', 'configure', 'parts'];
+// What the toolbar button opens while there is no BaoCode on the computer.
 const HELP = 'https://baocode.dev/download#browser';
 
 let port = null;
 let connected = false; // To BaoCode, not just its host.
 const attached = new Set(); // Tabs the debugger is attached to.
+let released = Promise.resolve(); // Done once the tabs are let go (releaseAll).
+let parts = []; // Of a message of BaoCode's, till its last.
 let watching = null; // The tab BaoCode watches the user in, recording.
 // How BaoCode wants it (configure), as long as it is connected.
-const DEFAULTS = { followOpeners: true };
+// [ignore]: the DevTools protocol's events it has no use for.
+const DEFAULTS = { followOpeners: true, ignore: [] };
 let config = { ...DEFAULTS };
 const subscribed = new Set(); // The browser's events BaoCode is told of.
 
 // --- The connection.
 
+// How long after the host went it is started again, each time once: past
+// them, the alarm's turn.
+const RETRIES = [1000, 5000];
+let retried = 0;
+
 function connect() {
   if (port) return;
+  const since = Date.now();
+  let found = false; // The host is there: it says so at once.
   try {
     port = chrome.runtime.connectNative(HOST);
   } catch (error) {
     port = null;
     return;
   }
-  port.onMessage.addListener(received);
+  port.onMessage.addListener((message) => {
+    found = true;
+    received(message);
+  });
   port.onDisconnect.addListener(() => {
-    // The host is not installed, or the browser let it go.
+    // The host is not installed, or the browser let it go: read, or the
+    // browser lists it as an error of the extension's.
+    void chrome.runtime.lastError;
     port = null;
     setConnected(false);
+    if (!found) return;
+    // One that lasted a while went for a reason of its own: anew.
+    if (Date.now() - since > 60000) retried = 0;
+    if (retried < RETRIES.length) setTimeout(connect, RETRIES[retried++]);
   });
 }
 
@@ -64,12 +85,17 @@ function setConnected(value) {
     watching = null;
     config = { ...DEFAULTS };
     subscribed.clear();
+    parts = [];
+    released = releaseAll();
   }
   showState();
   if (value) hello();
 }
 
 async function hello() {
+  // Not before what the last BaoCode had on is off: it would take away
+  // what this one asks for.
+  await released;
   // Whether the user let it reach file:// pages and local files (to open an
   // HTML file, to choose files for a page's input): "Allow access to file
   // URLs", off till they turn it on, the extension reloaded when they do.
@@ -203,12 +229,7 @@ function showState() {
   chrome.action.setBadgeBackgroundColor({ color: '#c0392b' });
   chrome.action.setBadgeText({ text: watching !== null ? 'REC' : connected ? '' : '!' });
   chrome.action.setTitle({
-    title:
-      watching !== null
-        ? 'BaoCode is watching: click when you are done'
-        : connected
-          ? 'BaoCode: connected'
-          : 'BaoCode: not running',
+    title: chrome.i18n.getMessage(watching !== null ? 'watching' : connected ? 'connected' : 'notConnected'),
   });
 }
 
@@ -244,6 +265,13 @@ async function received(message) {
   if (message.type === 'bridge') {
     setConnected(message.connected === true);
     return;
+  }
+  if (message.type === 'part') {
+    parts.push(message.text);
+    if (!message.last) return;
+    const whole = parts.join('');
+    parts = [];
+    message = JSON.parse(whole);
   }
   if (message.id === undefined) return;
   try {
@@ -313,7 +341,8 @@ function describe(tab) {
     tabId: tab.id,
     windowId: tab.windowId,
     title: tab.title ?? '',
-    url: tab.url ?? tab.pendingUrl ?? '',
+    // Empty till the page of a new tab comes: where it is going, then.
+    url: tab.url || tab.pendingUrl || '',
     active: tab.active,
     loading: tab.status === 'loading',
   };
@@ -388,6 +417,8 @@ async function guard(space, name, args) {
     if (!ids.length && name !== 'create') throw new Error(`tabs.${name} needs a shared tab`);
   } else if (space === 'windows') {
     if (typeof first === 'number') await sharedWindow(first);
+    // A window made of a tab there is.
+    if (name === 'create' && first?.tabId !== undefined) await sharedTab(first.tabId);
     // Closing a window closes the user's tabs in it too: one of BaoCode's
     // alone.
     if (name === 'remove') {
@@ -451,8 +482,8 @@ const EVENTS = [
   'tabGroups.onUpdated',
 ];
 
-// Tabs of the group once, for the events of one closed since (onRemoved
-// can no longer tell).
+// Tabs of the group, as last looked at: for the events of one closed since
+// (onRemoved can no longer tell), and to tell of one no longer in it.
 const shared = new Set();
 
 for (const name of EVENTS) {
@@ -468,15 +499,11 @@ async function concerns(space, on, args) {
   if (space === 'windows') return true;
   if (space === 'tabGroups') return args[0]?.title === GROUP;
   const [first] = args;
-  if (typeof first === 'object' && first !== null) {
-    // A tab, or {tabId, windowId} of onActivated / onZoomChange.
-    if (typeof first.tabId === 'number') return shared.has(first.tabId) || (await sharedTabIs(first.tabId));
-    return await isShared(first);
-  }
-  if (typeof first === 'number') {
-    return shared.has(first) || (await sharedTabIs(first));
-  }
-  return false;
+  // Closed, or between two windows: as it last was.
+  if (on === 'onRemoved' || on === 'onDetached') return shared.has(first);
+  if (on === 'onCreated') return await isShared(first);
+  // Its id, or {tabId, ...} of onActivated / onZoomChange.
+  return await sharedTabIs(first?.tabId ?? first);
 }
 
 async function sharedTabIs(tabId) {
@@ -487,10 +514,16 @@ async function sharedTabIs(tabId) {
   }
 }
 
+// What a page can open in a tab: the browser's own pages it cannot.
+const OPENED = /^(https?|file|about|blob|data):/i;
+
 // A tab a shared one opened (a link to a new tab, a popup) is shared too:
-// what the agent clicked opened it.
+// what the agent clicked opened it. Not the user's own new tab (Ctrl+T),
+// which the browser says the tab in front opened as well.
 chrome.tabs.onCreated.addListener(async (tab) => {
   if (!config.followOpeners || tab.openerTabId === undefined) return;
+  const url = tab.pendingUrl || tab.url;
+  if (url && !OPENED.test(url)) return;
   if (!(await sharedTabIs(tab.openerTabId))) return;
   try {
     await share(tab);
@@ -625,31 +658,55 @@ async function createTab(url, active) {
 }
 
 function share(tab) {
-  shared.add(tab.id);
   return withGroupLock(async () => {
     const fresh = await chrome.tabs.get(tab.id);
     const openGroups = await consolidatedGroups();
     const group = openGroups.find((g) => g.windowId === fresh.windowId);
-    if (group) {
-      if (fresh.groupId !== group.id) {
-        await chrome.tabs.group({ tabIds: fresh.id, groupId: group.id });
-      }
-      return;
+    if (!group) {
+      // BaoCode's once it is named: told then (tabGroups.onUpdated).
+      const groupId = await chrome.tabs.group({
+        tabIds: fresh.id,
+        createProperties: { windowId: fresh.windowId },
+      });
+      await chrome.tabGroups.update(groupId, { title: GROUP, color: 'yellow' });
+    } else if (fresh.groupId !== group.id) {
+      await chrome.tabs.group({ tabIds: fresh.id, groupId: group.id });
     }
-    const groupId = await chrome.tabs.group({
-      tabIds: fresh.id,
-      createProperties: { windowId: fresh.windowId },
-    });
-    await chrome.tabGroups.update(groupId, { title: GROUP, color: 'yellow' });
+    // Only now: noted while in a group not yet named, it would be taken for
+    // one that left BaoCode's.
+    shared.add(fresh.id);
   });
 }
 
+// A tab out of the group: no longer BaoCode's.
+async function unshare(tabId) {
+  shared.delete(tabId);
+  const gone = detach(tabId);
+  event('unshared', { tabId });
+  await gone;
+}
+
+// Says to open BaoCode, by the toolbar button; whether it could (Chrome
+// 127). The popup is the button's for this once: set, it takes its clicks.
+async function openFirst() {
+  try {
+    await chrome.action.setPopup({ popup: 'popup.html' });
+    await chrome.action.openPopup();
+    return true;
+  } catch (error) {
+    return false;
+  } finally {
+    await chrome.action.setPopup({ popup: '' });
+  }
+}
+
 // The toolbar button: shares the tab in front with BaoCode, or stops; while
-// BaoCode watches the user, says they are done. Without BaoCode, tells how
-// to get it.
+// BaoCode watches the user, says they are done. Without BaoCode, says to
+// open it (its host is there), or how to get it.
 chrome.action.onClicked.addListener(async (tab) => {
   connect();
   if (!(await connection())) {
+    if (port && (await openFirst())) return;
     await chrome.tabs.create({ url: HELP, index: tab.index + 1 });
     return;
   }
@@ -670,26 +727,51 @@ chrome.action.onClicked.addListener(async (tab) => {
 
 async function attach(tabId) {
   if (attached.has(tabId)) return;
+  const asked = released;
   try {
     await chrome.debugger.attach({ tabId }, PROTOCOL);
   } catch (error) {
     // Attached already (by this extension, before the worker restarted).
     if (!/already attached/i.test(String(error?.message))) throw error;
   }
-  attached.add(tabId);
-}
-
-async function detach(tabId) {
-  if (!attached.delete(tabId)) return;
-  try {
-    await chrome.debugger.detach({ tabId });
-  } catch (error) {
-    // Gone already.
+  if (released === asked) attached.add(tabId);
+  // BaoCode gone meanwhile, or the tab no longer shared: let go again.
+  if (released !== asked || !(await sharedTabIs(tabId))) {
+    await detach(tabId);
+    throw new Error(`Tab ${tabId} is no longer shared with BaoCode.`);
   }
 }
 
+// Asked of the browser even for a tab not known attached: a worker before
+// this one may have been (the browser keeps it).
+async function detach(tabId) {
+  attached.delete(tabId);
+  try {
+    await chrome.debugger.detach({ tabId });
+  } catch (error) {
+    // Not attached, or gone already.
+  }
+}
+
+// Lets every tab go: with BaoCode gone, what it had on in one would stay,
+// and nobody to end it (its requests held, its scripts paused).
+async function releaseAll() {
+  const tabs = new Set(attached);
+  attached.clear();
+  try {
+    for (const target of await chrome.debugger.getTargets()) {
+      if (target.attached && target.tabId !== undefined) tabs.add(target.tabId);
+    }
+  } catch (error) {
+    // Those known alone.
+  }
+  await Promise.all([...tabs].map(detach));
+}
+
 chrome.debugger.onEvent.addListener((source, method, params) => {
-  if (source.tabId === undefined) return;
+  // Let go, or on its way to be: no longer BaoCode's to hear of.
+  if (!attached.has(source.tabId)) return;
+  if (config.ignore.includes(method)) return;
   event('cdp', {
     tabId: source.tabId,
     // A frame's or a worker's, of the tab's (see cdp).
@@ -711,13 +793,31 @@ chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
   if (closing.has(tabId)) return;
   if (!('url' in change || 'title' in change || 'status' in change || 'groupId' in change)) return;
   if ('groupId' in change && !(await isShared(tab))) {
-    // Out of the group: no longer BaoCode's.
-    await detach(tabId);
-    event('unshared', { tabId });
+    // Not one never BaoCode's, nor one in a group yet to be named (share).
+    if (shared.has(tabId) || attached.has(tabId)) await unshare(tabId);
     return;
   }
   if (await isShared(tab)) event('tab', { tab: describe(tab) });
 });
+
+// The group named, or named otherwise by the user: its tabs are shared, or
+// no longer, though nothing of theirs changes.
+const named = new Set(); // Those BaoCode's, as last told.
+chrome.tabGroups.onUpdated.addListener(async (group) => {
+  const ours = group.title === GROUP;
+  if (ours && named.has(group.id)) return; // Its color, or folded.
+  if (ours) named.add(group.id);
+  else named.delete(group.id);
+  for (const tab of await chrome.tabs.query({ groupId: group.id })) {
+    if (ours) {
+      shared.add(tab.id);
+      event('tab', { tab: describe(tab) });
+    } else if (shared.has(tab.id) || attached.has(tab.id)) {
+      unshare(tab.id);
+    }
+  }
+});
+chrome.tabGroups.onRemoved.addListener((group) => named.delete(group.id));
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   closing.delete(tabId);
@@ -730,10 +830,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // --- Kept connected: at start, and now and then while BaoCode is away
 // (the host waits for it, which keeps this worker running).
 
-chrome.action.setBadgeText({ text: '!' });
-chrome.action.setBadgeBackgroundColor({ color: '#c0392b' });
+showState();
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
 chrome.alarms.create('connect', { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener(connect);
+// What a worker before this one had on: its BaoCode is not this one's.
+released = releaseAll();
 connect();

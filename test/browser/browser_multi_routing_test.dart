@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:baocode/browser/browser_bridge.dart';
+import 'package:baocode/browser/browser_records.dart';
 import 'package:baocode/browser/browser_tools.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -735,5 +736,107 @@ void main() {
     });
     expect(closeErr, isFalse, reason: closeOut);
     expect(chrome.tabs.containsKey(777), isFalse);
+  }, skip: Platform.isWindows);
+
+  test('two profiles, each with a tab behind of the same id: opened, woken, '
+      'shown and let sleep in its own profile alone', () async {
+    const tokenMain = '12121212232323233434343445454545';
+    const tokenWork = '56565656676767677878787889898989';
+    writeChromeProfiles({
+      'Default': (name: '主号', email: 'me@example.com', token: tokenMain),
+      'Profile 12': (name: '工作号', email: 'work@company.com', token: tokenWork),
+    });
+    const chromeExe =
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    final awakeFor = BrowserRecords.awakeFor;
+    addTearDown(() => BrowserRecords.awakeFor = awakeFor);
+
+    await bridge.start();
+    final main = await _MockBrowserPeer.connect(
+      label: 'Main',
+      browser: 'Google Chrome',
+      executable: chromeExe,
+      profileToken: tokenMain,
+      firstTabId: 700,
+    );
+    addTearDown(main.close);
+    final work = await _MockBrowserPeer.connect(
+      label: 'Work',
+      browser: 'Google Chrome',
+      executable: chromeExe,
+      profileToken: tokenWork,
+      firstTabId: 700,
+    );
+    addTearDown(work.close);
+    await until(
+      () => bridge.browsers.where((b) => b.profileDir != null).length == 2,
+    );
+    bridge.preferred = bridge.browsers
+        .singleWhere((b) => b.profileDir == 'Default')
+        .preferenceId;
+
+    List<Map<String, Object?>> asked(_MockBrowserPeer peer, String method) => [
+      for (final (name, params) in peer.receivedRequests)
+        if (name == method) params,
+    ];
+    List<Object?> awake(_MockBrowserPeer peer) => [
+      for (final (_, method, params) in peer.receivedCdp)
+        if (method == 'Emulation.setFocusEmulationEnabled') params['enabled'],
+    ];
+    Future<void> press(String browser) async {
+      final (isError, text) = await callTool('browser_press', {
+        'tabId': 700,
+        'browser': browser,
+        'key': 'Tab',
+      });
+      expect(isError, isFalse, reason: text);
+    }
+
+    // Behind, and awake, in the profile it is opened in alone.
+    final (workErr, workOut) = await callTool('browser_open', {
+      'url': 'https://work.internal/',
+      'browser': '工作号',
+    });
+    expect(workErr, isFalse, reason: workOut);
+    expect(asked(work, 'tabs.create').single['active'], isFalse);
+    expect(asked(main, 'tabs.create'), isEmpty);
+    expect(awake(work), [true]);
+    expect(awake(main), isEmpty);
+    final (mainErr, mainOut) = await callTool('browser_open', {
+      'url': 'https://main.internal/',
+    });
+    expect(mainErr, isFalse, reason: mainOut);
+    expect(asked(main, 'tabs.create').single['active'], isFalse);
+    expect(awake(main), [true]);
+    expect(awake(work), [true]);
+
+    // The same id in both: none shown till the profile is said.
+    final (ambiguous, said) = await callTool('browser_tabs', {'show': 700});
+    expect(ambiguous, isTrue);
+    expect(said, contains('shared in multiple connected browsers'));
+    expect(asked(main, 'tabs.activate'), isEmpty);
+    expect(asked(work, 'tabs.activate'), isEmpty);
+    final (showErr, showOut) = await callTool('browser_tabs', {
+      'show': 700,
+      'browser': '工作号',
+    });
+    expect(showErr, isFalse, reason: showOut);
+    expect(asked(work, 'tabs.activate').single['tabId'], 700);
+    expect(asked(main, 'tabs.activate'), isEmpty);
+
+    // The debugger gone from one: that one alone woken anew.
+    main.emit('detached', {'tabId': 700, 'reason': 'canceled_by_user'});
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await press('主号');
+    await press('工作号');
+    expect(awake(main), [true, true]);
+    expect(awake(work), [true]);
+
+    // Each sleeps in its own time.
+    BrowserRecords.awakeFor = const Duration(milliseconds: 200);
+    await press('工作号');
+    await until(() => awake(work).length == 2);
+    expect(awake(work), [true, false]);
+    expect(awake(main), [true, true]);
   }, skip: Platform.isWindows);
 }
