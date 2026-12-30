@@ -1,27 +1,50 @@
 import 'package:flutter/widgets.dart';
 
 import '../../l10n/l10n.dart';
+import '../chat_feed.dart' show StartsPlan;
 import '../chat_session.dart';
 import '../composer/session_model_picker.dart';
 import '../panels/interaction_panel.dart' show PanelButton;
 
 /// The conversation whose plan its cards start (see [PlanStartBar]): the
-/// chat's, over its history.
+/// chat's, over its history; a linked desktop's, started there.
 class PlanStartScope extends InheritedWidget {
   const PlanStartScope({
     super.key,
-    required this.session,
+    required ChatSession this.session,
     required super.child,
-  });
+  }) : linked = null;
 
-  final ChatSession session;
+  const PlanStartScope.linked({
+    super.key,
+    required StartsPlan this.linked,
+    required super.child,
+  }) : session = null;
 
-  static ChatSession? maybeOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<PlanStartScope>()?.session;
+  final ChatSession? session;
+  final StartsPlan? linked;
+
+  static PlanStartScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<PlanStartScope>();
+
+  /// The bar that starts the plan in [path] there.
+  Widget bar({required String path, required EdgeInsets padding}) =>
+      switch (session) {
+        final session? => PlanStartBar(
+          session: session,
+          path: path,
+          padding: padding,
+        ),
+        null => PlanStartBar.linked(
+          linked: linked!,
+          path: path,
+          padding: padding,
+        ),
+      };
 
   @override
   bool updateShouldNotify(PlanStartScope oldWidget) =>
-      session != oldWidget.session;
+      session != oldWidget.session || linked != oldWidget.linked;
 }
 
 /// Starts [session]'s plan awaiting (see [ChatSession.startPlan]), with
@@ -30,13 +53,23 @@ class PlanStartScope extends InheritedWidget {
 class PlanStartBar extends StatelessWidget {
   const PlanStartBar({
     super.key,
-    required this.session,
+    required ChatSession this.session,
     this.path,
     this.padding = EdgeInsets.zero,
     this.maxPickerWidth,
-  });
+  }) : linked = null;
 
-  final ChatSession session;
+  /// A linked desktop's, its model picked in its composer.
+  const PlanStartBar.linked({
+    super.key,
+    required StartsPlan this.linked,
+    this.path,
+    this.padding = EdgeInsets.zero,
+  }) : session = null,
+       maxPickerWidth = null;
+
+  final ChatSession? session;
+  final StartsPlan? linked;
   final String? path;
 
   /// Around it, where it shows.
@@ -49,35 +82,45 @@ class PlanStartBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: session,
+    listenable: session ?? linked!,
     builder: (context, _) {
-      final plan = session.awaitingPlan;
+      final plan = session != null
+          ? session!.awaitingPlan
+          : linked!.awaitingPlan;
       if (plan == null || (path != null && plan.path != path)) {
         return const SizedBox.shrink();
       }
       final l10n = context.l10n;
-      final picker = SessionModelPicker(session: session);
+      final picker = switch (session) {
+        final session? => SessionModelPicker(session: session),
+        null => null,
+      };
+      final canStart = session?.canStartPlan ?? linked!.canStartPlan;
       final bar = Row(
         mainAxisAlignment: MainAxisAlignment.end,
         mainAxisSize: maxPickerWidth == null
             ? MainAxisSize.max
             : MainAxisSize.min,
         children: [
-          if (maxPickerWidth case final width?)
-            ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: width),
-              child: picker,
-            )
-          else
-            Flexible(child: picker),
-          const SizedBox(width: 6),
+          if (picker != null) ...[
+            if (maxPickerWidth case final width?)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: width),
+                child: picker,
+              )
+            else
+              Flexible(child: picker),
+            const SizedBox(width: 6),
+          ],
           PanelButton(
             label: l10n.planStart,
             tooltip: l10n.planStartHint,
             primary: true,
             // Not while the turn that put it is still under way.
-            onTap: session.canStartPlan
-                ? () => session.startPlan(l10n.planStartMessage)
+            onTap: canStart
+                ? () => session != null
+                      ? session!.startPlan(l10n.planStartMessage)
+                      : linked!.startPlan(l10n.planStartMessage)
                 : null,
           ),
         ],

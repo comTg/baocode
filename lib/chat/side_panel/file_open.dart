@@ -316,6 +316,7 @@ class FileOpenScope extends InheritedWidget {
     this.seen = const [],
     this.home,
     this.local = true,
+    this.allowLocal = true,
     this.readBytes,
     this.sizeOf,
     this.fileStamp,
@@ -362,6 +363,11 @@ class FileOpenScope extends InheritedWidget {
   /// Whether the files are this machine's (not a remote project's): their
   /// menu then shows them in the file manager, and opens them in apps.
   final bool local;
+
+  /// Whether files of the computer it shows on are shown from it too: not
+  /// for another computer's conversation (a linked desktop's), which names
+  /// no file here.
+  final bool allowLocal;
   final ValueChanged<FileOpenRequest> onOpen;
   final FileExistence existence;
 
@@ -507,7 +513,7 @@ class FileOpenScope extends InheritedWidget {
   /// host may name one of the user's computer by its path alone: for an
   /// absolute path of a remote project's, as it is not on the host.
   Future<bool> Function(String path)? _hereToo(String path) =>
-      !local && p.context.isAbsolute(path) ? existsHere : null;
+      allowLocal && !local && p.context.isAbsolute(path) ? existsHere : null;
 
   /// [link] as a file where the agent works: one of [FileLink.machine]'s
   /// that is the project's (`local:` in a local project, `ssh://` to its
@@ -555,7 +561,10 @@ class FileOpenScope extends InheritedWidget {
     final parsed = FileLink.parseHref(href);
     if (parsed == null) return null;
     final link = _here(parsed);
-    if (link == null) return _elsewhere(parsed);
+    if (link == null) {
+      if (!allowLocal && parsed.machine == FileLink.userComputer) return null;
+      return _elsewhere(parsed);
+    }
     final path = resolve(link.path);
     if (path == null) return null;
     return FileLinkRecognizer(
@@ -677,19 +686,23 @@ class FileOpenScope extends InheritedWidget {
   /// Shows the file at [path] on this machine (whatever the project's
   /// host), read-only, in the tab of what was looked at last: where the
   /// chat's files open (the side panel, the IDE).
-  void showLocal(String path, {FileLineRange? range}) => onOpen(
-    FileOpenRequest(
-      path,
-      range: range,
-      local: true,
-      readOnly: true,
-      preview: true,
-    ),
-  );
+  void showLocal(String path, {FileLineRange? range}) {
+    if (!allowLocal) return;
+    onOpen(
+      FileOpenRequest(
+        path,
+        range: range,
+        local: true,
+        readOnly: true,
+        preview: true,
+      ),
+    );
+  }
 
   /// Shows [text] as a file named [name] (see [ShownFiles.text]), as
   /// [showLocal] does; false where it cannot be one.
   bool showText(String text, {required String name}) {
+    if (!allowLocal) return false;
     final path = ShownFiles.text(text, name: name);
     if (path == null) return false;
     showLocal(path);
@@ -793,6 +806,7 @@ class FileOpenScope extends InheritedWidget {
       paths != oldWidget.paths ||
       home != oldWidget.home ||
       local != oldWidget.local ||
+      allowLocal != oldWidget.allowLocal ||
       host != oldWidget.host ||
       readBytes != oldWidget.readBytes ||
       fileStamp != oldWidget.fileStamp ||

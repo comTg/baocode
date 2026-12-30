@@ -413,9 +413,12 @@ class AgentSidePanel extends ChangeNotifier {
     if (saved) onSave?.call();
   }
 
-  /// The tabs open for [conversation] (its session).
-  SidePanelTabs tabsOf(Object conversation) =>
-      _tabs[conversation] ??= SidePanelTabs();
+  /// The tabs open for [conversation] (its session), first on
+  /// [initialSection].
+  SidePanelTabs tabsOf(
+    Object conversation, {
+    SidePanelSection initialSection = SidePanelSection.changes,
+  }) => _tabs[conversation] ??= (SidePanelTabs()..section = initialSection);
 
   /// [to] has [from]'s panel as it was, its tabs and its being shown: the
   /// same conversation read anew.
@@ -431,15 +434,18 @@ class AgentSidePanel extends ChangeNotifier {
   final Map<String, IdeExplorerController> _explorers = {};
 
   /// The tree of the project in [root], read with [files]; a multi-folder
-  /// workspace's [roots] at its top (see [setRoots] as they change).
+  /// workspace's [roots] at its top (see [setRoots] as they change). Kept
+  /// by [key] (another computer's project: its own, though the same path
+  /// here), [root] by default.
   IdeExplorerController explorerOf(
     String root,
     IdeFileService files, {
     Stream<void> Function(String directory)? watch,
     List<String> roots = const [],
     p.Context? paths,
+    String? key,
   }) {
-    final key = root;
+    key ??= root;
     final explorer = _explorers[key];
     if (explorer != null && identical(explorer.files, files)) return explorer;
     explorer?.dispose();

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
 import 'composer/composer_draft.dart';
+import 'review/change_review.dart' show RewindFile;
 
 /// A conversation as a history view shows it: its items, and what can be
 /// done to them. A session's own, or a subagent's within it.
@@ -34,6 +35,35 @@ abstract interface class ChatFeed implements Listenable {
   VoidCallback? stopAt(int index);
 }
 
+/// A feed whose sent messages are edited, its files going back as a
+/// session's do, though it is not one: a linked desktop's conversation.
+abstract interface class RewindsFiles implements ChatFeed {
+  /// What going back to the message at [index] would put back of the files
+  /// (see [ChatSession.rewindPlanAt]).
+  Future<List<RewindFile>> rewindPlanAt(int index);
+
+  @override
+  void editMessage(
+    int index,
+    ComposerMessage message, {
+    UserPlace? from,
+    bool revertFiles = false,
+  });
+}
+
+/// A conversation that is no [ChatSession] whose plan, put to the user, is
+/// started from its card: a linked desktop's (see [ChatSession.startPlan]).
+abstract interface class StartsPlan implements Listenable {
+  /// The plan waiting to be started, if any.
+  PlanItem? get awaitingPlan;
+
+  /// Whether [awaitingPlan] can be started now.
+  bool get canStartPlan;
+
+  /// Starts it, [text] said to the agent to say so.
+  void startPlan(String text);
+}
+
 /// The conversation of a subagent in [session], found by [path]: the ids of
 /// the subagents leading to it, outermost first. What it was asked comes
 /// first, as a message to it; its report last, as its answer. While it
@@ -46,7 +76,8 @@ class SubagentFeed extends ChangeNotifier implements ChatFeed {
     _resolve();
   }
 
-  final ChatSession session;
+  /// The conversation it is in: a session's, or a linked desktop's.
+  final ChatFeed session;
   final List<String> path;
 
   /// The subagent, as last reported; null once it is gone (e.g. its turn
@@ -148,14 +179,16 @@ class SubagentFeed extends ChangeNotifier implements ChatFeed {
   void editMessage(int index, ComposerMessage message, {UserPlace? from}) {}
 
   @override
-  VoidCallback? moveToBackgroundAt(int index) => switch (_items[index]) {
-    AgentItem(:final id) => session.moveToBackgroundOf(id),
-    _ => null,
-  };
+  VoidCallback? moveToBackgroundAt(int index) =>
+      switch ((session, _items[index])) {
+        (final ChatSession local, AgentItem(:final id)) =>
+          local.moveToBackgroundOf(id),
+        _ => null,
+      };
 
   @override
-  VoidCallback? stopAt(int index) => switch (_items[index]) {
-    AgentItem(:final id) => session.stopOf(id),
+  VoidCallback? stopAt(int index) => switch ((session, _items[index])) {
+    (final ChatSession local, AgentItem(:final id)) => local.stopOf(id),
     _ => null,
   };
 

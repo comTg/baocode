@@ -33,16 +33,19 @@ class QueuePanel extends StatefulWidget {
     this.onSetHeld,
     this.isStreaming = true,
     this.stateKey,
+    this.enabled = true,
   });
 
   /// With their ids, the next first.
   final List<(String, UserMessageItem)> messages;
 
-  /// Puts the message [id] at [index] among those queued.
-  final void Function(String id, int index) onMove;
-  final ValueChanged<String> onEdit;
-  final ValueChanged<String> onSendNow;
-  final ValueChanged<String> onRemove;
+  /// Puts the message [id] at [index] among those queued. Null, as the
+  /// others are, where that cannot be done: it is not offered (a linked
+  /// desktop's queue).
+  final void Function(String id, int index)? onMove;
+  final ValueChanged<String>? onEdit;
+  final ValueChanged<String>? onSendNow;
+  final ValueChanged<String>? onRemove;
 
   /// Marks message [id] as held (待定, won't auto-send) or resumes auto-send.
   final void Function(String id, bool held)? onSetHeld;
@@ -52,6 +55,9 @@ class QueuePanel extends StatefulWidget {
 
   /// Conversation object used to remember expanded items across switches.
   final Object? stateKey;
+
+  /// Whether what is offered can be taken now (previews always can).
+  final bool enabled;
 
   @override
   State<QueuePanel> createState() => _QueuePanelState();
@@ -106,10 +112,14 @@ class _QueuePanelState extends State<QueuePanel> {
     });
   }
 
+  VoidCallback? _action(ValueChanged<String>? callback, String id) =>
+      callback == null ? null : () => callback(id);
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final messages = widget.messages;
+    final move = widget.onMove;
     final heldCount = messages.where((m) => m.$2.held).length;
     final activeCount = messages.length - heldCount;
     final allHeld = activeCount == 0 && heldCount > 0;
@@ -181,8 +191,11 @@ class _QueuePanelState extends State<QueuePanel> {
                 },
                 // The index given is where it goes, the one it came from
                 // already taken out.
-                onReorderItem: (oldIndex, newIndex) =>
-                    widget.onMove(messages[oldIndex].$1, newIndex),
+                onReorderItem: (oldIndex, newIndex) {
+                  if (widget.enabled) {
+                    move?.call(messages[oldIndex].$1, newIndex);
+                  }
+                },
                 children: [
                   for (var i = 0; i < messages.length; i++)
                     _QueuedRow(
@@ -192,10 +205,12 @@ class _QueuePanelState extends State<QueuePanel> {
                       message: messages[i].$2,
                       isStreaming: widget.isStreaming,
                       expanded: _expanded.contains(messages[i].$1),
+                      movable: move != null,
+                      enabled: widget.enabled,
                       onToggle: () => _toggle(messages[i].$1),
-                      onEdit: () => widget.onEdit(messages[i].$1),
-                      onSendNow: () => widget.onSendNow(messages[i].$1),
-                      onRemove: () => widget.onRemove(messages[i].$1),
+                      onEdit: _action(widget.onEdit, messages[i].$1),
+                      onSendNow: _action(widget.onSendNow, messages[i].$1),
+                      onRemove: _action(widget.onRemove, messages[i].$1),
                       onSetHeld: widget.onSetHeld == null
                           ? null
                           : (held) => widget.onSetHeld!(messages[i].$1, held),
@@ -284,6 +299,8 @@ class _QueuedRow extends StatelessWidget {
     required this.message,
     required this.isStreaming,
     required this.expanded,
+    required this.movable,
+    required this.enabled,
     required this.onToggle,
     required this.onEdit,
     required this.onSendNow,
@@ -297,10 +314,14 @@ class _QueuedRow extends StatelessWidget {
   final UserMessageItem message;
   final bool isStreaming;
   final bool expanded;
+
+  /// Whether it can be dragged into another place.
+  final bool movable;
+  final bool enabled;
   final VoidCallback onToggle;
-  final VoidCallback onEdit;
-  final VoidCallback onSendNow;
-  final VoidCallback onRemove;
+  final VoidCallback? onEdit;
+  final VoidCallback? onSendNow;
+  final VoidCallback? onRemove;
   final ValueChanged<bool>? onSetHeld;
 
   @override
@@ -354,21 +375,25 @@ class _QueuedRow extends StatelessWidget {
                   : CrossAxisAlignment.center,
               children: [
                 // The handle says the row drags; the whole row does.
-                Padding(
-                  padding: EdgeInsets.only(top: expanded ? 3 : 0),
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.grab,
-                    child: Opacity(
-                      opacity: hovered ? 0.9 : 0.45,
-                      child: Icon(
-                        Codicons.gripper,
-                        size: 13,
-                        color: held ? AppColors.caution : AppColors.textMuted,
+                if (movable) ...[
+                  Padding(
+                    padding: EdgeInsets.only(top: expanded ? 3 : 0),
+                    child: MouseRegion(
+                      cursor: enabled
+                          ? SystemMouseCursors.grab
+                          : MouseCursor.defer,
+                      child: Opacity(
+                        opacity: enabled && hovered ? 0.9 : 0.45,
+                        child: Icon(
+                          Codicons.gripper,
+                          size: 13,
+                          color: held ? AppColors.caution : AppColors.textMuted,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 4),
+                  const SizedBox(width: 4),
+                ],
                 if (held) ...[
                   Padding(
                     padding: EdgeInsets.only(top: expanded ? 2 : 0),
@@ -437,23 +462,26 @@ class _QueuedRow extends StatelessWidget {
                     icon: held ? Codicons.play : Codicons.debugPause,
                     color: held ? AppColors.caution : null,
                     tooltip: held ? l10n.queuedUnhold : l10n.queuedHold,
-                    onTap: () => setHeld(!held),
+                    onTap: enabled ? () => setHeld(!held) : null,
                   ),
-                _Action(
-                  icon: Codicons.edit,
-                  tooltip: l10n.queuedEdit,
-                  onTap: onEdit,
-                ),
-                _Action(
-                  icon: Codicons.arrowUp,
-                  tooltip: isStreaming ? l10n.queuedSendNow : l10n.queuedSend,
-                  onTap: onSendNow,
-                ),
-                _Action(
-                  icon: Codicons.trash,
-                  tooltip: l10n.queuedRemove,
-                  onTap: onRemove,
-                ),
+                if (onEdit case final edit?)
+                  _Action(
+                    icon: Codicons.edit,
+                    tooltip: l10n.queuedEdit,
+                    onTap: enabled ? edit : null,
+                  ),
+                if (onSendNow case final sendNow?)
+                  _Action(
+                    icon: Codicons.arrowUp,
+                    tooltip: isStreaming ? l10n.queuedSendNow : l10n.queuedSend,
+                    onTap: enabled ? sendNow : null,
+                  ),
+                if (onRemove case final remove?)
+                  _Action(
+                    icon: Codicons.trash,
+                    tooltip: l10n.queuedRemove,
+                    onTap: enabled ? remove : null,
+                  ),
               ],
             ),
           ),
@@ -465,13 +493,14 @@ class _QueuedRow extends StatelessWidget {
 
   /// Drags the row at once with a mouse; after a long press with a finger,
   /// where dragging would otherwise scroll the list.
-  Widget _draggable(BuildContext context, Widget child) => switch (Theme.of(
-    context,
-  ).platform) {
-    TargetPlatform.iOS || TargetPlatform.android || TargetPlatform.fuchsia =>
-      ReorderableDelayedDragStartListener(index: index, child: child),
-    _ => ReorderableDragStartListener(index: index, child: child),
-  };
+  Widget _draggable(BuildContext context, Widget child) {
+    if (!movable || !enabled) return child;
+    return switch (Theme.of(context).platform) {
+      TargetPlatform.iOS || TargetPlatform.android || TargetPlatform.fuchsia =>
+        ReorderableDelayedDragStartListener(index: index, child: child),
+      _ => ReorderableDragStartListener(index: index, child: child),
+    };
+  }
 }
 
 class _HeldBadge extends StatelessWidget {
@@ -523,9 +552,10 @@ class _Action extends StatelessWidget {
     return IdeHover(
       message: tooltip,
       child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
+        cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
         builder: (context, hovered) => Semantics(
           button: true,
+          enabled: onTap != null,
           label: tooltip,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,

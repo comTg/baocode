@@ -649,7 +649,6 @@ class DesktopLink extends ChangeNotifier {
       ..taskOutput = hello['taskOutput'] == true
       ..sessionUsage = hello['sessionUsage'] == true
       ..sessionControls = hello['sessionControls'] == true
-      ..qoderUsage = hello['qoderUsage'] == true
       ..attempt = 0
       ..error = null
       ..events = peer.events.listen((event) => _event(link, peer, event));
@@ -1059,12 +1058,6 @@ class DesktopLink extends ChangeNotifier {
         .call(LinkMethods.quota, {'session': current.id});
   }
 
-  Future<void> refreshQoderModels(DesktopSession current) async {
-    if (_active?.qoderUsage != true) return;
-    await _sessionPeer(current)
-        .call(LinkMethods.quota, {'session': current.id, 'models': true});
-  }
-
   Future<void> choose(
     DesktopSession current,
     String kind,
@@ -1390,7 +1383,6 @@ class _DesktopConnection {
   /// [peer].
   final Map<String, ({LinkPeer peer, DateTime at, Future<List<String>> paths})>
   projectPaths = {};
-  bool qoderUsage = false;
   StreamSubscription<LinkEvent>? events;
   StreamSubscription<LinkPath>? paths;
   Timer? retry;
@@ -1569,10 +1561,55 @@ class DesktopSession extends ChangeNotifier
   LinkChoice? choice(String kind) =>
       _choices.where((choice) => choice.kind == kind).firstOrNull;
 
-  ({AssistantTextItem item, List<String> suggestions})? get suggestedReply =>
-      isStreaming || interaction != null
-      ? null
-      : latestReplySuggestions(itemCount, itemAt);
+  /// The suggestions of the agent's last reply since the user wrote (see
+  /// [ChatSession.replySuggestions]), and that reply; none while it works
+  /// or asks.
+  ({AssistantTextItem item, List<String> suggestions})? get suggestedReply {
+    if (isStreaming || interaction != null) return null;
+    for (var i = itemCount - 1; i >= 0; i--) {
+      switch (itemAt(i)) {
+        case UserMessageItem():
+          return null;
+        case final AssistantTextItem text when text.suggestions.isNotEmpty:
+          return (item: text, suggestions: text.suggestions);
+        default:
+      }
+    }
+    return null;
+  }
+
+  /// The subagent [task] runs, and its path for a [SubagentFeed], as
+  /// [ChatSession.agentOf] finds it.
+  ({AgentItem agent, List<String> path})? agentOf(KernelTask task) {
+    final id = task.toolUseId;
+    bool matches(AgentItem agent) => id != null
+        ? agent.id == id
+        : agent.status == CommandStatus.running &&
+              agent.description == task.description;
+    ({AgentItem agent, List<String> path})? within(
+      AgentItem agent,
+      List<String> path,
+    ) {
+      final own = agent.id;
+      if (own == null) return null;
+      final here = [...path, own];
+      if (matches(agent)) return (agent: agent, path: here);
+      for (final child in agent.children.reversed) {
+        if (child is AgentItem) {
+          if (within(child, here) case final found?) return found;
+        }
+      }
+      return null;
+    }
+
+    if (id == null && task.kind != KernelTaskKind.agent) return null;
+    for (var index = itemCount - 1; index >= 0; index--) {
+      if (itemAt(index) case final AgentItem agent) {
+        if (within(agent, const []) case final found?) return found;
+      }
+    }
+    return null;
+  }
 
   int get wireCount => _items.length;
 
