@@ -483,6 +483,8 @@ class _TerminalDeckState extends State<TerminalDeck> {
           onStop: task.stoppable ? () => source.stop(task) : null,
           root: source.root,
           linkStat: terminals?.backend.linkStat,
+          os: terminals?.backend.os,
+          userHome: terminals?.backend.userHome,
           skipShell: widget.skipShell,
           onOpenLink: widget.onOpenLink,
           background: TerminalDeck.background,

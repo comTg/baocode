@@ -13,7 +13,9 @@ import '../../../theme/app_theme.dart';
 import '../../../theme/workbench_theme.dart';
 import '../../../workspace/editor_launcher.dart';
 import '../../../workspace/islands.dart';
+import '../../file_service.dart' show IdeHostFiles;
 import '../../ide_modern_ui.dart';
+import '../../ide_workspace.dart' show IdeWorkspace;
 import '../../lsp_ui/problems_panel.dart';
 import '../../services/debug_view.dart';
 import '../../services/editors.dart';
@@ -147,7 +149,8 @@ class PanelPart extends StatelessWidget {
   /// Opens a link from a terminal, as VS Code's link openers: a URL in the
   /// browser, a file in the editor at its line and column, a folder of the
   /// workspace in the explorer (another in the system's file manager, where
-  /// VS Code opens a window), a word in quick open.
+  /// VS Code opens a window; not one of a remote host, where this machine
+  /// has none, or another of that name), a word in quick open.
   void _openLink(WorkbenchServices services, TerminalLink link) {
     switch (link.type) {
       case TerminalLinkType.url:
@@ -164,7 +167,7 @@ class PanelPart extends StatelessWidget {
       case TerminalLinkType.localFolder:
         if (link.inWorkspace) {
           services.get<ExplorerService>().reveal(link.path!);
-        } else {
+        } else if (services.get<IdeWorkspace>().files is! IdeHostFiles) {
           unawaited(openExternal(link.path!));
         }
       case TerminalLinkType.search:
