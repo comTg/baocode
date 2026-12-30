@@ -4,6 +4,7 @@ import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/ide/ide_menu.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/app_localizations.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/theme_surface_style.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:flutter/gestures.dart';
@@ -115,8 +116,101 @@ void main() {
     ];
     final sorted = prioritizeHanded(unordered);
     expect(sorted, isNot(same(unordered)));
-    expect(sorted.map((c) => c.id).toList(), ['w1', 'r1', 'r2', 'd1', 'f1']);
+    expect(sorted.map((c) => c.id).toList(), ['w1', 'r1', 'r2', 'f1', 'd1']);
     expect(prioritizeHanded(sorted), same(sorted));
+  });
+
+  test('failed ones come before those over, stopped ones among those', () {
+    const handed = [
+      HandedConversation(id: 's1', title: 'Stop', status: HandedStatus.stopped),
+      HandedConversation(id: 'd1', title: 'Done', status: HandedStatus.done),
+      HandedConversation(id: 'f1', title: 'Fail', status: HandedStatus.failed),
+      HandedConversation(id: 'r1', title: 'Run', status: HandedStatus.running),
+    ];
+    expect(prioritizeHanded(handed).map((c) => c.id), ['r1', 'f1', 's1', 'd1']);
+  });
+
+  testWidgets('a stopped one says so, told apart from a done one, offers no '
+      'stop, and is archived with those finished', (tester) async {
+    final archived = <String>[];
+    const handed = [
+      HandedConversation(
+        id: 'r1',
+        title: 'Running worker',
+        status: HandedStatus.running,
+      ),
+      HandedConversation(
+        id: 's1',
+        title: 'Stopped worker',
+        status: HandedStatus.stopped,
+      ),
+    ];
+    for (final (locale, word) in const [
+      (Locale('en'), 'Stopped'),
+      (Locale('zh'), '已停止'),
+      (Locale('vi'), 'Đã dừng'),
+    ]) {
+      await pumpStrip(tester, handed, locale: locale);
+      expect(find.text(word), findsOneWidget, reason: '$locale');
+    }
+
+    await pumpStrip(
+      tester,
+      handed,
+      onStopHanded: (_) {},
+      onArchiveManyHanded: (list) => archived.addAll(list.map((c) => c.id)),
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    // Not the done one's check.
+    expect(find.byIcon(Codicons.check), findsNothing);
+    expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
+
+    await rightClick(tester, find.text('2 sub-conversations'));
+    await pickMenu(tester, 'Archive Finished');
+    expect(archived, ['s1']);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('folded, the line over them still offers to answer the first '
+      'that waits', (tester) async {
+    final opened = <String>[];
+    const handed = [
+      HandedConversation(
+        id: 'r1',
+        title: 'Running worker',
+        status: HandedStatus.running,
+      ),
+      HandedConversation(
+        id: 'w1',
+        title: 'First asking',
+        status: HandedStatus.waiting,
+      ),
+      HandedConversation(
+        id: 'w2',
+        title: 'Second asking',
+        status: HandedStatus.waiting,
+      ),
+    ];
+    await pumpStrip(
+      tester,
+      handed,
+      stateKey: Object(),
+      onOpenHanded: (c) => opened.add(c.id),
+    );
+    // Shown, its rows offer it.
+    expect(find.text('Answer'), findsNWidgets(2));
+
+    await tester.tap(find.text('3 sub-conversations'));
+    await tester.pump();
+    expect(find.text('First asking'), findsNothing);
+    await tester.tap(find.text('Answer'));
+    expect(opened, ['w1']);
+    // Answering does not unfold it.
+    await tester.pump();
+    expect(find.text('First asking'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('orders waiting and running sub-conversations ahead of finished '

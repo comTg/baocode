@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show VoidCallback;
 
 import '../bots/bots.dart';
 import '../chat/chat_session.dart';
+import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'workspace_bridge.dart';
 
@@ -213,11 +214,19 @@ class PushWatcher {
       if (thread.archived ||
           botThreads.contains(thread) ||
           !listed.contains(thread.project) ||
-          !workspace.listsInSidebar(thread)) {
+          // A sub-conversation is not listed, but it asks the user, and they
+          // may write to it.
+          !(workspace.listsInSidebar(thread) ||
+              workspace.isDelegatedChildThread(thread) &&
+                  !workspace.isOrchestratorWorkerThread(thread))) {
         continue;
       }
       final id = WorkspaceBridge.idOf(thread);
       final status = switch (thread.shownStatus) {
+        // Its turn over, it goes on once those it handed work are done.
+        ThreadStatus.unread || ThreadStatus.idle
+            when SessionTools.awaitsReports(thread) =>
+          ThreadStatus.running,
         ThreadStatus.unread => ThreadStatus.idle,
         final status => status,
       };
@@ -231,9 +240,9 @@ class PushWatcher {
           !(status == ThreadStatus.idle && was == ThreadStatus.running)) {
         continue;
       }
-      // Delegated child sessions report back to their parent agent; suppress
-      // their completion push while still pushing manual user-input prompts.
-      if (!asking && workspace.isDelegatedChildThread(thread)) {
+      // Done for another agent, which tells of it; its prompts for the user
+      // are pushed all the same.
+      if (!asking && SessionTools.leftToAgent(workspace, thread)) {
         continue;
       }
       final title = thread.localizedTitle(l10n);

@@ -712,13 +712,15 @@
     "placeholders": {"action": {"type": "String"}}
   },
   "sessionOpen": "Open the conversation",
-  "sessionStatus": "{status, select, running{Working} waiting{Waiting on you} done{Done} failed{Failed} other{}}",
+  "sessionStatus": "{status, select, running{Working} waiting{Waiting on you} done{Done} failed{Failed} stopped{Stopped} other{}}",
   "@sessionStatus": {
     "description": "How a conversation handed work stands, in the strip over the composer.",
     "placeholders": {"status": {"type": "String"}}
   },
   "sessionAnswer": "Answer",
   "@sessionAnswer": {"description": "Goes to a conversation that waits on the user, to answer it there."},
+  "sessionStopped": "Stopped before it was done.",
+  "@sessionStopped": {"description": "A conversation's report back to the one that handed it work, its turn cut short; what it said before follows, if anything."},
   "sessionShowMore": "Show more",
   "sessionShowLess": "Show less",
   "sidePanelPlan": "Plan",
@@ -1127,6 +1129,10 @@
   "forkUnavailable": "This conversation can't be forked: it needs a message first, and its agent has to support forking.",
   "@forkUnavailable": {
     "description": "Shown when /fork is sent in a conversation that cannot be copied (nothing sent yet, or its kernel cannot fork)."
+  },
+  "forkFailed": "Couldn't copy this conversation. The end of it says why.",
+  "@forkFailed": {
+    "description": "Shown when copying the conversation for /btw, /fork or Fork failed; the error is the last thing in the conversation."
   },
   "sidebarFoldAsides": "Hide Sub-conversations",
   "@sidebarFoldAsides": {

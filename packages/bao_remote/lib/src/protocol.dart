@@ -207,6 +207,7 @@ class RemoteHello {
     required this.dataDir,
     this.muxPort,
     this.muxToken,
+    this.forksUnderWay = false,
   });
 
   factory RemoteHello.fromJson(Map<String, Object?> json) => RemoteHello(
@@ -220,6 +221,7 @@ class RemoteHello {
     dataDir: json['dataDir'] as String? ?? '',
     muxPort: json['muxPort'] as int?,
     muxToken: json['muxToken'] as String?,
+    forksUnderWay: json['forksUnderWay'] == true,
   );
 
   /// [RemoteProtocol.version] of the server.
@@ -246,6 +248,10 @@ class RemoteHello {
   /// Optional bearer token required on the first line of each mux connection.
   final String? muxToken;
 
+  /// Whether [RemoteProtocol.claudeFork] takes `underWay` (see
+  /// `ClaudeSessions.fork`). One that does not copies as before.
+  final bool forksUnderWay;
+
   Map<String, Object?> toJson() => {
     'protocol': protocol,
     'version': version,
@@ -255,6 +261,7 @@ class RemoteHello {
     'dataDir': dataDir,
     if (muxPort != null) 'muxPort': muxPort,
     if (muxToken != null) 'muxToken': muxToken,
+    if (forksUnderWay) 'forksUnderWay': true,
   };
 }
 

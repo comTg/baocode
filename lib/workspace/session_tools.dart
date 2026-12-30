@@ -20,6 +20,7 @@ import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/plugins/plugin_model_ref.dart'
     show parsePluginGroupId, parsePluginModelRef;
+import '../l10n/l10n.dart';
 import '../models/model_provider.dart' show parseModelRef;
 import '../orchestrator/orchestrator_board.dart'
     show
@@ -716,12 +717,19 @@ abstract final class SessionTools {
     _reports?.unwatch(thread);
   }
 
-  /// Stops pending automatic reports from [thread] without releasing its
-  /// background idle-release ownership (used when the user stops a handed
-  /// conversation from the strip so its idle kernel process is still reclaimed).
-  static void suppressReports(AgentThread thread) {
-    _reports?.suppressReports(thread);
-  }
+  /// Whether the end of [thread]'s last turn is another agent's to tell the
+  /// user of, not [thread]'s: it was asked of a sub-conversation (started
+  /// with `session_new`), or its reply reports back to the agent that wrote
+  /// to it. Not so a turn the user asked for themselves.
+  static bool leftToAgent(Workspace workspace, AgentThread thread) =>
+      !(thread.isOpen && thread.session.lastTurnFromUser) &&
+      (workspace.isDelegatedChildThread(thread) ||
+          (_reports?.reportsBack(thread) ?? false));
+
+  /// Whether [thread] has work of its own out with other conversations, or
+  /// back and not taken up yet: its turn over, it goes on by itself.
+  static bool awaitsReports(AgentThread thread) =>
+      _reports?.awaitsReports(thread) ?? false;
 
   static SessionStartLimiter _startLimiter = SessionStartLimiter();
 
@@ -2924,27 +2932,54 @@ abstract final class SessionTools {
 
   /// The conversations [session] handed work to (session_new,
   /// session_send) or heard from, in the order it first did: as its steps
-  /// and messages say, from run to run.
+  /// and messages say, from run to run. Not one only heard from that handed
+  /// it its own work.
   static List<AgentThread> handedFrom(
     ChatSession session,
     Workspace workspace, {
     AgentThread? Function(String id)? lookup,
   }) {
     final ids = <String>{};
+    final given = <String>{};
     for (var i = 0; i < session.itemCount; i++) {
-      if (handedIdOf(session.itemAt(i)) case final id?) ids.add(id);
+      final item = session.itemAt(i);
+      if (handedIdOf(item) case final id?) {
+        ids.add(id);
+        if (item is ToolCallItem) given.add(id);
+      }
     }
     if (ids.isEmpty) return const [];
     final resolve = lookup ?? (String id) => threadOf(workspace, id);
+    final own = switch (session.sessionId) {
+      final id? => resolve(id),
+      null => null,
+    };
     final seen = Set<AgentThread>.identity();
     final threads = <AgentThread>[];
     for (final id in ids) {
-      if (resolve(id) case final thread? when seen.add(thread)) {
-        threads.add(thread);
+      final thread = resolve(id);
+      if (thread == null ||
+          (!given.contains(id) &&
+              own != null &&
+              handsTo(workspace, thread, own))) {
+        continue;
       }
+      if (seen.add(thread)) threads.add(thread);
     }
     return threads;
   }
+
+  /// Whether [thread] is known to have handed [other] work: [other] is listed
+  /// under it, or it started or wrote to it in this run.
+  static bool handsTo(
+    Workspace workspace,
+    AgentThread thread,
+    AgentThread other,
+  ) =>
+      identical(workspace.parentOf(other), thread) ||
+      (thread.id != null &&
+          workspace.orchestratorParentSessionIdOfThread(other) == thread.id) ||
+      (_reports?.mine[thread.id]?.contains(other) ?? false);
 
   static final _started = RegExp(r'^Started: (\S+)');
 
@@ -3141,6 +3176,8 @@ abstract final class SessionTools {
         );
         return '$name stopped on an error: $errorText.$rateLimitNote${reply()}';
       }(),
+      _State.done when session.lastTurnInterrupted =>
+        '$name was stopped before it was done.${reply()}',
       _State.done => '$name is done.${reply()}',
     };
   }
@@ -3180,6 +3217,17 @@ abstract final class SessionTools {
               'before.$rateLimitNote',
         );
       }(),
+      _State.done when session.lastTurnInterrupted => (
+        text: [
+          (_reports?.workspace.l10n() ?? englishLocalizations).sessionStopped,
+          ?reply,
+        ].join('\n\n'),
+        note:
+            '$name was stopped before it was done'
+            '${reply == null ? '' : ': the message has what it said before'}. '
+            'Do not count its work as finished, nor have it go on unless the '
+            'user asks.',
+      ),
       _ => (
         text: reply ?? '…',
         note: reply == null
@@ -3340,6 +3388,17 @@ class _Reports {
   final List<(String, AgentThread, ({String text, String note}))> _undelivered =
       [];
 
+  /// The turn each was last told of the end of, as that turn's end.
+  final Expando<int> _toldEnd = Expando();
+
+  /// The agents given a report, with their last turn's end then: the turn
+  /// that takes it up is to come, or under way.
+  final Expando<int> _given = Expando();
+
+  /// Those at work by their queue alone, their sessions listened to (see
+  /// [_lookAsItDrains]).
+  final Set<AgentThread> _draining = Set.identity();
+
   /// Non-orchestrator background conversations spawned via `session_new` that
   /// should release their idle kernel runtime once out of view.
   final Set<AgentThread> _backgroundOwned = Set.identity();
@@ -3350,6 +3409,40 @@ class _Reports {
   /// before the first turn starts) and on archive/delete.
   final Map<AgentThread, _State> _lockWas = Map.identity();
   bool _disposed = false;
+
+  /// Whether [thread]'s last turn, over or not, was for another agent.
+  bool reportsBack(AgentThread thread) {
+    if (_told[thread]?.any(_listens) ?? false) return true;
+    return switch (_toldEnd[thread]) {
+      final end? => thread.isOpen && thread.session.lastTurnEndSeq == end,
+      null => false,
+    };
+  }
+
+  /// Whether the agent of session [by] is there to be told.
+  bool _listens(String by) =>
+      !(SessionTools._threadWithId(workspace, by)?.archived ?? true);
+
+  bool awaitsReports(AgentThread thread) {
+    if (_given[thread] case final end?) {
+      // Still queued behind a turn, or taken up and not answered.
+      if (thread.isOpen &&
+          (thread.session.lastTurnEndSeq == end ||
+              thread.session.queued.any((entry) => !entry.$2.held))) {
+        return true;
+      }
+      _given[thread] = null;
+    }
+    final id = thread.id;
+    if (id == null) return false;
+    return _told.entries.any(
+          (entry) =>
+              entry.value.contains(id) &&
+              !entry.key.archived &&
+              workspace.threads.contains(entry.key),
+        ) ||
+        _undelivered.any((report) => report.$1 == id);
+  }
 
   void follow(String by, AgentThread thread) {
     (mine[by] ??= {}).add(thread);
@@ -3574,6 +3667,23 @@ class _Reports {
     }
   }
 
+  /// Looks again as [thread]'s session next changes ([_look] asks again while
+  /// it is at work by its queue alone). A message taken back from the queue
+  /// (stopped from the strip, say) does not change what the workspace shows of
+  /// it, so nothing else would tell of it, or one waiting on it would be told
+  /// it twice.
+  void _lookAsItDrains(AgentThread thread) {
+    if (!_draining.add(thread)) return;
+    final session = thread.session;
+    void listener() {
+      session.removeListener(listener);
+      _draining.remove(thread);
+      if (!_disposed) _changed();
+    }
+
+    session.addListener(listener);
+  }
+
   void _look() {
     final threads = workspace.threads.toSet();
     for (final MapEntry(key: thread, value: told) in [..._told.entries]) {
@@ -3584,6 +3694,9 @@ class _Reports {
       final now = SessionTools._stateOf(thread);
       final was = _was[thread];
       _was[thread] = now;
+      if (now == _State.running && thread.status != ThreadStatus.running) {
+        _lookAsItDrains(thread);
+      }
       if (now == was) continue;
       final tell = switch (now) {
         _State.waiting => true,
@@ -3592,6 +3705,9 @@ class _Reports {
         _ => false,
       };
       if (!tell) continue;
+      if (now != _State.waiting && thread.isOpen && told.any(_listens)) {
+        _toldEnd[thread] = thread.session.lastTurnEndSeq;
+      }
       for (final by in [...told]) {
         // Told it once: until written to again; but what it waits on the
         // user for, it goes on from.
@@ -3629,6 +3745,7 @@ class _Reports {
         continue;
       }
       _undelivered.remove(report);
+      _given[agent] = session.lastTurnEndSeq;
       final fromId = SessionTools.idOf(from);
       final displayName =
           SessionTools._sameOrchestrationDisplayName(to, from) ?? from.title;

@@ -342,6 +342,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         case TurnEnded(:final turnId, :final interrupted):
           final wasUserStop = _userStoppedTurnId == turnId;
           _lastTurnUserStopped = wasUserStop;
+          if (!_transcript.lastTurnUnprompted) {
+            _lastTurnFromUser = _userTurns.remove(turnId);
+          }
           if (wasUserStop) _userStoppedTurnId = null;
           final kernelHandlesErrorHold = switch (_kernel) {
             final QueuesMessages q => q.holdsQueuedOnError,
@@ -1286,17 +1289,29 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Copies the conversation into a new session titled [title] (see
   /// [ForksConversation.fork]): all of it but a turn under way, or up to
   /// the user's message [before] (by its id) when given; null when it
-  /// could not.
-  Future<SessionRecord?> fork({required String title, String? before}) async {
+  /// could not. [underWay], the turn under way too, where the kernel can
+  /// (see [ForksUnderWay]).
+  Future<SessionRecord?> fork({
+    required String title,
+    String? before,
+    bool underWay = false,
+  }) async {
     if (_kernel case final ForksConversation kernel when kernel.canFork) {
-      before ??= switch (_transcript.activeTurn) {
-        final turn? when _transcript.indexOf(turn) != null => turn,
-        _ => null,
-      };
+      if (!underWay || !_forksUnderWay) {
+        before ??= switch (_transcript.activeTurn) {
+          final turn? when _transcript.indexOf(turn) != null => turn,
+          _ => null,
+        };
+      }
       return kernel.fork(before: before, title: title);
     }
     return null;
   }
+
+  bool get _forksUnderWay => switch (_kernel) {
+    final ForksUnderWay kernel => kernel.forksUnderWay,
+    _ => false,
+  };
 
   /// Where a fork from the end of the turn item [index] ends (see [fork]):
   /// before the user's next message, by its id, or at the end (null) when
@@ -1316,15 +1331,21 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return (before: null);
   }
 
-  /// The id of the last item a fork made now would hold (see [fork]): all
-  /// of it but a turn under way. Null with nothing before that, or where
-  /// that item has no id of its own.
+  /// The id of the last item a fork made now with the turn under way would
+  /// hold (see [fork]): the last there is but messages still queued, or the
+  /// last before the turn where the kernel cannot copy it. Null with none,
+  /// or where that item has no id of its own.
   String? get forkEndsAt {
-    final at = switch (_transcript.activeTurn) {
-      final turn? => _transcript.indexOf(turn) ?? _transcript.length,
-      null => _transcript.length,
+    final end = switch (_transcript.activeTurn) {
+      final turn? when !_forksUnderWay =>
+        _transcript.indexOf(turn) ?? _transcript.length,
+      _ => _transcript.length,
     };
-    return at == 0 ? null : _transcript.idAt(at - 1);
+    for (var i = end - 1; i >= 0; i--) {
+      if (_transcript.itemAt(i) case UserMessageItem(queued: true)) continue;
+      return _transcript.idAt(i);
+    }
+    return null;
   }
 
   /// The id of the item at [index], as its kernel gave it; null for one
@@ -1989,6 +2010,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   int get userSendSeq => _userSendSeq;
   int _userSendSeq = 0;
 
+  /// Whether the last turn to end was asked for by the user, writing here or
+  /// on their phone: not by another agent, nor the app. A turn the agent
+  /// took up on its own (a report from the background) is as the one before.
+  bool get lastTurnFromUser => _lastTurnFromUser;
+  bool _lastTurnFromUser = false;
+
+  /// The turns under way or queued that the user's own messages start.
+  final Set<String> _userTurns = {};
+
   String? send(
     ComposerMessage message, {
     bool now = false,
@@ -2120,6 +2150,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     // history edit box immediately rather than on a later unrelated event.
     final countsAsUserSend = fromUser && !isAgentMessage;
     if (countsAsUserSend) _userSendSeq++;
+    // Sent again as edited or retried, it has a place and no [fromUser].
+    if ((fromUser || from != null) && !isAgentMessage) _userTurns.add(turn.id);
     if (!wasBusy) _lastTurnUserStopped = false;
     final prevUserStoppedTurnId = _userStoppedTurnId;
     if (wasBusy && now) _userStoppedTurnId = _transcript.activeTurn;
@@ -2127,6 +2159,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _kernel.send(turn);
     } catch (_) {
       _pendingQueuedIds.remove(turn.id);
+      _userTurns.remove(turn.id);
       _queuedMeta.remove(turn.id);
       _queueOrder.remove(turn.id);
       _userStoppedTurnId = prevUserStoppedTurnId;
@@ -2228,6 +2261,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       final oldId = entry.key;
       final newId = entry.value;
       if (oldId == newId) continue;
+      if (_userTurns.remove(oldId)) _userTurns.add(newId);
       if (_heldQueued.containsKey(oldId) || _heldQueued.containsKey(newId)) {
         continue;
       }

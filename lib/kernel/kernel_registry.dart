@@ -29,6 +29,7 @@ abstract final class KernelRegistry {
       searchEarlierHistory: searchClaudeEarlierHistory,
       readGoal: readClaudeGoal,
       forkSession: forkClaudeSession,
+      forksUnderWay: claudeForksUnderWay,
       usageOffBy: () => claudeUsageOffByAt(context.cwd),
       rejectTooOld: rejectTooOldClaude,
     ),

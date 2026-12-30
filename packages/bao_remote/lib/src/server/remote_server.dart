@@ -626,6 +626,7 @@ class RemoteServer {
         args['into'] as String,
         before: args['before'] as String?,
         title: args['title'] as String?,
+        underWay: args['underWay'] as bool? ?? false,
       );
     };
     handlers[RemoteProtocol.claudeUsageOffBy] = (_, _) async {
@@ -828,6 +829,7 @@ class RemoteServer {
     dataDir: dataDir,
     muxPort: _mux?.port,
     muxToken: _mux?.token,
+    forksUnderWay: true,
   );
 
   /// This machine, as mason names it.

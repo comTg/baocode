@@ -3037,7 +3037,7 @@ abstract class AppLocalizations {
   /// How a conversation handed work stands, in the strip over the composer.
   ///
   /// In en, this message translates to:
-  /// **'{status, select, running{Working} waiting{Waiting on you} done{Done} failed{Failed} other{}}'**
+  /// **'{status, select, running{Working} waiting{Waiting on you} done{Done} failed{Failed} stopped{Stopped} other{}}'**
   String sessionStatus(String status);
 
   /// Goes to a conversation that waits on the user, to answer it there.
@@ -3045,6 +3045,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Answer'**
   String get sessionAnswer;
+
+  /// A conversation's report back to the one that handed it work, its turn cut short; what it said before follows, if anything.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped before it was done.'**
+  String get sessionStopped;
 
   /// No description provided for @sessionShowMore.
   ///
@@ -3819,6 +3825,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.'**
   String get forkUnavailable;
+
+  /// Shown when copying the conversation for /btw, /fork or Fork failed; the error is the last thing in the conversation.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t copy this conversation. The end of it says why.'**
+  String get forkFailed;
 
   /// The arrow on a sidebar row with sub-conversations listed under it: no longer lists them.
   ///

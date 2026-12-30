@@ -186,7 +186,8 @@ void main() {
         'session': testsId,
         'seconds': 10,
       }, from: leadId),
-      startsWith('$testsId ("Tests") is done.'),
+      // Its turn cut short (see settle).
+      startsWith('$testsId ("Tests") was stopped before it was done.'),
     );
 
     // At work: queued behind its turn, not cutting it short.
@@ -281,6 +282,7 @@ void main() {
     expect(card(tests).fromSession, boss.id);
     expect(card(boss).fromSession, tests.id);
     expect(SessionTools.handedFrom(boss.session, workspace), [tests]);
+    expect(SessionTools.handedFrom(tests.session, workspace), isEmpty);
     await settle(boss);
 
     // Waited on: said by the wait, not told again.
@@ -309,6 +311,56 @@ void main() {
       }, from: boss.id),
       'It edited no files.',
     );
+  });
+
+  test('one the user stopped reports back as stopped, not done', () async {
+    final boss = await lead();
+    final tests = started(
+      await call('session_new', {
+        'text': 'long running task',
+        'title': 'Tests',
+      }, from: boss.id),
+    );
+    await until(
+      () => tests.session.sessionId != null && tests.session.isStreaming,
+    );
+    written.clear();
+    await settle(tests);
+    await until(() => fromAgents(boss).isNotEmpty);
+    final (from, report) = fromAgents(boss).single;
+    expect(from, 'Tests');
+    expect(report, startsWith('Stopped before it was done.'));
+    await until(() => '$written'.contains('Do not count its work as finished'));
+    await settle(boss);
+    expect(
+      await call('session_wait', {
+        'session': SessionTools.idOf(tests),
+        'seconds': 10,
+      }, from: boss.id),
+      startsWith(
+        '${SessionTools.idOf(tests)} ("Tests") was stopped before it was done.',
+      ),
+    );
+  });
+
+  test('one written to does not count the one that wrote to it as handed '
+      'work', () async {
+    final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(links.dispose);
+    final boss = await lead();
+    final tests = workspace.startAgent(workspace.projectAt(app));
+    workspace.rename(tests, 'Tests');
+    tests.session.send(const ComposerMessage(text: 'run the tests'));
+    await settle(tests);
+    await call('session_send', {
+      'session': SessionTools.idOf(tests),
+      'text': 'and lint (quick)',
+    }, from: boss.id);
+    await until(() => fromAgents(tests).isNotEmpty);
+    // Not listed under it: known by the writing alone.
+    expect(workspace.parentOf(tests), isNull);
+    expect(SessionTools.handedFrom(tests.session, workspace), isEmpty);
+    expect(links.handedFrom(tests.session).value, isEmpty);
   });
 
   test('one waiting on the user says what for; not written to then; '

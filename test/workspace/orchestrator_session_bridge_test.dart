@@ -46,7 +46,7 @@ void main() {
         descriptor,
         context,
         forkSession: supportFork
-            ? (cwd, sourceId, into, {before, title}) async {
+            ? (cwd, sourceId, into, {before, title, underWay = false}) async {
                 forkedCalls.add((cwd, sourceId, into, title));
                 return p.join(cwd, '$into.jsonl');
               }
