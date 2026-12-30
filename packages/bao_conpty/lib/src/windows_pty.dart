@@ -403,6 +403,10 @@ final class WindowsPty extends Pty {
   /// Closes the console: what still runs in it gets CTRL_CLOSE_EVENT; with
   /// [terminate], the process is ended too, as node-pty's kill does.
   ///
+  /// The job ends nothing here: it is for an app that dies without closing
+  /// its terminals, and what was started apart from one (no console of it)
+  /// goes on past it.
+  ///
   /// ClosePseudoConsole waits for the console to go (up to seconds before
   /// Windows 11 24H2), so it runs as the start routine of a thread of its
   /// own, not a Dart isolate's (see [ConsolePoll]): it takes one
@@ -412,6 +416,8 @@ final class WindowsPty extends Pty {
     if (_consoleClosing) return;
     _consoleClosing = true;
     _terminate = terminate;
+    // At once: the app may be gone before the console is.
+    if (_job != 0) _releaseJob(_job);
     resume();
     _flush?.cancel();
     _closer = _createThread(
@@ -434,12 +440,7 @@ final class WindowsPty extends Pty {
   }
 
   void _consoleGone() {
-    if (_terminate) {
-      if (_job != 0) {
-        _terminateJobObject(_job, 1);
-      }
-      _terminateProcess(_process, 1);
-    }
+    if (_terminate) _terminateProcess(_process, 1);
     _consoleClosed = true;
     _finish();
   }
@@ -757,27 +758,34 @@ const _jobObjectLimitKillOnJobClose = 0x00002000;
 int _createKillOnCloseJob(int processHandle) {
   final job = _createJobObjectW(nullptr, nullptr);
   if (job == 0) return 0;
+  if (!_setJobLimits(
+        job,
+        _jobObjectLimitKillOnJobClose | _jobObjectLimitBreakawayOk,
+      ) ||
+      _assignProcessToJobObject(job, processHandle) == 0) {
+    _closeHandle(job);
+    return 0;
+  }
+  return job;
+}
+
+/// Takes `KILL_ON_JOB_CLOSE` off [job]: what is in it goes on once its
+/// handle is closed.
+void _releaseJob(int job) => _setJobLimits(job, _jobObjectLimitBreakawayOk);
+
+bool _setJobLimits(int job, int flags) {
   final heap = _Heap();
   try {
     final size = sizeOf<_JobObjectExtendedLimitInformation>();
     final info = heap<_JobObjectExtendedLimitInformation>(size);
-    info.ref.basicLimitInformation.limitFlags =
-        _jobObjectLimitKillOnJobClose | _jobObjectLimitBreakawayOk;
-    if (_setInformationJobObject(
+    info.ref.basicLimitInformation.limitFlags = flags;
+    return _setInformationJobObject(
           job,
           _jobObjectExtendedLimitInformation,
           info.cast(),
           size,
-        ) ==
-        0) {
-      _closeHandle(job);
-      return 0;
-    }
-    if (_assignProcessToJobObject(job, processHandle) == 0) {
-      _closeHandle(job);
-      return 0;
-    }
-    return job;
+        ) !=
+        0;
   } finally {
     heap.free();
   }

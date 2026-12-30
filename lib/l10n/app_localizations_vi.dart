@@ -17601,4 +17601,8 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get desktopLinkDeleteDetail =>
       'It is deleted on that computer and can\'t be restored from here.';
+
+  @override
+  String get generalSettingsLoginItem =>
+      'Khởi động vào khay hệ thống khi đăng nhập';
 }

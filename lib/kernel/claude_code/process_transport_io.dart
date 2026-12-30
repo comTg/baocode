@@ -31,7 +31,10 @@ class ProcessTransport implements ClaudeCodeTransport {
   ProcessTransport._(this._process, {this.executable}) {
     _live.add(this);
     if (_process is! IsolateProcess) {
-      _childJob = WindowsChildJob.attach(_process.pid);
+      _childJob = WindowsChildJob.attach(
+        _process.pid,
+        sparesStartedApart: true,
+      );
       if (_childJob == null) {
         trackManagedChildProcess(_process.pid);
       }
@@ -263,6 +266,7 @@ class ProcessTransport implements ClaudeCodeTransport {
         includeParentEnvironment: Platform.isWindows,
         // An npm shim is a `.cmd`, which only the shell can run.
         runInShell: cli.throughShell,
+        sparesStartedApart: true,
       );
       // Read as it starts; gone with it.
       unawaited(process.exitCode.then((_) => deleteFiles()));
@@ -409,7 +413,7 @@ class ClaudeProcessRegistry extends ChildProcessRegistry {
     super.ownPid,
     super.lookup,
     super.signal,
-  }) : super(recognizes: _isClaude);
+  }) : super(recognizes: _isClaude, holdsInAppJob: false);
 
   static bool _isClaude(String command) =>
       command.contains('claude') && command.contains('stream-json');

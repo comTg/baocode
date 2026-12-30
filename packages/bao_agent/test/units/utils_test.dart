@@ -833,6 +833,45 @@ void main() {
       expect(closedOnly, [202]);
     });
 
+    test("an agent's job lets go of what is in it, and what is still its "
+        'own is ended by its parent links', () async {
+      final events = <String>[];
+      WindowsChildJob job(int handle) => WindowsChildJob.forTest(
+        rootPid: 9000,
+        handle: handle,
+        terminateHandle: (h) {
+          events.add('terminate:$h');
+          return true;
+        },
+        closeHandle: (h) => events.add('close:$h'),
+        releaseHandle: (h) => events.add('release:$h'),
+      );
+
+      // Released before it is closed: closing it would end all in it.
+      job(1)
+        ..close()
+        ..close();
+      expect(events, ['release:1', 'close:1']);
+
+      events.clear();
+      final killed = job(2);
+      await killTree(
+        9000,
+        windows: true,
+        exited: Completer<void>().future,
+        childJob: killed,
+        windowsIsAlive: (_) => false,
+        windowsSnapshot: (pid) =>
+            ProcessTreeSnapshot(rootPid: pid, descendants: const [9001]),
+        windowsTaskkill: (pid) async => events.add('taskkill:$pid'),
+        windowsReapSurvivors: (snapshot) =>
+            events.add('reap:${snapshot.descendants.join(",")}'),
+      );
+      expect(events, ['release:2', 'close:2', 'taskkill:9000', 'reap:9001']);
+      expect(killed.terminateAndClose(), isFalse);
+      expect(killed.wasTerminated, isFalse);
+    });
+
     test(
       'killTree on Windows terminates WindowsChildJob first and skips '
       'taskkill when process exits cleanly, falling back on failure',

@@ -62,8 +62,8 @@ abstract interface class StashDisk {
   /// The bytes of what the text gives as [path].
   Future<Uint8List?> readAsset(String path);
 
-  /// Something in the folder changed (another app wrote a stash).
-  Stream<void> get changes;
+  /// Files changed outside this app, or null to check the whole folder.
+  Stream<Set<int>?> get changes;
 }
 
 /// [path] as the text gives it resolved against the stash folder [root].
@@ -93,10 +93,10 @@ class MemoryStashDisk implements StashDisk {
   final Map<String, Uint8List> assets = {};
   final Map<String, int> sizes = {};
   Map<String, Object?> meta = {};
-  final StreamController<void> _changes = StreamController.broadcast();
+  final StreamController<Set<int>?> _changes = StreamController.broadcast();
 
   /// Tells [changes] something changed, as another app's write would.
-  void touch() => _changes.add(null);
+  void touch([int? id]) => _changes.add(id == null ? null : {id});
 
   @override
   Future<Map<int, DateTime>> list() async => {
@@ -174,5 +174,5 @@ class MemoryStashDisk implements StashDisk {
   Future<Uint8List?> readAsset(String path) async => assets[path];
 
   @override
-  Stream<void> get changes => _changes.stream;
+  Stream<Set<int>?> get changes => _changes.stream;
 }

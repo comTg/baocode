@@ -4752,5 +4752,6 @@
   "desktopLinkAllowAlways": "始终允许",
   "desktopLinkSessionActionError": "无法在 {name} 上修改这个会话。",
   "desktopLinkDeletePrompt": "删除 {name} 上的「{title}」？",
-  "desktopLinkDeleteDetail": "会话会在那台电脑上删除，无法从这里恢复。"
+  "desktopLinkDeleteDetail": "会话会在那台电脑上删除，无法从这里恢复。",
+  "generalSettingsLoginItem": "登录系统时启动到托盘"
 }

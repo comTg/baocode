@@ -469,9 +469,10 @@ Future<void> main(List<String> arguments) async {
   // windows of the IDE's own, the chat's and those to open again; with
   // the IDE in the main window, its layout. Started for something (Open
   // with BaoCode or Fast Ide, the `code` command), that alone.
-  final request = AppPlatform.isMacOS
+  final started = LaunchRequest.of(arguments);
+  final request = AppPlatform.isMacOS && started != LaunchRequest.background
       ? await OpenRequests.launchRequest()
-      : LaunchRequest.of(arguments);
+      : started;
   await windows.prepareLaunch(request: request);
   if (request == LaunchRequest.agent) {
     // In a window of its own; without them, in the main window's chat.

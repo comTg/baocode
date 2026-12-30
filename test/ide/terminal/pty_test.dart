@@ -19,6 +19,9 @@ import 'package:path/path.dart' as p;
 void main() {
   late Directory dir;
   late File registryFile;
+  // Read before the setUp below puts another in its place: what the app
+  // ends a leftover with.
+  final appRegistry = PtyProcesses.registry;
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('baocode-pty');
@@ -189,5 +192,32 @@ void main() {
     await PtyProcesses.stopAll(timeout: const Duration(milliseconds: 500));
     expect(await first.exitCode.timeout(timeout), -PtySignal.hangup.number);
     expect(await second.exitCode.timeout(timeout), -PtySignal.kill.number);
+  });
+
+  test('a leftover terminal is hung up alone: what was started from it goes '
+      'on', () async {
+    // A shell that a hangup does not end, and a program it started.
+    final shell = await Process.start('/bin/sh', [
+      '-c',
+      "trap '' HUP; sleep 30 >/dev/null 2>&1 & echo \$!; wait",
+    ]);
+    final started = int.parse(
+      await shell.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .first
+          .timeout(timeout),
+    );
+    addTearDown(() {
+      Process.killPid(started, ProcessSignal.sigkill);
+      Process.killPid(shell.pid, ProcessSignal.sigkill);
+    });
+
+    expect(appRegistry.holdsInAppJob, isFalse);
+    appRegistry.signal(shell.pid);
+    // Past the time a tree is given before it is killed.
+    await Future<void>.delayed(const Duration(seconds: 2));
+    final state = await Process.run('ps', ['-o', 'stat=', '-p', '$started']);
+    expect('${state.stdout}'.trim(), startsWith('S'));
   });
 }

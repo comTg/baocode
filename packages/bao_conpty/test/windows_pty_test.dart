@@ -210,6 +210,47 @@ void main() {
       await pty.exitCode.timeout(timeout);
     });
 
+    test('a program started apart outlives the terminal', () async {
+      final script = File(p.join(dir.path, 'apart.ps1'))
+        ..writeAsStringSync(
+          r'$p = Start-Process ping -ArgumentList '
+          "'-n','30','127.0.0.1' -WindowStyle Hidden -PassThru\n"
+          r"Write-Host ('started=' + $p.Id + ';')"
+          '\nStart-Sleep 30\n',
+        );
+      final pty = await WindowsPty.start(
+        PtyLaunch(
+          executable: 'powershell.exe',
+          arguments: [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            script.path,
+          ],
+          workingDirectory: dir.path,
+        ),
+        Platform.environment,
+      );
+      final printed = StringBuffer();
+      const Utf8Decoder(allowMalformed: true)
+          .bind(pty.output)
+          .listen(printed.write);
+      final started = RegExp(r'started=(\d+);');
+      final deadline = DateTime.now().add(timeout);
+      while (!started.hasMatch(printed.toString())) {
+        expect(DateTime.now().isBefore(deadline), isTrue, reason: '$printed');
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      final apart = int.parse(started.firstMatch(printed.toString())![1]!);
+      addTearDown(() => Process.killPid(apart));
+
+      pty.kill();
+      await pty.exitCode.timeout(timeout);
+      final list = await Process.run('tasklist', ['/fi', 'PID eq $apart']);
+      expect('${list.stdout}'.toLowerCase(), contains('ping.exe'));
+    });
+
     test('paused, its output stops and the process waits; resumed, it '
         'goes on to the end', () async {
       final (pty, printed) = await cmd(

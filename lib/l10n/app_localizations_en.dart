@@ -17613,4 +17613,7 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get desktopLinkDeleteDetail =>
       'It is deleted on that computer and can\'t be restored from here.';
+
+  @override
+  String get generalSettingsLoginItem => 'Start in the tray at login';
 }

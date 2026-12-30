@@ -365,6 +365,11 @@ abstract interface class RunsBackgroundTasks {
   bool get interruptStopsBackgroundTasks;
 }
 
+/// Tells whether it is at work, past the turns it reports too.
+abstract interface class ReportsWork {
+  bool get atWork;
+}
+
 /// Takes messages while busy, and runs them in turn.
 abstract interface class QueuesMessages {
   /// Whether this kernel itself transitions queued prompts into composer hold

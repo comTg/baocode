@@ -479,13 +479,20 @@ bool trackManagedChildProcess(int childPid) {
 /// in kernel space via [terminateAndClose] without spawning `taskkill.exe` or
 /// racing PID reuse, while still guaranteeing kernel-enforced teardown if
 /// BaoCode crashes.
+///
+/// An agent's job (`sparesStartedApart`) is for that last case alone: the
+/// programs the agent starts apart are to go on as its conversation closes
+/// and as the app quits, so closing or terminating it only lets go of what is
+/// in it, and what is still the process's own is ended by its parent links
+/// (`taskkill /T` and the snapshot's survivors).
 class WindowsChildJob {
   WindowsChildJob._(
     this.rootPid,
     this._handle,
     this._terminateHandle,
-    this._closeHandle,
-  );
+    this._closeHandle, [
+    this._releaseHandle,
+  ]);
 
   /// Creates a test double backed by injected Win32 handle callbacks so job
   /// lifecycle and idempotency can be tested on every platform.
@@ -494,13 +501,23 @@ class WindowsChildJob {
     int handle = 1,
     required bool Function(int handle) terminateHandle,
     required void Function(int handle) closeHandle,
-  }) => WindowsChildJob._(rootPid, handle, terminateHandle, closeHandle);
+    void Function(int handle)? releaseHandle,
+  }) => WindowsChildJob._(
+    rootPid,
+    handle,
+    terminateHandle,
+    closeHandle,
+    releaseHandle,
+  );
 
   final int rootPid;
   int _handle;
   bool _terminated = false;
   final bool Function(int handle) _terminateHandle;
   final void Function(int handle) _closeHandle;
+
+  /// Takes `KILL_ON_JOB_CLOSE` off the job; null for one that ends all in it.
+  final void Function(int handle)? _releaseHandle;
 
   /// Whether the underlying Win32 Job Object handle has been closed.
   bool get isClosed => _handle == 0;
@@ -511,7 +528,11 @@ class WindowsChildJob {
   /// Creates a dedicated `KILL_ON_JOB_CLOSE` Win32 Job Object (without
   /// `BREAKAWAY_OK`) and assigns [childPid] to it. Returns `null` on
   /// non-Windows platforms or if Win32 rejects job assignment.
-  static WindowsChildJob? attach(int childPid) {
+  /// [sparesStartedApart] for an agent's process (see the class).
+  static WindowsChildJob? attach(
+    int childPid, {
+    bool sparesStartedApart = false,
+  }) {
     if (!Platform.isWindows || childPid <= 1 || childPid == pid) return null;
     final win32 = _Win32.instance;
     if (win32 == null) return null;
@@ -522,12 +543,18 @@ class WindowsChildJob {
       handle,
       win32.terminateJobObject,
       win32.closeHandle,
+      sparesStartedApart ? win32.releaseJobObject : null,
     );
   }
 
   /// Atomically terminates every process in this job via Win32
-  /// `TerminateJobObject` and closes the handle. Idempotent.
+  /// `TerminateJobObject` and closes the handle. Idempotent. An agent's job
+  /// is only let go of, and this is false: the caller ends the tree.
   bool terminateAndClose() {
+    if (_releaseHandle != null) {
+      close();
+      return false;
+    }
     final handle = _handle;
     if (handle == 0) return _terminated;
     _handle = 0;
@@ -543,11 +570,13 @@ class WindowsChildJob {
 
   /// Closes the Win32 Job Object handle. Because `KILL_ON_JOB_CLOSE` is set,
   /// closing the last handle also reaps any surviving descendants in this job
-  /// and frees the kernel handle. Idempotent.
+  /// and frees the kernel handle; an agent's job has it taken off first, so
+  /// they go on. Idempotent.
   void close() {
     final handle = _handle;
     if (handle == 0) return;
     _handle = 0;
+    _releaseHandle?.call(handle);
     _closeHandle(handle);
   }
 }
@@ -729,6 +758,7 @@ const _stillActive = 259;
 const _errorAccessDenied = 5;
 const _th32csSnapProcess = 0x00000002;
 const _jobObjectExtendedLimitInformation = 9;
+const _jobObjectLimitBreakawayOk = 0x00000800;
 const _jobObjectLimitKillOnJobClose = 0x00002000;
 
 final class _FileTime extends Struct {
@@ -988,6 +1018,14 @@ final class _Win32 {
     // triggering KILL_ON_JOB_CLOSE across the entire descendant tree.
     final job = _createJobObjectW(nullptr, nullptr);
     if (job == 0) return 0;
+    if (!_setLimits(job, _jobObjectLimitKillOnJobClose)) {
+      _closeHandle(job);
+      return 0;
+    }
+    return job;
+  }
+
+  bool _setLimits(int job, int flags) {
     final heap = _getProcessHeap();
     final size = sizeOf<_JobObjectExtendedLimitInformation>();
     final info = _heapAlloc(
@@ -995,23 +1033,16 @@ final class _Win32 {
       _heapZeroMemory,
       size,
     ).cast<_JobObjectExtendedLimitInformation>();
-    if (info == nullptr) {
-      _closeHandle(job);
-      return 0;
-    }
+    if (info == nullptr) return false;
     try {
-      info.ref.basicLimitInformation.limitFlags = _jobObjectLimitKillOnJobClose;
-      if (_setInformationJobObject(
+      info.ref.basicLimitInformation.limitFlags = flags;
+      return _setInformationJobObject(
             job,
             _jobObjectExtendedLimitInformation,
             info.cast(),
             size,
-          ) ==
-          0) {
-        _closeHandle(job);
-        return 0;
-      }
-      return job;
+          ) !=
+          0;
     } finally {
       _heapFree(heap, 0, info.cast());
     }
@@ -1064,6 +1095,12 @@ final class _Win32 {
 
   bool terminateJobObject(int jobHandle) =>
       jobHandle != 0 && _terminateJobObject(jobHandle, 1) != 0;
+
+  /// Takes `KILL_ON_JOB_CLOSE` off [jobHandle]: what is in it goes on once it
+  /// is closed, and may still break away as it asks to.
+  void releaseJobObject(int jobHandle) {
+    if (jobHandle != 0) _setLimits(jobHandle, _jobObjectLimitBreakawayOk);
+  }
 
   void closeHandle(int handle) {
     if (handle != 0) _closeHandle(handle);

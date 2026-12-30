@@ -252,6 +252,28 @@ void main() {
       expect(killed.childJobCloseCountForTesting, 1);
     });
 
+    test("an agent's child job is let go of, never terminated", () async {
+      final agent = await IsolateProcess.startWithSimulatedChildJobForTesting(
+        Platform.isWindows ? 'cmd' : '/bin/sh',
+        Platform.isWindows
+            ? ['/c', 'ping -n 20 127.0.0.1 >nul']
+            : ['-c', 'sleep 20'],
+        sparesStartedApart: true,
+      );
+      final terminator = isolateProcessJobTerminator(agent)!;
+      // Not ended by the job: the caller ends the tree itself.
+      expect(await terminator(), isFalse);
+      await stopProcessTree(
+        agent.pid,
+        exited: agent.exitCode.then<void>((_) {}),
+        force: true,
+        terminateJob: terminator,
+      );
+      await _waitUntil(() => agent.isFinalizedForTesting);
+      expect(agent.childJobTerminateCountForTesting, 0);
+      expect(agent.childJobCloseCountForTesting, 1);
+    });
+
     test(
       'startDetachedOnProcessIsolate starts detached child off-thread',
       () async {

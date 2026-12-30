@@ -1689,31 +1689,38 @@ abstract final class SessionTools {
                   await _opened(thread);
                 }
                 final session = thread.session;
-                if (bridge != null && resolvedAgentId != null) {
-                  bridge.selectModelForAgent(
-                    session,
-                    resolvedAgentId,
-                    effectiveModelId,
-                    effort: requestedEffort,
-                  );
-                } else {
-                  if (fallbackCallerModel != null) {
-                    _select(session.models, fallbackCallerModel.id);
-                  }
-                  if (requestedEffort != null) {
-                    _selectEffortIfPresent(
+                // Picked for it alone: not what the user's next new agents
+                // start with (here and in session_send).
+                workspace.pickFor(thread, () {
+                  if (bridge != null && resolvedAgentId != null) {
+                    bridge.selectModelForAgent(
                       session,
-                      fallbackCallerModel?.id ?? effectiveModelId ?? '',
-                      requestedEffort,
+                      resolvedAgentId,
+                      effectiveModelId,
+                      effort: requestedEffort,
                     );
+                  } else {
+                    if (fallbackCallerModel != null) {
+                      _select(session.models, fallbackCallerModel.id);
+                    }
+                    if (requestedEffort != null) {
+                      _selectEffortIfPresent(
+                        session,
+                        fallbackCallerModel?.id ?? effectiveModelId ?? '',
+                        requestedEffort,
+                      );
+                    }
                   }
-                }
+                });
                 // A bot's leave (all, with no one at the computer) not passed on:
                 // the user's default for new conversations.
                 if (!isBotCaller) {
                   if (caller?.session.selected(KernelChoiceKind.permission)
                       case final permission?) {
-                    _select(session.permissions, permission);
+                    workspace.pickFor(
+                      thread,
+                      () => _select(session.permissions, permission),
+                    );
                   }
                   if (caller != null &&
                       !workspace.isAppFolder(caller.project.path)) {
@@ -1859,7 +1866,6 @@ abstract final class SessionTools {
               ? null
               : parsePluginModelRef(requestedModel);
 
-          String? selectedModelId;
           if (requestedAgent != null || requestedModel != null) {
             String? targetAgent;
             String? effectiveModel = requestedModel;
@@ -1969,12 +1975,15 @@ abstract final class SessionTools {
                     'restart it on another upstream. Try again once its turn '
                     'ends (session_wait).';
               }
-              selectedModelId = candidate?.id ?? effectiveModel;
-              bridge.selectModelForAgent(
-                session,
-                targetAgent,
-                candidate?.id ?? effectiveModel,
-                effort: requestedEffort,
+              final agentId = targetAgent;
+              workspace.pickFor(
+                thread,
+                () => bridge.selectModelForAgent(
+                  session,
+                  agentId,
+                  candidate?.id ?? effectiveModel,
+                  effort: requestedEffort,
+                ),
               );
             } else if (requestedModel != null) {
               final model = _modelNamed(targetOptions, requestedModel);
@@ -1983,18 +1992,18 @@ abstract final class SessionTools {
                     'restart it on another upstream. Try again once its turn '
                     'ends (session_wait).';
               }
-              selectedModelId = model.id;
-              _select(session.models, model.id);
-              if (requestedEffort != null) {
-                _selectEffortIfPresent(
-                  session,
-                  selectedModelId,
-                  requestedEffort,
-                );
-              }
+              workspace.pickFor(thread, () {
+                _select(session.models, model.id);
+                if (requestedEffort != null) {
+                  _selectEffortIfPresent(session, model.id, requestedEffort);
+                }
+              });
             }
           } else if (requestedEffort != null) {
-            _selectEffortIfPresent(session, '', requestedEffort);
+            workspace.pickFor(
+              thread,
+              () => _selectEffortIfPresent(session, '', requestedEffort),
+            );
           }
 
           final handAsGoal = _isGoalCommand(text);

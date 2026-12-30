@@ -11057,5 +11057,6 @@
       }
     }
   },
-  "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here."
+  "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here.",
+  "generalSettingsLoginItem": "Start in the tray at login"
 }

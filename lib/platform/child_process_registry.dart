@@ -64,7 +64,8 @@ class _TrackedChild {
 /// `creationTime` and executable path via `GetProcessTimes` +
 /// `QueryFullProcessImageNameW` (in-memory FFI, zero subprocesses), so reused
 /// PIDs are never signaled by mistake. Additionally, [add] synchronously binds
-/// the child to BaoCode's `KILL_ON_JOB_CLOSE` managed Win32 Job Object.
+/// the child to BaoCode's `KILL_ON_JOB_CLOSE` managed Win32 Job Object, unless
+/// the list's children are not [holdsInAppJob].
 class ChildProcessRegistry {
   ChildProcessRegistry({
     required this.file,
@@ -74,6 +75,8 @@ class ChildProcessRegistry {
     this.lookup = psLookup,
     this.signal = _signal,
     this.recognizes = _never,
+    this.holdsInAppJob = true,
+    bool Function(int pid)? bindToAppJob,
     Future<int?> Function(int pid)? lookupPgid,
     Future<List<ProcessGroupMember>> Function(int pgid)? lookupGroupMembers,
     bool Function(int pgid)? signalGroup,
@@ -81,6 +84,7 @@ class ChildProcessRegistry {
     Future<bool> Function(int pid)? isParentAlive,
     DateTime Function()? now,
   }) : ownPid = ownPid ?? pid,
+       _bindToAppJob = bindToAppJob ?? trackManagedChildProcess,
        _ownPgidOverride = ownPgid,
        _isWindows = isWindows ?? Platform.isWindows,
        _lookupPgid =
@@ -103,6 +107,12 @@ class ChildProcessRegistry {
 
   /// Whether a command line is of this kind, for entries without one.
   final bool Function(String command) recognizes;
+
+  /// Whether [add] puts the child in the app's job (Windows), which ends it,
+  /// and all it started, as the app's process goes. Not terminals and agents:
+  /// what they start apart is to go on past a quit.
+  final bool holdsInAppJob;
+  final bool Function(int pid) _bindToAppJob;
 
   final Future<int?> Function(int pid)? _lookupPgid;
   final Future<List<ProcessGroupMember>> Function(int pgid) _lookupGroupMembers;
@@ -314,11 +324,11 @@ class ChildProcessRegistry {
 
   /// Records [child]; its command line (and PGID / Windows creation time) is
   /// looked up unless given. On Windows, immediately binds [child] to BaoCode's
-  /// `KILL_ON_JOB_CLOSE` managed Job Object before awaiting [reaped].
+  /// `KILL_ON_JOB_CLOSE` managed Job Object before awaiting [reaped] (see
+  /// [holdsInAppJob]).
   Future<void> add(int child, {String? command, int? pgid}) async {
-    if (Platform.isWindows) {
-      trackManagedChildProcess(child);
-    }
+    // Nothing to bind off Windows, which this tells.
+    if (holdsInAppJob) _bindToAppJob(child);
     await reaped;
     int? resolvedPgid = pgid;
     int? startedAt;

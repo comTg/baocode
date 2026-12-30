@@ -301,6 +301,13 @@ class AgentThread {
   /// The user named it: a title generated meanwhile is dropped.
   bool _named = false;
 
+  /// Being set up apart from the user's picks: what it is on is not what
+  /// their next new agents start with (see [Workspace.pickFor]).
+  bool _apart = false;
+
+  /// Was set up so, this run.
+  bool _pickedApart = false;
+
   /// Incremented on every explicit user rename (via [Workspace.rename] or a
   /// live `/rename`), so in-flight title regeneration detects concurrent
   /// manual renames without being fooled by history-replay title updates.
@@ -927,7 +934,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       thread.record != null &&
       thread.isOpen &&
       _threads.contains(thread) &&
-      !thread.session.isStreaming &&
+      !thread.session.atWork &&
       thread.session.pendingInteraction == null;
 
   /// Reads [thread]'s kept session anew, in its place: what was said in it
@@ -4824,8 +4831,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (snapshot == before) return;
     var changed = _keepChoices(thread, snapshot);
     // Picked for an agent of the app's own (a bot's) or an orchestrator
-    // worker: its alone, never overwriting the user's global defaults.
+    // worker, or by an agent ([pickFor]): its alone, never overwriting the
+    // user's global defaults.
     if (before != null &&
+        !thread._apart &&
         !isAppFolder(thread.project.path) &&
         !isOrchestratorWorkerThread(thread)) {
       // Picked for this agent: the next new one starts with it too.
@@ -4872,9 +4881,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       // its context only as picked with it, not as it came with a switch
       // to it (its upstream's, else another model's), for it to follow its
       // upstream until one is (#914).
+      // One an agent picked on keeps the effort it was given: that is its
+      // model's own only once changed there, or the model is.
       if (snapshot.model case final model?) {
         for (final (kind, value) in [
-          (KernelChoiceKind.effort, snapshot.effort),
+          if (!thread._pickedApart ||
+              before.model != model ||
+              (before.effort != null && snapshot.effort != before.effort))
+            (KernelChoiceKind.effort, snapshot.effort),
           if (before.model == model &&
               before.context != null &&
               snapshot.context != before.context)
@@ -5461,6 +5475,21 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     );
     notifyListeners();
     return thread;
+  }
+
+  /// Has [pick] set [thread] up (its model, approvals, effort) for something
+  /// other than the user: what it picks is not what their next new agents
+  /// start with.
+  void pickFor(AgentThread thread, VoidCallback pick) {
+    final apart = thread._apart;
+    thread._apart = true;
+    thread._pickedApart = true;
+    try {
+      pick();
+      _sync(thread);
+    } finally {
+      thread._apart = apart;
+    }
   }
 
   /// Ensures a persisted orchestrator child conversation [sessionId] exists as
