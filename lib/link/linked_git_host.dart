@@ -77,13 +77,15 @@ Future<Map<String, Object?>> linkedGitStatus(
 }
 
 /// HEAD → index, index → working file, empty → untracked, or ours → working
-/// file for conflicts. Only a row in the current status can select either side.
+/// file for conflicts. Only a row in the current status can select either side,
+/// and neither side of a [sensitive] file is given.
 Future<Map<String, Object?>> linkedGitDiff(
   Workspace workspace,
   AgentThread thread, {
   required String repository,
   required String path,
   required String group,
+  bool Function(String path)? sensitive,
 }) async {
   final selection = _Selection(workspace, thread);
   if (!_oid.hasMatch(repository) ||
@@ -100,6 +102,10 @@ Future<Map<String, Object?>> linkedGitDiff(
         .where((change) => change.path == path && change.group.name == group)
         .firstOrNull;
     if (change == null) throw _missing;
+    for (final file in [path, ?change.oldPath]) {
+      final full = repo.host.paths.joinAll([repo.root, ...file.split('/')]);
+      if (sensitive?.call(full) ?? false) throw _missing;
+    }
     selection.check();
     if (change.nonBlob) throw _PreviewUnavailable.binary;
     final original = await repo.blob(change.before);
@@ -538,6 +544,9 @@ class _Repository {
     final IdeGitOutput data;
     try {
       data = await host.git(root, ['cat-file', 'blob', oid]);
+    } on FormatException {
+      // Not UTF-8, here or on a remote host.
+      throw _PreviewUnavailable.binary;
     } on IdeGitException catch (error) {
       if (error.message == 'Git returned text that is not UTF-8.') {
         throw _PreviewUnavailable.binary;

@@ -27,6 +27,7 @@ import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 import '../kernel_test.dart' show FakeCli;
 
@@ -156,6 +157,248 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 60));
     await pumpEventQueue();
   }
+
+  test('desktop previews files of the followed session’s machine', () async {
+    final temp = await Directory.systemTemp.createTemp('desktop-preview-');
+    addTearDown(() => temp.delete(recursive: true));
+    final root = await Directory(p.join(temp.path, 'project')).create();
+    final extra = await Directory(p.join(temp.path, 'extra')).create();
+    final outside = await Directory(p.join(temp.path, 'project-other'))
+        .create();
+    final text = await File(p.join(root.path, 'text.txt')).writeAsString('hi');
+    final other = await File(p.join(extra.path, 'other.txt'))
+        .writeAsString('ok');
+    final secret = await File(p.join(outside.path, 'secret.txt'))
+        .writeAsString('private');
+    await File(p.join(root.path, 'binary')).writeAsBytes([0, 1]);
+    final big = await File(p.join(root.path, 'big.txt'))
+        .open(mode: FileMode.write);
+    await big.truncate(LinkLimits.file + 1);
+    await big.close();
+    const bitmap =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jq5kAAAAASUVORK5CYII=';
+    await File(p.join(root.path, 'image.png'))
+        .writeAsBytes(base64.decode(bitmap));
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+    await File(p.join(root.path, 'image.svg')).writeAsString(svg);
+    await File(p.join(root.path, 'fake.png')).writeAsString(svg);
+
+    final project = Project.at(root.path);
+    final (viewer, host) = await peers();
+    final shared = Workspace(projects: [project], kernels: workspace.kernels);
+    addTearDown(shared.dispose);
+    shared.addFolder(project.path, extra.path);
+    final desktopBridge = WorkspaceBridge(
+      workspace: shared,
+      peer: host,
+      device: bridge.device,
+      desktop: true,
+    )..start();
+    addTearDown(viewer.close);
+    addTearDown(desktopBridge.dispose);
+    host.onRequest = desktopBridge.handle;
+    final draft = (await viewer.call(LinkMethods.draft, {
+      'project': project.path,
+    }) as Map)['session'];
+    Future<Object?> preview(String path, {bool stat = false}) => viewer.call(
+      LinkMethods.filePreview,
+      {'session': draft, 'path': path, if (stat) 'stat': true},
+    );
+    final notFound = throwsA(
+      isA<LinkRemoteException>().having(
+        (error) => error.code,
+        'code',
+        LinkErrors.notFound,
+      ),
+    );
+    await expectLater(preview('text.txt'), notFound);
+    await expectLater(
+      bridge.handle(LinkMethods.filePreview, {
+        'session': id,
+        'path': 'text.txt',
+      }),
+      throwsA(
+        isA<LinkRemoteException>().having(
+          (error) => error.code,
+          'code',
+          LinkErrors.unknown,
+        ),
+      ),
+    );
+    await viewer.call(LinkMethods.open, {'session': draft});
+    expect(await preview('text.txt'), {'path': text.path, 'text': 'hi'});
+    expect(await preview('folder/../text.txt'), {
+      'path': text.path,
+      'text': 'hi',
+    });
+    expect(await preview(text.path, stat: true), {'exists': true});
+    expect(await preview('extra/other.txt'), {
+      'path': other.path,
+      'text': 'ok',
+    });
+    expect(await preview('other.txt'), {'path': other.path, 'text': 'ok'});
+    expect(await preview('binary'), {'binary': true});
+    expect(await preview('big.txt', stat: true), {'exists': true});
+    expect(await preview('big.txt'), {'tooLarge': true});
+    expect(await preview('image.png'), {
+      'path': p.join(root.path, 'image.png'),
+      'type': 'image/png',
+      'data': bitmap,
+    });
+    expect(await preview('image.svg'), {
+      'path': p.join(root.path, 'image.svg'),
+      'text': svg,
+    });
+    expect(await preview('fake.png'), {'binary': true});
+    await expectLater(preview(root.path, stat: true), notFound);
+    // A full path is any file of the machine, as the phone opens it (a
+    // screenshot an agent left in the temporary folder).
+    expect(await preview(secret.path, stat: true), {'exists': true});
+    expect(await preview(secret.path), {
+      'path': secret.path,
+      'text': 'private',
+    });
+    // A relative one is still only looked for in the project's folders.
+    await expectLater(preview('../project-other/secret.txt'), notFound);
+    await expectLater(preview('missing.txt'), notFound);
+    await expectLater(preview(p.join(outside.path, 'missing.txt')), notFound);
+    if (!Platform.isWindows) {
+      final escape = await Link(p.join(root.path, 'escape'))
+          .create(outside.path);
+      final shortcut = await Link(p.join(root.path, 'inside.txt'))
+          .create(text.path);
+      expect(await preview(p.join(escape.path, 'secret.txt')), {
+        'path': p.join(escape.path, 'secret.txt'),
+        'text': 'private',
+      });
+      expect(await preview(shortcut.path), {
+        'path': shortcut.path,
+        'text': 'hi',
+      });
+    }
+
+    shared.removeFolder(project.path, extra.path);
+    await expectLater(preview('other.txt'), notFound);
+    expect(await preview(other.path), {'path': other.path, 'text': 'ok'});
+    await viewer.call(LinkMethods.close, {'session': draft});
+    await expectLater(preview(text.path), notFound);
+  });
+
+  test(
+    'a desktop read receipt cannot clear a newer or reopened reply',
+    () async {
+      final thread = workspace.threads.single;
+      workspace.windowActive = false;
+      workspace.rename(thread, 'Read receipts');
+      final (viewer, host) = await peers();
+      final receipts = WorkspaceBridge(
+        workspace: workspace,
+        peer: host,
+        device: bridge.device,
+        desktop: true,
+        throttle: const Duration(milliseconds: 10),
+      );
+      addTearDown(() async {
+        receipts.dispose();
+        await viewer.close();
+        await host.close();
+      });
+
+      Future<Object?> openForRead() =>
+          receipts.handle(LinkMethods.open, {'session': id});
+      Future<void> seen(Object? token) async {
+        await receipts.handle(LinkMethods.markSeen, {
+          'session': id,
+          'readToken': token,
+        });
+      }
+
+      final initial = (await openForRead() as Map)['readToken'];
+      expect(initial, isA<String>());
+      thread.session.send(const ComposerMessage(text: 'new turn'));
+      await settle();
+      cli.push({'type': 'result', 'is_error': false});
+      await settle();
+      expect(thread.unread, isTrue);
+      await seen(initial);
+      expect(thread.unread, isTrue);
+
+      final followed = (await openForRead() as Map)['readToken'];
+      final reopened = (await openForRead() as Map)['readToken'];
+      expect(followed, isNot(reopened));
+      await seen(followed);
+      expect(thread.unread, isTrue);
+      await seen(reopened);
+      expect(thread.unread, isFalse);
+    },
+  );
+
+  test('a desktop is refused the files a phone is', () async {
+    final temp = await Directory.systemTemp.createTemp('desktop-secrets-');
+    addTearDown(() => temp.delete(recursive: true));
+    final root = await Directory(p.join(temp.path, 'project')).create();
+    File write(String path, String content) => File(path)
+      ..createSync(recursive: true)
+      ..writeAsStringSync(content);
+    final key = write(p.join(temp.path, '.ssh', 'id_ed25519'), 'private');
+    write(p.join(root.path, '.aws', 'credentials'), 'private');
+    write(p.join(root.path, 'ok.txt'), 'fine');
+    final git = await Process.run('git', [
+      'init',
+      '-b',
+      'main',
+    ], workingDirectory: root.path);
+    expect(git.exitCode, 0, reason: '${git.stderr}');
+
+    final project = Project.at(root.path);
+    final (viewer, host) = await peers();
+    final shared = Workspace(projects: [project], kernels: workspace.kernels);
+    addTearDown(shared.dispose);
+    final desktopBridge = WorkspaceBridge(
+      workspace: shared,
+      peer: host,
+      device: bridge.device,
+      desktop: true,
+    )..start();
+    addTearDown(viewer.close);
+    addTearDown(desktopBridge.dispose);
+    host.onRequest = desktopBridge.handle;
+    final draft = (await viewer.call(LinkMethods.draft, {
+      'project': project.path,
+    }) as Map)['session'];
+    await viewer.call(LinkMethods.open, {'session': draft});
+    Future<Object?> preview(String path, {bool stat = false}) => viewer.call(
+      LinkMethods.filePreview,
+      {'session': draft, 'path': path, if (stat) 'stat': true},
+    );
+    final refused = throwsA(
+      isA<LinkRemoteException>().having(
+        (error) => error.code,
+        'code',
+        LinkErrors.notFound,
+      ),
+    );
+    await expectLater(preview(key.path), refused);
+    await expectLater(preview(key.path, stat: true), refused);
+    await expectLater(preview('.aws/credentials'), refused);
+    if (!Platform.isWindows) {
+      // By a link's name too: what it leads to is what is read.
+      await Link(p.join(root.path, 'harmless.txt')).create(key.path);
+      await expectLater(preview('harmless.txt'), refused);
+    }
+
+    final status =
+        await viewer.call(LinkMethods.gitStatus, {'session': draft}) as Map;
+    final repository = (status['repositories'] as List).single as Map;
+    Future<Object?> diff(String path) => viewer.call(LinkMethods.gitDiff, {
+      'session': draft,
+      'repository': repository['id'],
+      'path': path,
+      'group': 'untracked',
+    });
+    expect(await diff('ok.txt'), {'original': '', 'modified': 'fine'});
+    await expectLater(diff('.aws/credentials'), refused);
+  });
 
   group('without a window', () {
     test('gives everything, and says nothing of earlier', () async {
@@ -328,6 +571,75 @@ void main() {
     });
   });
 
+  test(
+    'commands go to a desktop only, and unchanged ones are not resent',
+    () async {
+      await settle();
+      final thread = workspace.threads.firstWhere(
+        (thread) => WorkspaceBridge.idOf(thread) == id,
+      );
+      thread.session.send(const ComposerMessage(text: 'start the agent'));
+      await settle();
+      final commands = thread.session.commands;
+      expect(commands, isNotEmpty);
+      cli.push({'type': 'result', 'is_error': false});
+      await settle();
+      final expected = [
+        for (final command in commands)
+          if (command.name.isNotEmpty)
+            LinkCommand(
+              name: command.name,
+              description: command.description,
+              argumentHint: command.argumentHint,
+            ),
+      ];
+
+      // The phone is told none.
+      final phoneOpen = await open();
+      expect(phoneOpen.commands, isNull);
+      await settle();
+      expect(
+        updates.where((update) => update.session == id).map((u) => u.commands),
+        everyElement(isNull),
+      );
+
+      // The desktop is told them all, with only what a command shows.
+      final (viewer, host) = await peers();
+      final desktopBridge = WorkspaceBridge(
+        workspace: workspace,
+        peer: host,
+        device: bridge.device,
+        desktop: true,
+        throttle: const Duration(milliseconds: 10),
+      )..start();
+      addTearDown(desktopBridge.dispose);
+      addTearDown(viewer.close);
+      host.onRequest = desktopBridge.handle;
+      final desktopUpdates = <LinkSessionUpdate>[];
+      final sub = viewer.events
+          .where((e) => e.name == LinkEvents.session)
+          .listen(
+            (e) => desktopUpdates.add(
+              LinkSessionUpdate.fromJson(e.data! as Map<String, Object?>),
+            ),
+          );
+      addTearDown(sub.cancel);
+      final desktopOpen = LinkSessionUpdate.fromJson(
+        (await viewer.call(LinkMethods.open, {'session': id}))!
+            as Map<String, Object?>,
+      );
+      expect(desktopOpen.commands, expected);
+
+      // The same commands on a later update are left out of the slim wire.
+      thread.session.send(const ComposerMessage(text: 'work after open'));
+      await settle();
+      expect(desktopUpdates, isNotEmpty);
+      expect(desktopUpdates.last.session, id);
+      expect(desktopUpdates.last.items, isNotEmpty);
+      expect(desktopUpdates.last.commands, isNull);
+    },
+  );
+
   test('a new agent keeps its id here, its session\'s as its alias', () async {
     late final KernelDescriptor descriptor;
     late FakeCli fake;
@@ -376,6 +688,110 @@ void main() {
     expect(summary.id, phoneId);
     expect(summary.alias, 'k1');
     expect(SessionSummary.fromJson(summary.toJson()).alias, 'k1');
+  });
+
+  test('desktop lists asides under their parent by wire id, in creation '
+      'order', () async {
+    late final KernelDescriptor descriptor;
+    final clis = <FakeCli>[];
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: _KeptCatalog(),
+      create: (context) => ClaudeCodeKernel(
+        descriptor,
+        context,
+        start: (_) async {
+          final cli = FakeCli();
+          clis.add(cli);
+          return cli;
+        },
+      ),
+    );
+    final fresh = Workspace(
+      projects: const [Project('p', '/p')],
+      kernels: [descriptor],
+    );
+    addTearDown(fresh.dispose);
+    final project = fresh.projects.first;
+    Future<AgentThread> open(String id, {bool bindWireId = false}) async {
+      final thread = fresh.startAgent(project);
+      thread.session.attach();
+      await pumpEventQueue();
+      thread.session.send(ComposerMessage(text: 'work'));
+      await pumpEventQueue();
+      if (bindWireId) WorkspaceBridge.idOf(thread);
+      clis.last.push({'type': 'system', 'subtype': 'init', 'session_id': id});
+      await pumpEventQueue();
+      expect(thread.id, id);
+      return thread;
+    }
+
+    final parent = await open('parent', bindWireId: true);
+    final parentWire = WorkspaceBridge.idOf(parent);
+    final first = await open('child-1');
+    final second = await open('child-2');
+    final delegated = await open('delegated');
+    // The user's own side conversations are listed under their parent; one an
+    // agent started (`session_new`) is not, here as in this window.
+    fresh.attachSideForTesting(first, parent, at: 'item-1');
+    fresh.attachSideForTesting(second, parent, at: 'item-2');
+    fresh.attachChild(delegated, parent);
+
+    final (_, desktop) = await peers();
+    final desktopBridge = WorkspaceBridge(
+      workspace: fresh,
+      peer: desktop,
+      device: () => const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+      desktop: true,
+    );
+    addTearDown(desktopBridge.dispose);
+    final summaries = desktopBridge.state().sessions;
+    final parentSummary = summaries.singleWhere(
+      (session) => session.alias == 'parent',
+    );
+    expect(parentSummary.id, parentWire);
+    expect(parentSummary.id, isNot('parent'));
+    expect(parentSummary.parentId, isNull);
+    expect(parentSummary.asideOrder, isNull);
+    final byId = {for (final session in summaries) session.id: session};
+    expect(byId['child-1']!.parentId, parentWire);
+    expect(byId['child-1']!.asideOrder, 0);
+    expect(byId['child-2']!.parentId, parentWire);
+    expect(byId['child-2']!.asideOrder, 1);
+    expect(byId.containsKey('delegated'), isFalse);
+
+    final parsed = SessionSummary.fromJson(
+      jsonDecode(jsonEncode(byId['child-2']!.toJson())) as Map<String, Object?>,
+    );
+    expect(parsed.parentId, parentWire);
+    expect(parsed.asideOrder, 1);
+    final old = SessionSummary.fromJson({
+      'id': 'old',
+      'project': project.path,
+      'title': 'Old',
+      'updated': 0,
+    });
+    expect(old.parentId, isNull);
+    expect(old.asideOrder, isNull);
+    expect(old.toJson().containsKey('parentId'), isFalse);
+    expect(old.toJson().containsKey('asideOrder'), isFalse);
+
+    final (_, phonePeer) = await peers();
+    final phoneBridge = WorkspaceBridge(
+      workspace: fresh,
+      peer: phonePeer,
+      device: () => const DeviceInfo(name: 'Phone', kind: 'ios', system: 'iOS'),
+    );
+    addTearDown(phoneBridge.dispose);
+    expect(
+      phoneBridge.state().sessions.every(
+        (session) => session.parentId == null && session.asideOrder == null,
+      ),
+      isTrue,
+    );
   });
 
   test('a conversation read anew is followed anew, all of it sent', () async {

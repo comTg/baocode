@@ -1918,8 +1918,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// What the agent is told of suggesting what the user sends next, as
   /// they have it on or off ([ReplySuggestions.notes]): with what the user
   /// writes, not what the app or another agent sends.
-  List<String> _suggestionNotes() {
-    final wanted = PromptSuggestions.current();
+  List<String> _suggestionNotes(bool wanted) {
     final notes = ReplySuggestions.notes(
       wanted: wanted,
       told: _toldToSuggest,
@@ -1973,7 +1972,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// there is one; the agent is told of it as it changes. [from], where
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
-  /// shown (each a `<system-reminder>`).
+  /// shown (each a `<system-reminder>`). [suggestReplies] is the sending
+  /// computer's preference, when the user writes from another one.
   /// Monotonic count of direct user sends via [send] with `fromUser: true`
   /// (including queued sends, excluding `<agent-message>`, automated/bot/
   /// resume sends, and [editMessage] resends).
@@ -1986,6 +1986,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
+    bool? suggestReplies,
     bool fromUser = false,
   }) {
     if (message.isEmpty) return null;
@@ -2010,6 +2011,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       notes: notes,
       trailingNotes: [?orchestratorNote],
       restoreEditSlot: true,
+      suggestReplies: suggestReplies,
       fromUser: fromUser,
     );
   }
@@ -2022,6 +2024,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     List<String> notes = const [],
     List<String> trailingNotes = const [],
     required bool restoreEditSlot,
+    bool? suggestReplies,
     bool fromUser = false,
     String? replaceVisualId,
     int? targetKernelIndex,
@@ -2069,7 +2072,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         ?_imageFilesNote(message.images),
         ..._placeNotes(from),
         if (editor != null) ..._editorNotes(editor()),
-        if (from != null) ..._suggestionNotes(),
+        if (from != null)
+          ..._suggestionNotes(suggestReplies ?? PromptSuggestions.current()),
         ..._schedulerNotes(),
         ...trailingNotes,
       ],
@@ -2079,6 +2083,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         message: message,
         from: from,
         notes: [...notes, ...trailingNotes],
+        suggestReplies: suggestReplies,
       );
       _pendingQueuedIds.add(turn.id);
       _syncQueueOrder();
@@ -2309,6 +2314,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
           ComposerMessage(text: item.text, images: item.images),
       from: meta?.from,
       notes: meta?.notes ?? const [],
+      suggestReplies: meta?.suggestReplies,
     );
   }
 
@@ -2372,6 +2378,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       now: false,
       from: entry.from,
       notes: entry.notes,
+      suggestReplies: entry.suggestReplies,
       restoreEditSlot: false,
       replaceVisualId: id,
       targetKernelIndex: targetKernelIndex,
@@ -2461,6 +2468,87 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
   }
 
+  /// Puts [text] in place of the queued message [id]'s, its pictures and its
+  /// place in the queue kept: another computer's edit of it. False when it no
+  /// longer waits, or cannot be sent again.
+  Future<bool> replaceQueuedText(
+    String id,
+    String text, {
+    UserPlace? from,
+  }) async {
+    id = _resolveQueuedId(id);
+    final waiting = queued;
+    final index = waiting.indexWhere((row) => row.$1 == id);
+    final edited = text.trim();
+    if (index < 0 || edited.isEmpty || !canSend) return false;
+    final original = waiting[index].$2;
+    if (original.fromAgent != null ||
+        (original.images.isNotEmpty && !acceptsImages)) {
+      return false;
+    }
+    if (_heldQueued[id] case final entry?) {
+      _heldQueued[id] = _HeldQueuedMessage(
+        id: id,
+        item: UserMessageItem(
+          text: edited,
+          images: original.images,
+          sentAt: original.sentAt,
+          queued: true,
+          held: true,
+        ),
+        message: ComposerMessage(
+          text: edited,
+          images: entry.message.images,
+          mentions: entry.message.mentions,
+        ),
+        from: from ?? entry.from,
+        notes: entry.notes,
+        suggestReplies: entry.suggestReplies,
+      );
+      _cache.clear();
+      notifyListeners();
+      return true;
+    }
+    if (_kernel case final QueuesMessages kernel) {
+      _syncQueueOrder();
+      final meta = _queuedMeta[id];
+      final liveIds = {for (final (liveId, _) in _transcript.queued) liveId};
+      final visualIndex = _queueOrder.indexOf(id);
+      final kernelIndex = visualIndex < 0
+          ? _transcript.queued.length
+          : _queueOrder.take(visualIndex).where(liveIds.contains).length;
+      // Its slot is kept while it is taken back and sent again.
+      _holdingIds.add(id);
+      try {
+        if (!await kernel.cancelQueued(id) || _disposed) return false;
+        final newId = _sendInternal(
+          ComposerMessage(
+            text: edited,
+            images: meta?.message.images ?? original.images,
+            mentions: meta?.message.mentions ?? const [],
+          ),
+          from: from ?? meta?.from,
+          notes: meta?.notes ?? const [],
+          suggestReplies: meta?.suggestReplies,
+          restoreEditSlot: false,
+          fromUser: true,
+          replaceVisualId: id,
+          targetKernelIndex: kernelIndex,
+        );
+        if (newId == null) return false;
+        _queuedMeta.remove(id);
+        _queuedIdAliases[id] = newId;
+        _cache.clear();
+        notifyListeners();
+        return true;
+      } finally {
+        _holdingIds.remove(id);
+        _syncQueueOrder();
+      }
+    }
+    return false;
+  }
+
   /// Takes up the queued message [id] now: the turn running stops for it.
   void sendQueuedNow(String id) {
     id = _resolveQueuedId(id);
@@ -2472,6 +2560,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         now: false,
         from: entry.from,
         notes: entry.notes,
+        suggestReplies: entry.suggestReplies,
         restoreEditSlot: false,
       );
       if (newId == null) return;
@@ -2714,11 +2803,13 @@ class _QueuedSendMeta {
     required this.message,
     this.from,
     this.notes = const [],
+    this.suggestReplies,
   });
 
   final ComposerMessage message;
   final UserPlace? from;
   final List<String> notes;
+  final bool? suggestReplies;
 }
 
 class _HeldQueuedMessage {
@@ -2728,9 +2819,11 @@ class _HeldQueuedMessage {
     required this.message,
     this.from,
     this.notes = const [],
+    this.suggestReplies,
   });
 
   final String id;
+  final bool? suggestReplies;
   final UserMessageItem item;
   final ComposerMessage message;
   final UserPlace? from;
