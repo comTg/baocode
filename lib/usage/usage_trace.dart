@@ -12,11 +12,13 @@ class UsageTraceMessage {
     Map<String, String>? headers,
     this.at,
     String body = '',
-    this.truncated = false,
+    bool truncated = false,
     int? length,
-  }) : headers = headers ?? {},
-       _body = StringBuffer(body),
-       _length = length ?? body.length;
+  }) : headers = headers ?? {} {
+    write(body);
+    if (truncated) this.truncated = true;
+    if (length != null) _length = length;
+  }
 
   final String? method;
   final String? url;
@@ -25,14 +27,15 @@ class UsageTraceMessage {
 
   /// From the request's start.
   Duration? at;
-  final StringBuffer _body;
-  int _length;
+  final StringBuffer _body = StringBuffer();
+  int _length = 0;
 
   /// Cut at [maxBody]: the rest was not kept.
-  bool truncated;
+  bool truncated = false;
 
-  /// How much of a body is kept, in characters.
-  static const maxBody = 24 * 1024 * 1024;
+  /// How much of a body is kept, in characters: more than any model's
+  /// context comes to, short of its pictures.
+  static const maxBody = 8 * 1024 * 1024;
 
   String get body => _body.toString();
 
@@ -223,15 +226,9 @@ class UsageTrace {
     _bytes?.close();
     _bytes = null;
     _watch.stop();
-    final kept = answer;
-    answer = UsageTraceMessage(
-      status: status,
-      headers: headers,
-      at: kept?.at ?? _now,
-      body: kept?.body ?? '',
-      truncated: kept?.truncated ?? false,
-      length: kept?.length,
-    );
+    (answer ??= UsageTraceMessage(at: _now))
+      ..status = status
+      ..headers.addAll(headers);
   }
 
   /// How long it took, all of it.

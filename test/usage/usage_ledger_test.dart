@@ -514,6 +514,56 @@ void main() {
     expect(file.existsSync(), isFalse);
   });
 
+  test(
+    'of many traces at once, the last are kept, each written whole',
+    () async {
+      final folder = await Directory.systemTemp.createTemp('usage');
+      addTearDown(() => folder.delete(recursive: true));
+      final files = UsageFiles(folder.path);
+      // Longer than a piece it is written in, and not all of one byte each.
+      final body = '中文 text, "quoted"\n' * 20000;
+      for (var i = 0; i < 20; i++) {
+        files.writeTrace('2026-11-01', 'id$i', {
+          'id': 'id$i',
+          't': 0,
+          'request': {'body': body, 'truncated': true, 'length': 1 << 30},
+        });
+      }
+      await files.tracesWritten;
+      final names = {
+        for (final file in Directory(
+          '${folder.path}/traces/2026-11-01',
+        ).listSync())
+          file.uri.pathSegments.last,
+      };
+      // The one under way as the others came, and those there was room for.
+      expect(names, {
+        'id0.json.gz',
+        for (var i = 20 - UsageFiles.tracesWaiting; i < 20; i++) 'id$i.json.gz',
+      });
+      final read = (await files.readTrace('2026-11-01', 'id19'))!.request!;
+      expect(read.body, body);
+      expect(read.truncated, isTrue);
+      expect(read.length, 1 << 30);
+    },
+  );
+
+  test('a trace keeps as much of a body as there is room for', () {
+    final half = 'x' * (UsageTraceMessage.maxBody ~/ 2 + 1);
+    final trace = UsageTrace('id')
+      ..asked(method: 'POST', url: '/', headers: {}, body: half + half)
+      ..answerText(half)
+      ..answerText(half)
+      ..finish(200, {'a': 'b'});
+    for (final message in [trace.request!, trace.answer!]) {
+      expect(message.body.length, UsageTraceMessage.maxBody);
+      expect(message.truncated, isTrue);
+      expect(message.length, half.length * 2);
+    }
+    expect(trace.answer!.status, 200);
+    expect(trace.answer!.headers, {'a': 'b'});
+  });
+
   test('a header\'s secret is kept by its ends only', () {
     expect(
       UsageTraceMessage.redact('authorization', 'Bearer sk-abcdefghijklmnop'),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -148,18 +149,66 @@ class UsageFiles implements UsageStorage {
 
   static final _traceFile = RegExp(r'^([0-9a-z]+)\.json\.gz$');
 
+  /// How many traces wait to be written, at most: past it the oldest is let
+  /// go. Each is a request's whole context, and many agents' end together.
+  static const tracesWaiting = 8;
+
+  final Queue<(String path, Map<String, Object?> trace)> _waiting = Queue();
+  Future<void>? _writingTraces;
+
   @override
   void writeTrace(String day, String id, Map<String, Object?> trace) {
-    final path = _trace(day, id).path;
-    // Encoded and squeezed off the UI isolate: a request's whole context
-    // is megabytes.
-    unawaited(
-      Isolate.run(() {
-        final file = File(path);
-        file.parent.createSync(recursive: true);
-        file.writeAsBytesSync(gzip.encode(utf8.encode(jsonEncode(trace))));
-      }).catchError((Object error) => debugPrint('Trace not kept: $error')),
-    );
+    if (_waiting.length == tracesWaiting) {
+      final (path, _) = _waiting.removeFirst();
+      debugPrint('Trace not kept, too many at once: ${p.basename(path)}');
+    }
+    _waiting.add((_trace(day, id).path, trace));
+    _writingTraces ??= _writeTraces().whenComplete(() => _writingTraces = null);
+  }
+
+  /// The traces given are written, or were let go.
+  @visibleForTesting
+  Future<void> get tracesWritten async => await _writingTraces;
+
+  // One at a time, off the UI isolate: together they took gigabytes.
+  Future<void> _writeTraces() async {
+    while (_waiting.isNotEmpty) {
+      final (path, trace) = _waiting.removeFirst();
+      try {
+        await _aside(path, trace);
+      } on Object catch (error) {
+        debugPrint('Trace not kept: $error');
+      }
+    }
+  }
+
+  static Future<void> _aside(String path, Map<String, Object?> trace) =>
+      Isolate.run(() => _writeTrace(path, trace));
+
+  /// Encoded, squeezed and written a piece at a time, never whole.
+  static void _writeTrace(String path, Map<String, Object?> trace) {
+    final file = File(path);
+    file.parent.createSync(recursive: true);
+    // By this name only once whole.
+    final aside = File('$path.tmp');
+    final open = aside.openSync(mode: FileMode.writeOnly);
+    try {
+      JsonUtf8Encoder(null, null, 64 * 1024).startChunkedConversion(
+          gzip.encoder.startChunkedConversion(_FileSink(open)),
+        )
+        ..add(trace)
+        ..close();
+      open.closeSync();
+      aside.renameSync(path);
+    } on Object {
+      try {
+        open.closeSync();
+      } on FileSystemException {
+        // Closed already.
+      }
+      if (aside.existsSync()) aside.deleteSync();
+      rethrow;
+    }
   }
 
   @override
@@ -241,6 +290,23 @@ class UsageFiles implements UsageStorage {
       debugPrint('Usage index not kept: $error');
     }
   }
+}
+
+/// Writes what comes to a file, as it comes.
+class _FileSink extends ByteConversionSink {
+  _FileSink(this._file);
+
+  final RandomAccessFile _file;
+
+  @override
+  void add(List<int> chunk) => _file.writeFromSync(chunk);
+
+  @override
+  void addSlice(List<int> chunk, int start, int end, bool isLast) =>
+      _file.writeFromSync(chunk, start, end);
+
+  @override
+  void close() {}
 }
 
 UsageStorage usageStorageIn(String directory) => UsageFiles(directory);

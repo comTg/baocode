@@ -392,7 +392,7 @@ class ClaudeUsageMeter {
     }
     if (parent == null) _contextCall = call;
     // Seen only whole: its messages (a block each) as they came.
-    if (!call.streamed) call.events?.writeln(jsonEncode(body));
+    if (!call.streamed) call.follow(() => '${jsonEncode(body)}\n');
     _takeAssistantUsage(call, usage, body['stop_reason'] as String?);
     for (final block in blocks) {
       call.tool(block['name'] as String?, block['id'] as String?);
@@ -461,6 +461,8 @@ class ClaudeUsageMeter {
             duration: call.timed ? _clock().difference(call.at) : Duration.zero,
             body: events.toString(),
           );
+    // The last request is held on to, for the context it filled.
+    call.events = null;
     record(
       _build(
         call,
@@ -703,9 +705,18 @@ class _Call {
   /// Its answer as printed, while tracing: its events as an event stream.
   StringBuffer? events;
 
-  void event(Map<String, Object?> event) => events
-    ?..write('event: ${event['type']}\n')
-    ..write('data: ${jsonEncode(event)}\n\n');
+  void event(Map<String, Object?> event) =>
+      follow(() => 'event: ${event['type']}\ndata: ${jsonEncode(event)}\n\n');
+
+  /// Keeps what was [printed], while tracing: as much as a trace has room
+  /// for.
+  void follow(String Function() printed) {
+    if (events case final events?
+        when events.length < UsageTraceMessage.maxBody) {
+      events.write(printed());
+    }
+  }
+
   final Set<String> _toolIds = {};
 
   void tool(String? name, String? id) {

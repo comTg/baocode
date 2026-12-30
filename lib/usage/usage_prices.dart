@@ -761,6 +761,10 @@ class UsagePrices extends ChangeNotifier {
 
   static UsagePrices current = UsagePrices();
 
+  /// Another once a price or a rate changed.
+  int get version => _version;
+  int _version = 0;
+
   static const settingKey = 'usage.prices';
   static const ratesKey = 'usage.upstreamRates';
 
@@ -899,6 +903,7 @@ class UsagePrices extends ChangeNotifier {
     }
     _prices = prices;
     _rates = rates;
+    _version++;
     notifyListeners();
   }
 
@@ -1006,6 +1011,7 @@ class UsagePrices extends ChangeNotifier {
     final ratesChanged = !mapEquals(rates, _rates);
     _prices = prices;
     _rates = rates;
+    _version++;
     notifyListeners();
     final settings = _settings;
     if (settings == null) return;

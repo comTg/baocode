@@ -72,10 +72,64 @@ class _UsageContextSectionState extends State<UsageContextSection> {
     _picked = null;
   });
 
+  // Built again far more often than its calls change (a call kept in any
+  // conversation, a column picked), and a long conversation's are thousands,
+  // each told in words: what is drawn of them is kept while they, the
+  // language, the prices and the day stay the same.
+  (UsageSummary, Map<String, List<UsageCall>>)? _grouped;
+  (Object, List<UsageColumn>)? _drawn;
+
+  List<UsageColumn> _columnsOf(String agent, List<UsageCall> requests) {
+    final now = DateTime.now();
+    final prices = UsagePrices.current;
+    final key = (
+      widget.summary,
+      agent,
+      context.l10n,
+      prices,
+      prices.version,
+      DateTime(now.year, now.month, now.day),
+    );
+    if (_drawn case (final kept, final columns) when kept == key) {
+      return columns;
+    }
+    String? costOf(UsageCall c) => switch (prices.priceOf(c)) {
+      final price? => UsagePrices.money(price.cost(c), price.currency),
+      null => null,
+    };
+    // Over more than a day: each time its day.
+    final first = requests.first.at, last = requests.last.at;
+    final days =
+        first.year != last.year ||
+        first.month != last.month ||
+        first.day != last.day;
+    String time(DateTime at) => days
+        ? '${UsageFormat.day(at)} ${UsageFormat.clock(at)}'
+        : UsageFormat.clock(at);
+    final columns = <UsageColumn>[
+      for (final (i, c) in requests.indexed)
+        (
+          label: time(c.at),
+          title: [
+            '#${i + 1}  ${UsageFormat.when(c.at)}',
+            c.model,
+            ?costOf(c),
+            if (c.speed case final speed?) UsageFormat.speed(speed),
+          ].join('  ·  '),
+          values: _stack(c),
+        ),
+    ];
+    _drawn = (key, columns);
+    return columns;
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final byAgent = _byAgent;
+    if (!identical(_grouped?.$1, widget.summary)) {
+      _grouped = (widget.summary, _byAgent);
+    }
+    final byAgent = _grouped!.$2;
     if (byAgent.isEmpty) return const SizedBox.shrink();
     // The main agent first, then the subagents as they started.
     final agents = byAgent.keys.toList()
@@ -104,19 +158,6 @@ class _UsageContextSectionState extends State<UsageContextSection> {
         ? l10n.ustatMainAgent
         : (widget.agentLabel?.call(agent) ?? agent);
     final prices = UsagePrices.current;
-    String? costOf(UsageCall c) => switch (prices.priceOf(c)) {
-      final price? => UsagePrices.money(price.cost(c), price.currency),
-      null => null,
-    };
-    // Over more than a day: each time its day.
-    final first = requests.first.at, last = requests.last.at;
-    final days =
-        first.year != last.year ||
-        first.month != last.month ||
-        first.day != last.day;
-    String time(DateTime at) => days
-        ? '${UsageFormat.day(at)} ${UsageFormat.clock(at)}'
-        : UsageFormat.clock(at);
     final series = [
       (label: l10n.ustatTokenCacheRead, color: UsagePalette.cacheRead),
       (label: l10n.ustatTokenInput, color: UsagePalette.input),
@@ -174,19 +215,7 @@ class _UsageContextSectionState extends State<UsageContextSection> {
             // The one picked, again: none picked.
             onTapColumn: (i) =>
                 setState(() => _picked = _picked == i ? null : i),
-            columns: [
-              for (final (i, c) in requests.indexed)
-                (
-                  label: time(c.at),
-                  title: [
-                    '#${i + 1}  ${UsageFormat.when(c.at)}',
-                    c.model,
-                    ?costOf(c),
-                    if (c.speed case final speed?) UsageFormat.speed(speed),
-                  ].join('  ·  '),
-                  values: _stack(c),
-                ),
-            ],
+            columns: _columnsOf(agent, requests),
           ),
           const SizedBox(height: 12),
           Container(height: 1, color: UsagePalette.grid),
