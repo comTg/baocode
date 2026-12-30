@@ -455,14 +455,11 @@ class ServerAgyRuntime implements AgyRuntime {
     final spare = _spare;
     _spare = null;
     spare?.close();
-    for (final process in [..._live]) {
-      if (Platform.isWindows) {
-        killProcessTree(process.pid);
-      } else {
-        process.kill();
-      }
-    }
+    final live = [..._live];
     _live.clear();
+    await Future.wait([
+      for (final process in live) killProcessTree(process.pid),
+    ]);
   }
 }
 
@@ -711,11 +708,7 @@ class ServerAgy {
     void killRunning(Process? target) {
       if (target == null) return;
       if (identical(_signInProcess, target)) _signInProcess = null;
-      if (Platform.isWindows) {
-        killProcessTree(target.pid);
-      } else {
-        target.kill(ProcessSignal.sigterm);
-      }
+      unawaited(killProcessTree(target.pid));
     }
 
     controller = StreamController<Object?>(
@@ -842,11 +835,7 @@ class ServerAgy {
     final signingIn = _signInProcess;
     _signInProcess = null;
     if (signingIn != null) {
-      if (Platform.isWindows) {
-        killProcessTree(signingIn.pid);
-      } else {
-        signingIn.kill(ProcessSignal.sigterm);
-      }
+      await killProcessTree(signingIn.pid);
     }
     await defaultRuntime.stopAll();
   }

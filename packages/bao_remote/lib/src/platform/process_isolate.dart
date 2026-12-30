@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:bao_agent/bao_agent.dart' show ProcessTree;
+
 /// Runs [body], which starts processes, on an isolate of its own, for what
 /// it returns or throws (both sent back, so to be sent). A process is
 /// started by forking this one, which holds up the isolate that asks for
@@ -111,6 +113,8 @@ Future<ProcessResult> _runCommand(
     includeParentEnvironment: includeParentEnvironment,
     runInShell: runInShell,
   );
+  var ended = false;
+  unawaited(process.exitCode.then((_) => ended = true));
   final decoder = Utf8Decoder(allowMalformed: allowMalformedUtf8);
   // Subscribe to both streams immediately. Invalid UTF-8 may otherwise
   // surface as an unhandled error before the process exits. Descendants
@@ -130,7 +134,7 @@ Future<ProcessResult> _runCommand(
       results[2],
     );
   } on Object {
-    process.kill();
+    if (!ended) unawaited(ProcessTree.kill(process.pid));
     rethrow;
   }
 }
@@ -174,7 +178,8 @@ Future<ProcessRun> _run(
   final code = await process.exitCode.timeout(
     timeout,
     onTimeout: () {
-      process.kill();
+      // With what it started, which holds on to its output.
+      unawaited(ProcessTree.kill(process.pid));
       return -1;
     },
   );

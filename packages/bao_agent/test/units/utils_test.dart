@@ -640,15 +640,6 @@ void main() {
         isNot(0),
       );
     });
-
-    test('Windows\' way, where there is no taskkill: the process', () async {
-      final process = await Process.start('sleep', ['30']);
-      await killTree(process.pid, windows: true);
-      expect(
-        await process.exitCode.timeout(const Duration(seconds: 5)),
-        isNot(0),
-      );
-    });
   }, skip: Platform.isWindows);
 
   test('a conversation told as text: tools, pictures, notes left out', () {

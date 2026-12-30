@@ -24,6 +24,20 @@ void main() {
     signal: (_) => false,
   );
 
+  /// On Windows, where [running] tells when each process started.
+  ChildProcessRegistry onWindows(Map<int, int> running, {List<int>? ended}) =>
+      ChildProcessRegistry(
+        file: file,
+        ownPid: 4242,
+        lookup: (_) async => fail('Windows has no ps'),
+        signal: (pid) => ended?.add(pid),
+        windows: (pids) async => [
+          for (final pid in pids)
+            if (running[pid] case final started?)
+              (pid: pid, parent: 1, started: started),
+        ],
+      );
+
   List<String> names() =>
       [for (final entity in dir.listSync()) p.basename(entity.path)]..sort();
 
@@ -82,6 +96,43 @@ void main() {
     processes.remove(7).ignore();
     await processes.flush();
     expect(jsonDecode(file.readAsStringSync()), isEmpty);
+  });
+
+  test('Windows: when each started is kept, and forgotten with it', () async {
+    final processes = onWindows({7: 70, 8: 80, 4242: 10});
+    await processes.add(7);
+    await processes.add(8);
+    await processes.remove(7);
+    expect(jsonDecode(file.readAsStringSync()), [
+      {'pid': 8, 'parent': 4242, 'started': 80, 'parentStarted': 10},
+    ]);
+  });
+
+  test('Windows: leftovers are ended, never other processes', () async {
+    Map<String, Object?> entry(int pid, int parent, int parentStarted) => {
+      'pid': pid,
+      'parent': parent,
+      'started': pid * 10,
+      'parentStarted': parentStarted,
+    };
+    file.writeAsStringSync(
+      jsonEncode([
+        entry(11, 400, 40), // Its app is gone.
+        entry(12, 500, 50), // Its app's id is another process's now.
+        entry(13, 600, 60), // Another copy of the app, still running.
+        entry(14, 400, 40), // Gone already.
+        entry(15, 400, 40), // Its id is another process's now.
+        entry(16, 4242, 10), // An earlier isolate of this process.
+        {'pid': 17, 'parent': 400}, // From before these were kept.
+      ]),
+    );
+    final ended = <int>[];
+    await onWindows({
+      ...{11: 110, 12: 120, 13: 130, 15: 999, 16: 160, 17: 170},
+      ...{500: 51, 600: 60, 4242: 10},
+    }, ended: ended).reaped;
+    expect(ended, [11, 12, 16]);
+    expect(jsonDecode(file.readAsStringSync()), [entry(13, 600, 60)]);
   });
 
   test('flush of a list never used writes nothing', () async {

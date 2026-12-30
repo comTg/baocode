@@ -2,8 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, runCommandOnProcessIsolate;
+import 'package:bao_remote/local.dart' show ClaudeEnvironment, killProcessTree;
 import 'package:path/path.dart' as p;
 
 import '../ide/file_service_io.dart';
@@ -273,10 +272,11 @@ abstract final class LocalTools {
         .transform(const Utf8Decoder(allowMalformed: true))
         .join();
     String? stopped;
+    var ended = false;
     void stop(String why) {
-      if (stopped != null) return;
+      if (stopped != null || ended) return;
       stopped = why;
-      _killTree(process);
+      unawaited(killProcessTree(process.pid, force: true));
     }
 
     final timer = Timer(
@@ -285,6 +285,7 @@ abstract final class LocalTools {
     );
     unawaited(cancelled?.then((_) => stop('stopped')));
     final code = await process.exitCode;
+    ended = true;
     timer.cancel();
     final out = (await stdout).trimRight();
     final err = (await stderr).trimRight();
@@ -298,20 +299,6 @@ abstract final class LocalTools {
         ? text
         : '[the first ${text.length - maxOutput} characters left out]\n'
               '${text.substring(text.length - maxOutput)}';
-  }
-
-  static void _killTree(Process process) {
-    if (Platform.isWindows) {
-      unawaited(
-        runCommandOnProcessIsolate(
-          'taskkill',
-          ['/pid', '${process.pid}', '/T', '/F'],
-          timeout: const Duration(seconds: 5),
-        ).then((_) {}, onError: (Object _) {}),
-      );
-    } else {
-      process.kill(ProcessSignal.sigkill);
-    }
   }
 
   // --- local_push, local_pull -----------------------------------------------

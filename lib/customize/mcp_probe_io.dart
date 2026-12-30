@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show SseDecoder;
-import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
+import 'package:bao_remote/local.dart' show endProcess;
 
 import '../kernel/claude_code/claude_environment.dart';
 import 'mcp_probe.dart';
@@ -236,23 +236,10 @@ McpProbeResult _answer(Map<String, Object?> message) {
 }
 
 /// Ends [process]: its input closed, which ends a server that keeps to
-/// MCP; then killed, with what it started (Windows' shell's children).
-Future<void> _stop(Process process) async {
-  unawaited(process.stdin.close().catchError((Object _) {}));
-  final ended = await process.exitCode
-      .timeout(const Duration(seconds: 1))
-      .then((_) => true, onError: (Object _) => false);
-  if (ended) return;
-  if (Platform.isWindows) {
-    await runCommandOnProcessIsolate(
-      'taskkill',
-      ['/pid', '${process.pid}', '/T', '/F'],
-      timeout: const Duration(seconds: 5),
-    ).catchError((Object _) => ProcessResult(0, 1, '', ''));
-  } else {
-    process.kill();
-  }
-}
+/// MCP; what is left then of it, and of what it started (`npx`'s server,
+/// Windows' shell's), is ended after.
+Future<void> _stop(Process process) =>
+    endProcess(process, signal: false, patience: const Duration(seconds: 1));
 
 /// Greets a remote server at [url]: Streamable HTTP's POST of
 /// `initialize`, or the old SSE transport's stream opened ([sse]).

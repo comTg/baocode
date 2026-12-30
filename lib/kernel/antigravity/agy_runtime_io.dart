@@ -8,7 +8,8 @@ import 'package:bao_remote/acp.dart'
         ManagedAgy,
         adoptLegacyAgyRoot,
         runAgyModels;
-import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
+import 'package:bao_remote/local.dart'
+    show AppPaths, ClaudeEnvironment, killProcessTree;
 import 'package:path/path.dart' as p;
 
 import '../../network/network_proxy_io.dart';
@@ -360,10 +361,11 @@ class LocalAgyRuntime implements AgyRuntime {
   Future<void> stopAll() async {
     _spareEnds?.cancel();
     _spare = null;
-    for (final process in [..._live]) {
-      process.kill();
-    }
+    final live = [..._live];
     _live.clear();
+    await Future.wait([
+      for (final process in live) killProcessTree(process.pid),
+    ]);
     await registry.flush();
   }
 }

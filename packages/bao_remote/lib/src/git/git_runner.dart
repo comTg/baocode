@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../files/ide_file.dart';
 import '../files/recursive_watch.dart';
 import '../platform/process_isolate.dart';
+import '../platform/process_tree.dart';
 import 'git_types.dart';
 
 // `GIT_OPTIONAL_LOCKS=0` rather than `--no-optional-locks`: the same in Git
@@ -125,7 +126,8 @@ Future<IdeGitOutput> _runWith(
     );
     return IdeGitOutput(exitCode, await stdout, await stderr);
   } on TimeoutException {
-    process.kill();
+    // With what it started: a remote's helper, a hook.
+    unawaited(killProcessTree(process.pid));
     rethrow;
   }
 }

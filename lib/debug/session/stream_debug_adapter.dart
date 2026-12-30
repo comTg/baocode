@@ -20,6 +20,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show endProcess, killProcessTree;
+
 import '../common/debug_types.dart';
 import 'dap_framing.dart';
 import 'debug_adapter.dart';
@@ -97,24 +99,20 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
   Future<void> stop() async {
     final process = _process;
     if (process == null) return;
-    try {
-      await process.stdin.close();
-    } on Object {
-      // Gone already.
-    }
-    // Give it a moment to exit on its own (after `disconnect`).
-    final exited = await process.exitCode.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => -1,
+    // Give it a moment to exit on its own (after `disconnect`), then end it
+    // with what it started.
+    await endProcess(
+      process,
+      signal: false,
+      patience: const Duration(seconds: 2),
     );
-    if (exited == -1) process.kill();
   }
 
   @override
   void dispose() {
     unawaited(_stdout?.cancel());
     unawaited(_stderr?.cancel());
-    _process?.kill();
+    if (_process case final process?) unawaited(killProcessTree(process.pid));
     _process = null;
     super.dispose();
   }

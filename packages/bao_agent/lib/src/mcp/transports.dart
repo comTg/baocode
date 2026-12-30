@@ -4,7 +4,7 @@ import 'dart:io';
 
 import '../api/sse.dart';
 import '../util/json.dart';
-import '../util/processes.dart';
+import '../util/process_tree.dart';
 import 'jsonrpc.dart';
 
 /// How an MCP server's messages travel.
@@ -110,16 +110,14 @@ class StdioTransport extends McpTransport {
     final process = _process;
     _process = null;
     if (process == null) return;
-    try {
-      await process.stdin.close();
-    } on Object {
-      // Gone already.
-    }
-    final exited = await process.exitCode.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => -1,
+    // With what it started: `npx` ends as its input does, and may leave the
+    // server it runs.
+    await ProcessTree.stop(
+      process.pid,
+      exited: process.exitCode,
+      ask: () => unawaited(process.stdin.close().catchError((Object _) {})),
+      patience: const Duration(seconds: 2),
     );
-    if (exited == -1) await killTree(process.pid);
   }
 }
 

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
+import 'package:bao_remote/local.dart' show endProcess, killProcessTree;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -19,6 +19,7 @@ class _IoLspProcess implements LspProcess {
     unawaited(LspProcesses.registry.add(_process.pid));
     unawaited(
       _process.exitCode.then((_) {
+        _ended = true;
         LspProcesses._live.remove(this);
         unawaited(LspProcesses.registry.remove(_process.pid));
       }),
@@ -28,6 +29,8 @@ class _IoLspProcess implements LspProcess {
   final Process _process;
   bool _stopRequested = false;
   bool _stdinClosed = false;
+  bool _ended = false;
+  Future<void>? _ending;
 
   @override
   int get pid => _process.pid;
@@ -65,25 +68,13 @@ class _IoLspProcess implements LspProcess {
   void kill({bool force = false}) {
     _stopRequested = true;
     unawaited(closeStdin());
-    if (Platform.isWindows) {
-      unawaited(_killTree());
-      return;
-    }
-    _process.kill(force ? ProcessSignal.sigkill : ProcessSignal.sigterm);
-  }
-
-  /// Windows ends a killed process alone: a server started by its `.cmd`
-  /// (npm's) would go on running node under the `cmd.exe` killed.
-  Future<void> _killTree() async {
-    try {
-      await runCommandOnProcessIsolate('taskkill', [
-        '/pid',
-        '${_process.pid}',
-        '/T',
-        '/F',
-      ], timeout: const Duration(seconds: 5));
-    } on Object {
-      _process.kill();
+    if (_ended) return;
+    // With what it started: npm's `.cmd` on Windows runs node under it, and
+    // servers start helpers of their own.
+    if (force || Platform.isWindows) {
+      unawaited(killProcessTree(_process.pid, force: force));
+    } else {
+      _ending ??= endProcess(_process);
     }
   }
 

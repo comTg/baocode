@@ -601,6 +601,7 @@ class _ServerProcess {
     final err = _errSub.asFuture<void>().catchError((Object _) {});
     unawaited(() async {
       final code = await _process.exitCode;
+      _ended = true;
       // Its last output first (unless already paused under extreme unlinked
       // backpressure, in which case let the short timeout bound waiting).
       if (_paused && (_getChannel()?.linked ?? true)) maybeResume();
@@ -631,6 +632,8 @@ class _ServerProcess {
   late final StreamSubscription<List<int>> _errSub;
   bool _stdinClosed = false;
   bool _paused = false;
+  bool _ended = false;
+  Future<void>? _ending;
 
   void _send(int fd, List<int> data) {
     _peer.notify(RemoteProtocol.processOutput, {
@@ -684,12 +687,16 @@ class _ServerProcess {
     }
   }
 
+  /// With what it started: Claude Code's tools and MCP servers, a language
+  /// server's helpers.
   void kill({bool force = false}) {
     unawaited(closeStdin());
-    // On Windows, which has no signals, with what it started: Claude
-    // Code's tools, a language server's helpers.
-    if (Platform.isWindows) return killProcessTree(_process.pid);
-    _process.kill(force ? ProcessSignal.sigkill : ProcessSignal.sigterm);
+    if (_ended) return;
+    if (force) {
+      unawaited(killProcessTree(_process.pid, force: true));
+    } else {
+      _ending ??= endProcess(_process);
+    }
   }
 
   Future<void> stop({Duration timeout = const Duration(seconds: 2)}) async {
@@ -697,6 +704,8 @@ class _ServerProcess {
     kill();
     try {
       await _exited.future.timeout(timeout);
+      // What it left running is seen to as well.
+      await _ending?.timeout(timeout, onTimeout: () {});
     } on TimeoutException {
       kill(force: true);
       await _exited.future.timeout(timeout, onTimeout: () {});

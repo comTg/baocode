@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_agent/bao_agent.dart' show ProcessTree;
 import 'package:bao_conpty/bao_conpty.dart';
 import 'package:path/path.dart' as p;
 
 import '../claude/claude_environment.dart';
 import '../files/browse.dart' show windowsAppExecutionAliasExists;
-import '../platform/process_tree.dart';
 import '../protocol.dart';
 import '../pty/posix_pty.dart';
 import '../rpc/rpc_peer.dart';
@@ -353,7 +353,7 @@ class _WindowsTerminal extends _Terminal {
   void kill([int signal = 1]) {
     // The shell's own, as a console's close would not end those started
     // apart from it: the tree, as Windows has no process groups to signal.
-    killProcessTree(_pty.pid);
+    ProcessTree.killSync(_pty.pid);
     _pty.kill(PtySignal.kill);
   }
 

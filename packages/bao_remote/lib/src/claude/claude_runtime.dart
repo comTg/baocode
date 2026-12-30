@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import '../platform/process_tree.dart';
 import 'claude_environment.dart';
 import 'claude_release.dart';
 import 'cli_locator.dart';
@@ -253,7 +254,7 @@ class ClaudeRuntime {
       final code = await process.exitCode.timeout(
         askTimeout,
         onTimeout: () {
-          process.kill(ProcessSignal.sigkill);
+          unawaited(killProcessTree(process.pid, force: true));
           return -1;
         },
       );

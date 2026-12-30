@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../platform/process_tree.dart';
 import 'acp_connection.dart';
 
 /// An `agy acp` process, its stdio as an [AcpTransport].
@@ -87,19 +88,10 @@ class AcpProcessTransport implements AcpTransport {
   @override
   void close() {
     if (_code != null) return;
+    if (_closing) return;
     _closing = true;
-    unawaited(_process.stdin.close().catchError((_) {}));
-    if (Platform.isWindows) {
-      unawaited(
-        Process.run('taskkill', [
-          '/pid',
-          '${_process.pid}',
-          '/T',
-          '/F',
-        ]).then<void>((_) {}, onError: (Object _) => _process.kill()),
-      );
-    } else {
-      _process.kill();
-    }
+    unawaited(
+      endProcess(_process, patience: Platform.isWindows ? Duration.zero : null),
+    );
   }
 }

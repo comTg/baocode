@@ -3,34 +3,12 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'process_tree.dart';
+
 /// Ends the process [pid] and every process it started, as a command's
-/// shell leaves its children running when only it is killed. [windows]
-/// for Windows' way of it (where this runs, when not given).
-Future<void> killTree(int pid, {bool force = false, bool? windows}) async {
-  if (windows ?? Platform.isWindows) {
-    try {
-      await Process.run('taskkill', ['/T', '/F', '/PID', '$pid']);
-    } on ProcessException {
-      Process.killPid(pid);
-    }
-    return;
-  }
-  final tree = <int>[pid, ...await _descendants(pid)];
-  final signal = force ? ProcessSignal.sigkill : ProcessSignal.sigterm;
-  // The children first, so none is left orphaned to go on.
-  for (final id in tree.reversed) {
-    Process.killPid(id, signal);
-  }
-  if (force) return;
-  // What does not end on being asked is made to.
-  unawaited(
-    Future<void>.delayed(const Duration(seconds: 2), () {
-      for (final id in tree) {
-        Process.killPid(id, ProcessSignal.sigkill);
-      }
-    }),
-  );
-}
+/// shell leaves its children running when only it is killed.
+Future<void> killTree(int pid, {bool force = false}) =>
+    ProcessTree.kill(pid, force: force);
 
 /// [environment] as a process is given it on Windows (when [windows];
 /// where this runs, when not given), where a name is the same in any case:
@@ -80,34 +58,6 @@ class ProcessOutput {
     } on Object {
       // A pipe that broke: what came of it is all there is.
     }
-  }
-}
-
-Future<List<int>> _descendants(int pid) async {
-  try {
-    final result = await Process.run('ps', ['-A', '-o', 'pid=,ppid=']);
-    final children = <int, List<int>>{};
-    for (final line in '${result.stdout}'.split('\n')) {
-      final parts = line.trim().split(RegExp(r'\s+'));
-      if (parts.length != 2) continue;
-      final child = int.tryParse(parts[0]);
-      final parent = int.tryParse(parts[1]);
-      if (child == null || parent == null) continue;
-      (children[parent] ??= []).add(child);
-    }
-    final out = <int>[];
-    final pending = [pid];
-    while (pending.isNotEmpty) {
-      final next = pending.removeLast();
-      for (final child in children[next] ?? const <int>[]) {
-        if (out.contains(child)) continue;
-        out.add(child);
-        pending.add(child);
-      }
-    }
-    return out;
-  } on ProcessException {
-    return const [];
   }
 }
 

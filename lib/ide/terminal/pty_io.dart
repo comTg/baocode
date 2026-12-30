@@ -15,7 +15,8 @@ import 'terminal_shell.dart';
 
 abstract final class PtyProcesses {
   /// Where the running terminal processes are kept track of across runs. A
-  /// leftover is hung up, as closing its terminal would have.
+  /// leftover is hung up, as closing its terminal would have: it alone, as
+  /// what the user started from it may be to go on.
   @visibleForTesting
   static ChildProcessRegistry registry = ChildProcessRegistry(
     file: File(DataDirectory.current.processRegistryFile('pty')),

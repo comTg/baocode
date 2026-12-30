@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
+import 'package:bao_agent/bao_agent.dart' show ProcessEntry, ProcessTree;
+import 'package:bao_remote/local.dart'
+    show killProcessTree, runCommandOnProcessIsolate;
 import 'package:path/path.dart' as p;
 
 import 'data_dir.dart' show writeFileAtomically;
@@ -23,6 +25,10 @@ typedef RunningProcess = ({int parent, String command});
 /// running its own). An entry without a command (from before commands were
 /// recorded, or whose lookup failed) is ended only when [recognizes] its
 /// command.
+///
+/// On Windows, which has no `ps` but tells exactly when a process started,
+/// each entry records that of the child and of the app instead: a leftover
+/// is ended only when it is still that very process, its app gone.
 class ChildProcessRegistry {
   ChildProcessRegistry({
     required this.file,
@@ -30,20 +36,31 @@ class ChildProcessRegistry {
     this.lookup = psLookup,
     this.signal = _signal,
     this.recognizes = _never,
-  }) : ownPid = ownPid ?? pid;
+    Future<List<ProcessEntry>> Function(Iterable<int> pids)? windows,
+  }) : ownPid = ownPid ?? pid,
+       windows = windows ?? (Platform.isWindows ? ProcessTree.running : null);
 
   final File file;
   final int ownPid;
 
   /// The parent and command line of a running process; null when none runs.
   final Future<RunningProcess?> Function(int pid) lookup;
-  final bool Function(int pid) signal;
+
+  /// Ends a leftover: by default, with what it started.
+  final FutureOr<void> Function(int pid) signal;
+
+  /// On Windows, those of [pids] running, and when each started; null
+  /// elsewhere.
+  final Future<List<ProcessEntry>> Function(Iterable<int> pids)? windows;
 
   /// Whether a command line is of this kind, for entries without one.
   final bool Function(String command) recognizes;
 
   /// This run's children and their command lines (null when unknown).
   final Map<int, String?> _children = {};
+
+  /// On Windows, when each of them started, and when this process did.
+  final Map<int, int> _started = {};
 
   /// Entries of other apps still running, kept as they were.
   final List<Map<String, Object?>> _others = [];
@@ -55,11 +72,14 @@ class ChildProcessRegistry {
 
   Future<void> _reap() async {
     await _sweepAsides();
-    if (Platform.isWindows) return; // No `ps` to tell a reused pid apart.
     try {
       if (!await file.exists()) return;
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! List) return;
+      if (windows != null) {
+        await _reapWindows(decoded);
+        return await _save();
+      }
       for (final entry in decoded) {
         if (entry is! Map) continue;
         final (child, parent) = (entry['pid'], entry['parent']);
@@ -72,7 +92,7 @@ class ChildProcessRegistry {
             : recognizes(running.command);
         if (!same) continue;
         if (running.parent == 1 || running.parent == ownPid) {
-          signal(child);
+          await signal(child);
         } else if (running.parent == parent) {
           _others.add({
             'pid': child,
@@ -87,10 +107,56 @@ class ChildProcessRegistry {
     await _save();
   }
 
+  Future<void> _reapWindows(List<Object?> decoded) async {
+    final entries = [
+      for (final entry in decoded)
+        if (entry case {
+          'pid': final int child,
+          'parent': final int parent,
+          'started': final int started,
+          'parentStarted': final int parentStarted,
+        })
+          (
+            pid: child,
+            started: started,
+            parent: parent,
+            parentStarted: parentStarted,
+          ),
+    ];
+    if (entries.isEmpty) return;
+    final started = {
+      for (final process in await windows!([
+        for (final entry in entries) ...[entry.pid, entry.parent],
+      ]))
+        process.pid: process.started,
+    };
+    for (final entry in entries) {
+      if (started[entry.pid] != entry.started) continue; // Gone.
+      if (entry.parent != ownPid &&
+          started[entry.parent] == entry.parentStarted) {
+        // Another copy of the app, still running.
+        _others.add({
+          'pid': entry.pid,
+          'parent': entry.parent,
+          'started': entry.started,
+          'parentStarted': entry.parentStarted,
+        });
+      } else {
+        await signal(entry.pid);
+      }
+    }
+  }
+
   /// Records [child]; its command line is looked up unless given.
   Future<void> add(int child, {String? command}) async {
     await reaped;
-    if (command == null && !Platform.isWindows) {
+    if (windows case final windows?) {
+      for (final process in await windows([child, ownPid])) {
+        if (process.pid == child || process.pid == ownPid) {
+          _started[process.pid] = process.started;
+        }
+      }
+    } else if (command == null) {
       try {
         command = (await lookup(child))?.command;
       } on Object {
@@ -105,6 +171,7 @@ class ChildProcessRegistry {
     await reaped;
     if (_children.containsKey(child)) {
       _children.remove(child);
+      _started.remove(child);
       await _save();
     }
   }
@@ -119,7 +186,13 @@ class ChildProcessRegistry {
         jsonEncode([
           ..._others,
           for (final MapEntry(key: child, value: command) in _children.entries)
-            {'pid': child, 'parent': ownPid, 'command': ?command},
+            {
+              'pid': child,
+              'parent': ownPid,
+              'command': ?command,
+              'started': ?_started[child],
+              'parentStarted': ?_started[ownPid],
+            },
         ]),
       );
     } on FileSystemException {
@@ -192,7 +265,7 @@ class ChildProcessRegistry {
     return (parent: parent, command: line.substring(space + 1).trim());
   }
 
-  static bool _signal(int child) => Process.killPid(child);
+  static Future<void> _signal(int child) => killProcessTree(child);
 
   static bool _never(String command) => false;
 }

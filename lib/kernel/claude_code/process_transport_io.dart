@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart' show Shell;
-import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
+import 'package:bao_remote/local.dart' show endProcess, killProcessTree;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../bash_exe/bao_bash.dart';
@@ -78,11 +78,10 @@ class ProcessTransport implements ClaudeCodeTransport {
   static Future<void> reapLeftovers() => registry.reaped;
 
   Future<void> _stop(Duration timeout) async {
-    close();
     try {
-      await _process.exitCode.timeout(timeout);
+      await _close().timeout(timeout);
     } on TimeoutException {
-      _process.kill(ProcessSignal.sigkill);
+      if (_exitCode == null) await killProcessTree(_process.pid, force: true);
     }
   }
 
@@ -205,6 +204,7 @@ class ProcessTransport implements ClaudeCodeTransport {
   static const _stderrLines = 30;
 
   int? _exitCode;
+  Future<void>? _closing;
   bool _stdoutClosed = false;
 
   @override
@@ -265,34 +265,13 @@ class ProcessTransport implements ClaudeCodeTransport {
   Future<void> get exited => _process.exitCode.then((_) {});
 
   @override
-  void close() {
-    if (_exitCode != null) return;
-    unawaited(_process.stdin.close().catchError((_) {}));
-    if (Platform.isWindows) {
-      unawaited(_endTree());
-    } else {
-      _process.kill();
-    }
-  }
+  void close() => unawaited(_close());
 
-  /// Windows ends a killed process alone, and the MCP servers it started
-  /// go on without it: given a moment to end them itself, its input
-  /// closed, then ended with all it started.
-  Future<void> _endTree() async {
-    final ended = await _process.exitCode
-        .timeout(const Duration(seconds: 1))
-        .then((_) => true, onError: (Object _) => false);
-    if (ended) return;
-    try {
-      await runCommandOnProcessIsolate('taskkill', [
-        '/pid',
-        '${_process.pid}',
-        '/T',
-        '/F',
-      ], timeout: const Duration(seconds: 5));
-    } on Object {
-      _process.kill();
-    }
+  /// Given the time to end by itself what it started; what it leaves of it
+  /// (MCP servers go on without it) is ended after.
+  Future<void> _close() async {
+    if (_exitCode != null && _closing == null) return;
+    await (_closing ??= endProcess(_process));
   }
 }
 

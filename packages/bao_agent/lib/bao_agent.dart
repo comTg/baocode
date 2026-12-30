@@ -21,6 +21,7 @@ export 'src/engine/session.dart' show EngineOptions, MissingCredentials;
 export 'src/engine/session_store.dart' show SessionStore, agentVersion;
 export 'src/prompts/system_prompt.dart' show defaultCoreSystemPrompt;
 export 'src/tools/file_index.dart' show FileIndex;
+export 'src/util/process_tree.dart' show ProcessEntry, ProcessTree, RunProgram;
 export 'src/util/processes.dart' show Shell, ShellKind;
 export 'src/util/cancel.dart' show CancelToken, Cancelled;
 export 'src/util/ids.dart' show newUuid;
