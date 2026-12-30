@@ -3543,6 +3543,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String healthPluginMissing(String name) {
+    return 'The $name plugin is not installed yet';
+  }
+
+  @override
   String get healthHideDetails => 'Hide details';
 
   @override

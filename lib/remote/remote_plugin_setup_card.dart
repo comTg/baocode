@@ -71,7 +71,11 @@ class RemotePluginSetupCard extends StatefulWidget {
   /// surfaced inline by [RemotePluginSetupCard].
   static bool isSetupHealth(KernelHealth health) {
     if (health.status != KernelHealthStatus.failed) return false;
-    if (health.missingFolder != null || health.noModel) return false;
+    if (health.missingFolder != null ||
+        health.missingPlugin != null ||
+        health.noModel) {
+      return false;
+    }
     bool matches(String? text) =>
         text != null && text.isNotEmpty && _setupHealthPattern.hasMatch(text);
     return matches(health.message) || matches(health.detail);
@@ -85,7 +89,11 @@ class RemotePluginSetupCard extends StatefulWidget {
   ) {
     if (controller == null || !controller.showsCard) return false;
     if (health.status != KernelHealthStatus.failed) return false;
-    if (health.missingFolder != null || health.noModel) return false;
+    if (health.missingFolder != null ||
+        health.missingPlugin != null ||
+        health.noModel) {
+      return false;
+    }
     if (controller.stage == PluginSetupStage.installing ||
         controller.stage == PluginSetupStage.signingIn) {
       return true;

@@ -6082,6 +6082,12 @@ abstract class AppLocalizations {
   /// **'The project folder is gone: {folder}'**
   String healthFolderGone(String folder);
 
+  /// No description provided for @healthPluginMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The {name} plugin is not installed yet'**
+  String healthPluginMissing(String name);
+
   /// No description provided for @healthHideDetails.
   ///
   /// In en, this message translates to:

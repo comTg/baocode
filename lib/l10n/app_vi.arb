@@ -984,6 +984,7 @@
   "usageInDaysHours": "trong {days}d {hours}h",
   "healthStopped": "{name} đã dừng",
   "healthFolderGone": "Thư mục dự án đã biến mất: {folder}",
+  "healthPluginMissing": "Plugin {name} chưa được cài đặt xong",
   "healthHideDetails": "Ẩn chi tiết",
   "markdownDetails": "Chi tiết",
   "healthDetails": "Chi tiết",

@@ -826,17 +826,31 @@ class IoKernelPluginManager extends KernelPluginManager {
   Future<Set<String>> ensureLegacyPluginsInstalled(Set<String> ids) async {
     final done = <String>{};
     for (final id in ids) {
-      if (_find(id) == null && _findCatalog(id)?.bundled == true) {
-        try {
-          await install(BundledPluginSource(id));
-        } on Object catch (error) {
-          debugPrint('Could not install the $id plugin: $error');
-          continue;
-        }
+      try {
+        await installLegacyPlugin(id);
+      } on Object catch (error) {
+        debugPrint('Could not install the $id plugin: $error');
+        continue;
       }
       done.add(id);
     }
     return done;
+  }
+
+  /// Under way, by plugin: the app's start and a conversation opened both
+  /// ask for it.
+  final Map<String, Future<void>> _legacyInstalls = {};
+
+  @override
+  Future<void> installLegacyPlugin(String id) {
+    if (_find(id) != null || _findCatalog(id)?.bundled != true) {
+      return Future.value();
+    }
+    return _legacyInstalls[id] ??= install(BundledPluginSource(id))
+        .whenComplete(() {
+          // Not returned: it is this very future, which would wait for itself.
+          _legacyInstalls.remove(id);
+        });
   }
 
   Future<void> _writeAntigravityMigrationMarker() async {

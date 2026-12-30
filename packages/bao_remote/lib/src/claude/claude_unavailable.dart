@@ -26,6 +26,16 @@ class ClaudeNoModel extends ClaudeUnavailable {
   const ClaudeNoModel(super.message);
 }
 
+/// The plugin the conversation's model is of is not installed yet, though it
+/// is to be: one that stands in for an upstream the user had.
+class ClaudePluginMissing extends ClaudeUnavailable {
+  const ClaudePluginMissing(this.plugin, {super.detail})
+    : super('The $plugin plugin is not installed yet');
+
+  /// Its name.
+  final String plugin;
+}
+
 /// The project folder Claude Code was to work in is not there (moved,
 /// deleted, an unplugged drive).
 class ClaudeFolderGone extends ClaudeUnavailable {

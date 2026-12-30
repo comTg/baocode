@@ -7,7 +7,11 @@ import '../commit_attribution.dart';
 import '../extension_switches.dart';
 
 export 'package:bao_remote/claude.dart'
-    show ClaudeFolderGone, ClaudeNoModel, ClaudeUnavailable;
+    show
+        ClaudeFolderGone,
+        ClaudeNoModel,
+        ClaudePluginMissing,
+        ClaudeUnavailable;
 
 /// Claude Code's side of the adapter (the Adaptee): the messages of
 /// `claude -p --input-format stream-json --output-format stream-json`, one
