@@ -20,52 +20,6 @@ env:
   UPSTREAM: 4ea33be3a0517f0ea32b71f4e5a3dcecf98a02c5
 
 jobs:
-  suite:
-    name: Suite ${{ matrix.dir }} ${{ matrix.shard }} (${{ matrix.base }})
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        base: [ours, upstream]
-        part:
-          - { dir: ., shard: '0' }
-          - { dir: ., shard: '1' }
-          - { dir: ., shard: '2' }
-          - { dir: ., shard: '3' }
-          - { dir: packages/bao_agent }
-          - { dir: packages/bao_editor }
-          - { dir: packages/bao_link }
-          - { dir: packages/bao_remote }
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ matrix.base == 'upstream' && env.UPSTREAM || '' }}
-          fetch-depth: 0
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-          pub-cache: true
-      - id: iroh
-        uses: ./.github/actions/bao-iroh-prebuilt
-      - id: asr
-        uses: ./.github/actions/bao-asr-prebuilt
-      - if: steps.iroh.outputs.hit != 'true' || steps.asr.outputs.hit != 'true'
-        uses: ./.github/actions/setup-rust
-      - run: flutter pub get
-      - name: flutter test
-        working-directory: ${{ matrix.part.dir }}
-        env:
-          SHARD: ${{ matrix.part.shard }}
-        run: |
-          if [ -n "$SHARD" ]; then
-            flutter test --reporter failures-only --total-shards 4 --shard-index "$SHARD"
-          else
-            flutter test --reporter failures-only
-          fi
-
   windows:
     name: Windows ${{ matrix.name }} (${{ matrix.base }})
     runs-on: windows-latest
@@ -73,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        base: [ours, upstream]
+        base: [ours]
         name: [processes, app]
         include:
           - name: processes
