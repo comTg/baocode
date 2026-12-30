@@ -221,7 +221,7 @@ void main() {
     'reads an unborn branch and detects binary and oversized sides',
     () async {
       await _write(root, 'first.txt', 'first');
-      await _file(root, 'nul.bin').writeAsBytes([0, 1]);
+      await _file(root, 'zero.bin').writeAsBytes([0, 1]);
       await _file(root, 'invalid.bin').writeAsBytes([255]);
       await _write(root, 'large.bin', 'a' * LinkLimits.file);
       await _git(root, ['add', '--all']);
@@ -234,7 +234,7 @@ void main() {
         'original': '',
         'modified': 'first',
       });
-      expect(await diff(repo, 'nul.bin', 'staged'), {'binary': true});
+      expect(await diff(repo, 'zero.bin', 'staged'), {'binary': true});
       expect(await diff(repo, 'invalid.bin', 'staged'), {'binary': true});
       expect(await diff(repo, 'untracked.bin', 'untracked'), {'binary': true});
       expect(await diff(repo, 'large.bin', 'staged'), {'tooLarge': true});

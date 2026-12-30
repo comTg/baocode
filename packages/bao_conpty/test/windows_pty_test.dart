@@ -243,12 +243,21 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
       final apart = int.parse(started.firstMatch(printed.toString())![1]!);
-      addTearDown(() => Process.killPid(apart));
+      // Its folder is the test's, which can go only once it has.
+      Future<bool> running() async =>
+          '${(await Process.run('tasklist', ['/fi', 'PID eq $apart'])).stdout}'
+              .toLowerCase()
+              .contains('ping.exe');
+      addTearDown(() async {
+        Process.killPid(apart);
+        for (var i = 0; i < 50 && await running(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      });
 
       pty.kill();
       await pty.exitCode.timeout(timeout);
-      final list = await Process.run('tasklist', ['/fi', 'PID eq $apart']);
-      expect('${list.stdout}'.toLowerCase(), contains('ping.exe'));
+      expect(await running(), isTrue);
     });
 
     test('paused, its output stops and the process waits; resumed, it '
