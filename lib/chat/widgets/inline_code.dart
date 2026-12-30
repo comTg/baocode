@@ -34,12 +34,16 @@ class InlineCodeSpan extends TextSpan {
 /// before the paragraph, the background is under the selection instead, in
 /// every theme.
 class InlineCodeText extends StatelessWidget {
-  const InlineCodeText(this.span, {super.key, this.maxLines});
+  const InlineCodeText(this.span, {super.key, this.maxLines, this.overflow});
 
   final InlineSpan span;
 
-  /// Cut to as many lines, an ellipsis at the end; all of it when null.
+  /// Cut to as many lines, an ellipsis at the end by default; all of it when
+  /// null.
   final int? maxLines;
+
+  /// How visual overflow is handled when [maxLines] is set.
+  final TextOverflow? overflow;
 
   @override
   Widget build(BuildContext context) => _InlineCodeBackdrop(
@@ -48,7 +52,8 @@ class InlineCodeText extends StatelessWidget {
       child: Text.rich(
         span,
         maxLines: maxLines,
-        overflow: maxLines == null ? null : TextOverflow.ellipsis,
+        overflow:
+            overflow ?? (maxLines == null ? null : TextOverflow.ellipsis),
       ),
     ),
   );
@@ -175,6 +180,10 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
     final merged = <Rect>[];
     for (final rect in rects) {
       if (rect.isEmpty) continue;
+      if (merged.isNotEmpty && _sameLine(merged.last, rect)) {
+        merged[merged.length - 1] = merged.last.expandToInclude(rect);
+        continue;
+      }
       final index = merged.indexWhere((line) => _sameLine(line, rect));
       if (index == -1) {
         merged.add(rect);
@@ -192,7 +201,15 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
       if (ranges.isNotEmpty) {
         final transform = paragraph.getTransformTo(this);
         final text = paragraph.text.toPlainText(includeSemanticsLabels: false);
+        // Cut to some lines, what is past them has no background to draw: a
+        // long message may have thousands of code spans there.
+        final shownEnd = paragraph.maxLines == null
+            ? text.length
+            : paragraph
+                  .getPositionForOffset(paragraph.size.bottomRight(Offset.zero))
+                  .offset;
         for (final entry in ranges) {
+          if (entry.range.start > shownEnd) break;
           final color = entry.color ?? _color;
           if (color.a <= 0) continue;
           final paint = Paint()..color = color;

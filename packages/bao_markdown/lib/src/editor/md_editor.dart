@@ -954,7 +954,8 @@ class MarkdownEditorState extends State<MarkdownEditor>
   final ListController _list = ListController();
 
   /// How tall line [index] is, before it is laid out: its text's lines at
-  /// about a character's width each.
+  /// about a character's width each. Inline atoms count as a short chip rather
+  /// than their raw payload length.
   double _estimate(int? index, double width) {
     final style = widget.style.text;
     final fontSize = style.fontSize ?? 14;
@@ -962,9 +963,24 @@ class MarkdownEditorState extends State<MarkdownEditor>
     if (index == null || index >= controller.lines.lineCount) {
       return lineHeight;
     }
-    final length = controller.lines.content(index).length;
+    final length = _estimatedLength(controller.lines.content(index));
     final perLine = math.max(1.0, width / (fontSize * 0.6));
     return lineHeight * math.max(1, (length / perLine).ceil());
+  }
+
+  static int _estimatedLength(String line) {
+    var at = line.indexOf(MdAtoms.open);
+    if (at < 0) return line.length;
+    var length = line.length;
+    while (at >= 0) {
+      final end = line.indexOf(MdAtoms.close, at + 1);
+      if (end < 0) break;
+      final again = line.lastIndexOf(MdAtoms.open, end);
+      final span = end + 1 - again;
+      if (span > 16) length -= span - 16;
+      at = line.indexOf(MdAtoms.open, end + 1);
+    }
+    return length;
   }
 
   RenderMdLine? _boxOf(int line) {
@@ -1476,13 +1492,50 @@ class MarkdownEditorState extends State<MarkdownEditor>
         : math.min(lines.lineCount - 1, controller.lineAt(selection.end) + 1);
     var start = lines.lineStart(first);
     var end = lines.lineEnd(last);
-    var told = _tell(start, end);
+    late MdTold told;
     _remoteCaretOnly = false;
-    if (told.text.length > _toldAtMost) {
+    // Selecting across thousands of lines (e.g. Select All on a huge text):
+    // skip building a multi-megabyte window just to discard it below.
+    if (!whole && first < last && end - start > _toldAtMost * 4) {
       final line = controller.lineAt(selection.extentOffset);
       first = last = line;
       start = lines.lineStart(line);
       end = lines.lineEnd(line);
+      told = _tell(start, end);
+      _remoteCaretOnly = !selection.isCollapsed;
+    } else {
+      told = _tell(start, end);
+      if (told.text.length > _toldAtMost) {
+        final line = controller.lineAt(selection.extentOffset);
+        first = last = line;
+        start = lines.lineStart(line);
+        end = lines.lineEnd(line);
+        told = _tell(start, end);
+        _remoteCaretOnly = !selection.isCollapsed;
+      }
+    }
+    // Even a single line can exceed [_toldAtMost] (e.g. minified JSON):
+    // slice around the caret so the platform IME never receives megabytes.
+    if (told.text.length > _toldAtMost) {
+      const half = _toldAtMost ~/ 2;
+      final caret = selection.extentOffset.clamp(start, end);
+      final lineText = controller.substring(start, end);
+      final localCaret = caret - start;
+      var localStart = math.max(0, localCaret - half);
+      var localEnd = math.min(lineText.length, localCaret + half);
+      localStart = _snapOutOfAtom(lineText, localStart, forward: false);
+      localEnd = _snapOutOfAtom(lineText, localEnd, forward: true);
+      if (localStart > 0 && _isTrail(lineText.codeUnitAt(localStart))) {
+        localStart--;
+      }
+      if (localEnd < lineText.length &&
+          localEnd > localStart &&
+          _isLead(lineText.codeUnitAt(localEnd - 1))) {
+        localEnd++;
+      }
+      final base = start;
+      start = base + localStart;
+      end = base + localEnd;
       told = _tell(start, end);
       _remoteCaretOnly = !selection.isCollapsed;
     }
@@ -1520,6 +1573,18 @@ class MarkdownEditorState extends State<MarkdownEditor>
   /// [start] to [end] of the text as the platform is told of it.
   MdTold _tell(int start, int end) =>
       MdTold.of(controller.substring(start, end), start: start);
+
+  /// Moves [offset] outside any atom in [text] so slicing never splits one.
+  static int _snapOutOfAtom(String text, int offset, {required bool forward}) {
+    if (offset <= 0 || offset >= text.length) return offset;
+    final open = text.lastIndexOf(MdAtoms.open, offset - 1);
+    if (open < 0) return offset;
+    final close = text.lastIndexOf(MdAtoms.close, offset - 1);
+    if (close > open) return offset;
+    if (!forward) return open;
+    final end = text.indexOf(MdAtoms.close, offset);
+    return end >= 0 ? end + 1 : text.length;
+  }
 
   /// Tells the platform of the text where it differs from what it has.
   void _syncRemote() {
