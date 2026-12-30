@@ -642,12 +642,16 @@ void main() {
       String markdown, {
       List<String> seen = const [],
       List<String> shownRoots = const [],
+      List<String> roots = const [],
+      Future<bool> Function(String)? exists,
+      String? host,
+      ValueChanged<FileOpenRequest>? onOpen,
       Future<Object?> Function(String path)? fileStamp,
       Future<Uint8List> Function(String path)? readBytes,
     }) async {
       read = [];
       final bytes = base64Decode(_pixel);
-      final existence = FileExistence((_) async => true);
+      final existence = FileExistence(exists ?? (_) async => true);
       addTearDown(existence.dispose);
       await tester.pumpWidget(
         MaterialApp(
@@ -655,7 +659,10 @@ void main() {
           home: Scaffold(
             body: FileOpenScope(
               root: '/p',
-              onOpen: (_) {},
+              roots: roots,
+              host: host,
+              local: host == null,
+              onOpen: onOpen ?? (_) {},
               existence: existence,
               seen: seen,
               shownRoots: shownRoots,
@@ -720,11 +727,224 @@ void main() {
       expect(read, [shot]);
     });
 
-    testWidgets('another file outside the project is no link', (tester) async {
+    testWidgets('files outside the project are not read automatically', (
+      tester,
+    ) async {
       await pump(tester, '看 [钥匙](/u/.ssh/id.png) 和 ![](/u/a.png)');
       expect(find.byType(FileImageChip), findsNothing);
       expect(find.byType(ContentImage), findsNothing);
       expect(read, isEmpty);
+      expect(find.text('a.png'), findsOneWidget);
+    });
+
+    testWidgets('a screenshot in a sibling project opens only on click', (
+      tester,
+    ) async {
+      const shot = '/Volumes/Work 1/other/dist/shots/地图-浅色.png';
+      await pump(
+        tester,
+        '![测试画面](<$shot>)\n\n![](/other/private.png)',
+        seen: ['/tmp/shot.png'],
+      );
+      final link = find.text('测试画面');
+      expect(link, findsOneWidget);
+      final menu = fileLinkMenuAt(tester.element(link), tester.getCenter(link));
+      expect((menu as FileLinkMenu).path, shot);
+      expect(menu.onPreview, isNotNull);
+      expect(read, isEmpty);
+
+      await tester.tap(link);
+      await tester.pumpAndSettle();
+      expect(read, [shot], reason: 'no gallery prefetch of other files');
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+    });
+
+    testWidgets('a linked image opens only the enclosing link', (tester) async {
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '[![outside](/other/a.png)](report.md)\n\n'
+        '[![missing](gone.png)](report.md)\n\n'
+        '[![inside](a.png)](report.md)',
+        onOpen: opened.add,
+        readBytes: (path) async {
+          read.add(path);
+          if (path.endsWith('gone.png')) throw const FileSystemException();
+          return base64Decode(_pixel);
+        },
+      );
+      read.clear();
+      for (final target in [
+        find.text('outside'),
+        find.text('missing'),
+        find.byType(ContentImage),
+      ]) {
+        final center = tester.getCenter(target);
+        final menu = fileLinkMenuAt(tester.element(target), center);
+        expect((menu as FileLinkMenu).path, '/p/report.md');
+        await tester.tapAt(center);
+        await tester.pumpAndSettle();
+        expect(opened.single.path, '/p/report.md');
+        opened.clear();
+        expect(read, isEmpty);
+        expect(find.byType(InteractiveViewer), findsNothing);
+      }
+    });
+
+    testWidgets('a picture linking to itself opens one preview', (
+      tester,
+    ) async {
+      await pump(tester, '[![shot](/other/a.png)](/other/a.png)');
+      await tester.tapAt(tester.getCenter(find.text('shot')));
+      await tester.pumpAndSettle();
+      expect(read, ['/other/a.png']);
+      expect(
+        find.byType(InteractiveViewer, skipOffstage: false),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('SVG opens in the file viewer only on click', (tester) async {
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![icon](icon.svg)\n\n![plan](</other/Plan 1.SVG>)\n\n'
+        '![page](index.html)',
+        onOpen: opened.add,
+      );
+      expect(opened, isEmpty);
+      expect(find.byType(ContentImage), findsNothing);
+      await tester.tap(find.text('icon'));
+      await tester.tap(find.text('plan'));
+      await tester.tap(find.text('[page]'));
+      await tester.pumpAndSettle();
+      expect(opened.map((r) => r.path), ['/p/icon.svg', '/other/Plan 1.SVG']);
+      expect(read, isEmpty);
+    });
+
+    testWidgets('a local: image in an SSH chat opens on the viewer only', (
+      tester,
+    ) async {
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![local](<local:/Downloads/a b.png>)',
+        host: 'devbox',
+        onOpen: opened.add,
+      );
+      expect(opened, isEmpty);
+      await tester.tap(find.text('local'));
+      expect(opened.single.path, '/Downloads/a b.png');
+      expect(opened.single.local, isTrue);
+      expect(opened.single.readOnly, isTrue);
+      expect(read, isEmpty);
+    });
+
+    testWidgets('an image that was not ready can be retried in place', (
+      tester,
+    ) async {
+      var attempts = 0;
+      await pump(
+        tester,
+        '![later](later.png)',
+        readBytes: (_) async {
+          if (++attempts == 1) throw Exception('not ready');
+          return base64Decode(_pixel);
+        },
+      );
+      expect(attempts, 1);
+      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+      await tester.tap(find.text('later'));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      expect(find.byType(ContentImage), findsOneWidget);
+    });
+
+    testWidgets('retry finds a new image in another workspace folder', (
+      tester,
+    ) async {
+      const shot = '/b/shots/late.png';
+      var ready = false;
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![late](shots/late.png)\n\n![other](/a/other.png)',
+        roots: ['/a', '/b'],
+        // A cached directory listing can lag behind the actual files.
+        exists: (_) async => false,
+        onOpen: opened.add,
+        fileStamp: (_) async => 1,
+        readBytes: (path) async {
+          read.add(path);
+          if (path == '/a/other.png' || (ready && path == shot)) {
+            return base64Decode(_pixel);
+          }
+          throw const FileSystemException('not found');
+        },
+      );
+      expect(find.text('late'), findsOneWidget);
+      ready = true;
+      read.clear();
+      await tester.tap(find.text('late'));
+      await tester.pumpAndSettle();
+      expect(opened, isEmpty);
+      expect(read, ['/a/shots/late.png', shot]);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(ContentImage), findsNWidgets(2));
+      final first = find.byType(ContentImage).first;
+      final menu = tester.widget<ContentImage>(first).menu as FileLinkMenu;
+      expect(menu.path, shot);
+      await tester.tap(first);
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 2'), findsOneWidget);
+      expect(read, ['/a/shots/late.png', shot]);
+    });
+
+    testWidgets('retry skips paths that leave the workspace', (tester) async {
+      final listing = Completer<bool>();
+      await pump(
+        tester,
+        '![late](../late.png)',
+        roots: ['/p/sub', '/outside/sub', '/b/sub', '/b'],
+        exists: (_) => listing.future,
+        readBytes: (path) async {
+          read.add(path);
+          if (path == '/b/late.png') return base64Decode(_pixel);
+          throw const FileSystemException();
+        },
+      );
+      final link = find.text('late');
+      final menu = fileLinkMenuAt(tester.element(link), tester.getCenter(link));
+      (menu as FileLinkMenu).onPreview!();
+      await tester.pumpAndSettle();
+      // An older directory listing finishing late must not undo the retry.
+      listing.complete(false);
+      await tester.pumpAndSettle();
+      expect(read, ['/p/late.png', '/p/late.png', '/b/late.png']);
+      expect(find.byType(ContentImage), findsOneWidget);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      final files = tester.widget<FileOpenScope>(find.byType(FileOpenScope));
+      expect(files.resolveShown('../late.png'), '/b/late.png');
+    });
+
+    testWidgets('a still missing image falls back to opening its file', (
+      tester,
+    ) async {
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![](shots/gone.png)',
+        readBytes: (_) async => throw const FileSystemException('gone'),
+        onOpen: opened.add,
+      );
+      expect(opened, isEmpty);
+      await tester.tap(find.text('gone.png'));
+      await tester.pumpAndSettle();
+      expect(opened.single.path, '/p/shots/gone.png');
+      expect(find.byType(InteractiveViewer), findsNothing);
     });
 
     testWidgets('of the web is not fetched: a link', (tester) async {
@@ -881,7 +1101,7 @@ void main() {
 
         await mount(const ValueKey('missing'));
         expect(find.byType(ContentImage), findsNothing);
-        expect(find.text('[later]'), findsOneWidget);
+        expect(find.text('later'), findsOneWidget);
 
         available = true;
         await mount(const ValueKey('present'));

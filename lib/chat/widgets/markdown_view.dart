@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:path/path.dart' as p;
 
+import '../../ide/file_service.dart' show ideIsImagePath;
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_quick_input.dart' show IdeKeycap;
 import '../../theme/app_theme.dart';
@@ -212,9 +213,13 @@ class _MarkdownViewState extends State<MarkdownView> {
   List<_Segment> _segments = const [];
   Object? _segmentsFrom;
 
-  /// The message's image files, for a click on one to go through them:
-  /// kept up to date for the segments built before the last came.
-  final List<String> _gallery = [];
+  /// Resolve at click time: more segments may have arrived, or a retry
+  /// found a relative image in a different workspace folder.
+  List<String> _gallery(FileOpenScope files) => [
+    for (final segment in _segments)
+      for (final src in _imageSources(segment.nodes))
+        ?markdownImagePath(src, files),
+  ];
 
   @override
   void didChangeDependencies() {
@@ -259,7 +264,6 @@ class _MarkdownViewState extends State<MarkdownView> {
             ? old[i]
             : _Segment(text, _parse(text, keep: old.isEmpty)),
     ];
-    _gallery.clear();
     final options = MarkdownOptions();
     final children = <Widget>[];
     for (final (i, segment) in _segments.indexed) {
@@ -279,16 +283,6 @@ class _MarkdownViewState extends State<MarkdownView> {
                 child: blocks,
               ),
       );
-    }
-    final files = FileOpenScope.maybeOf(context);
-    if (files != null) {
-      for (final segment in _segments) {
-        for (final src in _imageSources(segment.nodes)) {
-          if (markdownImagePath(src, files) case final path?) {
-            _gallery.add(path);
-          }
-        }
-      }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -347,7 +341,6 @@ class _MarkdownViewState extends State<MarkdownView> {
           : FileIcon(path, size: _fileIconSize);
     }
 
-    final gallery = _gallery;
     final options = MarkdownOptions(
       link: (href) =>
           _linkRecognizer(href) ?? files.linkRecognizer(href, context: context),
@@ -373,21 +366,13 @@ class _MarkdownViewState extends State<MarkdownView> {
       // An image file as it is; the others of the message a click away.
       image: (src, alt, title, {width, height}) {
         final path = markdownImagePath(src, files);
-        if (path == null) {
-          final link = FileLink.parseHref(src);
-          return _imageLink(
-            src,
-            alt,
-            onTap: !files.allowLocal && link != null && link.machine == null
-                ? () => files.openLink(link)
-                : null,
-          );
-        }
+        if (path == null) return _imageLink(context, files, src, alt);
         return MarkdownImage(
           path: path,
+          src: src,
           alt: alt,
           files: files,
-          gallery: gallery,
+          gallery: () => _gallery(files),
         );
       },
     );
@@ -398,7 +383,12 @@ class _MarkdownViewState extends State<MarkdownView> {
     );
     // Code is a link, and a link's icon a file's, once the file (or the
     // folder) is found.
-    if (!data.contains('`') && !data.contains('](')) return blocks(context);
+    if (!data.contains('`') &&
+        !data.contains('](') &&
+        !data.contains('![') &&
+        !data.contains('<img')) {
+      return blocks(context);
+    }
     return ListenableBuilder(
       listenable: switch (files.folders) {
         final folders? => Listenable.merge([files.existence, folders]),
@@ -618,15 +608,31 @@ List<String> _imageSources(List<md.Node> nodes) {
   return sources;
 }
 
-/// An image the chat does not show (one on the web: its address could
-/// tell a server what the agent read): its alt text, a link to it.
-Widget _imageLink(String src, String alt, {VoidCallback? onTap}) {
-  final label = '[${alt.isEmpty ? 'image' : alt}]';
-  if (onTap == null) {
+/// An image not read automatically. A file outside the project or on
+/// another machine opens just like a file link, never as a gallery neighbour.
+/// Web images stay links too: fetching one could disclose what the agent read.
+Widget _imageLink(
+  BuildContext context,
+  FileOpenScope files,
+  String src,
+  String alt,
+) {
+  final link = FileLink.parseHref(src);
+  VoidCallback? onTap;
+  if (link == null) {
     final recognizer = _linkRecognizer(src);
     onTap = recognizer?.onTap;
     recognizer?.dispose();
+  } else if (!files.allowLocal) {
+    if (link.machine == null) onTap = () => files.openLink(link);
+  } else if (link.range == null && ideIsImagePath(link.path)) {
+    // The file viewer also handles SVG, which the inline decoder cannot.
+    final actions = files.linkActions(link, context: context);
+    if (actions case (:final menu, onTap: final open?)) {
+      return imageFileLink(alt: alt, menu: menu, onOpen: open);
+    }
   }
+  final label = '[${alt.isEmpty ? 'image' : alt}]';
   if (onTap == null) {
     return Text(label, style: TextStyle(color: AppColors.textMuted));
   }
@@ -1368,22 +1374,26 @@ WidgetSpan _linkIcon(
   Widget icon,
   GestureRecognizer recognizer,
   EdgeInsets padding,
-) {
-  icon = Padding(padding: padding, child: icon);
-  if (recognizer is FileLinkRecognizer) {
-    icon = FileLinkMenuRegion(menu: recognizer.menu, child: icon);
-  }
-  if (recognizer is TapGestureRecognizer) {
-    icon = MouseRegion(
+) => WidgetSpan(
+  alignment: PlaceholderAlignment.middle,
+  child: _linkTarget(Padding(padding: padding, child: icon), recognizer),
+);
+
+/// The file menu and tap target shared by a link's icon and label.
+Widget _linkTarget(Widget child, GestureRecognizer recognizer) {
+  if (recognizer is TapGestureRecognizer && recognizer.onTap != null) {
+    child = MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: recognizer.onTap,
-        child: icon,
+        child: child,
       ),
     );
   }
-  return WidgetSpan(alignment: PlaceholderAlignment.middle, child: icon);
+  return recognizer is FileLinkRecognizer
+      ? FileLinkMenuRegion(menu: recognizer.menu, child: child)
+      : child;
 }
 
 /// [span] with every piece of its text tappable: a tap lands on the
@@ -1410,16 +1420,14 @@ InlineSpan _linked(InlineSpan span, GestureRecognizer recognizer) =>
               ? null
               : [for (final child in children) _linked(child, recognizer)],
         ),
-      // An image or token in a link (`[![alt](src)](href)`).
+      // In `[![alt](src)](href)` only href opens. The picture listens to
+      // raw pointer events, so a parent tap recognizer alone won't stop it.
       WidgetSpan(:final child, :final alignment, :final baseline)
-          when recognizer is TapGestureRecognizer =>
+          when recognizer is TapGestureRecognizer && recognizer.onTap != null =>
         WidgetSpan(
           alignment: alignment,
           baseline: baseline,
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(onTap: recognizer.onTap, child: child),
-          ),
+          child: _linkTarget(IgnorePointer(child: child), recognizer),
         ),
       TextSpan(:final text, :final style, :final children) => TextSpan(
         text: text,

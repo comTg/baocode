@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../../base/step_clock.dart';
+import '../../ide/ide_hover.dart';
 import '../../images/picture_image.dart';
 import '../../platform/native_path.dart' show fileUriToPath;
 import '../../theme/app_theme.dart';
@@ -575,7 +576,7 @@ class ToolFileImages extends StatelessWidget {
               key: ValueKey(path),
               path: path,
               files: scope,
-              gallery: paths,
+              gallery: () => paths,
               aspectRatio: aspectRatio,
               showMissing: showMissing,
             ),
@@ -915,7 +916,13 @@ abstract final class ChatFileImageCache {
 
   /// Records [image] freshly read from [path] (e.g. from preview or copy) so
   /// mounted inline widgets showing an older version update immediately.
-  static void update(FileOpenScope files, String path, ImageAttachment image) {
+  static Future<void> update(
+    FileOpenScope files,
+    String path,
+    ImageAttachment image,
+  ) async {
+    // Manual preview may read a file too large to show inline.
+    if (image.picture.length > maxBytes) return;
     final key = keyOf(files, path);
     final current = _read[key];
     if (current != null &&
@@ -924,14 +931,10 @@ abstract final class ChatFileImageCache {
       return;
     }
     final stampOf = files.fileStamp;
-    if (stampOf == null) {
-      _putLoaded(key, image, stamp: null);
-      return;
-    }
-    unawaited(() async {
-      final stamp = await stampOf(path).then((s) => s, onError: (_) => null);
-      _putLoaded(key, image, stamp: stamp);
-    }());
+    final stamp = stampOf == null
+        ? null
+        : await stampOf(path).then((s) => s, onError: (_) => null);
+    _putLoaded(key, image, stamp: stamp);
   }
 
   static void _putLoaded(
@@ -977,27 +980,66 @@ abstract final class ChatFileImageCache {
   }
 }
 
+/// A picture the chat needs a click to read, or could not read earlier.
+/// Keep the file's path available on hover and in the right-click menu.
+Widget imageFileLink({
+  required String alt,
+  required FileLinkMenu menu,
+  required VoidCallback onOpen,
+  bool failed = false,
+}) {
+  final label = alt.trim().isEmpty
+      ? (menu.paths ?? p.context).basename(menu.path)
+      : alt;
+  return FileLinkMenuRegion(
+    menu: menu,
+    child: PreviewClick(
+      onOpen: onOpen,
+      child: IdeHover(
+        message: menu.path,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              failed ? Icons.broken_image_outlined : Icons.image_outlined,
+              size: 15,
+              color: AppColors.accent,
+            ),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(label, style: TextStyle(color: AppColors.accent)),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 /// An image file in a message's markdown, read as it shows; a click shows
 /// it whole, the arrows going to the others of [gallery] (the message's,
-/// in order), a right click offers the file's menu. Its [alt] text in
-/// brackets where it cannot be read.
+/// in order), a right click offers the file's menu. Falls back to a link
+/// when it cannot be read.
 class MarkdownImage extends StatefulWidget {
   const MarkdownImage({
     super.key,
     required this.path,
     required this.alt,
     required this.files,
-    this.gallery = const [],
+    this.src,
+    this.gallery,
     this.aspectRatio,
     this.showMissing = true,
   });
 
+  /// The original markdown destination, before resolving it to [path].
+  final String? src;
   final String path;
   final String alt;
   final double? aspectRatio;
   final bool showMissing;
   final FileOpenScope files;
-  final List<String> gallery;
+  final List<String> Function()? gallery;
 
   @override
   State<MarkdownImage> createState() => _MarkdownImageState();
@@ -1045,22 +1087,49 @@ class _MarkdownImageState extends State<MarkdownImage> {
     }
   }
 
-  ChatItemMenu _menu(String path, {bool previewing = false}) {
+  FileLinkMenu _menu(
+    String path, {
+    bool previewing = false,
+    VoidCallback? onPreview,
+  }) {
     final files = widget.files;
     return files.menuFor(
       path,
       () => files.onOpen(FileOpenRequest(path)),
       context: context,
       previewing: previewing,
+      onPreview: onPreview,
       onImageRead: (image) => ChatFileImageCache.update(files, path, image),
     );
   }
 
+  /// Directory listings may still say the file is missing. Try the original
+  /// relative destination in the other folders before falling back to Open.
+  Future<void> _retry() async {
+    if (!mounted) return;
+    final key = _key;
+    final MarkdownImage(:files, :path, :src) = widget;
+    final link = FileLink.parseHref(src) ?? FileLink(path);
+    for (final file in {path, ...files.shownImageCandidates(link.path)}) {
+      final image = await files.image(file);
+      if (!mounted || _key != key || widget.src != src) return;
+      if (image == null) continue;
+      showImagePreview(context, image, menu: _menu(file, previewing: true));
+      // Seed the right cache entry before notifying the message to rebind.
+      await ChatFileImageCache.update(files, file, image);
+      if (file != path) {
+        files.existence.record(path, false);
+        files.existence.record(file, true);
+      }
+      return;
+    }
+    files.openLink(link);
+  }
+
   void _open() {
     final files = widget.files;
-    final gallery = widget.gallery.contains(widget.path)
-        ? widget.gallery
-        : [widget.path];
+    final paths = widget.gallery?.call() ?? const [];
+    final gallery = paths.contains(widget.path) ? paths : [widget.path];
     showImageGallery(
       context,
       count: gallery.length,
@@ -1091,10 +1160,11 @@ class _MarkdownImageState extends State<MarkdownImage> {
               : ContentImagePlaceholder(aspectRatio: widget.aspectRatio!);
         }
         if (!widget.showMissing) return const SizedBox.shrink();
-        final name = (widget.files.paths ?? p.context).basename(widget.path);
-        return Text(
-          '[${widget.alt.isEmpty ? name : widget.alt}]',
-          style: TextStyle(color: AppColors.textMuted),
+        return imageFileLink(
+          alt: widget.alt,
+          menu: _menu(widget.path, onPreview: _retry),
+          failed: true,
+          onOpen: _retry,
         );
       },
     );
