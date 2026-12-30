@@ -32,15 +32,21 @@ class _InterleavedChunk {
 /// answers ([originalRequest], decoded or as JSON text).
 class OpenAIChatResponseTranslator {
   OpenAIChatResponseTranslator(Object? originalRequest)
-    : _request = JsonValue.of(originalRequest);
+    : this._(JsonValue.of(originalRequest));
 
-  final JsonValue _request;
+  // Only what the answer needs of the request, which may be megabytes.
+  OpenAIChatResponseTranslator._(JsonValue request)
+    : _toolNameMap = toolNameMapFromClaudeRequest(request),
+      _stream = switch (request.get('stream')) {
+        final stream => stream.exists && stream.value != false,
+      };
+
+  final Map<String, String>? _toolNameMap;
+  final bool _stream;
 
   String messageId = '';
   String model = '';
   int createdAt = 0;
-  Map<String, String>? _toolNameMap;
-  bool _toolNameMapRead = false;
 
   /// Once a `tool_use` block's start went out: what the upstream's
   /// tool_calls alone say could leave a tool_use stop with none announced.
@@ -71,13 +77,8 @@ class OpenAIChatResponseTranslator {
   List<String> convert(String line) {
     if (!line.startsWith('data:')) return const [];
     final data = line.substring(5).trim();
-    if (!_toolNameMapRead) {
-      _toolNameMapRead = true;
-      _toolNameMap = toolNameMapFromClaudeRequest(_request);
-    }
     if (data == '[DONE]') return _done();
-    final stream = _request.get('stream');
-    if (!stream.exists || stream.value == false) {
+    if (!_stream) {
       return [jsonEncode(_nonStreaming(JsonValue.parse(data)))];
     }
     return _chunk(JsonValue.parse(data));

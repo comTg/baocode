@@ -88,6 +88,8 @@ Future<HttpClientResponse> sendHttpRequest(
     onRequest?.call(request);
     prepare?.call(request);
     if (body != null) request.add(body);
+    // Let go of: an answer's first word may be minutes away.
+    body = null;
   } on Object {
     // A rejected header/body never reaches close(). Free the connection in
     // the shared pool and observe the abort error on the request's future.
