@@ -17,7 +17,7 @@ import 'package:path/path.dart' as p;
 
 import '../../network/network_proxy_io.dart';
 import '../../platform/data_dir.dart' show expandDataDirectory;
-import '../../update/update_signature.dart' show updatePublicKey;
+import '../../update/update_signature.dart' show pluginRegistryPublicKey;
 import '../../update/version.dart' show AppVersion, currentAppVersion;
 import 'bun_runtime.dart';
 import 'plugin_manifest.dart';
@@ -195,7 +195,7 @@ class PluginInstaller {
   /// index. Returns `null` on HTTP 404 (bucket not published yet).
   Future<PluginRegistryIndex?> fetchRegistryIndex(
     Uri indexUrl, {
-    String publicKey = updatePublicKey,
+    String publicKey = pluginRegistryPublicKey,
     int? expectedHostApi,
   }) async {
     final download = await _tryDownloadBytes(indexUrl);
@@ -239,7 +239,7 @@ class PluginInstaller {
   Future<PluginInstallResult> installFromRegistryEntry(
     PluginRegistryEntry entry, {
     required String runtimeVersion,
-    String publicKey = updatePublicKey,
+    String publicKey = pluginRegistryPublicKey,
     void Function(String stage, double? progress)? onProgress,
     Future<void> Function(String stagedDir, KernelPluginManifest manifest)?
     verifyStaged,

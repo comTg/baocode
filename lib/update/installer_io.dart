@@ -19,10 +19,14 @@ import 'version.dart';
 PlatformUpdates? platformUpdates({required String updatesDirectory}) {
   final environment = Platform.environment;
   final override = environment[manifestUrlVariable]?.trim() ?? '';
-  // The trial never updates itself: upstream's installer would go over the
-  // BaoCode installed.
-  if (override.isEmpty) return null;
-  final manifestUrl = Uri.tryParse(override);
+  if (!kReleaseMode && override.isEmpty) return null;
+  const configured = String.fromEnvironment(
+    'BAOCODE_UPDATE_MANIFEST_URL',
+    defaultValue: defaultManifestUrl,
+  );
+  final source = override.isEmpty ? configured : override;
+  if (source.isEmpty) return null;
+  final manifestUrl = Uri.tryParse(source);
   if (manifestUrl == null) return null;
   final executable = Platform.resolvedExecutable;
   final UpdateInstaller installer;

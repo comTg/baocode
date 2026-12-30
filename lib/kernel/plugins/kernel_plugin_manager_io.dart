@@ -24,7 +24,7 @@ import '../../platform/data_dir.dart'
 import '../../remote/remote_location.dart' show RemoteLocation;
 import '../../settings/user_settings.dart';
 import '../../update/update_settings.dart' show UpdateMode;
-import '../../update/update_signature.dart' show updatePublicKey;
+import '../../update/update_signature.dart' show pluginRegistryPublicKey;
 import '../../update/version.dart' show AppVersion, currentAppVersion;
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
@@ -88,7 +88,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     this._hostApi = pluginHostApi,
     this._baselineGeneration = pluginBaselineGeneration,
     Uri? pluginRegistryUrl,
-    this._registryPublicKey = updatePublicKey,
+    this._registryPublicKey = pluginRegistryPublicKey,
     this._autoCheckRegistry = false,
     this._registryCheckInterval = const Duration(hours: 6),
     Future<void> Function(String stagedDir, KernelPluginManifest manifest)?

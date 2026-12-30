@@ -4,14 +4,19 @@
 # each has to start, answer `initialize` as the app expects, and list a
 # folder. On Apple silicon the x64 build runs under Rosetta.
 #
-#   tool/test_remote_server_macos.sh [build/remote]
+#   tool/test_remote_server_macos.sh [build/remote] [app version]
+# Pass the app version when testing binaries before the release is assembled.
 #
 # Needs python3. CI runs it where it builds the server
 # (.github/workflows/release.yml).
 set -euo pipefail
 
 dir=$(cd "${1:-build/remote}" && pwd)
-version=$(cat "$dir/VERSION")
+if [[ $# -ge 2 ]]; then
+  version="${2/+/.}-"
+else
+  version=$(cat "$dir/VERSION")
+fi
 data=$(mktemp -d)
 trap 'rm -rf "$data"' EXIT
 failed=0

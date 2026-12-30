@@ -471,7 +471,7 @@ void main() {
     final catalogById = {
       for (final entry in CatalogEntry.parseList(catalogRaw)) entry.id: entry,
     };
-    expect(catalogById.keys, unorderedEquals(['antigravity', 'codex']));
+    expect(catalogById.keys, unorderedEquals(['antigravity', 'codex', 'grok', 'qoder']));
 
     final sortedIds = catalogById.keys.toList()..sort();
     for (final id in sortedIds) {

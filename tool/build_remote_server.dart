@@ -16,6 +16,9 @@
 //                     those of other machines; may be given more than once
 //   dart run tool/build_remote_server.dart --all        fail unless all seven
 //                                                       are built (CI)
+//   dart run tool/build_remote_server.dart --assemble-only --from <dir>
+//                     require all seven in the inputs and write the release
+//                     manifest and archives without compiling any of them
 //
 // `dart compile exe` cross-compiles the Linux builds from any machine, but
 // builds for macOS only on a Mac and for Windows only on Windows, for the
@@ -30,7 +33,7 @@
 // ~/.baocode-server/<VERSION>/ there unless it is already. A debug run of
 // the app finds build/remote/.
 //
-// Besides, each build gzipped (baocode-server-<platform>.gz) and
+// Besides, each gzipped build is named by platform and version, and
 // servers.json, which says where each is downloaded from and its size and
 // SHA-256. The installers carry VERSION and servers.json only, not the
 // builds (tool/build_macos.dart, tool/build_windows.dart): the app
@@ -41,6 +44,7 @@ import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
+import 'package:baocode/platform/release_repository.dart';
 import 'package:crypto/crypto.dart';
 
 const _platforms = [
@@ -52,9 +56,6 @@ const _platforms = [
   'windows-x64',
   'windows-arm64',
 ];
-
-/// Where the gzipped builds are downloaded from: `<base>/<VERSION>/<file>`.
-const _downloadsBase = 'https://dl.baocode.dev/releases/remote';
 
 Future<void> main(List<String> arguments) async {
   final root = File.fromUri(Platform.script).parent.parent.absolute;
@@ -82,6 +83,10 @@ Future<void> main(List<String> arguments) async {
   if (only != null && only.any((platform) => !_platforms.contains(platform))) {
     _fail('--only takes some of ${_platforms.join(', ')}.');
   }
+  final assembleOnly = arguments.contains('--assemble-only');
+  if (assembleOnly && only != null) {
+    _fail('--assemble-only requires all platforms and cannot use --only.');
+  }
   final from = [
     for (final (i, argument) in arguments.indexed)
       if (argument == '--from' && i + 1 < arguments.length) arguments[i + 1],
@@ -107,6 +112,9 @@ Future<void> main(List<String> arguments) async {
       digests.addAll(sha256.convert(File(output).readAsBytesSync()).bytes);
       built.add(platform);
       continue;
+    }
+    if (assembleOnly) {
+      _fail('Missing baocode-server-$platform in --from inputs.');
     }
     final dart = os == 'linux' || platform == host
         ? Platform.resolvedExecutable
@@ -158,17 +166,32 @@ Future<void> main(List<String> arguments) async {
   final name = '${version.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '.')}-$hash';
   File('${out.path}/VERSION').writeAsStringSync('$name\n');
 
+  final env = Platform.environment;
+  final repository = env['GITHUB_REPOSITORY'] ?? releaseRepository;
+  final hostUrl = env['GITHUB_SERVER_URL'] ?? 'https://github.com';
+  final ciReleaseTag = env['RELEASE_TAG'] ?? '';
+  final releaseTag =
+      option('--release-tag') ??
+      (ciReleaseTag.isEmpty ? 'v${version.split('+').first}' : ciReleaseTag);
+  final base =
+      '$hostUrl/$repository/releases/download/${Uri.encodeComponent(releaseTag)}';
+
   _step('Compressing the builds for download');
   final files = <String, Object?>{};
+  for (final file in out.listSync().whereType<File>()) {
+    final name = file.uri.pathSegments.last;
+    if (name.startsWith('baocode-server-') && name.endsWith('.gz')) {
+      file.deleteSync();
+    }
+  }
   for (final platform in _platforms) {
-    final file = 'baocode-server-$platform.gz';
-    File('${out.path}/$file').deleteIfExists();
+    final file = 'baocode-server-$platform-$name.gz';
     if (!built.contains(platform)) continue;
     final bytes = GZipCodec(level: 9)
         .encode(File('${out.path}/baocode-server-$platform').readAsBytesSync());
     File('${out.path}/$file').writeAsBytesSync(bytes);
     files[platform] = {
-      'url': '$_downloadsBase/$name/$file',
+      'url': '$base/$file',
       'size': bytes.length,
       'sha256': '${sha256.convert(bytes)}',
     };

@@ -10,7 +10,7 @@ import 'package:path/path.dart' as p;
 
 import '../../update/update_manifest.dart' show UpdateUrlPolicy;
 import '../../update/update_signature.dart'
-    show UpdateSignature, updatePublicKey;
+    show UpdateSignature, pluginRegistryPublicKey;
 import '../../update/version.dart' show AppVersion;
 
 /// Monotonic compatibility generation of the plugin host runtime contract
@@ -190,7 +190,7 @@ class PluginRegistryEntry {
     return parsed != null && appVersion >= parsed;
   }
 
-  bool verifySignature({String publicKey = updatePublicKey}) =>
+  bool verifySignature({String publicKey = pluginRegistryPublicKey}) =>
       UpdateSignature.verify(
         payload: PluginRegistrySignature.entryPayload(
           hostApi: hostApi,
@@ -282,7 +282,7 @@ class PluginRegistryIndex {
   final Map<String, PluginRegistryEntry> plugins;
   final String signature;
 
-  bool verifySignature({String publicKey = updatePublicKey}) {
+  bool verifySignature({String publicKey = pluginRegistryPublicKey}) {
     if (!UpdateSignature.verify(
       payload: PluginRegistrySignature.indexPayload(
         hostApi: hostApi,

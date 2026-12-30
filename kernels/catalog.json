@@ -162,7 +162,7 @@
       "vi": "Grok Build CLI của xAI qua ACP, với mô hình và mức suy luận"
     },
     "icon": {
-      "brand": "xai"
+      "svg": "./icon.svg"
     },
     "source": "bundled:grok",
     "bundled": true,

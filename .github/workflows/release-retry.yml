@@ -1,9 +1,7 @@
-# Runs a failed Release's failed jobs again, once, when a macOS build is
-# among them: what failed it has been stapling, Apple's CloudKit dropping
-# the connection for minutes on end (tool/build_macos.dart tries again for
-# twelve of them), and another runner has always got through. Actions
-# cannot retry a job itself; a failure elsewhere alone (a build that does
-# not compile) is left as it is.
+# Retry a failed Release once when a macOS job fails or is cancelled.
+# GitHub cancels jobs that can't acquire an Apple Silicon runner, and
+# Apple's stapler can also fail on an otherwise healthy runner. A rerun
+# switches GitHub-hosted runner images and reuses the completed jobs.
 name: Release retry
 
 on:
@@ -24,14 +22,13 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN: ${{ github.event.workflow_run.id }}
     steps:
-      - name: Run them again where macOS failed
+      - name: Retry unsuccessful macOS builds
         run: |
-          failed=$(gh run view "$RUN" --json jobs \
-            --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join("\n")')
-          echo "Failed: $failed"
-          if grep -q '^Build for macOS' <<< "$failed"; then
+          macos=$(gh run view "$RUN" --json jobs \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")
+              | .name | select(startswith("Build for macOS (") or . == "Remote server / Build the remote server for macOS")')
+          if [[ -n "$macos" ]]; then
+            printf '%s\n' "$macos"
             gh run rerun "$RUN" --failed
-            echo "::notice::Release run $RUN: its failed jobs run again"
-          else
-            echo "No macOS build among them: left as it is."
+            echo "::notice::Release run $RUN: retrying unsuccessful jobs"
           fi

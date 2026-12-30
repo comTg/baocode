@@ -92,11 +92,11 @@ Future<void> main(List<String> args) async {
   if (!noSign) {
     seed = _readKey();
     final publicKey = UpdateSignature.publicKeyOf(seed);
-    if (publicKey != updatePublicKey) {
+    if (publicKey != pluginRegistryPublicKey) {
       _fail(
-        'The key in \$$_keyVariable does not match updatePublicKey.\n'
+        'The key in \$$_keyVariable does not match pluginRegistryPublicKey.\n'
         '  its public key: $publicKey\n'
-        '  expected:       $updatePublicKey',
+        '  expected:       $pluginRegistryPublicKey',
       );
     }
   }

@@ -1237,7 +1237,7 @@ void main() {
         });
 
         await manager.initialize();
-        expect(manager.catalog, hasLength(2));
+        expect(manager.catalog, hasLength(4));
         expect(manager.catalog.map((e) => e.id), ['codex', 'antigravity', 'qoder', 'grok']);
         for (final entry in manager.catalog) {
           expect(entry.bundled, isTrue, reason: entry.id);

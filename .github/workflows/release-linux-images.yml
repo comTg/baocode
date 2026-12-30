@@ -1,0 +1,53 @@
+# Prepares native Linux builders outside the desktop release's critical path.
+name: Linux release build images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/images/linux-release/**
+      - .github/workflows/release-linux-images.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    name: Read build image targets
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: targets
+        run: echo "matrix=$(jq -c . .github/images/linux-release/matrix.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build the Linux release image (${{ matrix.arch }}, ${{ matrix.edition }})
+    needs: matrix
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.matrix.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and push the image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          RECIPE: ${{ hashFiles('.github/images/linux-release/**') }}
+          ARCH: ${{ matrix.arch }}
+          EDITION: ${{ matrix.edition }}
+          UBUNTU_VERSION: ${{ matrix.ubuntu }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-linux-release:$RECIPE-$EDITION-$ARCH"
+          docker build --pull --tag "$image" \
+            --build-arg "UBUNTU_VERSION=$UBUNTU_VERSION" --build-arg "EDITION=$EDITION" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            .github/images/linux-release
+          docker push "$image"

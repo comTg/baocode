@@ -210,10 +210,8 @@ class DataDirectory {
   /// The platform's place for it: `%APPDATA%\baocode` on Windows,
   /// `~/Library/Application Support/baocode` on macOS, `~/.config/baocode`
   /// elsewhere.
-  /// The trial's own, beside the installed app's: neither reads what the
-  /// other keeps.
   static String defaultPath(Map<String, String> environment) =>
-      p.join(p.dirname(AppPaths.dataDir(environment)), 'baocode-trial');
+      AppPaths.dataDir(environment);
 
   /// The environment variable that overrides everything else.
   static const environmentVariable = 'BAOCODE_DATA_DIR';
@@ -242,7 +240,7 @@ class DataDirectoryPointer {
 
   /// Where it is, under [home].
   static String fileIn(String home) =>
-      p.join(home, '.baocode', 'config-dir-trial.json');
+      p.join(home, '.baocode', 'config-dir.json');
 
   /// What [file] says; null when there is no such file. Throws a
   /// [FormatException] when it is not a pointer (or cannot be read).
