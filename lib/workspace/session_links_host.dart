@@ -267,7 +267,6 @@ class WorkspaceSessionLinks extends ChangeNotifier
     }
     final session = thread.session;
     if (session.isDisposed || !session.isStreaming) return;
-    SessionTools.suppressReports(thread);
     for (final (turnId, item) in List.of(session.queued)) {
       if (!item.held) unawaited(session.cancelQueued(turnId));
     }
@@ -293,6 +292,8 @@ class WorkspaceSessionLinks extends ChangeNotifier
     ThreadStatus.needsInput => HandedStatus.waiting,
     ThreadStatus.running => HandedStatus.running,
     _ when BotTools.statusOf(thread) == 'failed' => HandedStatus.failed,
+    _ when thread.isOpen && thread.session.lastTurnInterrupted =>
+      HandedStatus.stopped,
     _ => HandedStatus.done,
   };
 
@@ -368,6 +369,9 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
   String? _lastScannedId;
   final List<String> _handedIds = [];
   final Set<String> _handedIdSet = {};
+
+  /// Those of [_handedIds] its own calls name: the others were heard from.
+  final Set<String> _givenIds = {};
   final Map<int, ChatItem> _handedSources = {};
   final Set<int> _pendingHanded = {};
 
@@ -397,6 +401,7 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
     _lastScannedId = null;
     _handedIds.clear();
     _handedIdSet.clear();
+    _givenIds.clear();
     _handedSources.clear();
     _pendingHanded.clear();
   }
@@ -410,6 +415,7 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
       }
       if (SessionTools.handedIdOf(item) case final id?) {
         _handedSources[i] = item;
+        if (item is ToolCallItem) _givenIds.add(id);
         if (_handedIdSet.add(id)) _handedIds.add(id);
       } else if (SessionTools.isPendingHandedItem(item)) {
         _pendingHanded.add(i);
@@ -462,6 +468,7 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
         _pendingHanded.remove(index);
         if (SessionTools.handedIdOf(item) case final id?) {
           _handedSources[index] = item;
+          _givenIds.add(id);
           if (_handedIds.isNotEmpty && index < _scannedCount - 1) {
             needOrderRescan = true;
           } else if (_handedIdSet.add(id)) {
@@ -656,9 +663,17 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
     final seen = Set<AgentThread>.identity();
     final activeChildren = Set<ChatSession>.identity();
     final items = <HandedConversation>[];
+    final own = links._threadFor(session.sessionId ?? '');
     for (final id in _handedIds) {
       final thread = links._threadFor(id);
-      if (thread == null || !seen.add(thread)) continue;
+      // Not the one that handed this one its work, heard from alone.
+      if (thread == null ||
+          (!_givenIds.contains(id) &&
+              own != null &&
+              SessionTools.handsTo(links.workspace, thread, own)) ||
+          !seen.add(thread)) {
+        continue;
+      }
       if (thread.archived ||
           links._isOrchestratorWorker(
             thread,

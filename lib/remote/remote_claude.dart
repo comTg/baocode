@@ -853,10 +853,17 @@ Future<String> forkClaudeSession(
   String into, {
   String? before,
   String? title,
+  bool underWay = false,
 }) async {
   final host = RemoteLocation.hostOf(cwd);
   if (host == null) {
-    return const ClaudeStorage().fork(id, into, before: before, title: title);
+    return const ClaudeStorage().fork(
+      id,
+      into,
+      before: before,
+      title: title,
+      underWay: underWay,
+    );
   }
   final client = await SshHosts.instance[host].ready;
   final forked = await client.claudeFork(
@@ -864,9 +871,17 @@ Future<String> forkClaudeSession(
     into,
     before: before,
     title: title,
+    underWay: underWay,
   );
   ClaudeCatalog._hostOf[into] = host;
   return forked;
+}
+
+/// Whether a session run in [cwd] can be copied with its turn under way (see
+/// ClaudeSessions.fork): not by a server that does not say so.
+bool claudeForksUnderWay(String cwd) {
+  final host = RemoteLocation.hostOf(cwd);
+  return host == null || SshHosts.instance[host].hello?.forksUnderWay == true;
 }
 
 /// The setting that keeps Claude Code from asking for the plan usage, as

@@ -10,8 +10,9 @@ import 'package:flutter/widgets.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
 
-/// How a conversation handed work stands.
-enum HandedStatus { running, waiting, done, failed }
+/// How a conversation handed work stands; [stopped], its last turn cut
+/// short rather than done.
+enum HandedStatus { running, waiting, done, failed, stopped }
 
 /// A conversation another handed work to, as it stands.
 @immutable
@@ -51,12 +52,14 @@ class HandedConversation {
 int _handedRank(HandedStatus status) => switch (status) {
   HandedStatus.waiting => 0,
   HandedStatus.running => 1,
-  HandedStatus.done || HandedStatus.failed => 2,
+  HandedStatus.failed => 2,
+  HandedStatus.done || HandedStatus.stopped => 3,
 };
 
 /// Orders [handed] so conversations waiting on the user come first, then
-/// running ones, then finished/failed ones, keeping their original relative
-/// order within each group. Returns [handed] unchanged when already ordered.
+/// running ones, then failed ones, then the rest, keeping their original
+/// relative order within each group. Returns [handed] unchanged when already
+/// ordered.
 List<HandedConversation> prioritizeHanded(Iterable<HandedConversation> handed) {
   if (handed is List<HandedConversation>) {
     var maxRank = -1;
@@ -71,20 +74,11 @@ List<HandedConversation> prioritizeHanded(Iterable<HandedConversation> handed) {
     }
     if (ordered) return handed;
   }
-  final waiting = <HandedConversation>[];
-  final running = <HandedConversation>[];
-  final settled = <HandedConversation>[];
-  for (final conversation in handed) {
-    switch (conversation.status) {
-      case HandedStatus.waiting:
-        waiting.add(conversation);
-      case HandedStatus.running:
-        running.add(conversation);
-      case HandedStatus.done || HandedStatus.failed:
-        settled.add(conversation);
-    }
-  }
-  return [...waiting, ...running, ...settled];
+  return [
+    for (var rank = 0; rank <= 3; rank++)
+      for (final conversation in handed)
+        if (_handedRank(conversation.status) == rank) conversation,
+  ];
 }
 
 /// The user's conversations, by their ids as the `session_*` tools give

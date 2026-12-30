@@ -1703,6 +1703,7 @@ class AppLocalizationsVi extends AppLocalizations {
       'waiting': 'Đang chờ bạn',
       'done': 'Hoàn tất',
       'failed': 'Thất bại',
+      'stopped': 'Đã dừng',
       'other': '',
     });
     return '$_temp0';
@@ -1710,6 +1711,9 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get sessionAnswer => 'Trả lời';
+
+  @override
+  String get sessionStopped => 'Đã dừng trước khi xong.';
 
   @override
   String get sessionShowMore => 'Hiển thị thêm';
@@ -2159,6 +2163,10 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get forkUnavailable =>
       'Cuộc trò chuyện này không thể được phân nhánh: trước tiên nó cần có một tin nhắn và agent của nó phải hỗ trợ việc phân nhánh.';
+
+  @override
+  String get forkFailed =>
+      'Không thể sao chép cuộc trò chuyện này. Lý do nằm ở cuối cuộc trò chuyện.';
 
   @override
   String get sidebarFoldAsides => 'Ẩn các cuộc trò chuyện phụ';

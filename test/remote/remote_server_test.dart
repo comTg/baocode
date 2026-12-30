@@ -15,8 +15,12 @@ import 'package:bao_remote/local.dart'
 import 'package:bao_remote/lsp.dart';
 import 'package:bao_remote/search.dart';
 import 'package:bao_remote/server.dart' show ServerClaude;
+import 'package:baocode/kernel/agent_kernel.dart'
+    show ForksUnderWay, KernelContext;
+import 'package:baocode/kernel/kernel_registry.dart' show KernelRegistry;
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
-import 'package:baocode/remote/remote_claude.dart' show ClaudeCatalog;
+import 'package:baocode/remote/remote_claude.dart'
+    show ClaudeCatalog, claudeForksUnderWay, forkClaudeSession;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -638,6 +642,58 @@ printf '%s\n' "$line"
       final linked = await client().claudeDelete('abc');
       expect(linked, isEmpty);
       expect(await client().claudeProjects(), isEmpty);
+    });
+
+    test('a session is copied with its turn under way, as the server says it '
+        'can', () async {
+      final sessions = Directory(p.join(home.path, '.claude', 'projects', '-x'))
+        ..createSync(recursive: true);
+      File(p.join(sessions.path, 'abc.jsonl')).writeAsStringSync(
+        [
+          jsonEncode({
+            'type': 'user',
+            'uuid': 'u1',
+            'cwd': root,
+            'message': {'role': 'user', 'content': 'Go'},
+          }),
+          jsonEncode({
+            'type': 'assistant',
+            'uuid': 'a1',
+            'parentUuid': 'u1',
+            'message': {
+              'id': 'm1',
+              'role': 'assistant',
+              'content': [
+                {'type': 'tool_use', 'id': 'run', 'name': 'Bash', 'input': {}},
+              ],
+            },
+          }),
+        ].join('\n'),
+      );
+      final hello = client().hello!;
+      expect(hello.forksUnderWay, isTrue);
+      // A server from before does not say so, and is not taken to.
+      expect(
+        RemoteHello.fromJson(hello.toJson()..remove('forksUnderWay'))
+            .forksUnderWay,
+        isFalse,
+      );
+      // Nor is a host not connected, which the app's Claude Code asks of.
+      expect(claudeForksUnderWay('ssh://not-connected/tmp'), isFalse);
+      expect(claudeForksUnderWay(root), isTrue);
+      final kernel = KernelRegistry.claudeCode.create(
+        const KernelContext(cwd: 'ssh://not-connected/tmp'),
+      );
+      addTearDown(kernel.dispose);
+      expect((kernel as ForksUnderWay).forksUnderWay, isFalse);
+
+      final left = await client().claudeFork('abc', 'left');
+      expect(File(left).readAsStringSync(), isNot(contains('still running')));
+      final copy = await client().claudeFork('abc', 'copy', underWay: true);
+      expect(File(copy).readAsStringSync(), contains('still running'));
+      // As a project of this machine's is copied.
+      final here = await forkClaudeSession(root, 'abc', 'here', underWay: true);
+      expect(File(here).readAsStringSync(), contains('still running'));
     });
 
     test('claudeDelete returns linked plugin markers and ClaudeCatalog calls forgetSession', () async {

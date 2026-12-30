@@ -68,6 +68,10 @@ class ComposerDraft extends ChangeNotifier {
   /// its own (see ChatScreen.onSideQuestion).
   static const asideCommand = 'btw';
 
+  /// The command that copies the conversation, to send a message in the
+  /// copy (see ChatScreen.onFork).
+  static const forkCommand = 'fork';
+
   /// Text quoted from the conversation (its selection's Quote), to put in
   /// as tags of it after what is typed, [aside] with the message made a
   /// `/btw` (By the Way), taken by the composer that shows the draft, or by
