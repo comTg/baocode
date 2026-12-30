@@ -1954,20 +1954,45 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return false;
   }
 
-  /// Whether the sidebar lists [thread]: not an orchestrator worker, not an
-  /// AI-delegated temporary sub-conversation (`at == null`; user `/btw` with
-  /// `at != null` stays visible), not a new agent nothing was sent to (but the
-  /// one shown), nor one of a project not listed (the IDE's folder's, until it
-  /// is sent something).
+  /// Whether the sidebar lists [thread]: not an orchestrator worker, not a new
+  /// agent nothing was sent to (but the one shown), nor one of a project not
+  /// listed (the IDE's folder's, until it is sent something). Conversations
+  /// agents started (`session_new`) are listed too, under the one that did;
+  /// what other agents may see of them is narrower (see
+  /// [isDelegatedSubConversation]).
   bool listsInSidebar(AgentThread thread) =>
       !isOrchestratorWorkerThread(thread) &&
-      !isDelegatedSubConversation(thread) &&
       _projects.contains(thread.project) &&
       !isAppFolder(thread.project.path) &&
       (!_isUntouched(thread) || _hasPane(thread));
 
   /// The sidebar's key for the group of [path]'s project.
   static String projectGroup(String path) => 'project:$path';
+
+  /// The sidebar's key for the asides listed under the conversation
+  /// [session] (see [isExpanded]).
+  static String asidesGroup(String session) => 'asides:$session';
+
+  static const _linkedAsidesPrefix = 'linkedAsides:';
+
+  /// As [asidesGroup], for a conversation of the linked computer [host];
+  /// also what folds them (see [isCollapsed]).
+  static String linkedAsidesGroup(String host, String session) =>
+      '$_linkedAsidesPrefix$host:$session';
+
+  /// [linkedAsidesGroup] for the key earlier versions kept a linked
+  /// conversation's asides by, `[host, session]` as a JSON list; null for
+  /// any other.
+  static String? _fromLinkedAsideKey(String key) {
+    try {
+      if (jsonDecode(key) case [final String host, final String session]) {
+        return linkedAsidesGroup(host, session);
+      }
+    } on FormatException {
+      // Not one.
+    }
+    return null;
+  }
 
   static const _folderGroupPrefix = 'folder:';
 
@@ -2235,7 +2260,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// The conversations [from]'s message may refer to (see the composer's
   /// `@`): those the sidebar lists, not archived, with a session to find
   /// them by, but [from] itself; under their projects, in the sidebar's
-  /// order of both.
+  /// order of both. Of those agents started, only [from]'s own.
   List<({Project project, List<AgentThread> threads})> mentionable(
     AgentThread? from,
   ) {
@@ -2244,7 +2269,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         if (!identical(thread, from) &&
             !thread.archived &&
             thread.id != null &&
-            listsInSidebar(thread))
+            listsInSidebar(thread) &&
+            (!isDelegatedSubConversation(thread) ||
+                identical(parentOf(thread), from)))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return [
@@ -4351,7 +4378,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _archived.addAll(list('archived'));
       _names.addAll(strings(sidebar['names']));
       _folders.addAll(list('folders'));
-      _expandedGroups.addAll(list('expanded'));
+      _expandedGroups.addAll([
+        for (final group in list('expanded'))
+          if (group.startsWith(_linkedAsidesPrefix))
+            _fromLinkedAsideKey(group.substring(_linkedAsidesPrefix.length)) ??
+                group
+          else
+            group,
+      ]);
+      // Linked conversations folded, as earlier versions kept them.
+      _collapsedGroups.addAll(
+        list('foldedLinkedAsides').map(_fromLinkedAsideKey).nonNulls,
+      );
       _projectOrder.addAll(list('projectOrder'));
       _pinnedProjects.addAll(list('pinnedProjects'));
       _sshHosts.addAll(list('sshHosts'));
@@ -6123,12 +6161,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Forgets the asides of sessions gone, and those whose parent is.
   bool _forgetGoneAsides(Set<String> ids) {
-    final count = _asides.length + _foldedAsides.length;
+    int size() =>
+        _asides.length + _foldedAsides.length + _expandedGroups.length;
+    final before = size();
     _asides.removeWhere(
       (id, aside) => !ids.contains(id) || !ids.contains(aside.parent),
     );
     _foldedAsides.retainAll(ids);
-    return _asides.length + _foldedAsides.length != count;
+    final group = asidesGroup('');
+    _expandedGroups.removeWhere(
+      (key) =>
+          key.startsWith(group) && !ids.contains(key.substring(group.length)),
+    );
+    return size() != before;
   }
 
   static bool _isUntouched(AgentThread thread) => thread.untouched;

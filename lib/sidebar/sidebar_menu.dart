@@ -235,7 +235,11 @@ class SidebarMenuState extends State<SidebarMenu> {
       ],
     );
     if (sidePanel == null) {
-      return _MenuSurface(width: widget.width, child: leftColumn);
+      // More hosts than the window is tall scroll.
+      return _MenuSurface(
+        width: widget.width,
+        child: SingleChildScrollView(primary: false, child: leftColumn),
+      );
     }
     const dividerGap = 9.0;
     final leftWidth = widget.width - 10.0;
@@ -477,11 +481,17 @@ class _MenuRowState extends State<_MenuRow> {
                 ),
                 if (item.detail case final detail?) ...[
                   const SizedBox(width: 8),
-                  Text(
-                    detail,
-                    style: TextStyle(
-                      color: AppColors.textFaint,
-                      fontSize: 11.5,
+                  // Room left for the name, and for [SidebarMenuItem.trailing].
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 100),
+                    child: Text(
+                      detail,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.textFaint,
+                        fontSize: 11.5,
+                      ),
                     ),
                   ),
                 ],

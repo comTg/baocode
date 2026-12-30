@@ -748,12 +748,8 @@ void main() {
     final parentWire = WorkspaceBridge.idOf(parent);
     final first = await open('child-1');
     final second = await open('child-2');
-    final delegated = await open('delegated');
-    // The user's own side conversations are listed under their parent; one an
-    // agent started (`session_new`) is not, here as in this window.
-    fresh.attachSideForTesting(first, parent, at: 'item-1');
-    fresh.attachSideForTesting(second, parent, at: 'item-2');
-    fresh.attachChild(delegated, parent);
+    fresh.attachChild(first, parent);
+    fresh.attachChild(second, parent);
 
     final (_, desktop) = await peers();
     final desktopBridge = WorkspaceBridge(
@@ -776,7 +772,6 @@ void main() {
     expect(byId['child-1']!.asideOrder, 0);
     expect(byId['child-2']!.parentId, parentWire);
     expect(byId['child-2']!.asideOrder, 1);
-    expect(byId.containsKey('delegated'), isFalse);
 
     final parsed = SessionSummary.fromJson(
       jsonDecode(jsonEncode(byId['child-2']!.toJson())) as Map<String, Object?>,

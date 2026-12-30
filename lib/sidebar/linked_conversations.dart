@@ -35,15 +35,16 @@ class _LinkedRow {
   final _LinkedProject project;
   final SessionSummary session;
 
-  /// The conversations listed under this one, the first started first, as
-  /// its computer lists them.
+  /// The conversations listed under this one, the last active first.
   final List<_LinkedRow> children = [];
 
   Key get key => ValueKey((project.host.id, session.id));
 
   /// Under which the fold of [children] is kept here, as a group's is (see
-  /// [Workspace.toggleCollapsed]).
-  String get childrenGroup => 'linkedAsides:${project.host.id}:${session.id}';
+  /// [Workspace.toggleCollapsed]), and whether all of them show
+  /// ([Workspace.isExpanded]).
+  String get childrenGroup =>
+      Workspace.linkedAsidesGroup(project.host.id, session.id);
 
   ThreadIndicator get indicator => switch (session.status) {
     LinkSessionStatus.running => ThreadIndicator.running,
@@ -97,19 +98,13 @@ List<_LinkedProject> _groupLinkedSessions(
     }
   }
   for (final row in rows) {
-    row.children.sort(_linkedAsideOrder);
+    row.children.sort(_newerLinkedFirst);
   }
   return projects.values.toList();
 }
 
 int _newerLinkedFirst(_LinkedRow a, _LinkedRow b) =>
     b.session.updatedAt.compareTo(a.session.updatedAt);
-
-int _linkedAsideOrder(_LinkedRow a, _LinkedRow b) =>
-    switch ((a.session.asideOrder, b.session.asideOrder)) {
-      (final a?, final b?) => a.compareTo(b),
-      _ => _newerLinkedFirst(a, b),
-    };
 
 /// A project's conversations, or the pinned ones: as ordered by hand on
 /// their computer, else the newest first.
@@ -260,11 +255,17 @@ extension _LinkedList on _SidebarState {
   bool _linkedAsidesFolded(_LinkedRow row) =>
       !_searchingLinked && _workspace.isCollapsed(row.childrenGroup);
 
-  /// The conversations listed under [row]: folded, none but the open one.
-  List<_LinkedRow> _linkedAsidesListed(_LinkedRow row) =>
-      _linkedAsidesFolded(row)
-      ? [...row.children.where(_isLinkedOpen)]
-      : row.children;
+  /// The conversations listed under [row], as this computer's are (see
+  /// [_SidebarState._asidesListed]).
+  _Asides<_LinkedRow> _linkedAsidesListed(_LinkedRow row) => _searchingLinked
+      ? (head: row.children, more: null, tail: const <_LinkedRow>[])
+      : _asidesShown(
+          row.children,
+          folded: _workspace.isCollapsed(row.childrenGroup),
+          expanded: _workspace.isExpanded(row.childrenGroup),
+          open: _isLinkedOpen,
+          statusOf: (child) => child.indicator.status,
+        );
 
   /// As [_SidebarState._activeRow], and the open one: kept past a project's
   /// most recent, its children's too.

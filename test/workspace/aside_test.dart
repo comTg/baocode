@@ -647,15 +647,18 @@ void main() {
     expect(workspace.grid.contains(child2), isTrue);
     expect(workspace.grid.contains(child1), isFalse);
 
-    // AI-delegated attachChild (`at == null`) stays hidden from the sidebar.
+    // AI-delegated attachChild (`at == null`) is listed under its parent too.
     final delegated = workspace.startAgent(kept.project);
     workspace.rename(delegated, 'Delegated temp');
     delegated.session.send(const ComposerMessage(text: 'temp work'));
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     workspace.attachChild(delegated, kept);
     await tester.pump();
-    expect(workspace.listsInSidebar(delegated), isFalse);
-    expect(_inSidebar(find.textContaining('Delegated temp')), findsNothing);
+    expect(workspace.listsInSidebar(delegated), isTrue);
+    expect(
+      _inSidebar(find.textContaining('Delegated temp')),
+      findsAtLeastNWidgets(1),
+    );
 
     await _stopAll(tester, workspace);
   });
