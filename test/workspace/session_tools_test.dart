@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
@@ -11,6 +12,7 @@ import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/qoder/qoder_edition.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/workspace/session_links_host.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
@@ -178,7 +180,8 @@ void main() {
         'session': testsId,
         'seconds': 10,
       }, from: leadId),
-      startsWith('$testsId ("Tests") is done.'),
+      // Its turn cut short (see settle).
+      startsWith('$testsId ("Tests") was stopped before it was done.'),
     );
 
     // At work: queued behind its turn, not cutting it short.
@@ -273,6 +276,7 @@ void main() {
     expect(card(tests).fromSession, boss.id);
     expect(card(boss).fromSession, tests.id);
     expect(SessionTools.handedFrom(boss.session, workspace), [tests]);
+    expect(SessionTools.handedFrom(tests.session, workspace), isEmpty);
     await settle(boss);
 
     // Waited on: said by the wait, not told again.
@@ -545,6 +549,111 @@ void main() {
     await settle(tests);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(fromAgents(boss), isEmpty);
+  });
+
+  test('one the user stopped reports back as stopped, not done; its strip '
+      'says so, and not of the archived', () async {
+    final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(links.dispose);
+    final boss = await lead();
+    final tests = started(
+      await call('session_new', {
+        'text': 'long running task',
+        'title': 'Tests',
+      }, from: boss.id),
+    );
+    final docs = started(
+      await call('session_new', {
+        'text': 'the docs (quick)',
+        'title': 'Docs',
+      }, from: boss.id),
+    );
+    final handed = links.handedFrom(boss.session);
+    Map<String, HandedStatus> standing() => {
+      for (final one in handed.value) one.title: one.status,
+    };
+    await until(() => fromAgents(boss).isNotEmpty);
+    expect(standing(), {'Docs': HandedStatus.done});
+    await settle(boss);
+
+    await settle(tests);
+    await until(() => fromAgents(boss).length == 2);
+    final (from, report) = fromAgents(boss).last;
+    expect(from, 'Tests');
+    expect(report, startsWith('Stopped before it was done.'));
+    expect(standing(), {
+      'Docs': HandedStatus.done,
+      'Tests': HandedStatus.stopped,
+    });
+    await settle(boss);
+    expect(
+      await call('session_wait', {
+        'session': SessionTools.idOf(tests),
+        'seconds': 10,
+      }, from: boss.id),
+      startsWith(
+        '${SessionTools.idOf(tests)} ("Tests") was stopped before it was done.',
+      ),
+    );
+
+    workspace.setArchived(docs, true);
+    expect(standing().keys, ['Tests']);
+
+    // Set to it again, and done.
+    await call('session_send', {
+      'session': SessionTools.idOf(tests),
+      'text': 'go on (quick)',
+    }, from: boss.id);
+    await until(() => standing()['Tests'] == HandedStatus.done);
+  });
+
+  testWidgets('one is stopped from the strip, one at nothing let be', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+      final boss = await lead();
+      final tests = started(
+        await call('session_new', {
+          'text': 'long running task',
+          'title': 'Tests',
+        }, from: boss.id),
+      );
+      await until(
+        () => tests.session.sessionId != null && tests.session.isStreaming,
+      );
+      final id = SessionTools.idOf(tests);
+      expect(links.statusOf(id), HandedStatus.running);
+      if (context.mounted) await links.stop(context, id);
+      await until(() => !tests.session.isStreaming);
+      expect(links.statusOf(id), HandedStatus.stopped);
+
+      // Its lead takes the report up; it is not stopped once more.
+      await until(() => fromAgents(boss).isNotEmpty);
+      final ended = tests.session.lastTurnEndSeq;
+      if (context.mounted) await links.stop(context, id);
+      expect(tests.session.lastTurnEndSeq, ended);
+      await settle(boss);
+      links.dispose();
+    });
+  });
+
+  test('one written to does not count the one that wrote to it as handed '
+      'work, till it hands it some', () async {
+    final boss = await lead();
+    final tests = workspace.startAgent(workspace.projectAt(app));
+    workspace.rename(tests, 'Tests');
+    tests.session.send(const ComposerMessage(text: 'run the tests'));
+    await settle(tests);
+    await call('session_send', {
+      'session': SessionTools.idOf(tests),
+      'text': 'and lint (quick)',
+    }, from: boss.id);
+    await until(() => fromAgents(tests).isNotEmpty);
+    expect(workspace.parentOf(tests), isNull);
+    expect(SessionTools.handedFrom(tests.session, workspace), isEmpty);
   });
 
   test('session_rename updates another conversation without waking or interrupting it', () async {

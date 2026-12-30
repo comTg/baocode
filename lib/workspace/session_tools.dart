@@ -8,6 +8,7 @@ import '../chat/chat_session.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/kernel_types.dart';
+import '../l10n/l10n.dart';
 import 'agent_work_path.dart';
 import 'agent_worktree.dart';
 import 'workspace.dart';
@@ -779,32 +780,52 @@ abstract final class SessionTools {
 
   /// The conversations [session] handed work to (session_new,
   /// session_send) or heard from, in the order it first did: as its steps
-  /// and messages say, from run to run.
+  /// and messages say, from run to run. Not one only heard from that handed
+  /// it its own work.
   static List<AgentThread> handedFrom(
     ChatSession session,
     Workspace workspace,
   ) {
-    final ids = <String>{};
+    // By their ids, whether it handed them work or only heard from them.
+    final ids = <String, bool>{};
     for (var i = 0; i < session.itemCount; i++) {
       switch (session.itemAt(i)) {
         case ToolCallItem(tool: 'session_new', :final output?):
-          if (_started.firstMatch(output)?[1] case final id?) ids.add(id);
+          if (_started.firstMatch(output)?[1] case final id?) ids[id] = true;
         case ToolCallItem(tool: 'session_send', :final input):
-          if (input['session'] case final String id) ids.add(id);
+          if (input['session'] case final String id) ids[id] = true;
         case UserMessageItem(fromSession: final id?):
-          ids.add(id);
+          ids.putIfAbsent(id, () => false);
         default:
       }
     }
+    if (ids.isEmpty) return const [];
+    final own = workspace.threadOfSession(session.sessionId);
     final threads = <AgentThread>[];
-    for (final id in ids) {
+    for (final MapEntry(key: id, value: handed) in ids.entries) {
       if (threadOf(workspace, id) case final thread?
-          when !threads.contains(thread)) {
+          when !threads.contains(thread) &&
+              (handed || own == null || !_handsTo(workspace, thread, own))) {
         threads.add(thread);
       }
     }
     return threads;
   }
+
+  /// Whether [thread] is known to have handed [other] work: [other] is
+  /// listed under it, or it started or wrote to it in this run.
+  static bool _handsTo(
+    Workspace workspace,
+    AgentThread thread,
+    AgentThread other,
+  ) =>
+      identical(workspace.parentOf(other), thread) ||
+      (_reports?.mine.entries.any(
+            (entry) =>
+                entry.value.contains(other) &&
+                workspace.holdsSession(thread, entry.key),
+          ) ??
+          false);
 
   static final _started = RegExp(r'^Started: (\S+)');
 
@@ -868,6 +889,8 @@ abstract final class SessionTools {
       _State.failed =>
         '$name stopped on an error: ${_error(session) ?? 'unknown'}.'
             '${reply()}',
+      _State.done when session.lastTurnInterrupted =>
+        '$name was stopped before it was done.${reply()}',
       _State.done => '$name is done.${reply()}',
     };
   }
@@ -896,6 +919,17 @@ abstract final class SessionTools {
         note:
             '$name stopped on an error: the message has it, and what it said '
             'before.',
+      ),
+      _State.done when session.lastTurnInterrupted => (
+        text: [
+          (_reports?.workspace.l10n() ?? englishLocalizations).sessionStopped,
+          ?reply,
+        ].join('\n\n'),
+        note:
+            '$name was stopped before it was done'
+            '${reply == null ? '' : ': the message has what it said before'}. '
+            'Do not count its work as finished, nor have it go on unless the '
+            'user asks.',
       ),
       _ => (
         text: reply ?? '…',

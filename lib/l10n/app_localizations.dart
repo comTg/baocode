@@ -3035,7 +3035,7 @@ abstract class AppLocalizations {
   /// How a conversation handed work stands, in the strip over the composer.
   ///
   /// In en, this message translates to:
-  /// **'{status, select, running{Working} waiting{Waiting on you} done{Done} failed{Failed} other{}}'**
+  /// **'{status, select, running{Working} waiting{Waiting on you} done{Done} failed{Failed} stopped{Stopped} other{}}'**
   String sessionStatus(String status);
 
   /// Goes to a conversation that waits on the user, to answer it there.
@@ -3043,6 +3043,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Answer'**
   String get sessionAnswer;
+
+  /// A conversation's report back to the one that handed it work, its turn cut short; what it said before follows, if anything.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped before it was done.'**
+  String get sessionStopped;
 
   /// No description provided for @sessionShowMore.
   ///
@@ -5563,6 +5569,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 file changed} other{{count} files changed}}'**
   String stripFilesChanged(int count);
+
+  /// Over the conversations handed work, in the strip over the composer: how many wait on the user.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} waiting on you'**
+  String stripHandedWaiting(int count);
+
+  /// After stripHandedWaiting: how many are at work.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} working'**
+  String stripHandedRunning(int count);
 
   /// No description provided for @stripAgentsRunning.
   ///

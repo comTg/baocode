@@ -1636,6 +1636,7 @@ class AppLocalizationsZh extends AppLocalizations {
       'waiting': '等你回答',
       'done': '已完成',
       'failed': '出错了',
+      'stopped': '已停止',
       'other': '',
     });
     return '$_temp0';
@@ -1643,6 +1644,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionAnswer => '去回答';
+
+  @override
+  String get sessionStopped => '中途停止了。';
 
   @override
   String get sessionShowMore => '展开';
@@ -3121,6 +3125,16 @@ class AppLocalizationsZh extends AppLocalizations {
       other: '已更改 $count 个文件',
     );
     return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count 等你回答';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count 进行中';
   }
 
   @override

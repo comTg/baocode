@@ -10,8 +10,9 @@ import 'package:flutter/widgets.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
 
-/// How a conversation handed work stands.
-enum HandedStatus { running, waiting, done, failed }
+/// How a conversation handed work stands; [stopped], its last turn cut
+/// short rather than done.
+enum HandedStatus { running, waiting, done, failed, stopped }
 
 /// A conversation another handed work to, as it stands.
 @immutable
@@ -60,6 +61,11 @@ abstract interface class SessionLinkHost {
 
   /// Shows it.
   void open(String id);
+
+  /// Stops what it is at, as its own stop button does: asking first, over
+  /// [context], where that ends more than its turn. Nothing when it is at
+  /// nothing.
+  Future<void> stop(BuildContext context, String id);
 
   /// Those [session] handed work to, as they stand: told as that changes.
   ValueListenable<List<HandedConversation>> handedFrom(ChatSession session);

@@ -97,6 +97,9 @@ class _Host implements SessionLinkHost {
   @override
   void open(String id) {}
 
+  @override
+  Future<void> stop(BuildContext context, String id) async {}
+
   List<HandedConversation> get handed => [
     for (final id in _titles.keys)
       HandedConversation(
@@ -245,6 +248,7 @@ void main() {
                       onKeep: () {},
                       handed: host.handed,
                       onOpenHanded: (_) {},
+                      onStopHanded: (_) {},
                     ),
                   ],
                 ),

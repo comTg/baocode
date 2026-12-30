@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show BuildContext;
 
 import '../bots/bot_tools.dart';
 import '../chat/chat_session.dart';
 import '../chat/session_links.dart';
+import '../chat/stop_confirmation.dart';
 import 'session_tools.dart';
 import 'workspace.dart';
 
@@ -50,6 +52,13 @@ class WorkspaceSessionLinks extends ChangeNotifier implements SessionLinkHost {
   }
 
   @override
+  Future<void> stop(BuildContext context, String id) async {
+    final thread = SessionTools.threadOf(workspace, id);
+    if (thread == null || !thread.isOpen || !thread.session.isStreaming) return;
+    await stopTurn(context, thread.session);
+  }
+
+  @override
   ValueListenable<List<HandedConversation>> handedFrom(ChatSession session) =>
       _handed[session] ??= _Handed(this, session);
 
@@ -57,6 +66,8 @@ class WorkspaceSessionLinks extends ChangeNotifier implements SessionLinkHost {
     ThreadStatus.needsInput => HandedStatus.waiting,
     ThreadStatus.running => HandedStatus.running,
     _ when BotTools.statusOf(thread) == 'failed' => HandedStatus.failed,
+    _ when thread.isOpen && thread.session.lastTurnInterrupted =>
+      HandedStatus.stopped,
     _ => HandedStatus.done,
   };
 
@@ -99,8 +110,9 @@ class WorkspaceSessionLinks extends ChangeNotifier implements SessionLinkHost {
   }
 }
 
-/// Those [session] handed work to, as they stand: read again as its
-/// steps come (not on each word of them) and as the workspace changes.
+/// Those [session] handed work to, but the archived, as they stand: read
+/// again as its steps come (not on each word of them) and as the workspace
+/// changes.
 class _Handed extends ValueNotifier<List<HandedConversation>> {
   _Handed(this.links, this.session) : super(const []) {
     session.addListener(_stepped);
@@ -124,12 +136,13 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
     _streaming = session.isStreaming;
     final now = [
       for (final thread in SessionTools.handedFrom(session, links.workspace))
-        HandedConversation(
-          id: SessionTools.idOf(thread),
-          title: thread.title,
-          status: WorkspaceSessionLinks._status(thread),
-          model: SessionTools.modelOf(thread)?.label,
-        ),
+        if (!thread.archived)
+          HandedConversation(
+            id: SessionTools.idOf(thread),
+            title: thread.title,
+            status: WorkspaceSessionLinks._status(thread),
+            model: SessionTools.modelOf(thread)?.label,
+          ),
     ];
     if (!listEquals(now, value)) value = now;
   }

@@ -1674,6 +1674,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'waiting': 'Waiting on you',
       'done': 'Done',
       'failed': 'Failed',
+      'stopped': 'Stopped',
       'other': '',
     });
     return '$_temp0';
@@ -1681,6 +1682,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionAnswer => 'Answer';
+
+  @override
+  String get sessionStopped => 'Stopped before it was done.';
 
   @override
   String get sessionShowMore => 'Show more';
@@ -3223,6 +3227,16 @@ class AppLocalizationsEn extends AppLocalizations {
       one: '1 file changed',
     );
     return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count waiting on you';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count working';
   }
 
   @override

@@ -21,6 +21,10 @@ import '../widgets/pixel_loader.dart';
 import 'change_tree.dart';
 import 'interaction_panel.dart';
 
+/// The conversations whose strip has those they handed work to folded, by
+/// [ActivityStrip.stateKey]: as left, for as long as the app runs.
+final Expando<bool> _handedFolded = Expando('activity strip handed folded');
+
 /// A card over the composer, apart from it: the conversations it handed
 /// work to while any is still at it or waits on the user, background tasks
 /// still running, and the files changed and not yet kept or undone, as a
@@ -45,6 +49,8 @@ class ActivityStrip extends StatefulWidget {
     this.detailOf,
     this.handed = const [],
     this.onOpenHanded,
+    this.onStopHanded,
+    this.stateKey,
   });
 
   final List<KernelTask> tasks;
@@ -55,6 +61,12 @@ class ActivityStrip extends StatefulWidget {
 
   /// Opens one of [handed].
   final ValueChanged<HandedConversation>? onOpenHanded;
+
+  /// Stops one of [handed] at work.
+  final ValueChanged<HandedConversation>? onStopHanded;
+
+  /// The conversation it is over: whether [handed] is folded is kept by it.
+  final Object? stateKey;
   final List<FileChange> changes;
 
   /// The project's directory, which [changes]' paths are in.
@@ -117,6 +129,10 @@ class _ActivityStripState extends State<ActivityStrip> {
 
   bool _filesExpanded = false;
   bool _tasksExpanded = true;
+  late bool _handedExpanded = switch (widget.stateKey) {
+    final key? => !(_handedFolded[key] ?? false),
+    null => true,
+  };
   Timer? _ticker;
 
   /// The files' tree's height as dragged; null for its own.
@@ -187,6 +203,11 @@ class _ActivityStripState extends State<ActivityStrip> {
     });
   }
 
+  void _toggleHanded() {
+    setState(() => _handedExpanded = !_handedExpanded);
+    if (widget.stateKey case final key?) _handedFolded[key] = !_handedExpanded;
+  }
+
   void _countTreeRows() => _treeRows = ChangeTree.rowCount(
     widget.root,
     widget.changes,
@@ -234,6 +255,9 @@ class _ActivityStripState extends State<ActivityStrip> {
   @override
   Widget build(BuildContext context) {
     final changes = widget.changes;
+    final handed = ActivityStrip.showsHanded(widget.handed)
+        ? _pressingFirst(widget.handed)
+        : const <HandedConversation>[];
     return Stack(
       children: [
         Container(
@@ -248,7 +272,15 @@ class _ActivityStripState extends State<ActivityStrip> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (ActivityStrip.showsHanded(widget.handed))
+              // One alone says it all in its row.
+              if (handed.length > 1)
+                _HandedHeader(
+                  handed: handed,
+                  expanded: _handedExpanded,
+                  onToggle: _toggleHanded,
+                  onOpen: widget.onOpenHanded,
+                ),
+              if (handed.length == 1 || handed.isNotEmpty && _handedExpanded)
                 ConstrainedBox(
                   constraints: const BoxConstraints(
                     maxHeight: _StripRow.height * _maxTaskRows,
@@ -257,12 +289,16 @@ class _ActivityStripState extends State<ActivityStrip> {
                     shrinkWrap: true,
                     padding: EdgeInsets.zero,
                     children: [
-                      for (final conversation in widget.handed)
+                      for (final conversation in handed)
                         _HandedRow(
                           key: ValueKey(conversation.id),
                           conversation: conversation,
                           onOpen: switch (widget.onOpenHanded) {
                             final open? => () => open(conversation),
+                            null => null,
+                          },
+                          onStop: switch (widget.onStopHanded) {
+                            final stop? => () => stop(conversation),
                             null => null,
                           },
                         ),
@@ -484,43 +520,174 @@ class _TaskRow extends StatelessWidget {
   }
 }
 
-/// A conversation handed work: how it stands, by its title; the one
-/// waiting on the user stands out, offering to answer it.
+/// [handed], those waiting on the user first, then those at work, those that
+/// failed, and the rest; each as they came.
+List<HandedConversation> _pressingFirst(List<HandedConversation> handed) {
+  int rank(HandedConversation conversation) => switch (conversation.status) {
+    HandedStatus.waiting => 0,
+    HandedStatus.running => 1,
+    HandedStatus.failed => 2,
+    HandedStatus.done || HandedStatus.stopped => 3,
+  };
+  return [
+    for (var at = 0; at <= 3; at++)
+      ...handed.where((conversation) => rank(conversation) == at),
+  ];
+}
+
+/// The line over several conversations handed work: how many wait on the
+/// user and how many are at work, folding them away or showing them. Folded,
+/// it still offers to answer the first that waits.
+class _HandedHeader extends StatelessWidget {
+  const _HandedHeader({
+    required this.handed,
+    required this.expanded,
+    required this.onToggle,
+    this.onOpen,
+  });
+
+  final List<HandedConversation> handed;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final ValueChanged<HandedConversation>? onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final waiting = [
+      for (final conversation in handed)
+        if (conversation.status == HandedStatus.waiting) conversation,
+    ];
+    final running = handed
+        .where((conversation) => conversation.status == HandedStatus.running)
+        .length;
+    // Folded, with the icon its rows would have.
+    Widget count(String text, Color color, Widget icon) => Flexible(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!expanded) ...[icon, const SizedBox(width: 6)],
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: color, fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+    return _StripRow(
+      onTap: onToggle,
+      children: [
+        _FoldArrow(expanded: expanded),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Row(
+            children: [
+              if (waiting.isNotEmpty)
+                count(
+                  l10n.stripHandedWaiting(waiting.length),
+                  AppColors.accent,
+                  Icon(Codicons.question, size: 14, color: AppColors.accent),
+                ),
+              if (waiting.isNotEmpty && running > 0) const SizedBox(width: 12),
+              if (running > 0)
+                count(
+                  l10n.stripHandedRunning(running),
+                  AppColors.text,
+                  const PixelLoader.subagent(),
+                ),
+            ],
+          ),
+        ),
+        if (onOpen case final open? when !expanded && waiting.isNotEmpty) ...[
+          const SizedBox(width: 8),
+          _AnswerButton(onTap: () => open(waiting.first)),
+        ],
+      ],
+    );
+  }
+}
+
+/// Goes to a conversation that waits on the user, to answer it there.
+class _AnswerButton extends StatelessWidget {
+  const _AnswerButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 20,
+    child: FittedBox(
+      child: PanelButton(
+        label: context.l10n.sessionAnswer,
+        primary: true,
+        onTap: onTap,
+      ),
+    ),
+  );
+}
+
+/// A conversation handed work: how it stands, by its icon and title; one
+/// waiting on the user offers to answer it, one at work to stop it, and one
+/// that is over steps back.
 class _HandedRow extends StatelessWidget {
-  const _HandedRow({super.key, required this.conversation, this.onOpen});
+  const _HandedRow({
+    super.key,
+    required this.conversation,
+    this.onOpen,
+    this.onStop,
+  });
 
   final HandedConversation conversation;
   final VoidCallback? onOpen;
+  final VoidCallback? onStop;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final status = conversation.status;
-    final waiting = status == HandedStatus.waiting;
     return _StripRow(
       onTap: onOpen,
       semanticLabel: onOpen == null ? null : l10n.stripOpen(conversation.title),
       children: [
-        SizedBox.square(
-          dimension: 14,
-          child: switch (status) {
-            HandedStatus.running => const PixelLoader.subagent(),
-            HandedStatus.waiting => Icon(
-              Codicons.question,
-              size: 14,
-              color: AppColors.accent,
-            ),
-            HandedStatus.done => Icon(
-              Codicons.check,
-              size: 14,
-              color: AppColors.textFaint,
-            ),
-            HandedStatus.failed => Icon(
-              Codicons.error,
-              size: 14,
-              color: themeColors['errorForeground'],
-            ),
-          },
+        Semantics(
+          label: l10n.sessionStatus(status.name),
+          child: SizedBox.square(
+            dimension: 14,
+            child: switch (status) {
+              HandedStatus.running => const PixelLoader.subagent(),
+              HandedStatus.waiting => Icon(
+                Codicons.question,
+                size: 14,
+                color: AppColors.accent,
+              ),
+              HandedStatus.done => Icon(
+                Codicons.check,
+                size: 14,
+                color: AppColors.textFaint,
+              ),
+              HandedStatus.failed => Icon(
+                Codicons.error,
+                size: 14,
+                color: themeColors['errorForeground'],
+              ),
+              // The stop button's square, hollow.
+              HandedStatus.stopped => Center(
+                child: Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    border: Border.all(color: AppColors.textFaint),
+                    borderRadius: BorderRadius.circular(1.5),
+                  ),
+                ),
+              ),
+            },
+          ),
         ),
         const SizedBox(width: 8),
         Expanded(
@@ -531,7 +698,14 @@ class _HandedRow extends StatelessWidget {
                   conversation.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppColors.text, fontSize: 11.5),
+                  style: TextStyle(
+                    color: switch (status) {
+                      HandedStatus.done ||
+                      HandedStatus.stopped => AppColors.textMuted,
+                      _ => AppColors.text,
+                    },
+                    fontSize: 11.5,
+                  ),
                 ),
               ),
               // The model it works on, faint: what the user follows.
@@ -554,30 +728,35 @@ class _HandedRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        if (waiting && onOpen != null)
-          SizedBox(
-            height: 20,
-            child: FittedBox(
-              child: PanelButton(
-                label: l10n.sessionAnswer,
-                primary: true,
-                onTap: onOpen,
-              ),
-            ),
-          )
-        else
-          Text(
-            l10n.sessionStatus(status.name),
-            style: TextStyle(
-              color: status == HandedStatus.running
-                  ? AppColors.textMuted
-                  : AppColors.textFaint,
-              fontSize: 11.5,
-            ),
+        if (onOpen case final open? when status == HandedStatus.waiting)
+          _AnswerButton(onTap: open)
+        else if (onStop case final stop? when status == HandedStatus.running)
+          _IconAction(
+            icon: Icons.stop_rounded,
+            tooltip: l10n.chatStop,
+            onTap: stop,
           ),
       ],
     );
   }
+}
+
+/// Before a line that folds what is under it: down while that shows.
+class _FoldArrow extends StatelessWidget {
+  const _FoldArrow({required this.expanded});
+
+  final bool expanded;
+
+  @override
+  Widget build(BuildContext context) => AnimatedRotation(
+    turns: expanded ? 0.25 : 0,
+    duration: const Duration(milliseconds: 150),
+    child: Icon(
+      Icons.chevron_right_rounded,
+      size: 16,
+      color: AppColors.textMuted,
+    ),
+  );
 }
 
 class _IconAction extends StatelessWidget {
@@ -631,15 +810,7 @@ class _TasksHeader extends StatelessWidget {
     return _StripRow(
       onTap: onToggle,
       children: [
-        AnimatedRotation(
-          turns: expanded ? 0.25 : 0,
-          duration: const Duration(milliseconds: 150),
-          child: Icon(
-            Icons.chevron_right_rounded,
-            size: 16,
-            color: AppColors.textMuted,
-          ),
-        ),
+        _FoldArrow(expanded: expanded),
         const SizedBox(width: 4),
         if (agents) ...[
           const SizedBox.square(dimension: 14, child: PixelLoader.subagent()),
@@ -687,15 +858,7 @@ class _FilesHeader extends StatelessWidget {
         Expanded(
           child: Row(
             children: [
-              AnimatedRotation(
-                turns: expanded ? 0.25 : 0,
-                duration: const Duration(milliseconds: 150),
-                child: Icon(
-                  Icons.chevron_right_rounded,
-                  size: 16,
-                  color: AppColors.textMuted,
-                ),
-              ),
+              _FoldArrow(expanded: expanded),
               const SizedBox(width: 4),
               Flexible(
                 child: Text(

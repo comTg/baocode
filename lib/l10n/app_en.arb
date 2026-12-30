@@ -712,13 +712,15 @@
     "placeholders": {"action": {"type": "String"}}
   },
   "sessionOpen": "Open the conversation",
-  "sessionStatus": "{status, select, running{Working} waiting{Waiting on you} done{Done} failed{Failed} other{}}",
+  "sessionStatus": "{status, select, running{Working} waiting{Waiting on you} done{Done} failed{Failed} stopped{Stopped} other{}}",
   "@sessionStatus": {
     "description": "How a conversation handed work stands, in the strip over the composer.",
     "placeholders": {"status": {"type": "String"}}
   },
   "sessionAnswer": "Answer",
   "@sessionAnswer": {"description": "Goes to a conversation that waits on the user, to answer it there."},
+  "sessionStopped": "Stopped before it was done.",
+  "@sessionStopped": {"description": "A conversation's report back to the one that handed it work, its turn cut short; what it said before follows, if anything."},
   "sessionShowMore": "Show more",
   "sessionShowLess": "Show less",
   "sidePanelPlan": "Plan",
@@ -2000,6 +2002,24 @@
   },
   "stripFilesChanged": "{count, plural, =1{1 file changed} other{{count} files changed}}",
   "@stripFilesChanged": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripHandedWaiting": "{count} waiting on you",
+  "@stripHandedWaiting": {
+    "description": "Over the conversations handed work, in the strip over the composer: how many wait on the user.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripHandedRunning": "{count} working",
+  "@stripHandedRunning": {
+    "description": "After stripHandedWaiting: how many are at work.",
     "placeholders": {
       "count": {
         "type": "int"
