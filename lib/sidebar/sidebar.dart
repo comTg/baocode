@@ -409,7 +409,6 @@ class Sidebar extends StatefulWidget {
     this.pluginsOpen = false,
     this.onSchedules,
     this.schedulesOpen = false,
-    this.onSearch,
     this.onCustomize,
     this.customizing = false,
     this.onStash,
@@ -510,10 +509,6 @@ class Sidebar extends StatefulWidget {
 
   /// It shows: the Schedules row is selected.
   final bool schedulesOpen;
-
-  /// Opens the search palette (agents, what was said in them, files,
-  /// actions); no Search row without it.
-  final VoidCallback? onSearch;
 
   /// Shows Claude Code's customizations in place of the chat; no
   /// Customize row without it.
@@ -1785,8 +1780,9 @@ class _SidebarState extends State<Sidebar>
         _ensureRows();
         final host = _workspace.sidebarHost;
         final needsFolder = _workspace.sidebarProjectsHere.isEmpty;
-        // Over a linked computer's list, New Agent and Search are its; the
-        // pages stay this computer's.
+        // Over a linked computer's list, New Agent is its; the pages stay
+        // this computer's. The same rows either way: the list stays put as
+        // it is switched.
         final linked = _filteredDesktop != null;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1844,19 +1840,6 @@ class _SidebarState extends State<Sidebar>
                 selected: widget.schedulesOpen,
                 onTap: _onThisMachine(schedules, shown: widget.schedulesOpen),
               ),
-            if (linked)
-              _buildLinkedSearch()
-            else if (widget.onSearch case final search?)
-              _NavRow(
-                icon: Codicons.search,
-                label: context.l10n.sidebarSearch,
-                hover: ChatKeys.titleWithKey(
-                  context.l10n.cmdChatSearch,
-                  ChatCommandIds.search,
-                  ChatKeys.chatLayout,
-                ),
-                onTap: search,
-              ),
             if (widget.onCustomize case final customize?)
               _NavRow(
                 icon: Codicons.plug,
@@ -1887,10 +1870,8 @@ class _SidebarState extends State<Sidebar>
                   onTap: _onThisMachine(stash, shown: widget.stashing),
                 ),
               },
-            if (linked ||
-                widget.onPlugins != null ||
+            if (widget.onPlugins != null ||
                 widget.onSchedules != null ||
-                widget.onSearch != null ||
                 widget.onCustomize != null ||
                 widget.onStash != null)
               const SizedBox(height: 4),
@@ -2005,22 +1986,34 @@ class _SidebarState extends State<Sidebar>
     }
     final collapseAll = _buildCollapseAll();
     final shortcuts = _hasShortcuts;
-    // A linked computer's list is by project alone: the grouping menu keeps
-    // its room, so the buttons stay put as the list is switched.
+    Widget unseen(Widget child) => Visibility(
+      visible: false,
+      maintainState: true,
+      maintainAnimation: true,
+      maintainSize: true,
+      child: child,
+    );
+    // A linked computer's list is by project alone: its search is in the
+    // grouping menu's room, so the buttons stay put as the list is switched.
     Widget grouping({required bool compact}) {
       final menu = _buildGroupingMenu(compact: compact);
       return _filteredDesktop == null
           ? menu
-          : Visibility(
-              visible: false,
-              maintainState: true,
-              maintainAnimation: true,
-              maintainSize: true,
-              child: menu,
+          : Stack(
+              alignment: Alignment.centerRight,
+              children: [
+                unseen(menu),
+                SidebarIconButton(
+                  icon: Codicons.search,
+                  tooltip: context.l10n.sidebarSearch,
+                  size: 20,
+                  onTap: () => _setLinkedSearch(''),
+                ),
+              ],
             );
     }
 
-    return Padding(
+    final bar = Padding(
       padding: shortcuts
           ? const EdgeInsets.fromLTRB(8, 5, 6, 5)
           : const EdgeInsets.fromLTRB(14, 6, 6, 2),
@@ -2066,6 +2059,14 @@ class _SidebarState extends State<Sidebar>
           ),
         ],
       ),
+    );
+    if (_linkedSearch == null) return bar;
+    // The search is the whole row too, as high as what it covers.
+    return Stack(
+      children: [
+        unseen(bar),
+        Positioned.fill(child: Center(child: _buildLinkedSearch())),
+      ],
     );
   }
 

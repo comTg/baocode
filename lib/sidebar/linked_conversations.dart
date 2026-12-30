@@ -338,26 +338,21 @@ extension _LinkedList on _SidebarState {
     );
   }
 
-  /// The Search row over a linked computer's list: its projects and
+  /// The search over a linked computer's list: its projects and
   /// conversations filtered in place, by their names.
   Widget _buildLinkedSearch() {
     final l10n = context.l10n;
-    if (_linkedSearch == null) {
-      return _NavRow(
-        icon: Codicons.search,
-        label: l10n.sidebarSearch,
-        onTap: () => _setLinkedSearch(''),
-      );
-    }
-    const size = IdeListColors.rowHeight;
+    const size = 24.0;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       child: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.escape): () =>
               _setLinkedSearch(null),
         },
-        child: TextField(
+        child: TextFormField(
+          // Kept as the speed search takes the row and gives it back.
+          initialValue: _linkedSearch,
           autofocus: true,
           style: const TextStyle(fontSize: 12.5),
           textAlignVertical: TextAlignVertical.center,

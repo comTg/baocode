@@ -183,7 +183,6 @@ void main() {
                       onConnectDesktop: () {},
                       leaveLinkedDesktop: () => link.selectHost(null),
                       onOpenFolder: () {},
-                      onSearch: () {},
                       onCustomize: () => openedSkills = true,
                       onSchedules: () {},
                       onStash: () {},
@@ -221,15 +220,10 @@ void main() {
           lessThan(tester.getCenter(grouping).dx),
         );
         expect(tester.getTopRight(grouping).dx, width - 6);
+        final toolbarRect = tester.getRect(toolbar);
         final buttons = [local, remote, bell];
         final navigation = [
-          for (final label in [
-            'New Chat',
-            'Search',
-            'Skills',
-            'Schedules',
-            'Stash',
-          ])
+          for (final label in ['New Chat', 'Skills', 'Schedules', 'Stash'])
             _inSidebar(find.text(label)),
         ];
         final original = [
@@ -249,9 +243,20 @@ void main() {
         expect([
           for (final row in navigation) tester.getCenter(row),
         ], original.skip(buttons.length).toList());
-        await tester.tap(_inSidebar(find.text('Search')));
+        await tester.tap(_inSidebar(find.bySemanticsLabel('Search')));
         await tester.pumpAndSettle();
-        expect(_inSidebar(find.byType(TextField)), findsOneWidget);
+        final field = _inSidebar(find.byType(TextField));
+        expect(field, findsOneWidget);
+        // Over the toolbar, which keeps its place: nothing moves for it.
+        expect(tester.getRect(toolbar), toolbarRect);
+        expect(tester.getCenter(field).dy, toolbarRect.center.dy);
+        expect(
+          tester.getSize(field).height,
+          lessThanOrEqualTo(toolbarRect.height),
+        );
+        await tester.tap(_inSidebar(find.bySemanticsLabel('Close the search')));
+        await tester.pumpAndSettle();
+        expect(field, findsNothing);
         checkPositions();
         await tester.tapAt(original.first);
         await tester.pumpAndSettle();
@@ -333,10 +338,7 @@ void main() {
     expect(_top(tester, 'Later Child'), lessThan(_top(tester, 'Last Child')));
     expect(_top(tester, 'Last Child'), lessThan(topOf('First Child')));
     expect(_left(tester, 'Later Child') - _left(tester, 'Parent'), 16.0);
-    expect(
-      _inSidebar(find.textContaining('Beta · Studio')),
-      findsNWidgets(2),
-    );
+    expect(_inSidebar(find.textContaining('Beta · Studio')), findsNWidgets(2));
     await tester.tap(_inSidebar(find.textContaining('First Child')));
     await tester.pump();
     expect(link.opened, [('host-a', 'child-first')]);
@@ -383,7 +385,7 @@ void main() {
     expect(_inSidebar(find.text('Beta')), findsOneWidget);
     expect(_inSidebar(find.text('Gamma')), findsOneWidget);
 
-    await tester.tap(_inSidebar(find.text('Search')));
+    await tester.tap(_inSidebar(find.bySemanticsLabel('Search')));
     await tester.pump();
     final field = _inSidebar(find.byType(TextField));
     await tester.enterText(field, 'Child');
@@ -696,7 +698,7 @@ void main() {
 
       if (merged) return;
       // Searching, every match is listed.
-      await tester.tap(_inSidebar(find.text('Search')));
+      await tester.tap(_inSidebar(find.bySemanticsLabel('Search')));
       await tester.pump();
       await tester.enterText(_inSidebar(find.byType(TextField)), 'Alp');
       await tester.pump();
@@ -877,7 +879,7 @@ void main() {
     // Another host's conversation of the same id folds apart.
     expect(workspace.isCollapsed('linkedAsides:host-b:parent'), isFalse);
 
-    await tester.tap(_inSidebar(find.text('Search')));
+    await tester.tap(_inSidebar(find.bySemanticsLabel('Search')));
     await tester.pump();
     // The project's name matches them all, nested as they are.
     await tester.enterText(_inSidebar(find.byType(TextField)), 'Alp');
