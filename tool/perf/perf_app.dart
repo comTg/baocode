@@ -37,6 +37,7 @@ import 'package:baocode/diagnostics/frame_watch.dart';
 import 'package:baocode/diagnostics/hang_watch.dart';
 import 'package:baocode/platform/event_log.dart';
 import 'package:baocode/ide/lsp/packs/language_packs.dart';
+import 'package:baocode/images/picture_bytes.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/main.dart' show BaoCodeApp;
@@ -316,6 +317,9 @@ void _setUpApp(String temp) {
   }
   MemoryBudget.apply();
   DataDirectory.current = DataDirectory('$temp/data');
+  PictureStore.current = PictureStore.inFolder(
+    '${DataDirectory.current.cacheDir}/pictures',
+  );
   // Its watchers too, their cost measured with the rest: the event log
   // in BAOCODE_PERF_EVENTS, to read, and slow from BAOCODE_PERF_SLOW_MS.
   EventLog.current = EventLog(

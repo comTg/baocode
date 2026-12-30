@@ -3581,6 +3581,11 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String healthPluginMissing(String name) {
+    return 'Plugin $name chưa được cài đặt xong';
+  }
+
+  @override
   String get healthHideDetails => 'Ẩn chi tiết';
 
   @override

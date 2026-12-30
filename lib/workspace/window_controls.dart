@@ -875,15 +875,18 @@ abstract final class WindowControls {
   /// native decoder rejects the original format (e.g. WebP on Windows WIC).
   static Future<bool> writePasteboardImage(ImageAttachment image) async {
     if (!isDesktop) return false;
+    // Read once: its file may go meanwhile.
+    final bytes = image.bytes;
+    if (bytes.isEmpty) return false;
     try {
       final wrote =
           await _channel.invokeMethod<bool>('writePasteboardImage', {
-            'bytes': image.bytes,
+            'bytes': bytes,
             'type': image.mediaType,
           }) ??
           false;
       if (wrote || image.mediaType == 'image/png') return wrote;
-      final png = await _transcodeToPng(image.bytes);
+      final png = await _transcodeToPng(bytes);
       if (png == null) return false;
       return await _channel.invokeMethod<bool>('writePasteboardImage', {
             'bytes': png,

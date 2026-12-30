@@ -3439,6 +3439,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String healthPluginMissing(String name) {
+    return '$name 插件还没装好';
+  }
+
+  @override
   String get healthHideDetails => '隐藏详细信息';
 
   @override

@@ -2061,6 +2061,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       }
     }
     final wasBusy = isStreaming;
+    // A picture whose file is gone (see PictureStore) is not sent empty:
+    // the model's API would turn down every request with it.
+    final pictures = [
+      for (final image in message.images)
+        if (!image.picture.isGone) image,
+    ];
     final turn = KernelTurn(
       id: newTurnId(),
       // Pastes too long to send, kept in files the agent reads; a remote
@@ -2072,13 +2078,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         _ => PasteStore.offload(message.text.trim()),
       },
       mentions: message.mentions,
-      images: acceptsImages ? message.images : const [],
+      images: acceptsImages ? pictures : const [],
       now: now,
       notes: [
         ...notes,
         if (fromUser && !isAgentMessage)
           ...?sessionReferenceNotes?.call(message.text),
-        ?_imageFilesNote(message.images),
+        ?_imageFilesNote(pictures),
         ..._placeNotes(from),
         if (editor != null) ..._editorNotes(editor()),
         if (from != null)
@@ -2479,13 +2485,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Puts [text] in place of the queued message [id]'s, its pictures and its
   /// place in the queue kept: another computer's edit of it. False when it no
-  /// longer waits, or cannot be sent again.
+  /// longer waits (replaced already, by another edit), or cannot be sent
+  /// again.
   Future<bool> replaceQueuedText(
     String id,
     String text, {
     UserPlace? from,
   }) async {
-    id = _resolveQueuedId(id);
     final waiting = queued;
     final index = waiting.indexWhere((row) => row.$1 == id);
     final edited = text.trim();

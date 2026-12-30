@@ -118,11 +118,12 @@ class _HealthBannerState extends State<HealthBanner> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        switch (health.missingFolder) {
-                          final folder? => context.l10n.healthFolderGone(
-                            folder,
-                          ),
-                          null =>
+                        switch (health) {
+                          KernelHealth(:final missingFolder?) =>
+                            context.l10n.healthFolderGone(missingFolder),
+                          KernelHealth(:final missingPlugin?) =>
+                            context.l10n.healthPluginMissing(missingPlugin),
+                          _ =>
                             health.message ??
                                 context.l10n.healthStopped(widget.kernelName),
                         },

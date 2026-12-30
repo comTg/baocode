@@ -484,9 +484,16 @@ abstract class KernelPluginManager extends ChangeNotifier {
     bool hasLegacyProvider = false,
   }) async {}
 
+  /// Installs the bundled plugin [id], one of those that stand in for
+  /// upstreams the user had, unless it is there; throws when it cannot be.
+  /// Asked for while it is being installed, it is waited for.
+  Future<void> installLegacyPlugin(String id) async {}
+
   /// Installs those of [ids] not there yet: the bundled plugins that stand
   /// in for upstreams the user had (`ModelProviders.pluginsToInstall`).
-  Future<void> ensureLegacyPluginsInstalled(Set<String> ids) async {}
+  /// Those done with, to be there or not: the others are to be tried again.
+  Future<Set<String>> ensureLegacyPluginsInstalled(Set<String> ids) async =>
+      const {};
 
   /// Loads `installed.json`, cached models, and `catalog.json` without spawning
   /// any plugin process.

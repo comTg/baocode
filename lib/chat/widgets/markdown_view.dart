@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:path/path.dart' as p;
 
+import '../../ide/file_service.dart' show ideIsImagePath;
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_quick_input.dart' show IdeKeycap;
 import '../../ide/host_paths.dart';
@@ -23,6 +24,7 @@ import '../side_panel/file_open.dart';
 import 'code_citation.dart';
 import 'content_image.dart';
 import 'hover_scrollbar.dart';
+import 'image_thumbnails.dart' show LinkedContent, PreviewClick;
 import 'inline_code.dart';
 import 'lazy_segment.dart';
 import 'markdown_cjk.dart';
@@ -278,9 +280,19 @@ class _MarkdownViewState extends State<MarkdownView> {
   List<_Segment> _segments = const [];
   Object? _segmentsFrom;
 
-  /// The message's image files, for a click on one to go through them:
-  /// kept up to date for the segments built before the last came.
-  final List<String> _gallery = [];
+  /// The nodes of a [MarkdownView.blockRange]'s slice, as built.
+  List<md.Node> _sliced = const [];
+
+  /// The message's image files, for a click on one to go through them.
+  /// Resolved as asked: more segments may have come since its picture was
+  /// built, or a retry found a relative one in another workspace folder.
+  List<String> _gallery(FileOpenScope files) => [
+    for (final nodes in [
+      _sliced,
+      for (final segment in _segments) segment.nodes,
+    ])
+      for (final src in _imageSources(nodes)) ?markdownImagePath(src, files),
+  ];
 
   @override
   void didChangeDependencies() {
@@ -322,22 +334,15 @@ class _MarkdownViewState extends State<MarkdownView> {
     if (widget.blockRange case final range?) {
       final sliced = MarkdownView._sliceTopLevelNodes(widget.data, range);
       _segments = const [];
-      _gallery.clear();
+      _sliced = sliced;
       if (sliced.isEmpty) return const SizedBox.shrink();
-      final files = FileOpenScope.maybeOf(context);
-      if (files != null) {
-        for (final src in _imageSources(sliced)) {
-          if (markdownImagePath(src, files) case final path?) {
-            _gallery.add(path);
-          }
-        }
-      }
       return _buildBlocks(
         context,
         _Segment(widget.data, sliced),
         blockOffset: widget.markTopBlocks ? range.start : null,
       );
     }
+    _sliced = const [];
     final old = _segments;
     final texts = markdownSegmentsGrown(widget.data, [
       for (final segment in old) segment.text,
@@ -348,7 +353,6 @@ class _MarkdownViewState extends State<MarkdownView> {
             ? old[i]
             : _Segment(text, _parse(text, keep: old.isEmpty)),
     ];
-    _gallery.clear();
     final options = MarkdownOptions();
     final children = <Widget>[];
     var blockOffset = 0;
@@ -391,16 +395,6 @@ class _MarkdownViewState extends State<MarkdownView> {
             : entry,
       );
       blockOffset += visibleCount;
-    }
-    final files = FileOpenScope.maybeOf(context);
-    if (files != null) {
-      for (final segment in _segments) {
-        for (final src in _imageSources(segment.nodes)) {
-          if (markdownImagePath(src, files) case final path?) {
-            _gallery.add(path);
-          }
-        }
-      }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -467,7 +461,6 @@ class _MarkdownViewState extends State<MarkdownView> {
           : FileIcon(path, size: _fileIconSize);
     }
 
-    final gallery = _gallery;
     final options = MarkdownOptions(
       link: (href) =>
           _linkRecognizer(href) ?? files.linkRecognizer(href, context: context),
@@ -493,12 +486,13 @@ class _MarkdownViewState extends State<MarkdownView> {
       // An image file as it is; the others of the message a click away.
       image: (src, alt, title, {width, height}) {
         final path = markdownImagePath(src, files);
-        if (path == null) return _imageLink(src, alt);
+        if (path == null) return _imageLink(context, files, src, alt);
         return MarkdownImage(
           path: path,
+          src: src,
           alt: alt,
           files: files,
-          gallery: gallery,
+          gallery: () => _gallery(files),
         );
       },
     );
@@ -509,8 +503,13 @@ class _MarkdownViewState extends State<MarkdownView> {
       blockOffset: blockOffset,
     );
     // Code is a link, and a link's icon a file's, once the file (or the
-    // folder) is found.
-    if (!data.contains('`') && !data.contains('](')) return blocks(context);
+    // folder) is found; a picture found elsewhere on a retry is read there.
+    if (!data.contains('`') &&
+        !data.contains('](') &&
+        !data.contains('![') &&
+        !data.contains('<img')) {
+      return blocks(context);
+    }
     return ListenableBuilder(
       listenable: switch (files.folders) {
         final folders? => Listenable.merge([files.existence, folders]),
@@ -731,22 +730,42 @@ List<String> _imageSources(List<md.Node> nodes) {
   return sources;
 }
 
-/// An image the chat does not show (one on the web: its address could
-/// tell a server what the agent read): its alt text, a link to it.
-Widget _imageLink(String src, String alt) {
+/// An image the chat does not read by itself: a file outside the project or
+/// on another machine opens as a file link would, on a click, and is never
+/// a neighbour in the gallery. One on the web stays a link to it: fetching it
+/// could tell a server what the agent read. Its alt text otherwise.
+Widget _imageLink(
+  BuildContext context,
+  FileOpenScope files,
+  String src,
+  String alt,
+) {
+  final link = FileLink.parseHref(src);
+  VoidCallback? onTap;
+  if (link == null) {
+    final recognizer = _linkRecognizer(src);
+    if (recognizer is TapGestureRecognizer) onTap = recognizer.onTap;
+    recognizer?.dispose();
+  } else if (!files.allowLocal) {
+    // Another computer's conversation names no file of this one: only its
+    // host is asked, and one marked as another machine's is left alone.
+    if (link.machine == null) onTap = () => files.openLink(link);
+  } else if (link.range == null && ideIsImagePath(link.path)) {
+    // The file viewer also draws SVG, which the chat does not.
+    final actions = files.linkActions(link, context: context);
+    if (actions case (:final menu, onTap: final open?)) {
+      return imageFileLink(alt: alt, menu: menu, onOpen: open);
+    }
+  }
   final label = '[${alt.isEmpty ? 'image' : alt}]';
-  final recognizer = _linkRecognizer(src);
-  if (recognizer is! TapGestureRecognizer) {
+  if (onTap == null) {
     return Text(label, style: TextStyle(color: AppColors.textMuted));
   }
-  return MouseRegion(
-    cursor: SystemMouseCursors.click,
-    child: GestureDetector(
-      onTap: recognizer.onTap,
-      child: IdeHover(
-        message: src,
-        child: Text(label, style: TextStyle(color: AppColors.accent)),
-      ),
+  return PreviewClick(
+    onOpen: onTap,
+    child: IdeHover(
+      message: src,
+      child: Text(label, style: TextStyle(color: AppColors.accent)),
     ),
   );
 }
@@ -1591,15 +1610,19 @@ InlineSpan _linked(InlineSpan span, GestureRecognizer recognizer) =>
               ? null
               : [for (final child in children) _linked(child, recognizer)],
         ),
-      // An image or token in a link (`[![alt](src)](href)`).
+      // An image or token in a link (`[![alt](src)](href)`): a click on it
+      // is the link's alone (see [LinkedContent]).
       WidgetSpan(:final child, :final alignment, :final baseline)
-          when recognizer is TapGestureRecognizer =>
+          when recognizer is TapGestureRecognizer && recognizer.onTap != null =>
         WidgetSpan(
           alignment: alignment,
           baseline: baseline,
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
-            child: GestureDetector(onTap: recognizer.onTap, child: child),
+            child: GestureDetector(
+              onTap: recognizer.onTap,
+              child: LinkedContent(child: child),
+            ),
           ),
         ),
       TextSpan(:final text, :final style, :final children) => TextSpan(

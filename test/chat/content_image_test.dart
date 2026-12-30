@@ -17,9 +17,12 @@ import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/chat/widgets/selectable_token.dart';
 import 'package:baocode/chat/widgets/step_header.dart';
 import 'package:baocode/chat/widgets/tool_call_row.dart';
+import 'package:baocode/images/picture_image.dart';
+import 'package:baocode/images/picture_store_io.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/workspace/editor_launcher.dart' show debugOpenExternal;
 import 'package:baocode/workspace/temp_folder_io.dart';
 import 'package:baocode/workspace/window_controls.dart';
 import 'package:flutter/material.dart';
@@ -39,6 +42,26 @@ Future<Uint8List> _png(int width, int height) async {
     Paint()..color = const Color(0xFF336699),
   );
   final image = await recorder.endRecording().toImage(width, height);
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  return data!.buffer.asUint8List();
+}
+
+/// A PNG [side] by [side] of noise, large enough to go to a file.
+Future<Uint8List> _noise(int side) async {
+  final pixels = Uint8List(side * side * 4);
+  var seed = 1;
+  for (var i = 0; i < pixels.length; i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    pixels[i] = i % 4 == 3 ? 255 : seed >> 16 & 255;
+  }
+  final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
+  final codec = await ui.ImageDescriptor.raw(
+    buffer,
+    width: side,
+    height: side,
+    pixelFormat: ui.PixelFormat.rgba8888,
+  ).instantiateCodec();
+  final image = (await codec.getNextFrame()).image;
   final data = await image.toByteData(format: ui.ImageByteFormat.png);
   return data!.buffer.asUint8List();
 }
@@ -564,20 +587,30 @@ void main() {
       String markdown, {
       List<String> seen = const [],
       List<String> shownRoots = const [],
+      String root = '/p',
+      List<String> roots = const [],
+      Future<bool> Function(String)? exists,
+      String? host,
+      bool allowLocal = true,
+      ValueChanged<FileOpenRequest>? onOpen,
       Future<Object?> Function(String path)? fileStamp,
       Future<Uint8List> Function(String path)? readBytes,
     }) async {
       read = [];
       final bytes = base64Decode(_pixel);
-      final existence = FileExistence((_) async => true);
+      final existence = FileExistence(exists ?? (_) async => true);
       addTearDown(existence.dispose);
       await tester.pumpWidget(
         MaterialApp(
           theme: buildAppTheme(),
           home: Scaffold(
             body: FileOpenScope(
-              root: '/p',
-              onOpen: (_) {},
+              root: root,
+              roots: roots,
+              host: host,
+              local: host == null,
+              allowLocal: allowLocal,
+              onOpen: onOpen ?? (_) {},
               existence: existence,
               seen: seen,
               shownRoots: shownRoots,
@@ -647,6 +680,384 @@ void main() {
       expect(find.byType(FileImageChip), findsNothing);
       expect(find.byType(ContentImage), findsNothing);
       expect(read, isEmpty);
+    });
+
+    testWidgets('files outside the project are not read automatically', (
+      tester,
+    ) async {
+      await pump(tester, '![](/u/a.png)');
+      expect(find.byType(ContentImage), findsNothing);
+      expect(read, isEmpty);
+      // A link to it, which a click reads.
+      expect(find.text('a.png'), findsOneWidget);
+      expect(find.byIcon(Icons.image_outlined), findsOneWidget);
+    });
+
+    testWidgets('a screenshot in a sibling project opens only on click', (
+      tester,
+    ) async {
+      const shot = '/Volumes/Work 1/other/dist/shots/地图-浅色.png';
+      await pump(
+        tester,
+        '![测试画面](<$shot>)\n\n![](/other/private.png)',
+        seen: ['/tmp/shot.png'],
+      );
+      final link = find.text('测试画面');
+      expect(link, findsOneWidget);
+      final menu = fileLinkMenuAt(tester.element(link), tester.getCenter(link));
+      expect((menu as FileLinkMenu).path, shot);
+      expect(menu.onPreview, isNotNull);
+      expect(read, isEmpty);
+
+      await tester.tap(link);
+      await tester.pumpAndSettle();
+      expect(read, [shot], reason: 'no gallery prefetch of other files');
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+    });
+
+    testWidgets('a picture in a web link opens the link alone', (tester) async {
+      final web = <String>[];
+      debugOpenExternal = (target) async {
+        web.add(target);
+        return true;
+      };
+      addTearDown(() => debugOpenExternal = null);
+      await pump(
+        tester,
+        '[![outside](/other/a.png)](https://example.com/1)\n\n'
+        '[![missing](gone.png)](https://example.com/2)\n\n'
+        '[![inside](a.png)](https://example.com/3)\n\n'
+        '[![badge](https://img.example.com/b.svg)](https://example.com/4)',
+        readBytes: (path) async {
+          read.add(path);
+          if (path.endsWith('gone.png')) throw const FileSystemException();
+          return base64Decode(_pixel);
+        },
+      );
+      read.clear();
+      for (final (i, target) in [
+        find.text('outside'),
+        find.text('missing'),
+        find.byType(ContentImage),
+        find.text('[badge]'),
+      ].indexed) {
+        await tester.tapAt(tester.getCenter(target));
+        await tester.pumpAndSettle();
+        expect(web, ['https://example.com/${i + 1}']);
+        web.clear();
+        expect(read, isEmpty);
+        expect(find.byType(InteractiveViewer), findsNothing);
+      }
+      // Its own menu still.
+      final image = find.byType(ContentImage);
+      final menu = fileLinkMenuAt(
+        tester.element(image),
+        tester.getCenter(image),
+      );
+      expect((menu as FileLinkMenu).path, '/p/a.png');
+    });
+
+    testWidgets('a picture linking to itself opens one preview', (
+      tester,
+    ) async {
+      // A file link shows as the file's tag, not the picture.
+      await pump(tester, '[![shot](/other/a.png)](/other/a.png)');
+      await tester.tapOnText(find.textRange.ofSubstring('a.png'));
+      await tester.pumpAndSettle();
+      expect(read, ['/other/a.png']);
+      expect(
+        find.byType(InteractiveViewer, skipOffstage: false),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('SVG opens in the file viewer only on click', (tester) async {
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![icon](icon.svg)\n\n![plan](</other/Plan 1.SVG>)\n\n'
+        '![page](index.html)',
+        onOpen: opened.add,
+      );
+      expect(opened, isEmpty);
+      expect(find.byType(ContentImage), findsNothing);
+      await tester.tap(find.text('icon'));
+      await tester.tap(find.text('plan'));
+      await tester.tap(find.text('[page]'));
+      await tester.pumpAndSettle();
+      expect(opened.map((r) => r.path), ['/p/icon.svg', '/other/Plan 1.SVG']);
+      expect(read, isEmpty);
+    });
+
+    testWidgets('a local: image in an SSH chat opens on the viewer only', (
+      tester,
+    ) async {
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![local](<local:/Downloads/a b.png>)',
+        host: 'devbox',
+        onOpen: opened.add,
+      );
+      expect(opened, isEmpty);
+      await tester.tap(find.text('local'));
+      expect(opened.single.path, '/Downloads/a b.png');
+      expect(opened.single.local, isTrue);
+      expect(opened.single.readOnly, isTrue);
+      expect(read, isEmpty);
+    });
+
+    testWidgets("another computer's conversation opens no file of this one", (
+      tester,
+    ) async {
+      // As DesktopFileLinks has it, but with a reader to see what it reads.
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![marked](local:/etc/marked.png)\n\n'
+        '![absolute](/etc/absolute.png)\n\n'
+        '![url](file:///etc/url.png)\n\n'
+        '[![linked](local:/etc/linked.png)](local:/etc/linked.png)\n\n'
+        '[text](local:/etc/text.png)',
+        root: '.',
+        host: 'other',
+        allowLocal: false,
+        onOpen: opened.add,
+      );
+      expect(find.byType(ContentImage), findsNothing);
+      for (final label in ['[marked]', '[absolute]', '[url]', '[linked]']) {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+      await tester.tapOnText(find.textRange.ofSubstring('text'));
+      await tester.pumpAndSettle();
+      expect(read, isEmpty, reason: 'nothing read here');
+      expect(find.byType(InteractiveViewer), findsNothing);
+      // Only what is not marked asks its host, never for a file of this one.
+      expect(
+        [for (final request in opened) (request.path, request.local)],
+        [('/etc/absolute.png', false), ('/etc/url.png', false)],
+      );
+    });
+
+    testWidgets('an image that was not ready can be retried in place', (
+      tester,
+    ) async {
+      var attempts = 0;
+      await pump(
+        tester,
+        '![later](later.png)',
+        readBytes: (_) async {
+          if (++attempts == 1) throw Exception('not ready');
+          return base64Decode(_pixel);
+        },
+      );
+      expect(attempts, 1);
+      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+      await tester.tap(find.text('later'));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      expect(find.byType(ContentImage), findsOneWidget);
+    });
+
+    testWidgets('retry finds a new image in another workspace folder', (
+      tester,
+    ) async {
+      const shot = '/b/shots/late.png';
+      var ready = false;
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![late](shots/late.png)\n\n![other](/a/other.png)',
+        roots: ['/a', '/b'],
+        // A cached directory listing can lag behind the actual files.
+        exists: (_) async => false,
+        onOpen: opened.add,
+        fileStamp: (_) async => 1,
+        readBytes: (path) async {
+          read.add(path);
+          if (path == '/a/other.png' || (ready && path == shot)) {
+            return base64Decode(_pixel);
+          }
+          throw const FileSystemException('not found');
+        },
+      );
+      expect(find.text('late'), findsOneWidget);
+      ready = true;
+      read.clear();
+      await tester.tap(find.text('late'));
+      await tester.pumpAndSettle();
+      expect(opened, isEmpty);
+      expect(read, ['/a/shots/late.png', shot]);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(ContentImage), findsNWidgets(2));
+      final first = find.byType(ContentImage).first;
+      final menu = tester.widget<ContentImage>(first).menu as FileLinkMenu;
+      expect(menu.path, shot);
+      await tester.tap(first);
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 2'), findsOneWidget);
+      expect(read, ['/a/shots/late.png', shot]);
+    });
+
+    testWidgets('retry skips paths that leave the workspace', (tester) async {
+      final listing = Completer<bool>();
+      await pump(
+        tester,
+        '![late](../late.png)',
+        roots: ['/p/sub', '/outside/sub', '/b/sub', '/b'],
+        exists: (_) => listing.future,
+        readBytes: (path) async {
+          read.add(path);
+          if (path == '/b/late.png') return base64Decode(_pixel);
+          throw const FileSystemException();
+        },
+      );
+      final link = find.text('late');
+      final menu = fileLinkMenuAt(tester.element(link), tester.getCenter(link));
+      (menu as FileLinkMenu).onPreview!();
+      await tester.pumpAndSettle();
+      // An older directory listing finishing late must not undo the retry.
+      listing.complete(false);
+      await tester.pumpAndSettle();
+      expect(read, ['/p/late.png', '/p/late.png', '/b/late.png']);
+      expect(find.byType(ContentImage), findsOneWidget);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      final files = tester.widget<FileOpenScope>(find.byType(FileOpenScope));
+      expect(files.resolveShown('../late.png'), '/b/late.png');
+    });
+
+    testWidgets('a still missing image falls back to opening its file', (
+      tester,
+    ) async {
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![](shots/gone.png)',
+        readBytes: (_) async => throw const FileSystemException('gone'),
+        onOpen: opened.add,
+      );
+      expect(opened, isEmpty);
+      await tester.tap(find.text('gone.png'));
+      await tester.pumpAndSettle();
+      expect(opened.single.path, '/p/shots/gone.png');
+      expect(find.byType(InteractiveViewer), findsNothing);
+    });
+
+    testWidgets('a tool’s saved picture not read yet can be read again', (
+      tester,
+    ) async {
+      var attempts = 0;
+      final existence = FileExistence((_) async => true);
+      addTearDown(existence.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: FileOpenScope(
+              root: '/p',
+              onOpen: (_) {},
+              existence: existence,
+              readBytes: (_) async {
+                if (++attempts == 1) throw Exception('not ready');
+                return base64Decode(_pixel);
+              },
+              child: const ToolFileImages(files: ['/p/late.png']),
+            ),
+          ),
+        ),
+      );
+      await _decode(tester);
+      await _decode(tester);
+      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+      await tester.tap(find.text('late.png'));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      expect(find.byType(ContentImage), findsOneWidget);
+    });
+
+    testWidgets('a picture whose file is gone shows broken, not an error', (
+      tester,
+    ) async {
+      final folder = Directory.systemTemp.createTempSync('image-gone-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      // Its files are real ones: made and written outside the fake clock.
+      final attachment = (await tester.runAsync(() async {
+        final store = PictureFolder(folder.path);
+        addTearDown(store.close);
+        final attachment = ImageAttachment(
+          bytes: await _noise(128),
+          mediaType: 'image/png',
+        );
+        store.keep(attachment.picture);
+        await store.settled;
+        folder
+            .listSync(recursive: true)
+            .whereType<File>()
+            .singleWhere((file) => !file.path.endsWith('lock'))
+            .deleteSync();
+        for (var i = 0; attachment.picture.inMemory != null && i < 400; i++) {
+          Uint8List(8 << 20)[0] = 1;
+          await Future<void>.delayed(Duration.zero);
+        }
+        return attachment;
+      }))!;
+      expect(attachment.picture.inMemory, isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: ContentImage(
+              image: attachment,
+              onOpen: () {},
+              menu: ImageMenu(attachment),
+            ),
+          ),
+        ),
+      );
+      await _decode(tester);
+      await _decode(tester);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+      // As big as it was.
+      final size = tester.getSize(find.byType(ContentImage));
+      expect(size.width, size.height);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('a picture too large to show inline is not kept for it', () async {
+      final existence = FileExistence((_) async => true);
+      addTearDown(existence.dispose);
+      var reads = 0;
+      final files = FileOpenScope(
+        root: '/p',
+        onOpen: (_) {},
+        existence: existence,
+        readBytes: (_) async {
+          reads++;
+          return base64Decode(_pixel);
+        },
+        child: const SizedBox.shrink(),
+      );
+      await ChatFileImageCache.update(
+        files,
+        '/p/large.png',
+        ImageAttachment(
+          bytes: Uint8List(ChatFileImageCache.maxBytes + 1),
+          mediaType: 'image/png',
+        ),
+      );
+      final kept = await ChatFileImageCache.readOf(
+        files,
+        '/p/large.png',
+      ).future;
+      expect(reads, 1, reason: 'read for itself, not the large one');
+      expect(kept!.bytes.length, lessThan(ChatFileImageCache.maxBytes));
     });
 
     testWidgets('of the web is not fetched: a link', (tester) async {
@@ -803,7 +1214,7 @@ void main() {
 
         await mount(const ValueKey('missing'));
         expect(find.byType(ContentImage), findsNothing);
-        expect(find.text('[later]'), findsOneWidget);
+        expect(find.text('later'), findsOneWidget);
 
         available = true;
         await mount(const ValueKey('present'));
@@ -968,7 +1379,8 @@ void main() {
             matching: find.byType(Image),
           ),
         );
-        expect((previewImage.image as MemoryImage).bytes, v2);
+        // Shown by the picture, not by its bytes (see PictureImage).
+        expect((previewImage.image as PictureImage).picture.now, v2);
         expect(
           tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
           v2,

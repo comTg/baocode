@@ -77,10 +77,6 @@ class DesktopConversationView extends StatelessWidget {
     super.key,
     required this.link,
     required this.host,
-    this.sidebarToggle,
-    this.sidebarAtRight = false,
-    this.titleBarInset = Islands.inset,
-    this.titleBarEnd = 8,
     this.sidePanelToggle,
     this.onOpenInPanel,
     this.onOpenTask,
@@ -88,10 +84,6 @@ class DesktopConversationView extends StatelessWidget {
 
   final DesktopLink link;
   final LinkedDesktop host;
-  final Widget? sidebarToggle;
-  final bool sidebarAtRight;
-  final double titleBarInset;
-  final double titleBarEnd;
 
   /// At the end of the conversation's card's top row: the side panel's
   /// button, where its project's files can be browsed.
@@ -121,30 +113,6 @@ class DesktopConversationView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!WindowControls.drawsHeader)
-          TitleBarDoubleClick(
-            windowStart: titleBarInset >= AppMetrics.trafficLightsWidth
-                ? titleBarInset
-                : 0,
-            child: SizedBox(
-              height: AppMetrics.titleBarHeight,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: titleBarInset,
-                  right: titleBarEnd,
-                ),
-                child: Row(
-                  children: [
-                    if (sidebarToggle case final toggle? when !sidebarAtRight)
-                      TitleBarControls(child: toggle),
-                    const Spacer(),
-                    if (sidebarToggle case final toggle? when sidebarAtRight)
-                      TitleBarControls(child: toggle),
-                  ],
-                ),
-              ),
-            ),
-          ),
         Expanded(
           child: Island(
             color: AppColors.conversationSurface,

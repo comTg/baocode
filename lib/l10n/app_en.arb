@@ -2286,6 +2286,14 @@
       }
     }
   },
+  "healthPluginMissing": "The {name} plugin is not installed yet",
+  "@healthPluginMissing": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "healthHideDetails": "Hide details",
   "markdownDetails": "Details",
   "@markdownDetails": {

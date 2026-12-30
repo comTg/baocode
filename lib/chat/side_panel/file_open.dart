@@ -260,17 +260,24 @@ class FileExistence extends ChangeNotifier {
     if (_asking.add(path)) {
       unawaited(
         check(path).then((found) => found, onError: (_) => false).then((found) {
-          _asking.remove(path);
-          _known[path] = found;
-          if (found) {
-            _notifySoon();
-          } else {
-            _completeIdleIfReady();
-          }
+          // A direct read may already have superseded this directory listing.
+          if (_asking.contains(path)) record(path, found);
         }),
       );
     }
     return null;
+  }
+
+  /// A fresh answer, for instance from reading a file created since [check].
+  void record(String path, bool found) {
+    _asking.remove(path);
+    final before = _known[path];
+    _known[path] = found;
+    if ((before ?? false) != found) {
+      _notifySoon();
+    } else {
+      _completeIdleIfReady();
+    }
   }
 
   void _notifySoon() {
@@ -433,6 +440,12 @@ class FileOpenScope extends InheritedWidget {
     return seenFile != null && context.equals(seenFile, full) ? full : null;
   }
 
+  /// Where to read a relative image again: each full path checked on its
+  /// own, as `..` may leave one workspace folder but not another.
+  Iterable<String> shownImageCandidates(String path) =>
+      _candidates(path)
+          .where((file) => showsImage(file) && resolveShown(file) != null);
+
   /// Where [path] may be: in each of [roots], then in [root], then the
   /// file of those [seen] it names.
   List<String> _candidates(String path) {
@@ -528,7 +541,7 @@ class FileOpenScope extends InheritedWidget {
   /// What a click on [link], a file of another machine than the
   /// project's, does: one of the user's computer shows here, read-only;
   /// one of another SSH host is read from it (see [openOnHost]).
-  GestureRecognizer _elsewhere(FileLink link) {
+  FileLinkMenu _elsewhere(FileLink link) {
     final machine = link.machine!;
     final mine = machine == FileLink.userComputer;
     final hostPaths = mine ? p.context : hostPathsFor(link.path);
@@ -541,34 +554,36 @@ class FileOpenScope extends InheritedWidget {
     } else {
       open = null;
     }
-    return FileLinkRecognizer(
-      FileLinkMenu(
-        path: path,
-        // Its path copied whole, there being no project of it to be in.
-        root: path,
-        paths: hostPaths,
-        local: mine,
-        onOpen: open,
-      ),
-    )..onTap = open;
+    return FileLinkMenu(
+      path: path,
+      // Its path copied whole, there being no project of it to be in.
+      root: path,
+      paths: hostPaths,
+      local: mine,
+      onOpen: open,
+    );
   }
 
-  /// What a click on a markdown link to [href] does: opens the file it goes
-  /// to, when that is in [root]; null for any other. A right click has its
-  /// menu (see [FileLinkMenu]). An image shows enlarged, over [context]'s
-  /// window, and a web page here opens in the browser (see [activate]).
-  GestureRecognizer? linkRecognizer(String? href, {BuildContext? context}) {
-    final parsed = FileLink.parseHref(href);
-    if (parsed == null) return null;
+  /// What a click on [parsed] does, and what a right click offers, for a
+  /// link in the text and a picture waiting for a click alike: opens the
+  /// file it goes to, when that is in [root]; null for any other. An image
+  /// shows enlarged over [context]'s window, and a web page here opens in
+  /// the browser (see [activate]).
+  ({VoidCallback? onTap, FileLinkMenu menu})? linkActions(
+    FileLink parsed, {
+    BuildContext? context,
+  }) {
     final link = _here(parsed);
     if (link == null) {
       if (!allowLocal && parsed.machine == FileLink.userComputer) return null;
-      return _elsewhere(parsed);
+      final menu = _elsewhere(parsed);
+      return (onTap: menu.onOpen, menu: menu);
     }
     final path = resolve(link.path);
     if (path == null) return null;
-    return FileLinkRecognizer(
-      menuFor(
+    return (
+      onTap: () => activate(link, path, context),
+      menu: menuFor(
         path,
         // A folder's shows it, as a click does.
         () => _mayBeFolder(link, path)
@@ -576,7 +591,17 @@ class FileOpenScope extends InheritedWidget {
             : openLink(link),
         context: context,
       ),
-    )..onTap = () => activate(link, path, context);
+    );
+  }
+
+  /// The recognizer of a markdown link to [href]: a click as [linkActions]
+  /// says, a right click has its menu (see [FileLinkMenu]).
+  GestureRecognizer? linkRecognizer(String? href, {BuildContext? context}) {
+    final parsed = FileLink.parseHref(href);
+    if (parsed == null) return null;
+    final actions = linkActions(parsed, context: context);
+    if (actions == null) return null;
+    return FileLinkRecognizer(actions.menu)..onTap = actions.onTap;
   }
 
   /// What a click on inline [code] does: opens the file it names, once
@@ -759,14 +784,16 @@ class FileOpenScope extends InheritedWidget {
   /// The right click's menu of the file at [path] (absolute), [open]
   /// opening it (in the side panel, or the IDE: see [inPanel]); in the
   /// IDE too ([onOpenInIde]). An image also shows enlarged over
-  /// [context]'s window (unless it is [previewing]), and copies. When
-  /// [copyImage] is given (e.g. a tool call's own snapshot), copying uses
-  /// that picture directly instead of re-reading [path] from disk.
+  /// [context]'s window (unless it is [previewing]), by [onPreview] when
+  /// given (a retry), and copies. When [copyImage] is given (e.g. a tool
+  /// call's own snapshot), copying uses that picture directly instead of
+  /// re-reading [path] from disk.
   FileLinkMenu menuFor(
     String path,
     VoidCallback open, {
     BuildContext? context,
     bool previewing = false,
+    VoidCallback? onPreview,
     ImageAttachment? copyImage,
     ValueChanged<ImageAttachment>? onImageRead,
   }) {
@@ -783,7 +810,9 @@ class FileOpenScope extends InheritedWidget {
         null => null,
       },
       onPreview: image && !previewing
-          ? () => unawaited(preview(context, path, onImageRead: onImageRead))
+          ? onPreview ??
+                () =>
+                    unawaited(preview(context, path, onImageRead: onImageRead))
           : null,
       onCopyImage: image || copyImage != null
           ? () => unawaited(() async {

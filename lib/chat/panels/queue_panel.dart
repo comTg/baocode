@@ -158,12 +158,16 @@ class _QueuePanelState extends State<QueuePanel> {
                     color: headerColor,
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    headerText,
-                    style: TextStyle(
-                      color: headerColor,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
+                  Flexible(
+                    child: Text(
+                      headerText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: headerColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
                 ],

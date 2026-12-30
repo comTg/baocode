@@ -1150,7 +1150,7 @@ void main() {
     );
     expect(workspace.isOrchestratorWorkerThread(normalThread), isFalse);
     expect(workspace.isDelegatedSubConversation(normalThread), isTrue);
-    expect(workspace.listsInSidebar(normalThread), isFalse);
+    expect(workspace.listsInSidebar(normalThread), isTrue);
 
     await until(() => !normalThread.session.isStreaming);
     await until(() => fromAgents(coord).any((m) => m.$2.contains(_quickReply)));

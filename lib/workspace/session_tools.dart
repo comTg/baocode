@@ -552,8 +552,15 @@ abstract final class SessionTools {
                     !bridge.isOrchestratorCoordinator(id) &&
                     !bridge.isSameOrchestration(senderId, id),
               ));
+      // As `session_read` has it: another conversation's sub-conversation is
+      // not the sender's to read.
+      final othersChild =
+          !sameOrch &&
+          workspace.isDelegatedSubConversation(target) &&
+          !identical(workspace.parentOf(target), sender);
       final canReadViaTool =
           offersSessionRead &&
+          !othersChild &&
           (!inOrchestration ||
               sameOrch ||
               (isImplicitCoord && !targetIsOtherWorker));
@@ -828,6 +835,7 @@ abstract final class SessionTools {
         !workspace.isAppFolder(thread.project.path) &&
         !workspace.isOrchestratorWorkerThread(thread) &&
         workspace.listsInSidebar(thread) &&
+        !workspace.isDelegatedSubConversation(thread) &&
         !isSameOrchestrationThread(call.sessionId, thread) &&
         !isInAnyOtherOrchestration(call.sessionId, thread) &&
         !_isCaller(thread, call);
@@ -887,7 +895,12 @@ abstract final class SessionTools {
                         (allowExternal && isExternalReadable(call, thread)))
                   : (isImplicitCoord &&
                             isSameOrchestrationThread(callerId, thread)) ||
-                        ((workspace.listsInSidebar(thread) ||
+                        // The sidebar lists what agents started; another
+                        // agent sees only its own.
+                        (((workspace.listsInSidebar(thread) &&
+                                    !workspace.isDelegatedSubConversation(
+                                      thread,
+                                    )) ||
                                 isOwnDelegatedChild(call, thread)) &&
                             !isOtherOrchestrationWorker(callerId, thread))))
             thread,

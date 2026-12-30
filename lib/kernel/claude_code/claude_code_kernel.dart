@@ -754,11 +754,13 @@ class ClaudeCodeKernel
   /// provider's ([modelRef]). When Claude Code as set up here is not offered
   /// (BaoCode's own core, or hidden in Settings → Models / Settings → SSH),
   /// anything not resolving to an offered upstream falls back as the picker
-  /// shows it: to the first offered upstream's model.
+  /// shows it: to the first offered upstream's model. Not one of a plugin
+  /// still to be installed ([_awaitedPlugin]): that is waited for.
   String? get _model {
     final picked = _pickedModel;
     if (_resolveCustom(picked) != null) return picked;
     if (_resolvePlugin(picked) != null) return picked;
+    if (_awaitedPlugin != null) return picked;
     if (parsePluginModelRef(picked) != null) {
       return _builtinOffered ? null : _firstModel ?? _firstPluginModel;
     }
@@ -770,6 +772,55 @@ class ClaudeCodeKernel
 
   set _model(String? model) => _pickedModel = model;
   String? _pickedModel;
+
+  /// The plugin of the model picked, while it is still to be installed in
+  /// place of an upstream the user had ([ModelProviders.pluginsToInstall]).
+  /// The conversation waits for it: gone on with on another model, it would
+  /// be on one nobody picked.
+  String? get _awaitedPlugin {
+    final id = parsePluginModelRef(_providers.remapLegacyModelRef(_pickedModel))
+        ?.pluginId;
+    final manager = KernelPluginManager.current;
+    return id != null &&
+            manager != null &&
+            manager.installedById(id) == null &&
+            _providers.pluginsToInstall.contains(id)
+        ? id
+        : null;
+  }
+
+  /// Failed for want of [_awaitedPlugin], it starts once that is there, or
+  /// another model is picked.
+  void _awaitedNoMore() {
+    if (_health.missingPlugin != null && _awaitedPlugin == null) restart();
+  }
+
+  static String _catalogLabel(String pluginId) =>
+      KernelPluginManager.current?.catalog
+          .where((entry) => entry.id == pluginId)
+          .firstOrNull
+          ?.label ??
+      pluginId;
+
+  /// Installs [id], the [_awaitedPlugin]; throws when it cannot be, unless
+  /// another model was picked meanwhile.
+  Future<void> _installAwaitedPlugin(
+    KernelPluginManager manager,
+    String id,
+  ) async {
+    String? failure;
+    try {
+      await manager.installLegacyPlugin(id);
+      if (manager.installedById(id) != null) {
+        await _providers.pluginsInstalled({id});
+      }
+    } on Object catch (error) {
+      failure = '$error';
+    }
+    if (_awaitedPlugin == id) {
+      throw ClaudePluginMissing(_catalogLabel(id), detail: failure);
+    }
+  }
 
   /// The provider's model the process was started on, which its
   /// environment names for each of Claude Code's own (`ANTHROPIC_MODEL`,
@@ -1044,6 +1095,10 @@ class ClaudeCodeKernel
           await pluginManager.ready;
           if (stale()) return;
         }
+      }
+      if (_awaitedPlugin case final id? when pluginManager != null) {
+        await _installAwaitedPlugin(pluginManager, id);
+        if (stale()) return;
       }
       // On a provider of the user's: its model as it is asked for, the
       // environment that points Claude Code at it, and compaction within
@@ -1352,6 +1407,10 @@ class ClaudeCodeKernel
           ClaudeFolderGone(:final folder) => folder,
           _ => null,
         },
+        missingPlugin: switch (error) {
+          ClaudePluginMissing(:final plugin) => plugin,
+          _ => null,
+        },
         noModel: error is ClaudeNoModel,
       );
       rethrow;
@@ -1383,6 +1442,7 @@ class ClaudeCodeKernel
     String message,
     String? detail, {
     String? missingFolder,
+    String? missingPlugin,
     bool noModel = false,
   }) {
     _teardown();
@@ -1392,6 +1452,7 @@ class ClaudeCodeKernel
         message: message,
         detail: detail,
         missingFolder: missingFolder,
+        missingPlugin: missingPlugin,
         noModel: noModel,
       ),
     );
@@ -5356,6 +5417,7 @@ class ClaudeCodeKernel
     emitInfoChanged();
     _syncContextWindow();
     if (_health.noModel && _model != null) restart();
+    _awaitedNoMore();
     if (_transport != null && _launched?.pluginId != null) {
       final pid = _launched!.pluginId!;
       final record = KernelPluginManager.current?.installedById(pid);
@@ -5912,7 +5974,9 @@ class ClaudeCodeKernel
   late final KernelChoiceSource model = _Choice(
     options: _modelOptions,
     selected: () {
-      if (_custom != null || _plugin != null) return _model;
+      if (_custom != null || _plugin != null || _awaitedPlugin != null) {
+        return _model;
+      }
       // BaoCode's own core with no upstream: none to run on.
       if (!_builtinAvailable) return null;
       return switch (_currentModel?.value) {
@@ -5927,7 +5991,10 @@ class ClaudeCodeKernel
               : null,
       };
     },
-    select: _selectModel,
+    select: (id) {
+      _selectModel(id);
+      _awaitedNoMore();
+    },
     // Over the one answering in its place: switched back to.
     reselects: () => _fallback != null,
   );
@@ -5953,6 +6020,19 @@ class ClaudeCodeKernel
     if (manager == null) return const [];
     final selectedRef = parsePluginModelRef(_model);
     final options = <KernelOption>[];
+    // The one picked, of a plugin still to be installed: shown as picked.
+    if ((_awaitedPlugin, selectedRef) case (final id?, final ref?)) {
+      final label = _catalogLabel(id);
+      options.add(
+        KernelOption(
+          _model!,
+          ref.modelId == pluginDefaultModelId ? label : ref.modelId,
+          Icons.hub_outlined,
+          '',
+          group: KernelOptionGroup(pluginGroupId(id), label),
+        ),
+      );
+    }
     for (final plugin in manager.enabledPlugins) {
       if (!_pluginOffered(plugin)) continue;
       final iconBuilder = buildPluginIcon(

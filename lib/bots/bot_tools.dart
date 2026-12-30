@@ -92,7 +92,10 @@ abstract final class BotTools {
       for (final thread in workspace.threads)
         if (!thread.archived &&
             !bots.isBotThread(thread) &&
-            workspace.listsInSidebar(thread))
+            workspace.listsInSidebar(thread) &&
+            // Another agent's sub-conversations are its own (see
+            // SessionTools).
+            !workspace.isDelegatedSubConversation(thread))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 

@@ -528,6 +528,7 @@ class KernelHealth {
     this.message,
     this.detail,
     this.missingFolder,
+    this.missingPlugin,
     this.noModel = false,
     this.noModelNote,
   });
@@ -546,6 +547,10 @@ class KernelHealth {
   /// The project folder it was to work in, when that is what is not there:
   /// said in the user's language rather than [message].
   final String? missingFolder;
+
+  /// The name of the plugin its model is of, when that is not installed yet:
+  /// said in the user's language too.
+  final String? missingPlugin;
 
   /// Whether what it lacks is a model to run on (BaoCode's own core with
   /// no upstream turned on): offered setting one up rather than a retry.

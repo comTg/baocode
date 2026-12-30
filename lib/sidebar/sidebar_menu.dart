@@ -21,6 +21,7 @@ class SidebarMenuItem {
     this.destructive = false,
     this.detail,
     this.leading,
+    this.trailing,
   }) : divider = false,
        customBuilder = null;
 
@@ -33,6 +34,7 @@ class SidebarMenuItem {
       destructive = false,
       detail = null,
       leading = null,
+      trailing = null,
       divider = true,
       customBuilder = null;
 
@@ -47,6 +49,7 @@ class SidebarMenuItem {
        destructive = false,
        detail = null,
        leading = null,
+       trailing = null,
        divider = false,
        customBuilder = builder;
 
@@ -63,6 +66,9 @@ class SidebarMenuItem {
 
   /// In place of [icon].
   final Widget? leading;
+
+  /// At the end of the row, an action of its own, used without picking it.
+  final Widget Function(bool hovered, Color foreground)? trailing;
 
   final bool divider;
 
@@ -229,7 +235,11 @@ class SidebarMenuState extends State<SidebarMenu> {
       ],
     );
     if (sidePanel == null) {
-      return _MenuSurface(width: widget.width, child: leftColumn);
+      // More hosts than the window is tall scroll.
+      return _MenuSurface(
+        width: widget.width,
+        child: SingleChildScrollView(primary: false, child: leftColumn),
+      );
     }
     const dividerGap = 9.0;
     final leftWidth = widget.width - 10.0;
@@ -471,11 +481,17 @@ class _MenuRowState extends State<_MenuRow> {
                 ),
                 if (item.detail case final detail?) ...[
                   const SizedBox(width: 8),
-                  Text(
-                    detail,
-                    style: TextStyle(
-                      color: AppColors.textFaint,
-                      fontSize: 11.5,
+                  // Room left for the name, and for [SidebarMenuItem.trailing].
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 100),
+                    child: Text(
+                      detail,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.textFaint,
+                        fontSize: 11.5,
+                      ),
                     ),
                   ),
                 ],
@@ -487,6 +503,8 @@ class _MenuRowState extends State<_MenuRow> {
                     color: style != null ? style.selectedTimeColor : color,
                   ),
                 ],
+                if (item.trailing case final trailing?)
+                  trailing(_hovered, color),
               ],
             ),
           ),
