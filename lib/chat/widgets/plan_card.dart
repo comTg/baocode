@@ -130,7 +130,7 @@ class PlanCard extends StatelessWidget {
     final l10n = context.l10n;
     final text = _body(item);
     // Put to the user: started from here, with the model picked.
-    final session = item.status == PlanStatus.awaiting
+    final starter = item.status == PlanStatus.awaiting
         ? PlanStartScope.maybeOf(context)
         : null;
     return HoverBuilder(
@@ -144,9 +144,8 @@ class PlanCard extends StatelessWidget {
               onTap: open,
               child: _content(l10n, text),
             ),
-            if (session != null)
-              PlanStartBar(
-                session: session,
+            if (starter != null)
+              starter.bar(
                 path: item.path,
                 padding: const EdgeInsets.only(top: 10),
               ),

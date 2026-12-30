@@ -82,6 +82,18 @@ import 'widgets/reply_image.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
+/// What edits a sent message ([text], [images]) of a feed that is no
+/// [ChatSession]: [onSubmit] sends it again as edited, [onCancel] leaves it
+/// as it was. A press in [tapRegionGroupId] is within it.
+typedef ChatMessageEditorBuilder = Widget Function(
+  BuildContext context, {
+  required String text,
+  required List<ImageAttachment> images,
+  required Object tapRegionGroupId,
+  required ValueChanged<ComposerMessage> onSubmit,
+  required VoidCallback onCancel,
+});
+
 /// Virtualized, selectable conversation history followed by the live turn.
 /// Sticks to the bottom while the user is there.
 class ChatHistoryView extends StatefulWidget {
@@ -102,6 +114,8 @@ class ChatHistoryView extends StatefulWidget {
     this.onQuoteAside,
     this.onOpenLink,
     this.underTitle = false,
+    this.messageEditor,
+    this.markable = true,
   });
 
   /// The conversation shown: a session's, or a subagent's.
@@ -164,6 +178,14 @@ class ChatHistoryView extends StatefulWidget {
   /// above the history, which then keeps less above its first item and a
   /// stuck message, and fades less deep at its top.
   final bool underTitle;
+
+  /// What a sent message is edited in, for a [feed] that is no
+  /// [ChatSession] (a linked desktop's): without it, it is only shown.
+  final ChatMessageEditorBuilder? messageEditor;
+
+  /// Whether its messages are marked for review from the minimap; not
+  /// another computer's, whose marks are not kept here.
+  final bool markable;
 
   @override
   State<ChatHistoryView> createState() => _ChatHistoryViewState();
@@ -914,7 +936,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Rewinds the conversation to before the user message at [index],
   /// without sending it; null where it cannot.
   VoidCallback? _rewindAt(int index) {
-    if (!_feed.canEditMessages || index < 0 || index >= _feed.itemCount) {
+    if (_session == null ||
+        !_feed.canEditMessages ||
+        index < 0 ||
+        index >= _feed.itemCount) {
       return null;
     }
     final item = _feed.itemAt(index);
@@ -3827,6 +3852,16 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     return false;
   }
 
+  /// Whether the editor on a linked desktop's message at [index] is to
+  /// close: its counts of what was sent and read before are not known here,
+  /// so a new [turn] closes it, as does another message come to its row
+  /// (earlier ones read, or rewound there), not to edit that one instead.
+  bool _changedUnderEditor(int index, {required bool turn}) {
+    if (_feed is! RewindsFiles || _feed is ChatSession) return false;
+    final item = _feed.itemAt(index);
+    return turn || item is! UserMessageItem || item.text != _editingText;
+  }
+
   void _handleSessionChanged() {
     final prepended = _session?.prependedCount ?? 0;
     final moved = prepended - _prependedSeen;
@@ -3910,7 +3945,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (sentHumanMessage ||
         (editing != null &&
             (editing >= _feed.itemCount ||
-                _feed.itemAt(editing) is! UserMessageItem))) {
+                _feed.itemAt(editing) is! UserMessageItem ||
+                _changedUnderEditor(
+                  editing,
+                  turn: startedStreaming && sent,
+                )))) {
       _editingIndex = null;
       _editingBaseline = null;
       _clearEditorScrollTracking();
@@ -4702,26 +4741,40 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                               child: TapRegion(
                                 groupId: _editorTapRegion,
                                 onTapOutside: _handleTapOutsideEditor,
-                                child: !_feed.canEditMessages
-                                    ? UserMessageViewer(
-                                        text: _editingText,
-                                        images: _editingImages,
-                                        controller: _viewerScroll,
-                                        onClose: _cancelEditing,
-                                      )
-                                    : ChatComposer(
-                                        key: _editComposerKey,
-                                        // Only a session's own messages are edited.
-                                        session: _feed as ChatSession,
-                                        initialText: _editingText,
-                                        initialImages: _editingImages,
-                                        draft: _feed.editing?.draft,
-                                        tapRegionGroupId: _editorTapRegion,
-                                        onSubmit: (message) => unawaited(
-                                          _submitEdit(index, message),
-                                        ),
-                                        onCancel: _cancelEditing,
+                                child: switch ((_feed, widget.messageEditor)) {
+                                  (final ChatSession session, _)
+                                      when session.canEditMessages =>
+                                    ChatComposer(
+                                      key: _editComposerKey,
+                                      session: session,
+                                      initialText: _editingText,
+                                      initialImages: _editingImages,
+                                      draft: _feed.editing?.draft,
+                                      tapRegionGroupId: _editorTapRegion,
+                                      onSubmit: (message) => unawaited(
+                                        _submitEdit(index, message),
                                       ),
+                                      onCancel: _cancelEditing,
+                                    ),
+                                  (final RewindsFiles feed, final editor?)
+                                      when feed.canEditMessages =>
+                                    editor(
+                                      context,
+                                      text: _editingText,
+                                      images: _editingImages,
+                                      tapRegionGroupId: _editorTapRegion,
+                                      onSubmit: (message) => unawaited(
+                                        _submitEdit(index, message),
+                                      ),
+                                      onCancel: _cancelEditing,
+                                    ),
+                                  _ => UserMessageViewer(
+                                    text: _editingText,
+                                    images: _editingImages,
+                                    controller: _viewerScroll,
+                                    onClose: _cancelEditing,
+                                  ),
+                                },
                               ),
                             ),
                           ),
@@ -4827,9 +4880,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final feed = _feed;
     final bool? revertFiles;
     try {
-      revertFiles = feed is ChatSession
-          ? await askRewindFiles(context, () => feed.rewindPlanAt(index))
-          : false;
+      // What going back would put back of its files, where it does.
+      final plan = switch (feed) {
+        final ChatSession session => () => session.rewindPlanAt(index),
+        final RewindsFiles linked => () => linked.rewindPlanAt(index),
+        _ => null,
+      };
+      revertFiles = plan == null ? false : await askRewindFiles(context, plan);
     } finally {
       _askingRewind = false;
     }
@@ -4853,15 +4910,23 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _foldOpen.removeWhere((key, _) => key.$2 > index);
       _unfoldedTurns.clear();
     });
-    if (feed is ChatSession) {
-      feed.editMessage(
-        index,
-        message,
-        from: UserPlace.computer,
-        revertFiles: revertFiles,
-      );
-    } else {
-      feed.editMessage(index, message, from: UserPlace.computer);
+    switch (feed) {
+      case final ChatSession session:
+        session.editMessage(
+          index,
+          message,
+          from: UserPlace.computer,
+          revertFiles: revertFiles,
+        );
+      case final RewindsFiles linked:
+        linked.editMessage(
+          index,
+          message,
+          from: UserPlace.computer,
+          revertFiles: revertFiles,
+        );
+      default:
+        feed.editMessage(index, message, from: UserPlace.computer);
     }
   }
 
@@ -5385,7 +5450,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   String? get _feedKernelId => switch (widget.feed) {
     final ChatSession s => ChatHistoryView.resolveSessionKernelId(s),
-    final SubagentFeed f => ChatHistoryView.resolveSessionKernelId(f.session),
+    SubagentFeed(session: final ChatSession s) =>
+      ChatHistoryView.resolveSessionKernelId(s),
     _ => null,
   };
 
@@ -5413,14 +5479,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   String? get _feedModelBadge => switch (widget.feed) {
     final ChatSession s => _resolveSessionModelBadge(s),
-    final SubagentFeed f => _resolveSessionModelBadge(f.session),
+    SubagentFeed(session: final ChatSession s) => _resolveSessionModelBadge(s),
     _ => null,
   };
 
   Map<String, String> get _feedPeerModels {
     final owningSession = switch (widget.feed) {
       final ChatSession s => s,
-      final SubagentFeed f => f.session,
+      SubagentFeed(session: final ChatSession s) => s,
       _ => null,
     };
     final swarm = owningSession?.swarm;
@@ -5495,7 +5561,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Map<String, String> get _feedPeerKernels {
     final owningSession = switch (widget.feed) {
       final ChatSession s => s,
-      final SubagentFeed f => f.session,
+      SubagentFeed(session: final ChatSession s) => s,
       _ => null,
     };
     final swarm = owningSession?.swarm;
@@ -5837,24 +5903,26 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                               : 0,
                         );
                       },
-                      onToggleMark: (row, message) {
-                        final session = _session;
-                        final id = session?.sessionId;
-                        if (session == null || id == null) return;
-                        final itemId = session.itemIdAt(row);
-                        ChatMessageMarks.toggle(
-                          id,
-                          message,
-                          itemId: itemId,
-                          occurrence: itemId == null
-                              ? ChatMessageMarks.occurrenceAt(
-                                  row,
-                                  message,
-                                  _feed.itemAt,
-                                )
-                              : 0,
-                        );
-                      },
+                      onToggleMark: !widget.markable
+                          ? null
+                          : (row, message) {
+                              final session = _session;
+                              final id = session?.sessionId;
+                              if (session == null || id == null) return;
+                              final itemId = session.itemIdAt(row);
+                              ChatMessageMarks.toggle(
+                                id,
+                                message,
+                                itemId: itemId,
+                                occurrence: itemId == null
+                                    ? ChatMessageMarks.occurrenceAt(
+                                        row,
+                                        message,
+                                        _feed.itemAt,
+                                      )
+                                    : 0,
+                              );
+                            },
                       marks: ChatMessageMarks.current,
                       long: _long,
                       scrolling: () =>

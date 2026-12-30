@@ -542,10 +542,8 @@ class ChatComposerState extends State<ChatComposer>
 
   // --- Images --------------------------------------------------------------
 
-  /// At most this many per message: the API takes 100 a request on its
-  /// 200K-context models (600 on the others), each made small enough
-  /// ([prepareImage]) for its limit on requests of over 20.
-  static const _maxImages = 100;
+  /// At most this many per message.
+  static const _maxImages = maxComposerImages;
 
   /// The numbers of the images the text refers to, in its order, with
   /// where each reference is.
@@ -2913,7 +2911,7 @@ class ChatComposerState extends State<ChatComposer>
               ],
               if (!optical) const SizedBox(width: 2),
               if (_showsCompanionOrchestratorStop) ...[
-                _SendButton(
+                ComposerSendButton(
                   streaming: true,
                   enabled: false,
                   stopTooltip: l10n.composerStopOrchestrator,
@@ -2922,7 +2920,7 @@ class ChatComposerState extends State<ChatComposer>
                 ),
                 SizedBox(width: actionGap),
               ],
-              _SendButton(
+              ComposerSendButton(
                 streaming: _showsStop,
                 enabled: _canSend,
                 stopTooltip: session.hasRunningOrchestratorMembers
@@ -3062,20 +3060,28 @@ class _PolishButton extends StatelessWidget {
   }
 }
 
-class _SendButton extends StatelessWidget {
-  const _SendButton({
+/// The composer's button: Send, or Stop while [streaming].
+class ComposerSendButton extends StatelessWidget {
+  const ComposerSendButton({
+    super.key,
     required this.streaming,
     required this.enabled,
     required this.onSend,
     required this.onStop,
     this.stopTooltip,
+    this.tooltip,
   });
 
   final bool streaming;
   final bool enabled;
   final VoidCallback onSend;
-  final VoidCallback onStop;
+
+  /// None while it cannot stop just now.
+  final VoidCallback? onStop;
   final String? stopTooltip;
+
+  /// In place of its own.
+  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
@@ -3089,17 +3095,19 @@ class _SendButton extends StatelessWidget {
     return ListenableBuilder(
       listenable: KeybindingService.instance,
       builder: (context, child) => IdeHover(
-        message: streaming
-            ? ChatKeys.titleWithKey(
-                stopTooltip ?? context.l10n.composerStop,
-                ChatCommandIds.cancel,
-                {...input, ChatContextKeys.requestInProgress: true},
-              )
-            : ChatKeys.titleWithKey(
-                context.l10n.cmdChatSubmit,
-                ChatCommandIds.submit,
-                input,
-              ),
+        message:
+            tooltip ??
+            (streaming
+                ? ChatKeys.titleWithKey(
+                    stopTooltip ?? context.l10n.composerStop,
+                    ChatCommandIds.cancel,
+                    {...input, ChatContextKeys.requestInProgress: true},
+                  )
+                : ChatKeys.titleWithKey(
+                    context.l10n.cmdChatSubmit,
+                    ChatCommandIds.submit,
+                    input,
+                  )),
         child: child!,
       ),
       child: HoverBuilder(
