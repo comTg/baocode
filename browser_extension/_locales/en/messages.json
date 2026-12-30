@@ -1,4 +1,8 @@
 {
   "name": { "message": "BaoCode" },
-  "description": { "message": "Lets BaoCode's agents use the tabs you share with them: open, read, click and type, as you watch." }
+  "description": { "message": "Lets BaoCode's agents use the tabs you share with them: open, read, click and type, as you watch." },
+  "connected": { "message": "BaoCode: connected" },
+  "notConnected": { "message": "BaoCode: not connected" },
+  "watching": { "message": "BaoCode is watching: click when you are done" },
+  "openFirst": { "message": "Open BaoCode, then click again. If it is open, turn on Let Agents Use the Browser in Settings → Browser." }
 }
