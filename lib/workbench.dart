@@ -5161,8 +5161,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       child: DesktopConversationView(
         link: link,
         host: link.host!,
-        sidebarAtRight: _sidebarAtRight,
-        titleBarEnd: _titleBarEnd,
         // On its card, as this computer's conversations have it.
         sidePanelToggle: linked == null
             ? null
