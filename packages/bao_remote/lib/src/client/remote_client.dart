@@ -1290,11 +1290,13 @@ class RemoteClient {
     String into, {
     String? before,
     String? title,
+    bool underWay = false,
   }) => _call(RemoteProtocol.claudeFork, {
     'id': id,
     'into': into,
     'before': ?before,
     'title': ?title,
+    if (underWay) 'underWay': true,
   });
 
   Future<String?> claudeUsageOffBy() => _call(RemoteProtocol.claudeUsageOffBy);

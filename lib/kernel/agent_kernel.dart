@@ -442,6 +442,14 @@ abstract interface class ForksConversation {
   Future<SessionRecord?> fork({String? before, required String title});
 }
 
+/// A conversation that can be copied with its turn under way: the copy holds
+/// all there is so far, and the turn goes on in this one alone.
+abstract interface class ForksUnderWay implements ForksConversation {
+  /// Whether a copy made now would hold the turn under way; else it ends
+  /// before it, as other kernels' do.
+  bool get forksUnderWay;
+}
+
 abstract interface class RenamesSession {
   void rename(String title);
 }

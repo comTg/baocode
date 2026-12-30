@@ -5419,6 +5419,218 @@ void main() {
       kernel.dispose();
     });
 
+    // What the CLI says of a turn it stopped itself for a message sent now,
+    // with tasks in the background: no error.
+    const madeWay = {
+      'type': 'result',
+      'subtype': 'error_during_execution',
+      'is_error': false,
+    };
+    const taskStarted = {
+      'type': 'system',
+      'subtype': 'task_started',
+      'task_id': 'a1',
+      'task_type': 'local_agent',
+      'description': 'Watch',
+      'is_backgrounded': true,
+    };
+
+    Future<void> started(FakeCli cli, String id) async {
+      cli.push({
+        'type': 'command_lifecycle',
+        'command_uuid': id,
+        'state': 'started',
+      });
+      await pumpEventQueue();
+    }
+
+    /// u1 running with a task in the background, u2 and u3 queued, u2 sent
+    /// now.
+    Future<(FakeCli, ClaudeCodeKernel, Transcript, List<KernelEvent>)>
+    sentNowBesideATask() async {
+      final cli = FakeCli(
+        answers: {
+          'cancel_async_message': {'cancelled': true},
+        },
+      );
+      final (:kernel, :transcript, :events) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      cli.push(taskStarted);
+      kernel.send(const KernelTurn(id: 'u2', text: 'second'));
+      kernel.send(const KernelTurn(id: 'u3', text: 'third'));
+      await pumpEventQueue();
+      kernel.sendQueuedNow('u2');
+      await pumpEventQueue();
+      expect(cli.users.last['priority'], 'now');
+      return (cli, kernel, transcript, events);
+    }
+
+    List<String> waiting(Transcript transcript) => [
+      for (final (_, item) in transcript.queued) item.text,
+    ];
+
+    test('the CLI stopping the turn for a message sent now pauses nothing: it '
+        'and those behind it still go', () async {
+      final (cli, kernel, transcript, events) = await sentNowBesideATask();
+
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      expect(cli.requests('cancel_async_message'), isEmpty);
+      expect(events.whereType<ItemRemoved>(), isEmpty);
+      expect(waiting(transcript), ['second', 'third']);
+
+      await started(cli, 'u2');
+      expect(transcript.activeTurn, 'u2');
+      expect(waiting(transcript), ['third']);
+      kernel.dispose();
+    });
+
+    test(
+      'nor when the CLI is asked to send a queued message now itself',
+      () async {
+        QueuedMessages.current = () => QueuedMessages.duringTurn;
+        addTearDown(
+          () => QueuedMessages.current = () => QueuedMessages.fallback,
+        );
+        final cli = FakeCli(
+          answers: {
+            'interrupt': {'still_queued': <String>[], 'send_now': 'delivering'},
+            'cancel_async_message': {'cancelled': true},
+          },
+        );
+        final (:kernel, :transcript, :events) = claude(cli);
+        kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+        await pumpEventQueue();
+        cli
+          ..push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 's1',
+            'capabilities': ['interrupt_send_now_v1'],
+          })
+          ..push(taskStarted);
+        kernel.send(const KernelTurn(id: 'u2', text: 'second'));
+        await pumpEventQueue();
+        kernel.sendQueuedNow('u2');
+        await pumpEventQueue();
+        expect(cli.requests('interrupt'), hasLength(1));
+
+        cli.push(madeWay);
+        await pumpEventQueue();
+
+        expect(cli.requests('cancel_async_message'), isEmpty);
+        expect(events.whereType<ItemRemoved>(), isEmpty);
+        expect(waiting(transcript), ['second']);
+        await started(cli, 'u2');
+        expect(transcript.activeTurn, 'u2');
+        kernel.dispose();
+      },
+    );
+
+    test(
+      'an error as the turn makes way still pauses what is queued',
+      () async {
+        for (final (said, result) in [
+          (const <Map<String, Object?>>[], {...madeWay, 'is_error': true}),
+          (
+            [
+              {
+                'type': 'assistant',
+                'parent_tool_use_id': null,
+                'error': 'rate_limit',
+                'message': {'role': 'assistant', 'content': <Object?>[]},
+              },
+            ],
+            madeWay,
+          ),
+        ]) {
+          final (cli, kernel, transcript, events) = await sentNowBesideATask();
+
+          said.forEach(cli.push);
+          cli.push(result);
+          await pumpEventQueue();
+
+          expect(cli.requests('cancel_async_message'), isNotEmpty);
+          expect([
+            for (final event in events.whereType<ItemRemoved>()) event.id,
+          ], unorderedEquals(['u2', 'u3']));
+          expect(waiting(transcript), isEmpty);
+          kernel.dispose();
+        }
+      },
+    );
+
+    test('a later turn that fails pauses what is queued, a message once sent '
+        'now or not', () async {
+      final (cli, kernel, _, events) = await sentNowBesideATask();
+      cli.push(madeWay);
+      await pumpEventQueue();
+      await started(cli, 'u2');
+
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      expect(
+        [for (final event in events.whereType<ItemRemoved>()) event.id],
+        ['u3'],
+      );
+      kernel.dispose();
+    });
+
+    test('the message sent now taken back before the CLI takes it up pauses '
+        'those behind it: nothing would give it them', () async {
+      final (cli, kernel, transcript, events) = await sentNowBesideATask();
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      expect(await kernel.cancelQueued('u2'), isTrue);
+      await pumpEventQueue();
+
+      final removed = events.whereType<ItemRemoved>().toList();
+      expect([for (final event in removed) event.id], ['u2', 'u3']);
+      expect(removed.first.hold, isNull);
+      expect(removed.last.hold?.text, 'third');
+      expect(waiting(transcript), isEmpty);
+      kernel.dispose();
+    });
+
+    test('nor, the CLI dropping it itself, are they left waiting for '
+        'nothing', () async {
+      final (cli, kernel, transcript, events) = await sentNowBesideATask();
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      cli.push({
+        'type': 'command_lifecycle',
+        'command_uuid': 'u2',
+        'state': 'cancelled',
+      });
+      await pumpEventQueue();
+
+      final removed = events.whereType<ItemRemoved>().toList();
+      expect([for (final event in removed) event.id], ['u2', 'u3']);
+      expect(removed.last.hold?.text, 'third');
+      expect(waiting(transcript), isEmpty);
+      kernel.dispose();
+    });
+
+    test('taken back before the turn has stopped, its stop pauses those '
+        'behind it as any other', () async {
+      final (cli, kernel, transcript, events) = await sentNowBesideATask();
+      expect(await kernel.cancelQueued('u2'), isTrue);
+      await pumpEventQueue();
+      expect(waiting(transcript), ['third']);
+
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      expect(events.whereType<ItemRemoved>().last.hold?.text, 'third');
+      expect(waiting(transcript), isEmpty);
+      kernel.dispose();
+    });
+
     test('interruptStopsBackgroundTasks follows interrupt_spares_background_v1 '
         'from initialize/init and preserves background subagent permissions '
         'when the main turn is cancelled', () async {

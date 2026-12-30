@@ -317,7 +317,8 @@ class _ActivityStripState extends State<ActivityStrip> {
         ? [
             for (final conversation in handed)
               if (conversation.status == HandedStatus.done ||
-                  conversation.status == HandedStatus.failed)
+                  conversation.status == HandedStatus.failed ||
+                  conversation.status == HandedStatus.stopped)
                 conversation,
           ]
         : const <HandedConversation>[];
@@ -391,6 +392,7 @@ class _ActivityStripState extends State<ActivityStrip> {
                         _handedExpanded = !_handedExpanded;
                         _saveMemory();
                       }),
+                      onOpen: widget.onOpenHanded,
                       onArchiveMany: widget.onArchiveManyHanded,
                     ),
                   if (showHandedRows)
@@ -812,12 +814,14 @@ class _TaskRow extends StatelessWidget {
 
 /// Compact header over the handed conversations once there are several,
 /// folding them away or showing them, with batch archive in its context menu.
+/// Folded, it still offers to answer the first that waits.
 class _HandedHeader extends StatelessWidget {
   const _HandedHeader({
     required this.handed,
     required this.settled,
     required this.expanded,
     required this.onToggle,
+    this.onOpen,
     this.onArchiveMany,
   });
 
@@ -825,6 +829,7 @@ class _HandedHeader extends StatelessWidget {
   final List<HandedConversation> settled;
   final bool expanded;
   final VoidCallback onToggle;
+  final ValueChanged<HandedConversation>? onOpen;
   final ValueChanged<List<HandedConversation>>? onArchiveMany;
 
   void _showMenu(BuildContext context, Offset position) {
@@ -932,9 +937,39 @@ class _HandedHeader extends StatelessWidget {
             ),
           ),
         ),
+        if (onOpen case final open? when !expanded && waiting > 0) ...[
+          const SizedBox(width: 8),
+          _AnswerButton(
+            onTap: () => open(
+              handed.firstWhere(
+                (conversation) => conversation.status == HandedStatus.waiting,
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
+}
+
+/// Goes to a conversation that waits on the user, to answer it there.
+class _AnswerButton extends StatelessWidget {
+  const _AnswerButton({required this.onTap});
+
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 20,
+    child: FittedBox(
+      child: PanelButton(
+        label: context.l10n.sessionAnswer,
+        primary: true,
+        pill: _StripShape.isPill(context),
+        onTap: onTap,
+      ),
+    ),
+  );
 }
 
 /// A conversation handed work: how it stands, by its title; the one
@@ -1021,6 +1056,17 @@ class _HandedRow extends StatelessWidget {
               Codicons.error,
               size: 14,
               color: themeColors['errorForeground'],
+            ),
+            // The stop button's square, hollow.
+            HandedStatus.stopped => Center(
+              child: Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  border: Border.all(color: AppColors.textFaint),
+                  borderRadius: BorderRadius.circular(1.5),
+                ),
+              ),
             ),
           },
         ),
@@ -1112,17 +1158,7 @@ class _HandedRow extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   if (waiting && onOpen != null)
-                    SizedBox(
-                      height: 20,
-                      child: FittedBox(
-                        child: PanelButton(
-                          label: l10n.sessionAnswer,
-                          primary: true,
-                          pill: _StripShape.isPill(context),
-                          onTap: onOpen,
-                        ),
-                      ),
-                    )
+                    _AnswerButton(onTap: onOpen)
                   else ...[
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: statusMaxWidth),

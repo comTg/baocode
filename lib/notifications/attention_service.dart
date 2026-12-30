@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import '../orchestrator/orchestrator_board.dart';
 import '../scheduler/scheduled_task.dart';
 import '../scheduler/task_scheduler_service.dart';
+import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'attention_host.dart';
 import 'attention_settings.dart';
@@ -151,12 +152,14 @@ class AttentionService {
       }
       liveThreads.add(thread);
       // Hold back completion while background subagents, orchestrator workers,
-      // or queued coordinator wakes are still active, so a main/coordinator
-      // agent notifies once after truly settling (without blocking on
-      // long-running background shell commands like dev servers).
+      // queued coordinator wakes or the conversations it handed work are still
+      // active, so a main/coordinator agent notifies once after truly settling
+      // (without blocking on long-running background shell commands like dev
+      // servers).
       final status = switch (thread.status) {
         ThreadStatus.unread || ThreadStatus.idle
-            when thread.hasRunningSubagents =>
+            when thread.hasRunningSubagents ||
+                SessionTools.awaitsReports(thread) =>
           ThreadStatus.running,
         final status => status,
       };
@@ -173,7 +176,8 @@ class AttentionService {
       _statuses[thread] = status;
       _coordinatorBlocks[thread] = currentBlock;
       final isWorker = workspace.isOrchestratorWorkerThread(thread);
-      final isChild = isWorker || workspace.isDelegatedChildThread(thread);
+      final leftToAnother =
+          isWorker || SessionTools.leftToAgent(workspace, thread);
       switch (status) {
         case ThreadStatus.needsInput:
           badge++;
@@ -213,7 +217,7 @@ class AttentionService {
                 : WebhookEvent.interactionRequired,
           );
         }
-      } else if (!isChild &&
+      } else if (!leftToAnother &&
           before == ThreadStatus.running &&
           (status == ThreadStatus.unread || status == ThreadStatus.idle) &&
           isOpen) {

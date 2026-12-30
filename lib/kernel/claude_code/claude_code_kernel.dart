@@ -100,6 +100,7 @@ typedef ClaudeSessionForker = Future<String> Function(
   String into, {
   String? before,
   String? title,
+  bool underWay,
 });
 
 /// The setting Claude Code runs with that keeps it from asking for the
@@ -150,7 +151,7 @@ class ClaudeCodeKernel
         QueuesMessages,
         RevertsChanges,
         RewindsConversation,
-        ForksConversation,
+        ForksUnderWay,
         RenamesSession,
         AcceptsImages,
         ManagesMcpServers,
@@ -169,6 +170,7 @@ class ClaudeCodeKernel
     ClaudeEarlierSearcher? searchEarlierHistory,
     this._readGoal,
     this._forkSession,
+    this._forksUnderWay,
     ClaudeUsageSwitch? usageOffBy,
     this._rejectTooOld,
     ModelProviders? providers,
@@ -319,6 +321,10 @@ class ClaudeCodeKernel
   final ClaudeTransportFactory _start;
   final ClaudeGoalReader? _readGoal;
   final ClaudeSessionForker? _forkSession;
+
+  /// Whether [_forkSession] copies a turn under way where [_cwd] is; taken to
+  /// when null.
+  final bool Function(String cwd)? _forksUnderWay;
   final ClaudeUsageSwitch _usageOffBy;
   Listenable? _displayNamesChanges;
   Map<String, String> _lastDisplayNames = const {};
@@ -2034,6 +2040,18 @@ class ClaudeCodeKernel
     }
   }
 
+  /// The message sent now the CLI stops the turn under way for itself, the
+  /// tasks in the background left at work (see [_write], [sendQueuedNow]):
+  /// the turn ending so, while it is still queued, is no failure.
+  String? _preempting;
+
+  /// [_preempting], taken back with the turn it stopped already over: the CLI
+  /// has nothing left to run, and nothing here would give it those held behind.
+  void _preemptionWithdrawn(String id) {
+    if (_preempting != id || _turn != null) return;
+    if (_queued.every(_held.containsKey)) _holdQueuedAfterError();
+  }
+
   void _write(KernelTurn turn, {required bool ask}) {
     _whenReady(turn.id, (transport) {
       final askEnded = _inAsk && !ask;
@@ -2045,6 +2063,7 @@ class ClaudeCodeKernel
           turn.now &&
           _queued.contains(turn.id) &&
           _translator.workingInBackground;
+      if (spareBackground) _preempting = turn.id;
       _results.mark(turn.id);
       transport.write({
         'type': 'user',
@@ -2519,6 +2538,7 @@ class ClaudeCodeKernel
     // again could fail (the CLI keeping it), and then nothing was sent.
     final given = _queued.where((id) => !_held.containsKey(id));
     if (_sendsNow && given.firstOrNull == turnId) {
+      _preempting = turnId;
       unawaited(
         _control!
             .request('interrupt', {'send_now': true, 'message_uuid': turnId})
@@ -2728,8 +2748,12 @@ class ClaudeCodeKernel
   @override
   bool get canFork => _forkSession != null && _sessionId != null;
 
+  @override
+  bool get forksUnderWay => _forksUnderWay?.call(_cwd) ?? true;
+
   /// Copied where the session is kept, as Claude Code wrote it so far: a
-  /// turn running goes on here alone.
+  /// turn running goes on here alone, the copy told so of its calls that
+  /// have no result yet.
   @override
   Future<SessionRecord?> fork({String? before, required String title}) async {
     final (forkSession, id) = (_forkSession, _sessionId);
@@ -2742,6 +2766,7 @@ class ClaudeCodeKernel
         into,
         before: before,
         title: title,
+        underWay: before == null && atWork,
       );
       return SessionRecord(
         id: into,
@@ -2754,7 +2779,8 @@ class ClaudeCodeKernel
       emit(
         ItemUpserted(
           nextSeq,
-          'fork:${before ?? id}',
+          // Each its own, told where the conversation is by then.
+          'fork:$into',
           NoticeItem(NoticeKind.error, 'Could not fork: $error'),
         ),
       );
@@ -3741,7 +3767,10 @@ class ClaudeCodeKernel
         final holdingOnError = _holdingOnError.containsKey(id);
         _held.remove(id);
         if (_queued.remove(id)) _emitRemovedOrDefer(id);
-        if (!holdingOnError) _release();
+        if (!holdingOnError) {
+          _release();
+          _preemptionWithdrawn(id);
+        }
     }
   }
 
@@ -3836,6 +3865,12 @@ class ClaudeCodeKernel
     final abnormalSubtype = subtype is String && subtype != 'success';
     final missingStatus = subtype == null && message['is_error'] != false;
     final interrupted = isError || abnormalSubtype || missingStatus;
+    // The CLI made way for a message sent now: what is queued still goes.
+    final preempted =
+        _queued.contains(_preempting) &&
+        !_turnError &&
+        message['is_error'] == false &&
+        (subtype == 'error_during_execution' || subtype == 'cancelled');
     _endTurn(
       interrupted: interrupted,
       worked: switch (message['duration_ms']) {
@@ -3852,7 +3887,7 @@ class ClaudeCodeKernel
         _ => TurnUsage(costUsd: turnCost),
       },
     );
-    if (activeTurn != null) {
+    if (activeTurn != null && !preempted) {
       if (interrupted) {
         _holdQueuedAfterError();
       } else if (!pluginSignInNeeded) {

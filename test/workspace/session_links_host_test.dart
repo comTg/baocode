@@ -51,6 +51,10 @@ class _DriveKernel implements AgentKernel, QueuesMessages {
   int _seq = 0;
   int cancelCount = 0;
   int releaseCount = 0;
+
+  /// While set, a message is taken back only once it completes, as one the
+  /// CLI already has.
+  Completer<void>? cancelling;
   final List<String> stopSequence = [];
   final List<String> cancelledQueued = [];
   final List<KernelTurn> sentTurns = [];
@@ -62,6 +66,7 @@ class _DriveKernel implements AgentKernel, QueuesMessages {
   Future<bool> cancelQueued(String turnId) async {
     stopSequence.add('cancelQueued:$turnId');
     cancelledQueued.add(turnId);
+    await cancelling?.future;
     emit((seq) => ItemRemoved(seq, turnId));
     return true;
   }
@@ -120,6 +125,224 @@ class _DriveKernel implements AgentKernel, QueuesMessages {
 }
 
 void main() {
+  test('one stopped from the strip is told of once, as stopped: to the one '
+      'waiting on it, or by its report', () async {
+    const projectPath = '/tmp/stop-once-project';
+    // Whether the lead waits on it, and whether a message is queued for it.
+    const cases = [
+      ('waited', true, false),
+      ('waited-queued', true, true),
+      ('unwaited-queued', false, true),
+    ];
+    final catalog = _StubCatalog([
+      for (final (id, _, _) in cases)
+        SessionRecord(
+          id: id,
+          title: id,
+          updatedAt: DateTime(2026, 12, 1),
+          cwd: projectPath,
+        ),
+    ]);
+    final created = <String?, _DriveKernel>{};
+    late final KernelDescriptor kernel;
+    kernel = KernelDescriptor(
+      id: 'stub',
+      label: 'Stub',
+      icon: Icons.bolt,
+      description: '',
+      catalog: catalog,
+      create: (context) => created[context.resume?.id] = _DriveKernel(
+        kernel,
+        sessionId: context.resume?.id,
+      ),
+    );
+    final workspace = Workspace(
+      kernels: [kernel],
+      projects: [Project('once', projectPath)],
+    );
+    addTearDown(workspace.dispose);
+    await workspace.load();
+    final previousSetting = SessionToolsSetting.current;
+    SessionToolsSetting.current = () => true;
+    addTearDown(() => SessionToolsSetting.current = previousSetting);
+    SessionTools.register(workspace);
+    addTearDown(SessionTools.unregister);
+
+    final lead = workspace.create(project: workspace.projects.single);
+    final leadKernel = created[null]!..sessionId = 'lead-once';
+    final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(links.dispose);
+    Future<String> call(String tool, Map<String, Object?> arguments) async {
+      final answer = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {'name': tool, 'arguments': arguments},
+      }, const ClaudeSdkCall(cwd: projectPath, sessionId: 'lead-once'));
+      final result = answer['result'] as Map;
+      return ((result['content'] as List).single as Map)['text'] as String;
+    }
+
+    Future<void> pause() =>
+        Future<void>.delayed(const Duration(milliseconds: 30));
+
+    for (final (id, waited, queued) in cases) {
+      workspace.threads.firstWhere((thread) => thread.id == id).session;
+      final childKernel = created[id]!;
+      await call('session_send', {'session': id, 'text': 'work'});
+      childKernel.emit((seq) => TurnStarted(seq, 't1'));
+      if (queued) {
+        childKernel.emit(
+          (seq) => ItemUpserted(
+            seq,
+            'q',
+            const UserMessageItem(text: 'next', queued: true),
+          ),
+        );
+      }
+      await pause();
+      // The CLI has a queued one already: taken back only once the CLI says
+      // so, after the turn has ended.
+      final cancelling = childKernel.cancelling = Completer<void>();
+      final waiting = waited
+          ? call('session_wait', {'session': id, 'seconds': 10})
+          : null;
+      await pause();
+      leadKernel.sentTurns.clear();
+      links.stop(id);
+      childKernel.emit((seq) => TurnEnded(seq, 't1', interrupted: true));
+      await pause();
+      expect(links.statusOf(id), HandedStatus.stopped);
+      if (queued) {
+        expect(leadKernel.sentTurns, isEmpty, reason: id);
+        // Something else comes meanwhile.
+        childKernel.emit(
+          (seq) => ItemUpserted(seq, 'n', const UserMessageItem(text: 'still')),
+        );
+        await pause();
+        cancelling.complete();
+      }
+      if (waiting != null) {
+        expect(await waiting, contains('was stopped before it was done'));
+        expect(leadKernel.sentTurns, isEmpty, reason: id);
+      } else {
+        await pause();
+        expect(
+          leadKernel.sentTurns.single.text,
+          contains('Stopped before it was done.'),
+        );
+      }
+      // Nor once more, as something else changes.
+      workspace.rename(lead, 'Lead after $id');
+      await pause();
+      expect(leadKernel.sentTurns, hasLength(waited ? 0 : 1), reason: id);
+    }
+  });
+
+  test('the one that handed a conversation its work is not among those it '
+      'handed work to, till it hands it some', () async {
+    const projectPath = '/tmp/handers-project';
+    final catalog = _StubCatalog([
+      SessionRecord(
+        id: 'boss',
+        title: 'Boss',
+        updatedAt: DateTime(2026, 12, 1),
+        cwd: projectPath,
+      ),
+    ]);
+    final created = <_DriveKernel>[];
+    late final KernelDescriptor kernel;
+    kernel = KernelDescriptor(
+      id: 'stub',
+      label: 'Stub',
+      icon: Icons.bolt,
+      description: '',
+      catalog: catalog,
+      create: (context) {
+        final k = _DriveKernel(kernel, sessionId: context.resume?.id);
+        created.add(k);
+        return k;
+      },
+    );
+    final workspace = Workspace(
+      kernels: [kernel],
+      projects: [Project('handers', projectPath)],
+    );
+    addTearDown(workspace.dispose);
+    await workspace.load();
+    final boss = workspace.threads.firstWhere((thread) => thread.id == 'boss');
+    final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(links.dispose);
+
+    // Listed under it, or a worker of its orchestration.
+    for (final (id, attach) in [('child', true), ('worker', false)]) {
+      final other = workspace.create(project: workspace.projects.single);
+      other.session;
+      final otherKernel = created.last..sessionId = id;
+      if (attach) {
+        workspace.attachChild(other, boss);
+      } else {
+        workspace.recordOrchestratorParentSession(id, 'boss');
+      }
+      final handed = links.handedFrom(other.session);
+      otherKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'from-boss',
+          const UserMessageItem(
+            text: 'do it',
+            fromAgent: 'Boss',
+            fromSession: 'boss',
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value, isEmpty, reason: id);
+      expect(
+        SessionTools.handedFrom(other.session, workspace),
+        isEmpty,
+        reason: id,
+      );
+
+      const send = ToolCallItem(
+        kind: ToolKind.other,
+        target: 'session_send',
+        tool: 'session_send',
+        input: {'session': 'boss', 'text': 'your turn'},
+      );
+      // Named at once, or only once its input is in.
+      if (attach) {
+        otherKernel.emit((seq) => ItemUpserted(seq, 'send-boss', send));
+      } else {
+        otherKernel.emit(
+          (seq) => ItemUpserted(
+            seq,
+            'send-boss',
+            const ToolCallItem(
+              kind: ToolKind.other,
+              target: 'session_send',
+              tool: 'session_send',
+              status: ToolStatus.running,
+            ),
+            streaming: true,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        otherKernel.emit((seq) => ItemCompleted(seq, 'send-boss', item: send));
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect([for (final one in handed.value) one.id], ['boss'], reason: id);
+      expect(SessionTools.handedFrom(other.session, workspace), [
+        boss,
+      ], reason: id);
+
+      // Gone with the call that named it.
+      otherKernel.emit((seq) => ItemRemoved(seq, 'send-boss'));
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value, isEmpty, reason: id);
+    }
+  });
+
   test('WorkspaceSessionLinks handles 800+ threads without O(N^2) rebuilds '
       'and skips index builds when no handed children exist', () async {
     const totalThreads = 800;
@@ -941,9 +1164,8 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(notifications, afterClosedLine);
 
-      // 3. stop(id) suppresses reports + cancels non-held queued turns BEFORE
-      // calling stop() (keeping held ones) and prevents auto-reporting back
-      // into lead on TurnEnded.
+      // 3. stop(id) cancels non-held queued turns BEFORE calling stop()
+      // (keeping held ones), and the turn cut short is reported back to lead.
       leadKernel.sentTurns.clear();
       child1Kernel.stopSequence.clear();
       links.stop('child-1');
@@ -954,8 +1176,11 @@ void main() {
 
       child1Kernel.emit((seq) => TurnEnded(seq, 't1', interrupted: true));
       await Future<void>.delayed(const Duration(milliseconds: 250));
-      expect(leadKernel.sentTurns, isEmpty);
-      expect(handed.value.single.status, HandedStatus.done);
+      expect(
+        leadKernel.sentTurns.single.text,
+        contains('Stopped before it was done.'),
+      );
+      expect(handed.value.single.status, HandedStatus.stopped);
       expect(handed.value.single.detail, isNull);
 
       // Turn 2 starting with a non-queued UserMessageItem must not show turn
@@ -1056,81 +1281,82 @@ void main() {
     },
   );
 
-  test(
-    'stop(id) on a session_new child suppresses auto-report while preserving '
-    'idle kernel release',
-    () async {
-      const projectPath = '/tmp/idle-release-project';
-      final catalog = _StubCatalog(const []);
-      final created = <_DriveKernel>[];
-      late final KernelDescriptor kernel;
-      kernel = KernelDescriptor(
-        id: 'stub',
-        label: 'Stub',
-        icon: Icons.bolt,
-        description: '',
-        catalog: catalog,
-        create: (context) {
-          final k = _DriveKernel(kernel, sessionId: context.resume?.id);
-          created.add(k);
-          return k;
-        },
-      );
+  test('stop(id) on a session_new child reports it stopped, once, while '
+      'preserving idle kernel release', () async {
+    const projectPath = '/tmp/idle-release-project';
+    final catalog = _StubCatalog(const []);
+    final created = <_DriveKernel>[];
+    late final KernelDescriptor kernel;
+    kernel = KernelDescriptor(
+      id: 'stub',
+      label: 'Stub',
+      icon: Icons.bolt,
+      description: '',
+      catalog: catalog,
+      create: (context) {
+        final k = _DriveKernel(kernel, sessionId: context.resume?.id);
+        created.add(k);
+        return k;
+      },
+    );
 
-      final workspace = Workspace(
-        kernels: [kernel],
-        projects: [Project('rel', projectPath)],
-      );
-      addTearDown(workspace.dispose);
-      await workspace.load();
-      final previousSetting = SessionToolsSetting.current;
-      SessionToolsSetting.current = () => true;
-      addTearDown(() => SessionToolsSetting.current = previousSetting);
-      final previousDelay = SessionTools.backgroundIdleReleaseDelay;
-      SessionTools.backgroundIdleReleaseDelay = const Duration(
-        milliseconds: 40,
-      );
-      addTearDown(
-        () => SessionTools.backgroundIdleReleaseDelay = previousDelay,
-      );
-      SessionTools.register(workspace);
-      addTearDown(SessionTools.unregister);
+    final workspace = Workspace(
+      kernels: [kernel],
+      projects: [Project('rel', projectPath)],
+    );
+    addTearDown(workspace.dispose);
+    await workspace.load();
+    final previousSetting = SessionToolsSetting.current;
+    SessionToolsSetting.current = () => true;
+    addTearDown(() => SessionToolsSetting.current = previousSetting);
+    final previousDelay = SessionTools.backgroundIdleReleaseDelay;
+    SessionTools.backgroundIdleReleaseDelay = const Duration(milliseconds: 40);
+    addTearDown(() => SessionTools.backgroundIdleReleaseDelay = previousDelay);
+    SessionTools.register(workspace);
+    addTearDown(SessionTools.unregister);
 
-      workspace.create(project: workspace.projects.single);
-      final leadKernel = created.first..sessionId = 'lead-rel';
-      final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
-      addTearDown(links.dispose);
+    workspace.create(project: workspace.projects.single);
+    final leadKernel = created.first..sessionId = 'lead-rel';
+    final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(links.dispose);
 
-      // Spawn child via session_new so _Reports owns its background release.
-      final res = await ClaudeSdkTools.handle({
-        'jsonrpc': '2.0',
-        'id': 1,
-        'method': 'tools/call',
-        'params': {
-          'name': 'session_new',
-          'arguments': {'text': 'run task', 'title': 'BgChild'},
-        },
-      }, const ClaudeSdkCall(cwd: projectPath, sessionId: 'lead-rel'));
-      final text =
-          (((res['result'] as Map)['content'] as List).single as Map)['text']
-              as String;
-      final childId = RegExp(r'^Started: (\S+)').firstMatch(text)![1]!;
-      final child = SessionTools.threadOf(workspace, childId)!;
-      final childKernel = created.last..sessionId = childId;
+    // Spawn child via session_new so _Reports owns its background release.
+    final res = await ClaudeSdkTools.handle({
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'tools/call',
+      'params': {
+        'name': 'session_new',
+        'arguments': {'text': 'run task', 'title': 'BgChild'},
+      },
+    }, const ClaudeSdkCall(cwd: projectPath, sessionId: 'lead-rel'));
+    final text =
+        (((res['result'] as Map)['content'] as List).single as Map)['text']
+            as String;
+    final childId = RegExp(r'^Started: (\S+)').firstMatch(text)![1]!;
+    final child = SessionTools.threadOf(workspace, childId)!;
+    final childKernel = created.last..sessionId = childId;
 
-      childKernel.emit((seq) => TurnStarted(seq, 't1'));
-      await Future<void>.delayed(Duration.zero);
-      expect(child.session.isStreaming, isTrue);
+    childKernel.emit((seq) => TurnStarted(seq, 't1'));
+    await Future<void>.delayed(Duration.zero);
+    expect(child.session.isStreaming, isTrue);
 
-      // Stop from strip: suppresses report AND keeps _backgroundOwned alive.
-      leadKernel.sentTurns.clear();
-      links.stop(childId);
-      expect(childKernel.cancelCount, 1);
-      childKernel.emit((seq) => TurnEnded(seq, 't1', interrupted: true));
+    // Stop from strip: reported as stopped AND keeps _backgroundOwned alive.
+    leadKernel.sentTurns.clear();
+    links.stop(childId);
+    expect(childKernel.cancelCount, 1);
+    childKernel.emit((seq) => TurnEnded(seq, 't1', interrupted: true));
 
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(leadKernel.sentTurns, isEmpty);
-      expect(childKernel.releaseCount, greaterThan(0));
-    },
-  );
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    final report = leadKernel.sentTurns.single;
+    expect(report.text, contains('Stopped before it was done.'));
+    expect(
+      report.notes.join(),
+      contains(
+        'Do not count its work as finished, nor have it go on unless the '
+        'user asks.',
+      ),
+    );
+    expect(childKernel.releaseCount, greaterThan(0));
+  });
 }

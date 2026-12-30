@@ -5829,7 +5829,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     String? before,
   }) async {
     final session = thread.session;
-    final record = await session.fork(title: title, before: before);
+    final record = await session.fork(
+      title: title,
+      before: before,
+      underWay: true,
+    );
     if (record == null || _disposed) return null;
     final settings = {
       for (final kind in KernelChoiceKind.values)

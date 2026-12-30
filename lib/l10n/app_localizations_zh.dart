@@ -1638,6 +1638,7 @@ class AppLocalizationsZh extends AppLocalizations {
       'waiting': '等你回答',
       'done': '已完成',
       'failed': '出错了',
+      'stopped': '已停止',
       'other': '',
     });
     return '$_temp0';
@@ -1645,6 +1646,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionAnswer => '去回答';
+
+  @override
+  String get sessionStopped => '中途停止了。';
 
   @override
   String get sessionShowMore => '展开';
@@ -2067,6 +2071,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get forkUnavailable => '此对话暂不能 Fork：要先发过消息，且所用的智能体支持 Fork。';
+
+  @override
+  String get forkFailed => '复制此对话失败，原因见对话末尾。';
 
   @override
   String get sidebarFoldAsides => '收起子对话';

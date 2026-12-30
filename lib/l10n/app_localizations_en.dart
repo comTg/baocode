@@ -1676,6 +1676,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'waiting': 'Waiting on you',
       'done': 'Done',
       'failed': 'Failed',
+      'stopped': 'Stopped',
       'other': '',
     });
     return '$_temp0';
@@ -1683,6 +1684,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sessionAnswer => 'Answer';
+
+  @override
+  String get sessionStopped => 'Stopped before it was done.';
 
   @override
   String get sessionShowMore => 'Show more';
@@ -2125,6 +2129,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get forkUnavailable =>
       'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.';
+
+  @override
+  String get forkFailed =>
+      'Couldn\'t copy this conversation. The end of it says why.';
 
   @override
   String get sidebarFoldAsides => 'Hide Sub-conversations';

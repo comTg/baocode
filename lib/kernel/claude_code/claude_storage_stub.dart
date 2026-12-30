@@ -26,6 +26,7 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
     String into, {
     String? before,
     String? title,
+    bool underWay = false,
   }) => throw UnsupportedError('No local sessions on the web');
 
   static Future<List<Map<String, Object?>>> read(SessionRecord session) async =>
