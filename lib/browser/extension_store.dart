@@ -6,28 +6,18 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/data_dir.dart';
+import '../platform/release_assets_io.dart';
+import '../platform/release_repository.dart';
 import '../workspace/editor_launcher.dart' show openExternal;
 import 'browser_bridge.dart';
 
-/// Where BaoCode's extension is got. The store's page is the site's to say
-/// (`store` in dl.baocode.dev's releases/extension/latest.json, which
-/// .github/workflows/extension.yml writes): fetched once a run, kept in
-/// the cache for when the site does not answer, and before the first
-/// answer the page the extension's id makes.
+/// Where BaoCode's browser extension is distributed.
 abstract final class ExtensionStore {
-  static final manifest = Uri.https(
-    'dl.baocode.dev',
-    '/releases/extension/latest.json',
-  );
-
   /// The extension's page, by its id: the store's address for it.
   static final fallback = Uri.https(
     'chromewebstore.google.com',
     '/detail/${BrowserBridge.extensionIds.first}',
   );
-
-  /// The zip to load unpacked: baocode.dev sends it to the newest.
-  static final zip = Uri.https('baocode.dev', '/dl/browser-extension');
 
   /// The store's page as last known: fetched, or kept; [fallback] before.
   static Uri get page => _page ?? fallback;
@@ -40,7 +30,7 @@ abstract final class ExtensionStore {
   static Future<Uri> fetch({
     @visibleForTesting Uri? from,
     @visibleForTesting String? cacheDir,
-  }) => _fetched ??= _fetch(from ?? manifest, cacheDir);
+  }) => _fetched ??= _fetch(from, cacheDir);
 
   /// [fetch]'s page, waiting for it [patience] at most: a click opens the
   /// page then, the one known so far if the site is slow.
@@ -51,8 +41,35 @@ abstract final class ExtensionStore {
   /// Opens the store's page in the user's browser.
   static Future<void> openPage() async => openExternal('${await resolve()}');
 
-  /// Opens [zip]: the browser downloads it.
-  static Future<void> openZip() => openExternal('$zip');
+  /// Opens the latest unpacked zip, or the release list if unavailable.
+  static Future<void> openZip() async {
+    final client = HttpClient()..connectionTimeout = _timeout;
+    Uri? zip;
+    try {
+      zip = await _releaseAsset(
+        client,
+        (name) =>
+            name.startsWith('BaoCode-browser-') &&
+            name.endsWith('.zip') &&
+            !name.endsWith('-store.zip'),
+      );
+    } on Object catch (error) {
+      debugPrint('extension release: $error');
+    } finally {
+      client.close(force: true);
+    }
+    await openExternal(zip?.toString() ?? releasePageUrl);
+  }
+
+  static Future<Uri?> _releaseAsset(
+    HttpClient client,
+    bool Function(String) assetMatches,
+  ) => findReleaseAsset(
+    client,
+    tagMatches: (tag) => tag.startsWith('extension-v'),
+    assetMatches: assetMatches,
+    timeout: _timeout,
+  );
 
   @visibleForTesting
   static void reset() {
@@ -60,7 +77,7 @@ abstract final class ExtensionStore {
     _fetched = null;
   }
 
-  static Future<Uri> _fetch(Uri from, String? cacheDir) async {
+  static Future<Uri> _fetch(Uri? from, String? cacheDir) async {
     final kept = File(
       p.join(cacheDir ?? DataDirectory.current.cacheDir, 'browser', 'store'),
     );
@@ -71,7 +88,11 @@ abstract final class ExtensionStore {
     }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
-      final request = await client.getUrl(from).timeout(_timeout);
+      final url =
+          from ??
+          await _releaseAsset(client, (name) => name == 'extension.json');
+      if (url == null) return page;
+      final request = await client.getUrl(url).timeout(_timeout);
       final response = await request.close().timeout(_timeout);
       if (response.statusCode != HttpStatus.ok) {
         await response.drain<void>();
