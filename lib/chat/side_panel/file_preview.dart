@@ -214,6 +214,17 @@ class _FilePreviewState extends State<FilePreview> {
   /// A markdown file's text rather than it rendered.
   bool _source = false;
 
+  /// [_source] is on for what changed to show, not as the user has it: the
+  /// next file is not shown so for it.
+  bool _sourceForChanges = false;
+
+  /// Not read yet since [_start].
+  bool _started = false;
+
+  void _showChanges() {
+    if (!_source) _source = _sourceForChanges = true;
+  }
+
   /// A markdown file's text, rendered: its edit's, as it is edited.
   EditorDocumentModel? _markdown;
   int _load = 0;
@@ -315,8 +326,13 @@ class _FilePreviewState extends State<FilePreview> {
   void didUpdateWidget(FilePreview oldWidget) {
     super.didUpdateWidget(oldWidget);
     final old = oldWidget.request;
+    if (_sourceForChanges &&
+        (old.path != _request.path || old.diff != _request.diff)) {
+      _source = _sourceForChanges = false;
+    }
     if (old.path != _request.path ||
         old.diff != _request.diff ||
+        old.agentChange != _request.agentChange ||
         old.original != _request.original ||
         old.modified != _request.modified ||
         oldWidget.files != widget.files) {
@@ -403,10 +419,11 @@ class _FilePreviewState extends State<FilePreview> {
     _tailPaused = false;
     _force = force;
     final load = ++_load;
+    _started = true;
     _loaded = null;
     _colors = const [];
     // The agent's change shows in the text.
-    if (_request.agentChange && isMarkdownPath(_request.path)) _source = true;
+    if (_request.agentChange && isMarkdownPath(_request.path)) _showChanges();
     _dropMarkdown();
     if (_image) return;
     // Its tab's edit shows as it is while the file is read anew.
@@ -459,6 +476,12 @@ class _FilePreviewState extends State<FilePreview> {
       loaded = _Text(diffLines(text), noOriginal: request.diff);
     }
     setState(() {
+      // The changes first, where there is something to compare with; read
+      // again, as the user has it.
+      if (_started && loaded is _Diff && isMarkdownPath(request.path)) {
+        _showChanges();
+      }
+      _started = false;
       _loaded = loaded;
       if (_editable && text != null) _edited(text);
       if (_isMarkdown && text != null) {
@@ -724,6 +747,7 @@ class _FilePreviewState extends State<FilePreview> {
                   : l10n.sidePanelSource,
               onPressed: () => setState(() {
                 _source = !_source;
+                _sourceForChanges = false;
                 if (!_source && _tailing) {
                   _stopTailWatch();
                   _tailing = false;

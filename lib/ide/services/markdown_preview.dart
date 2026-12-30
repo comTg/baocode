@@ -85,6 +85,23 @@ class MarkdownPreviewService extends ChangeNotifier
   IdeMarkdownPreviewState? previewOf(IdeDocument doc) =>
       GlobalObjectKey<IdeMarkdownPreviewState>(doc).currentState;
 
+  /// Shows the file at [path] as its source, where what changed in it shows,
+  /// until the user has its preview again.
+  void showSource(String path) {
+    if (!isMarkdownPath(path)) return;
+    if (!_sources.add(path)) {
+      _sources
+        ..remove(path)
+        ..add(path);
+      return;
+    }
+    while (_sources.length > _keptSources) {
+      _sources.remove(_sources.first);
+    }
+    storage.changed();
+    notifyListeners();
+  }
+
   /// Whether the project's files are this machine's (not a remote
   /// host's).
   bool get _local => _ws.files is! IdeHostFiles;

@@ -2986,9 +2986,9 @@ void main() {
     expect(find.byType(MarkdownEditor), findsNothing);
   });
 
-  testWidgets('a markdown file\'s changes (Git\'s) show it rendered as it is '
-      'after them, the changes a click away; a deleted one\'s, the '
-      'changes', (tester) async {
+  testWidgets('a markdown file\'s changes (Git\'s) show first, it rendered as '
+      'it is after them a click away; a deleted one\'s, the changes; the '
+      'next file rendered', (tester) async {
     _bigWindow(tester);
     await tester.pumpWidget(
       _app(
@@ -3004,6 +3004,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byType(MarkdownEditor), findsNothing);
+    expect(find.byType(IdeCodeDiff), findsOneWidget);
+
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
     final preview = find.byType(MarkdownEditor);
     expect(preview, findsOneWidget);
     expect(tester.widget<MarkdownEditor>(preview).readOnly, isTrue);
@@ -3012,14 +3017,9 @@ void main() {
       '# Notes\n\nafter\n',
     );
     expect(find.byType(IdeCodeDiff), findsNothing);
-
     await tester.tap(find.text('Changes'));
     await tester.pumpAndSettle();
-    expect(find.byType(MarkdownEditor), findsNothing);
     expect(find.byType(IdeCodeDiff), findsOneWidget);
-    await tester.tap(find.text('Preview'));
-    await tester.pumpAndSettle();
-    expect(find.byType(MarkdownEditor), findsOneWidget);
 
     await tester.pumpWidget(
       _app(
@@ -3038,6 +3038,28 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(MarkdownEditor), findsNothing);
     expect(find.byType(IdeCodeDiff), findsOneWidget);
+
+    // The same view, on to a file with nothing compared.
+    final files = _Files({'/p/a.md': '# A\n', '/p/b.md': '# B\n'});
+    Future<void> show(FileOpenRequest request) async {
+      await tester.pumpWidget(
+        _app(
+          FilePreview(
+            key: const ValueKey('next'),
+            request: request,
+            files: files,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show(
+      FileOpenRequest('/p/a.md', diff: true, original: () async => '# Old\n'),
+    );
+    expect(find.byType(IdeCodeDiff), findsOneWidget);
+    await show(const FileOpenRequest('/p/b.md'));
+    expect(find.byType(MarkdownEditor), findsOneWidget);
   });
 
   testWidgets('files dropped on a markdown file\'s preview are copied '
