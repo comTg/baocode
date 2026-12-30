@@ -3982,8 +3982,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       final x = a[i];
       final y = b[i];
       if (x.number != y.number) return false;
-      if (identical(x, y)) continue;
-      if (x.mediaType != y.mediaType || !listEquals(x.bytes, y.bytes)) {
+      // The same picture (or what cannot be it), without reading its file.
+      if (identical(x.picture, y.picture)) continue;
+      if (x.mediaType != y.mediaType ||
+          x.picture.length != y.picture.length ||
+          !listEquals(x.bytes, y.bytes)) {
         return false;
       }
     }

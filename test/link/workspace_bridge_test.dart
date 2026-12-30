@@ -13,6 +13,8 @@ import 'package:baocode/chat/reply_suggestions.dart';
 import 'package:baocode/bots/bot_folders.dart';
 import 'package:baocode/bots/bot_groups.dart';
 import 'package:baocode/bots/bots.dart';
+import 'package:baocode/images/picture_bytes.dart';
+import 'package:baocode/images/picture_store_io.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_haiku.dart'
@@ -30,6 +32,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../kernel_test.dart' show FakeCli;
+
+/// Allocates until [done], as an app at work does: what nothing holds is
+/// collected.
+Future<bool> _collectUntil(bool Function() done) async {
+  for (var i = 0; i < 400; i++) {
+    if (done()) return true;
+    for (var j = 0; j < 8; j++) {
+      Uint8List(1 << 20)[j] = 1;
+    }
+    await Future<void>.delayed(Duration.zero);
+  }
+  return done();
+}
 
 /// A conversation of six turns (a prompt and an answer each), read three
 /// at a time from its end: u4..u6, then u1..u3.
@@ -2018,6 +2033,56 @@ void main() {
     expect(reopened.start, firstOpen.count);
     expect(reopened.items, isEmpty);
     expect(WorkspaceBridge.base64EncodeCount, 1);
+  });
+
+  test('a picture moved to a file is not encoded again for a phone', () async {
+    final folder = Directory.systemTemp.createTempSync('bridge-pictures-');
+    final store = PictureFolder(folder.path);
+    PictureStore.current = store;
+    addTearDown(() async {
+      PictureStore.current = null;
+      await store.clear();
+      folder.deleteSync(recursive: true);
+    });
+    WorkspaceBridge.resetSerializationStatsForTest();
+    // Made on each call: nothing of the test's holds the bytes.
+    Uint8List bytes() =>
+        Uint8List.fromList(List<int>.generate(96 * 1024, (i) => i & 0xff));
+    final attachment = ImageAttachment(bytes: bytes(), mediaType: 'image/png');
+    bool dropped() => attachment.picture.inMemory == null;
+    final session = workspace.threads.first.session;
+    await open();
+    updates.clear();
+
+    session.send(ComposerMessage(text: 'see pic', images: [attachment]));
+    await settle();
+    await store.settled;
+    expect(attachment.picture.file, isNotNull);
+    expect(await _collectUntil(dropped), isTrue);
+
+    // The item replaced as the turn ends: encoded anew, but for its picture.
+    cli.push({'type': 'result', 'is_error': false});
+    await settle();
+    final opened = await open();
+    final decoded = ChatCodec.decode(
+      opened.items.last as Map<String, Object?>,
+    ) as UserMessageItem;
+    expect(decoded.images.single.bytes, bytes());
+    expect(WorkspaceBridge.base64EncodeCount, 1);
+
+    // Its file gone, it is not sent to the agent as an empty picture.
+    folder
+        .listSync(recursive: true)
+        .whereType<File>()
+        .singleWhere((file) => !file.path.endsWith('lock'))
+        .deleteSync();
+    expect(await _collectUntil(dropped), isTrue);
+    cli.written.clear();
+    session.send(ComposerMessage(text: 'again', images: [attachment]));
+    await settle();
+    final sent = cli.written.singleWhere((m) => m['type'] == 'user');
+    expect(jsonEncode(sent), contains('again'));
+    expect(jsonEncode(sent), isNot(contains('"type":"image"')));
   });
 
   test('large streaming updates offload slimming to Isolate.run without reordering', () async {
