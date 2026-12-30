@@ -16314,4 +16314,255 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get webhookSummaryScheduleFailed => '定时任务执行失败';
+
+  @override
+  String get sidebarFavoriteHost => '收藏设备';
+
+  @override
+  String get sidebarUnfavoriteHost => '取消收藏';
+
+  @override
+  String get settingsSectionDevices => '设备连接';
+
+  @override
+  String get desktopLinkConnect => '连接电脑';
+
+  @override
+  String get desktopLinkPasteHint => '粘贴另一台电脑生成的邀请链接。';
+
+  @override
+  String get desktopLinkConnectAction => '连接';
+
+  @override
+  String get desktopLinkAllow => '允许其他电脑连接';
+
+  @override
+  String get desktopLinkAllowDescription =>
+      '已配对的电脑可以继续侧栏中的会话、预览会话项目内的文件，并处理审批请求。';
+
+  @override
+  String get desktopLinkInvite => '邀请另一台电脑';
+
+  @override
+  String get desktopLinkCopyInvite => '复制邀请链接';
+
+  @override
+  String desktopLinkExpiry(int minutes) {
+    return '$minutes 分钟内有效，仅可使用一次。';
+  }
+
+  @override
+  String get desktopLinkVerify => '核对安全码';
+
+  @override
+  String get desktopLinkVerifyHint => '两台电脑上的安全码应一致。';
+
+  @override
+  String get desktopLinkVerifyAccept => '安全码一致';
+
+  @override
+  String get desktopLinkAllowConnection => '允许连接';
+
+  @override
+  String desktopLinkRequested(String name) {
+    return '$name 请求连接。';
+  }
+
+  @override
+  String desktopLinkWaitingForHost(String name) {
+    return '等待 $name 允许连接…';
+  }
+
+  @override
+  String get desktopLinkWaitingForClient => '等待另一台电脑确认安全码…';
+
+  @override
+  String get desktopLinkInvalidInvite => '请粘贴有效的 BaoCode 配对链接。';
+
+  @override
+  String get desktopLinkExpiredInvite => '邀请无效或已过期，请从另一台电脑复制新链接。';
+
+  @override
+  String get desktopLinkSameDevice => '这是这台电脑自己的邀请链接。';
+
+  @override
+  String get desktopLinkNeedsDesktopInvite => '请在另一台电脑的「设备连接」里复制邀请链接。';
+
+  @override
+  String get desktopLinkRejected => '另一台电脑拒绝或取消了配对。';
+
+  @override
+  String get desktopLinkBusy => '另一台电脑正在配对设备。';
+
+  @override
+  String get desktopLinkUnpaired => '连接不可用，请确认主机允许电脑连接，或重新配对。';
+
+  @override
+  String get desktopLinkUnableToConnect => '无法连接另一台电脑，请确认对方的 BaoCode 正在运行。';
+
+  @override
+  String get desktopLinkHosts => '连接的电脑';
+
+  @override
+  String get desktopLinkClients => '允许连接本机的电脑';
+
+  @override
+  String get desktopLinkForget => '解除配对';
+
+  @override
+  String desktopLinkForgetPrompt(String name) {
+    return '解除与 $name 的配对？';
+  }
+
+  @override
+  String get desktopLinkUnknownDevice => '未知电脑';
+
+  @override
+  String get desktopLinkNoSessions => '这台电脑上没有可接力的会话。';
+
+  @override
+  String get desktopLinkSelectSession => '选择要继续的会话。';
+
+  @override
+  String desktopLinkRunningOn(String name) {
+    return '在 $name 上运行';
+  }
+
+  @override
+  String get desktopLinkContinue => '继续此会话…';
+
+  @override
+  String get desktopLinkFirstMessage => '输入第一条消息…';
+
+  @override
+  String get desktopLinkSend => '发送消息';
+
+  @override
+  String get desktopLinkPermissions => '批准权限';
+
+  @override
+  String get desktopLinkApproval => '等待审批';
+
+  @override
+  String desktopLinkOtherInteraction(String name) {
+    return '此会话需要在 $name 上处理。';
+  }
+
+  @override
+  String get desktopLinkSessionError => '无法加载此会话。';
+
+  @override
+  String get desktopLinkGitStatusError => '无法读取远程电脑上的 Git 变更。';
+
+  @override
+  String get desktopLinkGitDiffError => '无法读取此差异。请刷新变更列表后重试。';
+
+  @override
+  String get desktopLinkGitClean => '没有未提交的变更';
+
+  @override
+  String get desktopLinkGitTruncated => '仅显示部分变更。';
+
+  @override
+  String get desktopLinkGitSelectChange => '选择文件以查看差异';
+
+  @override
+  String get desktopLinkGitUntracked => '未跟踪的文件';
+
+  @override
+  String get desktopLinkTaskOutput => '任务输出';
+
+  @override
+  String get desktopLinkTaskOutputTruncated => '仅显示日志末尾。';
+
+  @override
+  String get desktopLinkQuotaRefreshError => '无法刷新远程电脑上的额度。';
+
+  @override
+  String get desktopLinkFilePreviewError => '无法预览远程电脑上的这个文件。';
+
+  @override
+  String get desktopLinkFilePreviewTooLarge => '文件过大，无法预览。';
+
+  @override
+  String get desktopLinkFilePreviewBinary => '此文件类型不支持预览。';
+
+  @override
+  String get desktopLinkFileDownload => '下载到本机';
+
+  @override
+  String desktopLinkFileDownloading(String name) {
+    return '正在下载“$name”…';
+  }
+
+  @override
+  String desktopLinkFileDownloaded(String path) {
+    return '已下载到 $path';
+  }
+
+  @override
+  String get desktopLinkFileDownloadError => '无法从远程电脑下载这个文件。';
+
+  @override
+  String get desktopLinkHtmlPreviewHint => '浏览器可能会运行网页中的脚本，请只打开你信任的 HTML 文件。';
+
+  @override
+  String get desktopLinkHtmlPreviewError => '无法在浏览器中打开此 HTML 文件。';
+
+  @override
+  String get desktopLinkNewChatError => '无法在远程电脑上新建会话。';
+
+  @override
+  String get desktopLinkChooseError => '无法更改远程会话设置。';
+
+  @override
+  String get desktopLinkSendError => '未收到发送确认，可以重试。';
+
+  @override
+  String get desktopLinkQueueError => '无法更新所连接电脑上的消息队列。';
+
+  @override
+  String get desktopLinkAnswerError => '无法提交回应，请求可能已在主机上处理。';
+
+  @override
+  String desktopLinkImagesTooLarge(String size) {
+    return '发送到所连接电脑的图片，每条消息合计不能超过 $size，部分图片未添加。';
+  }
+
+  @override
+  String get desktopLinkImagesUnsupported => '所连接电脑上的 agent 不接收图片，移除图片后才能发送。';
+
+  @override
+  String get desktopLinkStopError => '无法在所连接电脑上停止，可以重试。';
+
+  @override
+  String get desktopLinkActionError => '无法在所连接电脑上完成这个操作，可以重试。';
+
+  @override
+  String get desktopLinkActionUnsupported => '所连接电脑无法对这个会话执行这个操作。';
+
+  @override
+  String get desktopLinkChangesError => '无法在所连接电脑上保留或撤销这些改动。';
+
+  @override
+  String get desktopLinkAttach => '发送文件给所连接电脑上的 agent';
+
+  @override
+  String get desktopLinkUploadError => '无法把这个文件发送到所连接电脑。';
+
+  @override
+  String get desktopLinkAllowAlways => '始终允许';
+
+  @override
+  String desktopLinkSessionActionError(String name) {
+    return '无法在 $name 上修改这个会话。';
+  }
+
+  @override
+  String desktopLinkDeletePrompt(String title, String name) {
+    return '删除 $name 上的「$title」？';
+  }
+
+  @override
+  String get desktopLinkDeleteDetail => '会话会在那台电脑上删除，无法从这里恢复。';
 }

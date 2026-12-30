@@ -10896,5 +10896,166 @@
   "webhookSummarySwarmDone": "Swarm completed",
   "webhookSummarySwarmBlocked": "Swarm blocked",
   "webhookSummaryScheduleDone": "Scheduled task delivered",
-  "webhookSummaryScheduleFailed": "Scheduled task failed"
+  "webhookSummaryScheduleFailed": "Scheduled task failed",
+  "sidebarFavoriteHost": "Add to Favorites",
+  "sidebarUnfavoriteHost": "Remove from Favorites",
+  "settingsSectionDevices": "Device Connections",
+  "desktopLinkConnect": "Connect to a computer",
+  "desktopLinkPasteHint": "Paste the invitation link from the other computer.",
+  "desktopLinkConnectAction": "Connect",
+  "desktopLinkAllow": "Allow connections from other computers",
+  "desktopLinkAllowDescription": "Paired computers can continue your listed conversations, preview files within their projects, and respond to approval requests.",
+  "desktopLinkInvite": "Invite another computer",
+  "desktopLinkCopyInvite": "Copy invitation link",
+  "desktopLinkExpiry": "Valid for {minutes} minutes and can be used once.",
+  "@desktopLinkExpiry": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "desktopLinkVerify": "Compare security codes",
+  "desktopLinkVerifyHint": "Check that both computers show the same code.",
+  "desktopLinkVerifyAccept": "Codes match",
+  "desktopLinkAllowConnection": "Allow connection",
+  "desktopLinkRequested": "{name} wants to connect.",
+  "@desktopLinkRequested": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkWaitingForHost": "Waiting for {name} to allow the connection…",
+  "@desktopLinkWaitingForHost": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkWaitingForClient": "Waiting for the other computer to confirm the code…",
+  "desktopLinkInvalidInvite": "Paste a valid BaoCode pairing link.",
+  "desktopLinkExpiredInvite": "The invitation is invalid or expired. Copy a fresh link from the other computer.",
+  "desktopLinkSameDevice": "This invitation is for this computer.",
+  "desktopLinkNeedsDesktopInvite": "Copy an invitation from Device Connections on the other computer.",
+  "desktopLinkRejected": "The other computer declined or cancelled pairing.",
+  "desktopLinkBusy": "The other computer is already pairing a device.",
+  "desktopLinkUnpaired": "This connection is unavailable. Check that the host allows computer connections or pair again.",
+  "desktopLinkUnableToConnect": "Unable to reach the other computer. Check that BaoCode is open there.",
+  "desktopLinkHosts": "Computers you connect to",
+  "desktopLinkClients": "Computers allowed to connect here",
+  "desktopLinkForget": "Remove pairing",
+  "desktopLinkForgetPrompt": "Remove pairing with {name}?",
+  "@desktopLinkForgetPrompt": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkUnknownDevice": "Unknown computer",
+  "desktopLinkNoSessions": "No conversations on this computer.",
+  "desktopLinkSelectSession": "Choose a conversation to continue.",
+  "desktopLinkRunningOn": "Running on {name}",
+  "@desktopLinkRunningOn": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkContinue": "Continue this conversation…",
+  "desktopLinkFirstMessage": "Write the first message…",
+  "desktopLinkSend": "Send message",
+  "desktopLinkPermissions": "Approval permissions",
+  "desktopLinkApproval": "Awaiting approval",
+  "desktopLinkOtherInteraction": "This conversation needs a response on {name}.",
+  "@desktopLinkOtherInteraction": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkSessionError": "Unable to load this conversation.",
+  "desktopLinkGitStatusError": "Unable to read Git changes on the connected computer.",
+  "desktopLinkGitDiffError": "Unable to read this diff. Refresh the changes list and try again.",
+  "desktopLinkGitClean": "No uncommitted changes",
+  "desktopLinkGitTruncated": "Only some changes are shown.",
+  "desktopLinkGitSelectChange": "Select a file to see its changes",
+  "desktopLinkGitUntracked": "Untracked Files",
+  "desktopLinkTaskOutput": "Task Output",
+  "desktopLinkTaskOutputTruncated": "Showing the end of the log.",
+  "desktopLinkQuotaRefreshError": "Unable to refresh quota on the connected computer.",
+  "desktopLinkFilePreviewError": "Unable to preview this file from the connected computer.",
+  "desktopLinkFilePreviewTooLarge": "This file is too large to preview.",
+  "desktopLinkFilePreviewBinary": "This file type doesn't have a preview.",
+  "desktopLinkFileDownload": "Download",
+  "@desktopLinkFileDownload": {
+    "description": "Button of the dialog saying a file of the connected computer has no preview (an APK, a PDF, one too large): saves it in this computer's Downloads folder."
+  },
+  "desktopLinkFileDownloading": "Downloading {name}...",
+  "@desktopLinkFileDownloading": {
+    "description": "Progress notification while a file of the connected computer is saved on this one; the percentage follows.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkFileDownloaded": "Downloaded to {path}",
+  "@desktopLinkFileDownloaded": {
+    "description": "Notification once a file of the connected computer is saved on this one, with buttons to open it or show it in the file manager.",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkFileDownloadError": "Unable to download this file from the connected computer.",
+  "desktopLinkHtmlPreviewHint": "Only open HTML you trust. The browser may run scripts in the page.",
+  "desktopLinkHtmlPreviewError": "Unable to open this HTML file in the browser.",
+  "desktopLinkNewChatError": "Unable to create a conversation on the connected computer.",
+  "desktopLinkChooseError": "Unable to change the conversation settings on the connected computer.",
+  "desktopLinkSendError": "Message not confirmed. Try sending it again.",
+  "desktopLinkQueueError": "Unable to update the queue on the connected computer.",
+  "desktopLinkAnswerError": "Unable to submit this response. The request may already have been handled.",
+  "desktopLinkImagesTooLarge": "Images sent to the connected computer can total at most {size} per message. Some weren't attached.",
+  "@desktopLinkImagesTooLarge": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkImagesUnsupported": "The agent on the connected computer doesn't accept images. Remove them to send.",
+  "desktopLinkStopError": "Unable to stop it on the connected computer. Try again.",
+  "desktopLinkActionError": "Unable to do this on the connected computer. Try again.",
+  "desktopLinkActionUnsupported": "The connected computer can't do this for this conversation.",
+  "desktopLinkChangesError": "Unable to keep or undo these changes on the connected computer.",
+  "desktopLinkAttach": "Send files to the agent on the connected computer",
+  "desktopLinkUploadError": "Unable to send this file to the connected computer.",
+  "desktopLinkAllowAlways": "Always allow",
+  "desktopLinkSessionActionError": "Unable to change this conversation on {name}.",
+  "@desktopLinkSessionActionError": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkDeletePrompt": "Delete “{title}” on {name}?",
+  "@desktopLinkDeletePrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here."
 }

@@ -1,7 +1,10 @@
 import 'bots.dart';
 import 'groups.dart';
 
-/// What a phone asks a desktop ([LinkPeer.call]).
+/// Opts a desktop client into host-approved desktop pairing in [LinkMethods.hello].
+const desktopLinkClient = 'desktop';
+
+/// What a paired device asks a desktop ([LinkPeer.call]).
 abstract final class LinkMethods {
   /// The first request: `{"name", "system", "token"?, "request"?}`;
   /// answered with `{"device": DeviceInfo}`. Turned down (`unpaired`) for a
@@ -9,7 +12,19 @@ abstract final class LinkMethods {
   /// token (base64url), or, found nearby ([LinkAdvert]), asking to
   /// (`"request": true`) while the desktop pairs (else `notPairing`).
   /// Pairing, the answer has `"pairing": true`; asked for, `"approval":
-  /// true` too: the desktop's user has to allow it.
+  /// true` too: the desktop's user has to allow it. Desktop clients pass
+  /// `"client": "desktop"` with a desktop invitation token or a known key.
+  /// The host responds with `"desktop": true`; new desktops always require
+  /// explicit approval on the host. `"modelChoices": true` in the desktop
+  /// reply means it supports [choose] for models and reasoning effort,
+  /// `"sessionChoices": true` for modes and approval permissions, and
+  /// `"filePreview": true` for [filePreview], `"projectFiles": true` for the
+  /// phone's [files], [folder], [read], [image] and [download] (a project's
+  /// files browsed in a side panel). `"gitChanges": true` and
+  /// `"taskOutput": true` offer [gitStatus]/[gitDiff] and [desktopTaskOutput].
+  /// `"sessionUsage": true` offers [sessionUsage].
+  /// `"queueHold": true` offers [setQueuedHeld] and the `held` flag on queued rows.
+  /// `"chatActions": true` offers [editQueued], [chatMentions] and [chatCommand].
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
@@ -49,15 +64,22 @@ abstract final class LinkMethods {
   /// `{"session"}`: no longer followed.
   static const close = 'close';
 
+  /// Paired desktops only. `{"session", "readToken"}`: the followed
+  /// conversation update was shown in the foreground. An old token does not
+  /// mark a later reply as read. Hosts that support this send
+  /// [LinkSessionUpdate.readToken].
+  static const markSeen = 'markSeen';
+
   /// `{"session"?, "project"?, "bot"?, "text", "images"?, "mentions"?,
-  /// "now"?, "id"?}`: a message to the bot's conversation ([LinkBot.id]),
+  /// "now"?, "id"?, "suggest"?}`: a message to the bot's conversation ([LinkBot.id]),
   /// started if it has none; else to the session; with neither, to a new
   /// one in the project. With `id` (the phone's for it), one sent again
   /// (its answer lost) is answered as before, not taken twice.
   /// Images are `{"data" (base64), "type", "name"?}`; mentions, the
   /// project's files the text names (`@path`), from its root. With `now`,
   /// taken up at once, the turn running stopped for it, rather than queued
-  /// behind it. Answered with `{"session"}`.
+  /// behind it. Desktop clients can pass `suggest` to set whether the agent
+  /// is asked for reply suggestions with this message. Answered with `{"session"}`.
   static const send = 'send';
 
   /// `{"session", "index", "text", "images"?, "mentions"?,
@@ -98,6 +120,18 @@ abstract final class LinkMethods {
   /// sync.
   static const moveQueued = 'moveQueued';
 
+  /// Desktop `chatActions`: replace a waiting message's text, not its
+  /// attachments. `{"session", "id", "text"}`. Fails if already started.
+  static const editQueued = 'editQueued';
+
+  /// Desktop `chatActions`: `{"session", "command": "goal" | "compact",
+  /// "condition"?}`. An absent goal condition clears the current goal.
+  static const chatCommand = 'chatCommand';
+
+  /// Desktop `chatActions`: `{"session"}` → mentionable sessions and
+  /// unfinished stash titles. Only selected stash ids go back on `send`.
+  static const chatMentions = 'chatMentions';
+
   /// `{"session", "id", "held": bool}`: marks the queued message `id` as held
   /// (待定, will not auto-send when the turn ends) or restores it to auto-send.
   /// Answered with `{"changed": bool, "id"?: String}`. `unknown` from a desktop
@@ -114,7 +148,11 @@ abstract final class LinkMethods {
   static const startPlan = 'startPlan';
 
   /// `{"session", "kind", "option"}`: picks a model, a mode, a permission
-  /// mode, an effort or a context size (see [LinkChoice]).
+  /// mode, an effort or a context size (see [LinkChoice]). Desktop clients
+  /// can pick `model`, `effort`, `mode` or `permission` as advertised by
+  /// [hello], and `context` where it says `sessionControls`; for `effort`
+  /// and `context` they also pass `"model"` with the expected selected
+  /// model id.
   static const choose = 'choose';
 
   /// `{"session"}`: the quota of the session's model's accounts asked
@@ -183,6 +221,32 @@ abstract final class LinkMethods {
   /// added it), or `{"binary": true}`, or `{"tooLarge": true, "size"}`.
   static const read = 'read';
 
+  /// Paired desktops only. `{"session", "path", "stat"?}`: a file of an
+  /// accessible, followed session's machine, as the phone opens one: a
+  /// relative path in the project's folders, a full path anywhere. A stat
+  /// returns `{"exists": true}` without reading the file. A preview returns
+  /// `{"text", "path"}`, `{"data", "type", "path"}` (base64 bitmap),
+  /// `{"binary": true}`, or `{"tooLarge": true}`. Missing files (and hosts
+  /// before full paths, ones outside the project's folders) return
+  /// `notFound`.
+  static const filePreview = 'filePreview';
+
+  /// Desktop only, `{"session", "offset"?}`: a page of the followed
+  /// conversation's usage statistics, without request or response content.
+  static const sessionUsage = 'sessionUsage';
+
+  /// Desktop only, `{"session", "countOnly"?}`: the followed session's
+  /// repositories and changes, or just their total for the rail.
+  static const gitStatus = 'gitStatus';
+
+  /// Desktop only, `{"session", "repository", "path", "group"}`: a listed
+  /// change's original and modified text, or `binary`/`tooLarge` flags.
+  static const gitDiff = 'gitDiff';
+
+  /// Desktop only, `{"session", "task", "have"?}`: the tail of a followed
+  /// session's command log. Only a revision is returned when it matches `have`.
+  static const desktopTaskOutput = 'desktopTaskOutput';
+
   /// `{}`: Claude Code's customizations on the desktop, the user's and
   /// its projects': `{"items": [LinkExtension]}`.
   static const extensions = 'extensions';
@@ -208,8 +272,9 @@ abstract final class LinkMethods {
 
   /// `{"project", "path", "pieces"?}`: any file of the machine, its bytes,
   /// for the phone to open in an app of its own (a video, a PDF, an
-  /// archive). With `pieces`, however large: `{"size", "pieces": true}`,
-  /// then the bytes on the stream, [LinkPieces]. Without (a phone before
+  /// archive), or a paired desktop to save (an APK). With `pieces`,
+  /// however large: `{"size", "pieces": true}`, then the bytes on the
+  /// stream, [LinkPieces]. Without (a phone before
   /// those), `{"data"}` (base64), or `{"tooLarge": true, "size"}` past
   /// [LinkLimits.download]; as a desktop before pieces answers either.
   static const download = 'download';
@@ -362,12 +427,18 @@ abstract final class LinkMethods {
   /// agent opened after it waited seconds over a relay.
   static const bulk = {
     read,
+    filePreview,
+    gitStatus,
+    gitDiff,
+    sessionUsage,
+    desktopTaskOutput,
     image,
     download,
     upload,
     uploadPieces,
     icon,
     files,
+    chatMentions,
     folder,
     botAvatar,
     extensions,
@@ -405,6 +476,10 @@ abstract final class LinkLimits {
   /// A file's bytes, from the phone ([LinkMethods.upload]), to a desktop
   /// before [LinkMethods.uploadPieces]: as [download].
   static const upload = 8 * 1024 * 1024;
+
+  /// A message's pictures' bytes together, in one [LinkMethods.send] from
+  /// a desktop: as [upload], since they go base64 in that one message.
+  static const sendImages = 8 * 1024 * 1024;
 
   /// A piece's bytes ([LinkPieces]): one message each, well under a
   /// message's most.
@@ -707,6 +782,7 @@ class ProjectInfo {
     this.branch,
     this.icon,
     this.pinned,
+    this.lastActivity,
   });
 
   factory ProjectInfo.fromJson(Map<String, Object?> json) => ProjectInfo(
@@ -719,12 +795,19 @@ class ProjectInfo {
       _ => null,
     },
     pinned: json['pinned'] as bool?,
+    lastActivity: switch (json['lastActivity']) {
+      final int ms => DateTime.fromMillisecondsSinceEpoch(ms),
+      _ => null,
+    },
   );
 
   final String id;
   final String name;
   final String path;
   final String? branch;
+
+  /// Latest conversation activity used when sorting projects across desktops.
+  final DateTime? lastActivity;
 
   /// What it shows in place of its folder, as the desktop keeps it:
   /// `{"type": "emoji", "emoji"}`, `{"type": "codicon", "name", "color"?}`
@@ -745,6 +828,7 @@ class ProjectInfo {
     'branch': ?branch,
     'icon': ?icon,
     'pinned': ?pinned,
+    'lastActivity': ?lastActivity?.millisecondsSinceEpoch,
   };
 }
 
@@ -765,6 +849,9 @@ class SessionSummary {
     this.mode,
     this.permission,
     this.alias,
+    this.sidebarOrder,
+    this.parentId,
+    this.asideOrder,
   });
 
   factory SessionSummary.fromJson(Map<String, Object?> json) => SessionSummary(
@@ -783,9 +870,23 @@ class SessionSummary {
     mode: json['mode'] as String?,
     permission: json['permission'] as String?,
     alias: json['alias'] as String?,
+    sidebarOrder: json['sidebarOrder'] as int?,
+    parentId: json['parentId'] as String?,
+    asideOrder: json['asideOrder'] as int?,
   );
 
   final String id;
+
+  /// The host's order within its Pinned group or a manually ordered project.
+  final int? sidebarOrder;
+
+  /// The conversation it is listed under, of the same desktop's sessions;
+  /// null for a top-level one, or from a desktop from before it said.
+  final String? parentId;
+
+  /// Its creation order among the conversations listed under its [parentId],
+  /// the first started first; null from before it said.
+  final int? asideOrder;
 
   /// What the agents call it, when it is not [id]: a conversation the
   /// phone was told of before it had a session of its own goes by an id
@@ -816,6 +917,9 @@ class SessionSummary {
     'mode': ?mode,
     'permission': ?permission,
     'alias': ?alias,
+    'sidebarOrder': ?sidebarOrder,
+    'parentId': ?parentId,
+    'asideOrder': ?asideOrder,
   };
 }
 
@@ -966,11 +1070,17 @@ class LinkState {
 
 /// One of an agent's choices: its options and the one in effect.
 class LinkChoice {
-  const LinkChoice({required this.kind, required this.options, this.selected});
+  const LinkChoice({
+    required this.kind,
+    required this.options,
+    this.selected,
+    this.kernel,
+  });
 
   factory LinkChoice.fromJson(Map<String, Object?> json) => LinkChoice(
     kind: json['kind'] as String? ?? '',
     selected: json['selected'] as String?,
+    kernel: json['kernel'] as String?,
     options: [
       for (final option in (json['options'] as List?) ?? const [])
         LinkOption.fromJson(_map(option)),
@@ -982,9 +1092,13 @@ class LinkChoice {
   final List<LinkOption> options;
   final String? selected;
 
+  /// The permission choice's kernel id, for localizing its options.
+  final String? kernel;
+
   Map<String, Object?> toJson() => {
     'kind': kind,
     'selected': ?selected,
+    'kernel': ?kernel,
     'options': [for (final option in options) option.toJson()],
   };
 }
@@ -1027,6 +1141,43 @@ class LinkOption {
   };
 }
 
+/// A slash command of an agent: its name, description and argument hint,
+/// for a desktop to complete what is typed.
+class LinkCommand {
+  const LinkCommand({
+    required this.name,
+    this.description = '',
+    this.argumentHint = '',
+  });
+
+  factory LinkCommand.fromJson(Map<String, Object?> json) => LinkCommand(
+    name: json['name'] as String? ?? '',
+    description: json['description'] as String? ?? '',
+    argumentHint: json['argumentHint'] as String? ?? '',
+  );
+
+  final String name;
+  final String description;
+  final String argumentHint;
+
+  Map<String, Object?> toJson() => {
+    'name': name,
+    if (description.isNotEmpty) 'description': description,
+    if (argumentHint.isNotEmpty) 'argumentHint': argumentHint,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LinkCommand &&
+          other.name == name &&
+          other.description == description &&
+          other.argumentHint == argumentHint;
+
+  @override
+  int get hashCode => Object.hash(name, description, argumentHint);
+}
+
 /// What changed in a session followed: its items from [start] on (those
 /// before are as sent already), and where it stands.
 ///
@@ -1048,6 +1199,10 @@ class LinkSessionUpdate {
     this.context,
     this.quota,
     this.queued,
+    this.readToken,
+    this.acceptsImages,
+    this.branch,
+    this.commands,
   });
 
   factory LinkSessionUpdate.fromJson(Map<String, Object?> json) =>
@@ -1088,6 +1243,15 @@ class LinkSessionUpdate {
         },
         queued: switch (json['queued']) {
           final List<Object?> list => [for (final entry in list) _map(entry)],
+          _ => null,
+        },
+        readToken: json['readToken'] as String?,
+        acceptsImages: json['acceptsImages'] as bool?,
+        branch: json['branch'] as String?,
+        commands: switch (json['commands']) {
+          final List<Object?> list => [
+            for (final command in list) LinkCommand.fromJson(_map(command)),
+          ],
           _ => null,
         },
       );
@@ -1147,6 +1311,19 @@ class LinkSessionUpdate {
   /// session's kernel support server-side queueing; null when they do not.
   final List<Map<String, Object?>>? queued;
 
+  /// What [LinkMethods.markSeen] acknowledges, when the host supports it.
+  final String? readToken;
+
+  /// Whether the session's agent takes pictures; null when not advertised.
+  final bool? acceptsImages;
+
+  /// The host's checkout label for this conversation, if known.
+  final String? branch;
+
+  /// The session agent's slash commands, for a desktop to complete; null
+  /// when not advertised (a phone, or an older host).
+  final List<LinkCommand>? commands;
+
   Map<String, Object?> toJson() => {
     'session': session,
     'start': start,
@@ -1162,6 +1339,11 @@ class LinkSessionUpdate {
     'context': ?context,
     'quota': ?quota,
     'queued': ?queued,
+    'readToken': ?readToken,
+    'acceptsImages': ?acceptsImages,
+    'branch': ?branch,
+    if (commands case final commands?)
+      'commands': [for (final command in commands) command.toJson()],
   };
 }
 
