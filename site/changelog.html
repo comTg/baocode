@@ -36,6 +36,33 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.22.0">
+    <h2 class="plain"><a href="#v2.22.0">2.22.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>When you hand work to several sub-conversations, the list above the composer shows how many are waiting on you and how many are working. Click the count to fold the list. Those waiting on you come first, and you can stop a working one from its row.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>After handing work to sub-conversations or background subagents, you’re notified once, when they have all reported back and the main conversation is done. A sub-conversation that needs your answer still notifies you right away.</li>
+    <li>Opening a Markdown file from Git’s or an agent’s changes shows what changed first. Choose Preview to see it rendered.</li>
+    <li>Pasting more than 40,000 characters or 1,000 lines saves the text to a file and shows it as a tag, even with Paste as Plain Text. Typing, saving drafts and restarting no longer freeze because of it.</li>
+    <li>Long conversations on custom upstreams use less memory when many agents work at once, including while Debug capture is on.</li>
+    <li>Files of more than 5,000 lines can wrap. Shortcuts work as soon as you switch editor tabs or click code in the side panel.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Closing a conversation also ends the MCP servers and other programs it started. On Windows, programs left behind by a crash are cleaned up at the next start.</li>
+    <li>Replies with very long bracketed text or unfinished links no longer freeze the window. Math in tables is no longer cut off.</li>
+    <li>File links in the terminal of a WSL or SSH project open the right file in the editor.</li>
+    <li>Open model, mode, permission and branch menus close when you switch conversations.</li>
+    <li>A sub-conversation stopped partway shows as stopped in the main conversation, not as done.</li>
+    <li>When an SSH host’s container has been rebuilt, reconnecting reinstalls what it needs instead of retrying over and over.</li>
+    <li>The built-in core compacts and continues when a conversation exceeds the model’s context. Titles from some custom models are no longer empty.</li>
+    <li>Bots keep their settings after a reload. When every bot in a group is busy, a message waits for the bot it was meant for.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.21.1">
     <h2 class="plain"><a href="#v2.21.1">2.21.1</a></h2>
     <p>Fixed</p>
