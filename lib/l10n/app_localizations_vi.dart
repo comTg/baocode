@@ -8811,7 +8811,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get appearanceSettingsWordWrapDescription =>
-      'Tự ngắt dòng dài theo độ rộng trình chỉnh sửa. Có thể thay đổi bằng menu ngữ cảnh hoặc Command Palette (Toggle Word Wrap).';
+      'Tự ngắt dòng dài theo độ rộng trình chỉnh sửa. Có thể thay đổi bằng menu ngữ cảnh hoặc Command Palette (Toggle Word Wrap). Tệp có hơn 5.000 dòng dài hơn trình chỉnh sửa sẽ không được ngắt dòng.';
 
   @override
   String get appearanceSettingsCodeMinimap => 'Minimap mã nguồn';

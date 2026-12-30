@@ -28,6 +28,19 @@ void main() {
       expect(ReplySuggestions.off, isNot(contains(_b)));
     });
 
+    test('the notes let none be written where there is no next step', () {
+      for (final note in [ReplySuggestions.on, ReplySuggestions.stillOn]) {
+        expect(note, contains('usually two to four'));
+        expect(note, contains('truly no natural next step'));
+      }
+    });
+
+    test('the word with later messages says what to write, not only where', () {
+      expect(ReplySuggestions.stillOn, contains('their language'));
+      expect(ReplySuggestions.stillOn, contains('10 words'));
+      expect(ReplySuggestions.stillOn, contains('different ways on'));
+    });
+
     test('Chinese and English space-separated items on last line extract', () {
       const zh = '改好了，测试都过了。\n\n[选项一] [选项二]\n';
       expect(ReplySuggestions.strip(zh), '改好了，测试都过了。');

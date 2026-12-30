@@ -2345,7 +2345,7 @@
   "appearanceSettingsLigatures": "字体连字",
   "appearanceSettingsLigaturesDescription": "字体有对应字形时，把 => 、!= 等组合画成一个字形。终端不使用连字。",
   "appearanceSettingsWordWrap": "自动换行",
-  "appearanceSettingsWordWrapDescription": "长行在编辑器宽度处折行，所有编辑器共用。编辑器右键菜单和命令面板（切换自动换行）也能切换。",
+  "appearanceSettingsWordWrapDescription": "长行在编辑器宽度处折行，所有编辑器共用。编辑器右键菜单和命令面板（切换自动换行）也能切换。超出编辑器宽度的行多于 5000 行时不折行。",
   "appearanceSettingsCodeMinimap": "代码缩略图",
   "appearanceSettingsCodeMinimapDescription": "代码编辑器右侧显示整个文件的缩略图，所有编辑器共用；编辑器太窄时不显示。编辑器标签页右键菜单和命令面板（切换缩略图）也能切换。",
   "appearanceSettingsUiScale": "界面大小",

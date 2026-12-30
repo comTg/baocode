@@ -1,23 +1,51 @@
+import 'dart:convert';
+
+import 'package:bao_remote/search.dart' show IdeTextQuery;
+import 'package:bao_xterm/typings/xterm_headless.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart' show CommandStatus;
 import 'package:baocode/chat/side_panel/terminal_preview.dart';
+import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_workbench.dart';
 import 'package:baocode/ide/terminal/terminal_tasks.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/ide/terminal/links/terminal_links.dart';
 import 'package:baocode/ide/terminal/pty.dart';
 import 'package:baocode/ide/terminal/terminal_instance.dart';
+import 'package:baocode/ide/terminal/terminal_panel.dart';
 import 'package:baocode/ide/terminal/terminal_tabs.dart';
 import 'package:baocode/ide/terminal/terminal_view.dart';
 import 'package:baocode/ide/terminal/terminal_widget.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/workspace/editor_launcher.dart';
 
 import '../terminal/fake_pty.dart';
 import 'fake_files.dart';
+
+/// A remote project's files, on its host.
+class _HostFiles extends TreeFiles implements IdeHostFiles {
+  _HostFiles(super.contents);
+
+  @override
+  Future<Uint8List> readBytes(String path) async =>
+      utf8.encode(contents[path]!);
+
+  @override
+  Stream<void> watchDirectory(String directory) => const Stream.empty();
+
+  @override
+  Future<IdeFileListing> listProject(String root, {int limit = 50000}) =>
+      throw UnimplementedError();
+
+  @override
+  Stream<Object> searchText(String root, IdeTextQuery query) =>
+      throw UnimplementedError();
+}
 
 final _panel = find.byKey(const ValueKey('ide-panel'));
 
@@ -591,4 +619,33 @@ void main() {
     expect(ptys, hasLength(2));
     expect(ptys.last.launch!.workingDirectory, testRoot);
   });
+
+  for (final remote in [false, true]) {
+    testWidgets('a folder outside the workspace, clicked in the terminal, '
+        '${remote ? 'on a remote host is not opened here' : 'opens here'}', (
+      tester,
+    ) async {
+      final opened = <String>[];
+      debugOpenExternal = (target) async {
+        opened.add(target);
+        return true;
+      };
+      addTearDown(() => debugOpenExternal = null);
+      await pumpWorkbench(tester, {
+        'a.txt': 'a',
+      }, fileService: remote ? _HostFiles({inRoot('a.txt'): 'a'}) : null);
+      await _toggleTerminal(tester);
+
+      final at = IBufferCellPosition(x: 1, y: 1);
+      tester.widget<TerminalPanel>(find.byType(TerminalPanel)).onOpenLink!(
+        TerminalLink(
+          range: IBufferRange(start: at, end: at),
+          text: '/srv/other',
+          type: TerminalLinkType.localFolder,
+          path: '/srv/other',
+        ),
+      );
+      expect(opened, remote ? isEmpty : ['/srv/other']);
+    });
+  }
 }
