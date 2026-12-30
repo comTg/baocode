@@ -8259,7 +8259,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appearanceSettingsWordWrapDescription =>
-      '长行在编辑器宽度处折行，所有编辑器共用。编辑器右键菜单和命令面板（切换自动换行）也能切换。';
+      '长行在编辑器宽度处折行，所有编辑器共用。编辑器右键菜单和命令面板（切换自动换行）也能切换。超出编辑器宽度的行多于 5000 行时不折行。';
 
   @override
   String get appearanceSettingsCodeMinimap => '代码缩略图';

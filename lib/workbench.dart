@@ -1683,7 +1683,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         );
         _inIdeOf(thread, (ide) => ide.openAt(link.path!, LspRange(at, at)));
       case TerminalLinkType.localFolder:
-        unawaited(openExternal(link.path!));
+        // Not a remote host's: this machine has none, or another of that name.
+        if (thread?.project.host == null) unawaited(openExternal(link.path!));
       case TerminalLinkType.localFile || TerminalLinkType.search:
         break;
     }

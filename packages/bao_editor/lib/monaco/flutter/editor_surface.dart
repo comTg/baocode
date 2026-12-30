@@ -169,7 +169,8 @@ class EditorSurface extends StatefulWidget {
   final Color selectionColor;
   final Color caretColor;
 
-  /// Whether long lines wrap at the text area's width.
+  /// Whether long lines wrap at the text area's width; a document with too
+  /// many long ones does not (see [ViewportLayout.maxShapedWrappedLines]).
   final bool wrap;
 
   /// Optional one-based token spans, supplied by the active theme/tokenizer.

@@ -27,12 +27,13 @@ abstract final class ReplySuggestions {
   static const on =
       '<system-reminder>Reply suggestions are on: the user turned them on '
       'in BaoCode. When you finish your turn and hand back to them, end your '
-      'last message with two to four things they might send you next: in '
-      'their voice and their language, short (about 20 Chinese characters, '
-      'or 10 words, at most), different ways on (go ahead, change course, '
-      'ask); some may go well together. They pick what to send, edit it and '
-      'send it. The app shows them apart from your message: do not speak of '
-      'them. None while you are still working.\n'
+      'last message with what they might send you next, usually two to four '
+      'things: in their voice and their language, short (about 20 Chinese '
+      'characters, or 10 words, at most), different ways on (go ahead, '
+      'change course, ask); some may go well together. Only when there is '
+      'truly no natural next step, write none rather than pad. They pick '
+      'what to send, edit it and send it. The app shows them apart from your '
+      'message: do not speak of them. None while you are still working.\n'
       '\n'
       'Write them once, as plain text on the very last line of your final '
       'message, not as a tool call: two to four space-separated […] items '
@@ -58,13 +59,16 @@ abstract final class ReplySuggestions {
       '- [Want me to run the tests?] [Should I commit it?] '
       '(your voice: write what the user would say)</system-reminder>';
 
-  /// With each message after, a word.
+  /// With each message after, the gist of it: what to write as well as
+  /// where, or they drift as the conversation goes on.
   static const stillOn =
       '<system-reminder>Reply suggestions still on: once all prose and tools '
-      'are done, end your final message with two to four short ones in the '
-      "user's voice as plain text on the very last line — nothing else on "
-      'the line, never in the middle, no Markdown links, and NO text after '
-      'them: […] […].</system-reminder>';
+      'are done, end your final message with what the user might send next, '
+      'usually two to four (none only when there is truly no natural next '
+      'step): in their voice and their language, short (about 20 Chinese '
+      'characters, or 10 words, at most), different ways on. Plain text on '
+      'the very last line — nothing else on the line, never in the middle, '
+      'no Markdown links, and NO text after them: […] […].</system-reminder>';
 
   /// Once, when they turn them off.
   static const off =

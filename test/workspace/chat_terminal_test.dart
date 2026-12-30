@@ -2,12 +2,14 @@
 // workspace/chat_terminal.dart): its toggles, its keys, and the project
 // its terminals start in.
 
+import 'package:bao_xterm/typings/xterm_headless.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/ide/ide_hover.dart';
+import 'package:baocode/ide/terminal/links/terminal_links.dart';
 import 'package:baocode/ide/terminal/terminal_instance.dart';
 import 'package:baocode/ide/terminal/terminal_widget.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
@@ -16,6 +18,7 @@ import 'package:baocode/workspace/chat_grid.dart';
 import 'package:baocode/workspace/chat_grid_view.dart';
 import 'package:baocode/workspace/chat_quota_bar.dart';
 import 'package:baocode/workspace/chat_terminal.dart';
+import 'package:baocode/workspace/editor_launcher.dart';
 import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/workspace/window_header/window_header.dart';
 import 'package:baocode/workspace/workspace.dart';
@@ -88,6 +91,42 @@ Finder _toggleIn(String title) => find.descendant(
 );
 
 void main() {
+  testWidgets('a folder clicked in a terminal opens here only for a project '
+      'on this machine', (tester) async {
+    final opened = <String>[];
+    debugOpenExternal = (target) async {
+      opened.add(target);
+      return true;
+    };
+    addTearDown(() => debugOpenExternal = null);
+    final workspace = await _pumpApp(
+      tester,
+      terminalBackend: fakeTerminalBackend([]),
+    );
+    void clickFolder(String path) {
+      final at = IBufferCellPosition(x: 1, y: 1);
+      tester
+          .widget<ChatTerminalArea>(find.byType(ChatTerminalArea).first)
+          .onOpenLink!(
+        TerminalLink(
+          range: IBufferRange(start: at, end: at),
+          text: path,
+          type: TerminalLinkType.localFolder,
+          path: path,
+        ),
+      );
+    }
+
+    clickFolder('/tmp/here');
+    expect(opened, ['/tmp/here']);
+
+    await workspace.openFolder('ssh://dev/srv/app');
+    await _settle(tester);
+    expect(workspace.current!.project.host, 'dev');
+    clickFolder('/srv/other');
+    expect(opened, ['/tmp/here']);
+  }, variant: _mac);
+
   testWidgets('the title bar\'s button shows the panel under the chat, a '
       'terminal started in the agent\'s project, and hides it again with '
       'the terminal still running', (tester) async {

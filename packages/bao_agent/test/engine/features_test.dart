@@ -50,6 +50,33 @@ void main() {
       expect(CronExpression.parse('0 0 30 2 *').next(DateTime(2026)), isNull);
     });
 
+    test('a recurring job fires once as the clocks go back, '
+        'not again and again', () async {
+      var root = Directory.current;
+      File config() =>
+          File(p.join(root.path, '.dart_tool/package_config.json'));
+      while (!config().existsSync() && root.parent.path != root.path) {
+        root = root.parent;
+      }
+      final result = await Process.run(
+        switch (Platform.environment['FLUTTER_ROOT']) {
+          final sdk? => p.join(sdk, 'bin/cache/dart-sdk/bin/dart'),
+          null => 'dart',
+        },
+        [
+          '--packages=${config().path}',
+          p.join(root.path, 'packages/bao_agent/test/support/clocks_back.dart'),
+        ],
+        // US Eastern time, spelled out so that it needs no zone database.
+        environment: {'TZ': 'EST5EDT,M3.2.0,M11.1.0'},
+      );
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      final seen = jsonDecode('${result.stdout}') as Map<String, Object?>;
+      expect(seen['offsetHours'], -5);
+      expect(seen['next'], '2026-11-01T06:31:00.000Z');
+      expect(seen['fired'], 1);
+    }, skip: Platform.isWindows ? 'Windows takes no TZ' : null);
+
     test('CronCreate, CronList, CronDelete; a durable job kept on disk; '
         'a job due sends its prompt', () async {
       h = await start();

@@ -94,8 +94,10 @@ private final class DisplayPowerController {
 
     private func declareUserActivitySync() {
         stateLock.lock()
+        let active = desiredPreventSleep
         var assertionID = userActivityAssertionID
         stateLock.unlock()
+        guard active else { return }
 
         // IOPMAssertionDeclareUserActivity powers on a sleeping display and is
         // managed by Power Management (must NOT be released with IOPMAssertionRelease).
@@ -486,8 +488,8 @@ final class ScreenCaptureManager {
     func wakeDisplayIfCapturingAndAsleep() {
         let now = DispatchTime.now().uptimeNanoseconds
         stateLock.lock()
-        let active = (config != nil || onEncodedFrame != nil)
-        guard active else {
+        let display = config?.cgDisplayID
+        guard config != nil || onEncodedFrame != nil else {
             stateLock.unlock()
             return
         }
@@ -501,7 +503,7 @@ final class ScreenCaptureManager {
 
         captureQueue.async { [weak self] in
             guard let self = self, self.isGenerationActive(activeGen) else { return }
-            if DisplayCatalog.rawActiveCGDisplayIDs().isEmpty {
+            if display.map(DisplayCatalog.isDisplayAsleep) ?? DisplayCatalog.rawActiveCGDisplayIDs().isEmpty {
                 self.powerController.wakeDisplay(minIntervalSec: 1.0)
             } else {
                 self.triggerRecoveryIfNeeded(generation: activeGen)
@@ -979,10 +981,16 @@ final class ScreenCaptureManager {
             if nsError.domain == SCStreamErrorDomain &&
                 (nsError.code == SCStreamError.userStopped.rawValue ||
                  nsError.code == SCStreamError.userDeclined.rawValue) {
+                // A user stop is terminal. Release the sleep assertion and
+                // invalidate wake callbacks belonging to this capture only.
+                stopCaptureIfGeneration(activeGen)
                 return
             }
         }
-        guard CGPreflightScreenCaptureAccess() else { return }
+        guard CGPreflightScreenCaptureAccess() else {
+            stopCaptureIfGeneration(activeGen)
+            return
+        }
 
         stateLock.lock()
         guard self.generation == activeGen, let currentConfig = self.config, self.onEncodedFrame != nil else {

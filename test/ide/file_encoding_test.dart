@@ -8,6 +8,7 @@ import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/side_panel/file_preview.dart';
 import 'package:baocode/ide/file_encoding.dart';
 import 'package:baocode/ide/file_service.dart';
+import 'package:baocode/ide/git/scm_host.dart';
 import 'package:baocode/ide/ide_quick_input.dart';
 import 'package:baocode/ide/ide_status_bar.dart' show ideEolEdits, ideEolLabel;
 import 'package:baocode/ide/ide_workspace.dart';
@@ -143,6 +144,22 @@ void main() {
 
       await workspace.reload([filePath]);
       expect(ideEolLabel(doc.model.snapshot), 'CRLF');
+    });
+
+    test('lines added to a CRLF file end as its own do', () async {
+      final filePath = p.join(tempDir.path, '.gitignore');
+      File(filePath).writeAsStringSync('build/\r\n*.log');
+
+      await ideAppendLinesToFile(
+        IdeFileService(tempDir.path),
+        filePath,
+        'a.txt\nb.txt',
+      );
+      expect(
+        File(filePath).readAsStringSync(),
+        'build/\r\n*.log\r\na.txt\r\nb.txt\r\n',
+      );
+      expect(ideAppendLines('', 'a.txt'), 'a.txt\n');
     });
 
     test('opens UTF-8 BOM, UTF-16 LE/BE, Shift JIS, Big5, EUC-KR, Windows-1251/1252', () async {

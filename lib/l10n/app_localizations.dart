@@ -14183,7 +14183,7 @@ abstract class AppLocalizations {
   /// No description provided for @appearanceSettingsWordWrapDescription.
   ///
   /// In en, this message translates to:
-  /// **'Wraps long lines at the editor\'s width, in every editor. An editor\'s context menu and the Command Palette (Toggle Word Wrap) switch it too.'**
+  /// **'Wraps long lines at the editor\'s width, in every editor. An editor\'s context menu and the Command Palette (Toggle Word Wrap) switch it too. Files with more than 5,000 lines too long for the editor are not wrapped.'**
   String get appearanceSettingsWordWrapDescription;
 
   /// No description provided for @appearanceSettingsCodeMinimap.
