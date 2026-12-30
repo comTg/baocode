@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 
-import '../kernel/kernel_types.dart' show KernelTask, KernelTaskKind;
 import 'chat_models.dart';
 import 'chat_session.dart';
 import 'composer/composer_draft.dart';
@@ -52,8 +51,8 @@ abstract interface class RewindsFiles implements ChatFeed {
   });
 }
 
-/// A conversation whose plan, put to the user, is started from its card
-/// (see [ChatSession.startPlan]).
+/// A conversation that is no [ChatSession] whose plan, put to the user, is
+/// started from its card: a linked desktop's (see [ChatSession.startPlan]).
 abstract interface class StartsPlan implements Listenable {
   /// The plan waiting to be started, if any.
   PlanItem? get awaitingPlan;
@@ -63,27 +62,6 @@ abstract interface class StartsPlan implements Listenable {
 
   /// Starts it, [text] said to the agent to say so.
   void startPlan(String text);
-}
-
-/// The last reply with suggestions since the user wrote, including when the
-/// agent appended a note after it.
-({AssistantTextItem item, List<String> suggestions})? latestReplySuggestions(
-  int count,
-  ChatItem Function(int index) itemAt,
-) {
-  for (var i = count - 1; i >= 0; i--) {
-    switch (itemAt(i)) {
-      case UserMessageItem():
-        return null;
-      case final AssistantTextItem text:
-        final suggestions = text.suggestions;
-        if (suggestions.isNotEmpty) {
-          return (item: text, suggestions: suggestions);
-        }
-      default:
-    }
-  }
-  return null;
 }
 
 /// The conversation of a subagent in [session], found by [path]: the ids of
@@ -98,47 +76,7 @@ class SubagentFeed extends ChangeNotifier implements ChatFeed {
     _resolve();
   }
 
-  /// The subagent [task] runs, wherever it shows: in the conversation
-  /// itself or in another subagent's (one a subagent started). With the ids
-  /// of those leading to it, outermost first and its own last: the path a
-  /// [SubagentFeed] takes.
-  ///
-  /// Found by the tool call that started it; where the kernel did not say
-  /// which, by its description, among those still running.
-  static ({AgentItem agent, List<String> path})? agentOf(
-    ChatFeed feed,
-    KernelTask task,
-  ) {
-    final id = task.toolUseId;
-    bool matches(AgentItem agent) => id != null
-        ? agent.id == id
-        : agent.status == CommandStatus.running &&
-              agent.description == task.description;
-    ({AgentItem agent, List<String> path})? within(
-      AgentItem agent,
-      List<String> path,
-    ) {
-      final own = agent.id;
-      if (own == null) return null;
-      final here = [...path, own];
-      if (matches(agent)) return (agent: agent, path: here);
-      for (final child in agent.children.reversed) {
-        if (child is AgentItem) {
-          if (within(child, here) case final found?) return found;
-        }
-      }
-      return null;
-    }
-
-    if (id == null && task.kind != KernelTaskKind.agent) return null;
-    for (var index = feed.itemCount - 1; index >= 0; index--) {
-      if (feed.itemAt(index) case final AgentItem agent) {
-        if (within(agent, const []) case final found?) return found;
-      }
-    }
-    return null;
-  }
-
+  /// The conversation it is in: a session's, or a linked desktop's.
   final ChatFeed session;
   final List<String> path;
 

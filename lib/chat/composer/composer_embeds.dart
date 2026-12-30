@@ -31,6 +31,7 @@ import 'command_details.dart';
 import 'composer_files.dart';
 import 'paste_store.dart';
 import 'composer_mock_data.dart';
+import 'session_drop.dart' show ComposerSession;
 
 /// One of the composer's things in its text (a tag, a picture's
 /// reference…), atomic: written in the text as one atom ([MdAtoms]), its
@@ -167,7 +168,10 @@ abstract final class CopiedComposerImages {
     final key = '${++_nextKey}';
     if (_kept.length >= _maxEntries) _kept.remove(_kept.keys.first);
     _kept[key] = image;
-    final file = PasteStore.saveImage(image.bytes, image.mediaType);
+    final bytes = image.bytes;
+    final file = bytes.isEmpty
+        ? null
+        : PasteStore.saveImage(bytes, image.mediaType);
     return ComposerEmbed(
       ComposerImageEmbed.type,
       jsonEncode({
@@ -582,7 +586,8 @@ class ComposerTokenEmbed {
       SuggestionKind.command => '/${token.value}',
       SuggestionKind.session => sessionReferenceText(token.value, token.label),
       SuggestionKind.member => '@${token.value}',
-      // A linked desktop references a host note, not a local stash file.
+      // Only a linked desktop's draft has a stash as a token: its host puts
+      // the note where the message names it.
       SuggestionKind.stash => '[Stash #${token.value}]',
       _ => fileReferenceText(
         token.value,
@@ -602,7 +607,7 @@ String sessionReferenceText(String id, String title) {
 }
 
 final _sessionReference = RegExp(
-  r'\[Session ([A-Za-z0-9][A-Za-z0-9_\-]*)(?:: ([^\]\n]*))?\]',
+  r'\[Session ([A-Za-z0-9][A-Za-z0-9_.\-]*)(?:: ([^\]\n]*))?\]',
 );
 
 /// The conversation a [sessionReferenceText] at [at] of [text] refers to,
@@ -614,6 +619,27 @@ final _sessionReference = RegExp(
   final match = _sessionReference.matchAsPrefix(text, at);
   if (match == null) return null;
   return (id: match[1]!, title: match[2] ?? '', end: match.end);
+}
+
+/// Every `[Session <id>: <title>]` reference in [text], in order.
+Iterable<({String id, String title, int start, int end})> sessionReferencesIn(
+  String text,
+) sync* {
+  var at = 0;
+  while (at < text.length) {
+    final open = text.indexOf('[Session ', at);
+    if (open < 0) return;
+    if (parseSessionReference(text, open) case (
+      :final id,
+      :final title,
+      :final end,
+    )) {
+      yield (id: id, title: title, start: open, end: end);
+      at = end;
+    } else {
+      at = open + 9;
+    }
+  }
 }
 
 /// Inline, atomic reference to lines of a file, copied from the IDE's
@@ -682,6 +708,20 @@ class ComposerGhostEmbed {
         },
     ]),
   );
+
+  static ComposerEmbed sessions(List<ComposerSession> sessions) =>
+      ComposerEmbed(
+        type,
+        jsonEncode([
+          for (final session in sessions)
+            {
+              'name': session.title.isEmpty
+                  ? session.id.substring(0, session.id.length.clamp(0, 8))
+                  : session.title,
+              'session': true,
+            },
+        ]),
+      );
 }
 
 /// Inline, atomic reference to an image of the message, by its number:
@@ -1596,8 +1636,8 @@ class ComposerStashChip extends StatelessWidget {
         child: PreviewClick(
           onOpen: () {
             // The stash itself, as the Stash page shows it, while it is
-            // kept; else the text it was sent with.
-            // A linked desktop's #12 isn't this computer's #12.
+            // kept; else the text it was sent with. A linked desktop's #12
+            // is not this computer's #12.
             final scope = FileOpenScope.find(context);
             if (scope != null && scope.allowLocal) {
               if (StashStore.current?.fileOf(stash.id) case final file?) {
@@ -1636,9 +1676,9 @@ class ComposerGhostChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final files = [
-      for (final file in jsonDecode(data) as List<dynamic>)
-        file as Map<String, dynamic>,
+    final items = [
+      for (final item in jsonDecode(data) as List<dynamic>)
+        item as Map<String, dynamic>,
     ];
     return _CenteredOnText(
       textStyle: textStyle,
@@ -1654,7 +1694,7 @@ class ComposerGhostChip extends StatelessWidget {
               key: const ValueKey(ComposerGhostEmbed.type),
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final file in files)
+                for (final item in items)
                   Container(
                     margin: const EdgeInsets.symmetric(horizontal: 1),
                     padding: const EdgeInsets.fromLTRB(4, 1, 5, 1),
@@ -1668,21 +1708,44 @@ class ComposerGhostChip extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (file['directory'] == true)
-                          FolderIcon(file['name'] as String, size: 14)
-                        else if (file['image'] == true)
+                        if (item['session'] == true)
+                          Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            size: 13,
+                            color: AppColors.textMuted,
+                          )
+                        else if (item['directory'] == true)
+                          FolderIcon(item['name'] as String, size: 14)
+                        else if (item['image'] == true)
                           Icon(
                             Icons.image_outlined,
                             size: 13,
                             color: AppColors.textMuted,
                           )
                         else
-                          FileIcon(file['name'] as String, size: 15),
+                          FileIcon(item['name'] as String, size: 15),
                         const SizedBox(width: 4),
-                        Text(
-                          file['name'] as String,
-                          style: TextStyle(color: AppColors.text, fontSize: 12),
-                        ),
+                        if (item['session'] == true)
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 240),
+                            child: Text(
+                              item['name'] as String,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: AppColors.text,
+                                fontSize: 12,
+                              ),
+                            ),
+                          )
+                        else
+                          Text(
+                            item['name'] as String,
+                            style: TextStyle(
+                              color: AppColors.text,
+                              fontSize: 12,
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -1820,6 +1883,11 @@ class _ImageHover extends StatelessWidget {
         image: PictureImage.sized(image.picture, width: 720),
         fit: BoxFit.contain,
         gaplessPlayback: true,
+        errorBuilder: (context, error, stack) => Icon(
+          Icons.broken_image_outlined,
+          size: 24,
+          color: AppColors.textFaint,
+        ),
       ),
     ),
   );

@@ -176,16 +176,6 @@ void _wireInitializeResponder(
 }
 
 void main() {
-  test('backoff preserves fractional caps and saturates before overflow', () {
-    const cap = Duration(milliseconds: 2500);
-    expect(SshLauncher.retryDelay(0, cap), Duration.zero);
-    expect(SshLauncher.retryDelay(1, cap), const Duration(seconds: 1));
-    expect(SshLauncher.retryDelay(2, cap), const Duration(seconds: 2));
-    for (final failures in [3, 45, 64, 1000]) {
-      expect(SshLauncher.retryDelay(failures, cap), cap);
-    }
-  });
-
   group('_SessionKeeper redial error handling and listener cleanup', () {
     test('POSIX redial catches non-SshConnectException, applies backoff, trips '
         'maxAutoRedials, and leaks zero linkChanges listeners', () async {
@@ -232,7 +222,7 @@ void main() {
       final connection = await launcher.connect(SshTarget.parse('dev'));
       addTearDown(connection.close);
       expect(connection.linked, isTrue);
-      expect(connection.debugWaitingForLink, isFalse);
+      expect(connection.debugLinkListenerCount, 1);
 
       final stalled = connection.changes.firstWhere((_) => connection.stalled);
       initialProcess.drop(code: 255);
@@ -243,7 +233,7 @@ void main() {
       expect(resumeAttempts, 3);
       expect(connection.stalled, isTrue);
       expect(connection.lastError, isNotNull);
-      expect(connection.debugWaitingForLink, isFalse);
+      expect(connection.debugLinkListenerCount, 1);
       expect(
         logs.any((l) => l.contains('redial error') && l.contains('stalled=')),
         isTrue,
@@ -257,7 +247,7 @@ void main() {
       // Ensure no further attempts fire after stalling.
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(resumeAttempts, 3);
-      expect(connection.debugWaitingForLink, isFalse);
+      expect(connection.debugLinkListenerCount, 1);
     });
 
     test('Windows redial catches non-SshConnectException during dial(), trips '
@@ -328,7 +318,7 @@ void main() {
       final connection = await launcher.connect(SshTarget.parse('win'));
       addTearDown(connection.close);
       expect(connection.linked, isTrue);
-      expect(connection.debugWaitingForLink, isFalse);
+      expect(connection.debugLinkListenerCount, 1);
 
       final stalled = connection.changes.firstWhere((_) => connection.stalled);
       // Exit 255 = connection lost (not daemon gone).
@@ -338,7 +328,7 @@ void main() {
       expect(redialAttempts, 3);
       expect(connection.stalled, isTrue);
       expect(connection.lastError, isNotNull);
-      expect(connection.debugWaitingForLink, isFalse);
+      expect(connection.debugLinkListenerCount, 1);
       expect(
         logs.any(
           (l) =>
@@ -355,7 +345,7 @@ void main() {
       );
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(redialAttempts, 3);
-      expect(connection.debugWaitingForLink, isFalse);
+      expect(connection.debugLinkListenerCount, 1);
     });
 
     test(
@@ -421,7 +411,7 @@ void main() {
 
         final connection = await launcher.connect(SshTarget.parse('win'));
         addTearDown(connection.close);
-        expect(connection.debugWaitingForLink, isFalse);
+        expect(connection.debugLinkListenerCount, 1);
 
         final stalled = connection.changes.firstWhere(
           (_) => connection.stalled,
@@ -431,7 +421,7 @@ void main() {
 
         expect(forwardCalls, 5); // 1 initial + 4 redials
         expect(connection.stalled, isTrue);
-        expect(connection.debugWaitingForLink, isFalse);
+        expect(connection.debugLinkListenerCount, 1);
       },
     );
 
@@ -478,7 +468,7 @@ void main() {
 
         final connection = await launcher.connect(SshTarget.parse('dev'));
         addTearDown(connection.close);
-        expect(connection.debugWaitingForLink, isFalse);
+        expect(connection.debugLinkListenerCount, 1);
 
         final stalled = connection.changes.firstWhere(
           (_) => connection.stalled,
@@ -488,7 +478,7 @@ void main() {
 
         expect(resumeCalls, 4);
         expect(connection.stalled, isTrue);
-        expect(connection.debugWaitingForLink, isFalse);
+        expect(connection.debugLinkListenerCount, 1);
       },
     );
 
@@ -555,7 +545,7 @@ void main() {
       expect(secondAskpassScript, isNotNull);
       expect(secondAskpassScript, isNot(firstAskpassScript));
       expect(File(secondAskpassScript!).existsSync(), isTrue);
-      expect(connection.debugWaitingForLink, isFalse);
+      expect(connection.debugLinkListenerCount, 1);
     });
 
     test('resumeCommand is shell-safe and signals server_missing when binary '

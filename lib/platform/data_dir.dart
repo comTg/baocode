@@ -124,6 +124,36 @@ class DataDirectory {
   /// (`publisher.name-version/`, `extensions.json`).
   String get extensionsDir => p.join(path, 'extensions');
 
+  /// Installed kernel plugins, their extracted runtime host, and staging data
+  /// (see lib/kernel/plugins/).
+  String get kernelsDir => p.join(path, 'kernels');
+
+  /// Managed Bun runtime used to execute kernel plugins when no system Bun
+  /// executable is configured or found.
+  String get bunDir => p.join(path, 'tools', 'bun');
+
+  /// BaoCode-managed CLI shims prepended to child process `PATH` (e.g.
+  /// `baocode-schedule`, `rg`).
+  String get binDir => p.join(path, 'bin');
+
+  /// Persistent task schedules managed by BaoCode's built-in CLI scheduler.
+  String get schedulesFile => p.join(path, 'schedules.json');
+
+  /// Root directory holding BaoCode-managed skills injected per session via
+  /// `--add-dir` / `extraSkillDirs` (keeping `~/.claude/skills/` untouched).
+  /// Layout: `<bundledSkillsDir>/.claude/skills/<name>/SKILL.md`.
+  String get bundledSkillsDir => p.join(path, 'bundled-skills');
+
+  /// The `skills/` directory inside [bundledSkillsDir], if it exists.
+  String? get existingBundledSkillsPath {
+    final dir = p.join(bundledSkillsDir, '.claude', 'skills');
+    return Directory(dir).existsSync() ? dir : null;
+  }
+
+  /// [bundledSkillsDir] if its `.claude/skills` directory exists.
+  String? get existingBundledSkillsDir =>
+      existingBundledSkillsPath == null ? null : bundledSkillsDir;
+
   /// What the browser's bridge keeps (see lib/browser/): `connected`, the
   /// mark that a browser has connected once.
   String get browserDir => p.join(path, 'browser');
@@ -136,6 +166,12 @@ class DataDirectory {
   /// lib/images/image_tools.dart): kept, as the conversations that show
   /// them are.
   String get imagesDir => p.join(path, 'images');
+
+  /// Downloaded on-device ML models (e.g. `models/tinyasr/`).
+  String get modelsDir => p.join(path, 'models');
+
+  /// On-device `tinyasr` speech recognition and language ID model cache.
+  String get tinyasrModelsDir => p.join(modelsDir, 'tinyasr');
 
   /// The app's own entries, all others' left alone: what moving the folder
   /// copies and removing old data deletes.
@@ -153,8 +189,13 @@ class DataDirectory {
     'workspaces',
     'logs',
     'extensions',
+    'kernels',
+    'tools',
+    'bundled-skills',
     'browser',
     'images',
+    'models',
+    'schedules.json',
     // Where the providers' keys are kept where the system has no keychain
     // of its own (Windows' DPAPI files, Linux's fallback; see
     // secret_store_io.dart). Moving the folder without it left the
@@ -427,5 +468,28 @@ bool canWriteIn(String path) {
     return true;
   } on FileSystemException {
     return false;
+  }
+}
+
+/// Removes a legacy BaoCode-managed skill directory under
+/// `<legacyConfigDir>/skills/<name>` if and only if its `SKILL.md` already
+/// exists and still contains [marker]. Never creates any directory under
+/// [legacyConfigDir], and leaves customized copies (without [marker]) intact.
+Future<void> removeLegacyManagedSkill({
+  required String legacyConfigDir,
+  required String name,
+  required String marker,
+}) async {
+  if (legacyConfigDir.isEmpty) return;
+  final dir = Directory(p.join(legacyConfigDir, 'skills', name));
+  final file = File(p.join(dir.path, 'SKILL.md'));
+  try {
+    if (FileSystemEntity.isLinkSync(dir.path)) return;
+    if (!await file.exists()) return;
+    final text = await file.readAsString();
+    if (!text.contains(marker)) return;
+    await dir.delete(recursive: true);
+  } on FileSystemException {
+    // Best-effort migration cleanup; do not block skill installation.
   }
 }

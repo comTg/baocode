@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../../l10n/l10n.dart';
-import '../chat_feed.dart';
+import '../chat_feed.dart' show StartsPlan;
 import '../chat_session.dart';
 import '../composer/session_model_picker.dart';
 import '../panels/interaction_panel.dart' show PanelButton;
@@ -11,34 +11,65 @@ import '../panels/interaction_panel.dart' show PanelButton;
 class PlanStartScope extends InheritedWidget {
   const PlanStartScope({
     super.key,
-    required this.session,
+    required ChatSession this.session,
     required super.child,
-  });
+  }) : linked = null;
 
-  final StartsPlan session;
+  const PlanStartScope.linked({
+    super.key,
+    required StartsPlan this.linked,
+    required super.child,
+  }) : session = null;
 
-  static StartsPlan? maybeOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<PlanStartScope>()?.session;
+  final ChatSession? session;
+  final StartsPlan? linked;
+
+  static PlanStartScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<PlanStartScope>();
+
+  /// The bar that starts the plan in [path] there.
+  Widget bar({required String path, required EdgeInsets padding}) =>
+      switch (session) {
+        final session? => PlanStartBar(
+          session: session,
+          path: path,
+          padding: padding,
+        ),
+        null => PlanStartBar.linked(
+          linked: linked!,
+          path: path,
+          padding: padding,
+        ),
+      };
 
   @override
   bool updateShouldNotify(PlanStartScope oldWidget) =>
-      session != oldWidget.session;
+      session != oldWidget.session || linked != oldWidget.linked;
 }
 
-/// Starts [session]'s plan awaiting (see [StartsPlan.startPlan]), with
-/// the model picked beside the button where it is this machine's. Nothing
-/// while none awaits, nor, [path] given, while the one awaiting is in
-/// another file.
+/// Starts [session]'s plan awaiting (see [ChatSession.startPlan]), with
+/// the model picked beside the button. Nothing while none awaits, nor,
+/// [path] given, while the one awaiting is in another file.
 class PlanStartBar extends StatelessWidget {
   const PlanStartBar({
     super.key,
-    required this.session,
+    required ChatSession this.session,
     this.path,
     this.padding = EdgeInsets.zero,
     this.maxPickerWidth,
-  });
+  }) : linked = null;
 
-  final StartsPlan session;
+  /// A linked desktop's, its model picked in its composer.
+  const PlanStartBar.linked({
+    super.key,
+    required StartsPlan this.linked,
+    this.path,
+    this.padding = EdgeInsets.zero,
+  }) : session = null,
+       maxPickerWidth = null;
+
+  final ChatSession? session;
+  final StartsPlan? linked;
   final String? path;
 
   /// Around it, where it shows.
@@ -51,18 +82,20 @@ class PlanStartBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: session,
+    listenable: session ?? linked!,
     builder: (context, _) {
-      final plan = session.awaitingPlan;
+      final plan = session != null
+          ? session!.awaitingPlan
+          : linked!.awaitingPlan;
       if (plan == null || (path != null && plan.path != path)) {
         return const SizedBox.shrink();
       }
       final l10n = context.l10n;
-      // A linked desktop's conversation picks its model in its composer.
       final picker = switch (session) {
-        final ChatSession session => SessionModelPicker(session: session),
-        _ => null,
+        final session? => SessionModelPicker(session: session),
+        null => null,
       };
+      final canStart = session?.canStartPlan ?? linked!.canStartPlan;
       final bar = Row(
         mainAxisAlignment: MainAxisAlignment.end,
         mainAxisSize: maxPickerWidth == null
@@ -84,8 +117,10 @@ class PlanStartBar extends StatelessWidget {
             tooltip: l10n.planStartHint,
             primary: true,
             // Not while the turn that put it is still under way.
-            onTap: session.canStartPlan
-                ? () => session.startPlan(l10n.planStartMessage)
+            onTap: canStart
+                ? () => session != null
+                      ? session!.startPlan(l10n.planStartMessage)
+                      : linked!.startPlan(l10n.planStartMessage)
                 : null,
           ),
         ],

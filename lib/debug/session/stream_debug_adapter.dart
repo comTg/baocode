@@ -20,7 +20,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show endProcess, killProcessTree;
+import 'package:bao_remote/local.dart'
+    show
+        IsolateProcess,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 
 import '../common/debug_types.dart';
 import 'dap_framing.dart';
@@ -55,7 +60,7 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
   Future<void> start() async {
     final Process process;
     try {
-      process = await Process.start(
+      process = await IsolateProcess.start(
         executable,
         arguments,
         workingDirectory: workingDirectory,
@@ -66,6 +71,9 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
       rethrow;
     }
     _process = process;
+    if (process is! IsolateProcess) {
+      trackManagedChildProcess(process.pid);
+    }
     final reader = DapMessageReader(
       onMessage: acceptMessage,
       onError: fireError,
@@ -99,12 +107,13 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
   Future<void> stop() async {
     final process = _process;
     if (process == null) return;
-    // Give it a moment to exit on its own (after `disconnect`), then end it
-    // with what it started.
-    await endProcess(
-      process,
-      signal: false,
-      patience: const Duration(seconds: 2),
+    await stopProcessTree(
+      process.pid,
+      exited: process.exitCode.then<void>((_) {}),
+      timeout: const Duration(seconds: 2),
+      terminateJob: isolateProcessJobTerminator(process),
+      gracefulClose: () => process.stdin.close().catchError((Object _) {}),
+      gracefulTimeout: const Duration(seconds: 2),
     );
   }
 
@@ -112,8 +121,18 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
   void dispose() {
     unawaited(_stdout?.cancel());
     unawaited(_stderr?.cancel());
-    if (_process case final process?) unawaited(killProcessTree(process.pid));
+    final process = _process;
     _process = null;
+    if (process != null) {
+      unawaited(
+        stopProcessTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          force: true,
+          terminateJob: isolateProcessJobTerminator(process),
+        ),
+      );
+    }
     super.dispose();
   }
 }

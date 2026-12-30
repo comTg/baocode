@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import '../platform/process_isolate.dart' show runCommandOnProcessIsolate;
 import 'ssh_launcher.dart' show SshTarget;
 
 /// What `ssh` asks while signing in to [target]: a password, a key's
@@ -141,12 +142,9 @@ exit 0
       windows ? const ['askpass.cmd', 'askpass.ps1'] : const ['askpass.sh'];
 
   Future<bool> _isRootIntact(Directory root) async {
-    final type = await FileSystemEntity.type(root.path, followLinks: false);
-    if (type != FileSystemEntityType.directory) return false;
+    if (!await root.exists()) return false;
     for (final name in _scriptFiles) {
-      final path = p.join(root.path, name);
-      final type = await FileSystemEntity.type(path, followLinks: false);
-      if (type != FileSystemEntityType.file) return false;
+      if (!await File(p.join(root.path, name)).exists()) return false;
     }
     return true;
   }
@@ -164,7 +162,11 @@ exit 0
           } else {
             await file.writeAsString(script, flush: true);
             if (!Platform.isWindows) {
-              await Process.run('chmod', ['700', root.path, file.path]);
+              await runCommandOnProcessIsolate('chmod', [
+                '700',
+                root.path,
+                file.path,
+              ]);
             }
           }
           return root;
@@ -205,8 +207,7 @@ exit 0
       final (handle, root) = await _ensureFolder();
       final runDir = Directory(p.join(root.path, '${_runs++}'));
       try {
-        // Never recreate a removed private root with default permissions.
-        final folder = await runDir.create();
+        final folder = await runDir.create(recursive: true);
         if (!await _isRootIntact(root)) {
           // Helper scripts disappeared concurrently while recreating the run
           // directory (e.g. external %TEMP% cleanup TOCTOU race).

@@ -3,7 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
-import 'package:bao_remote/local.dart' show killProcessTree;
+import 'package:bao_remote/local.dart'
+    show
+        IsolateProcess,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../chat/chat_models.dart' show ImageAttachment;
@@ -13,15 +18,12 @@ import '../../models/model_providers.dart';
 import '../../network/network_proxy_io.dart';
 import '../../network/tls.dart';
 import '../../usage/usage_ledger.dart';
-import '../acp/acp_connection.dart';
-import '../antigravity/agy_runtime.dart';
 import 'claude_core_setting.dart';
 import 'claude_environment.dart';
 import 'claude_haiku.dart';
 import 'claude_settings_file.dart';
 import 'local_claude_io.dart';
-
-export '../grok/grok_transport_io.dart' show timeGrokAnswer;
+import 'process_transport_io.dart';
 
 /// `claude -p --model haiku`: the prompt on stdin, one JSON result on
 /// stdout. No tools, MCP servers or slash commands, and no session kept;
@@ -119,220 +121,6 @@ Future<ClaudeTimedAnswer> timeClaudeAnswer(
   return timer.answer(stderr, code);
 }
 
-/// As [timeClaudeAnswer], spoken over ACP to Google's Antigravity CLI (`agy`):
-/// starts an isolated session outside any project, selects [model] via
-/// `session/set_config_option`, times the streamed `agent_message_chunk` reply
-/// to [prompt], and deletes the temporary session once done.
-Future<ClaudeTimedAnswer> timeAgyAnswer(
-  String system,
-  String prompt, {
-  required String model,
-  Future<void>? cancel,
-  AgyRuntime? runtime,
-  String? cwd,
-  Duration setupTimeout = const Duration(seconds: 60),
-  Duration timeout = const Duration(minutes: 3),
-}) async {
-  final agy = runtime ?? AgyRuntime.local;
-  var cancelled = false;
-  AcpConnection? connection;
-  String? sessionId;
-  unawaited(
-    cancel?.then((_) {
-      cancelled = true;
-      if (sessionId case final id?) {
-        connection?.notify('session/cancel', {'sessionId': id});
-      }
-      connection?.close();
-    }),
-  );
-
-  try {
-    if (await agy.version() == null) {
-      throw const ClaudeHaikuException(
-        'Antigravity is not installed. Install it in Settings → Models → Antigravity.',
-      );
-    }
-    if (cancelled) throw const ClaudeHaikuCancelled();
-
-    final workDir = cwd ?? Directory.systemTemp.resolveSymbolicLinksSync();
-    final transport = await agy.start(workDir);
-    if (cancelled) {
-      transport.close();
-      throw const ClaudeHaikuCancelled();
-    }
-
-    final clock = Stopwatch();
-    final reply = StringBuffer();
-    Duration? firstText;
-    Duration? lastText;
-    int? streamedOutputTokens;
-
-    connection = AcpConnection(
-      transport,
-      onRequest: (method, params) async {
-        if (method == 'elicitation/create') {
-          return const {'action': 'decline'};
-        }
-        if (method == 'session/request_permission') {
-          final options = [
-            for (final option in params['options'] as List? ?? const [])
-              if (option is Map) option.cast<String, Object?>(),
-          ];
-          String? optionOf(String kind) => options
-              .where((option) => option['kind'] == kind)
-              .map((option) => option['optionId'] as String?)
-              .firstOrNull;
-          final reject = optionOf('reject_once') ?? optionOf('reject_always');
-          return reject == null
-              ? const {
-                  'outcome': {'outcome': 'cancelled'},
-                }
-              : {
-                  'outcome': {'outcome': 'selected', 'optionId': reject},
-                };
-        }
-        throw AcpError(-32601, 'Method not found: $method');
-      },
-      onNotification: (method, params) {
-        if (method != 'session/update') return;
-        if (sessionId == null || params['sessionId'] != sessionId) return;
-        final update = (params['update'] as Map?)?.cast<String, Object?>();
-        if (update == null) return;
-        switch (update['sessionUpdate']) {
-          case 'agent_message_chunk':
-            final text = switch (update['content']) {
-              {'type': 'text', 'text': final String text} => text,
-              _ => '',
-            };
-            if (text.isNotEmpty) {
-              final at = clock.elapsed;
-              firstText ??= at;
-              lastText = at;
-              reply.write(text);
-            }
-          case 'usage_update':
-            if (update['outputTokens'] case final num output when output > 0) {
-              streamedOutputTokens =
-                  (streamedOutputTokens ?? 0) + output.toInt();
-            }
-        }
-      },
-    );
-
-    await connection.request('initialize', agyHello).timeout(setupTimeout);
-    if (cancelled) throw const ClaudeHaikuCancelled();
-
-    final started = await connection
-        .request('session/new', {
-          'cwd': workDir,
-          'mcpServers': const <Map<String, Object?>>[],
-          if (system.isNotEmpty)
-            '_meta': {
-              'antigravity': {
-                'systemPrompt': {'append': system},
-              },
-            },
-        })
-        .timeout(setupTimeout);
-    final id = started['sessionId'] as String?;
-    if (id == null || id.isEmpty) {
-      throw const ClaudeHaikuException('Antigravity started no session.');
-    }
-    sessionId = id;
-    if (cancelled) throw const ClaudeHaikuCancelled();
-
-    await connection
-        .request('session/set_config_option', {
-          'sessionId': sessionId,
-          'configId': 'model',
-          'value': model,
-        })
-        .timeout(setupTimeout);
-    if (cancelled) throw const ClaudeHaikuCancelled();
-
-    clock.start();
-    final response = await connection
-        .request('session/prompt', {
-          'sessionId': sessionId,
-          'prompt': [
-            {'type': 'text', 'text': prompt},
-          ],
-        })
-        .timeout(timeout);
-    if (cancelled) throw const ClaudeHaikuCancelled();
-
-    final text = reply.toString();
-    if (text.trim().isEmpty) {
-      throw const ClaudeHaikuException('Antigravity gave no answer.');
-    }
-    final responseOutputTokens = switch (response['usage']) {
-      {'outputTokens': final num output} when output > 0 => output.toInt(),
-      _ => null,
-    };
-    final first = firstText ?? lastText ?? clock.elapsed;
-    final last = lastText ?? first;
-    return ClaudeTimedAnswer(
-      text,
-      firstText: first,
-      lastText: last,
-      outputTokens: responseOutputTokens ?? streamedOutputTokens,
-    );
-  } on ClaudeHaikuCancelled {
-    rethrow;
-  } on ClaudeHaikuException {
-    rethrow;
-  } on AgyUnavailable catch (error) {
-    if (cancelled) throw const ClaudeHaikuCancelled();
-    throw ClaudeHaikuException(
-      error.signIn
-          ? 'Sign in to Antigravity in Settings → Models → Antigravity.'
-          : '$error',
-    );
-  } on TimeoutException {
-    if (cancelled) throw const ClaudeHaikuCancelled();
-    throw const ClaudeHaikuException('Antigravity took too long to answer.');
-  } on AcpError catch (error) {
-    if (cancelled) throw const ClaudeHaikuCancelled();
-    String? stderr;
-    if (error.closed && connection != null) {
-      try {
-        final exit = await connection.exited.timeout(
-          const Duration(seconds: 1),
-        );
-        final trimmed = exit.stderr.trim();
-        if (trimmed.isNotEmpty) stderr = trimmed;
-      } on Object {
-        // Exit details unavailable.
-      }
-    }
-    throw ClaudeHaikuException(
-      stderr ?? _acpErrorMessage(error.message, error.data),
-    );
-  } finally {
-    connection?.close();
-    try {
-      await connection?.exited.timeout(const Duration(seconds: 5));
-    } on Object {
-      // Best-effort wait before removing session files.
-    }
-    if (sessionId case final id?) {
-      try {
-        await agy.deleteSession(id);
-      } on Object {
-        // Best-effort cleanup of the temporary test session.
-      }
-    }
-  }
-}
-
-String _acpErrorMessage(String message, Object? data) => switch (data) {
-  final String detail when detail.isNotEmpty => '$message: $detail',
-  {'details': final String detail} when detail.isNotEmpty =>
-    '$message: $detail',
-  _ => message,
-};
-
 /// Runs Claude Code, giving each line it prints to [onLine]: what it
 /// wrote to stderr and exited with.
 Future<(String, int)> _run(
@@ -367,10 +155,21 @@ Future<(String, int)> _run(
   unawaited(
     cancel?.then((_) {
       cancelled = true;
-      if (started case final process?) unawaited(killProcessTree(process.pid));
+      final proc = started;
+      if (proc != null) {
+        unawaited(
+          stopProcessTree(
+            proc.pid,
+            exited: proc.exitCode.then<void>((_) {}),
+            terminateJob: isolateProcessJobTerminator(proc),
+          ),
+        );
+      }
     }),
   );
   final cli = await LocalClaude.locate(install: false);
+  if (cancelled) throw const ClaudeHaikuCancelled();
+  await ProcessTransport.ensureOnboarding(cli.environment);
   if (cancelled) throw const ClaudeHaikuCancelled();
   // In a file: it may hold a provider's key, and a shell (Windows') would
   // mangle it on the command line. Disable commit/PR attribution so auxiliary
@@ -393,7 +192,7 @@ Future<(String, int)> _run(
   }
   final Process process;
   try {
-    process = await Process.start(
+    process = await IsolateProcess.start(
       cli.executable,
       claudeHaikuArguments(
         system,
@@ -426,14 +225,20 @@ Future<(String, int)> _run(
     throw ClaudeHaikuException('Claude Code could not start: ${error.message}');
   }
   started = process;
+  if (process is! IsolateProcess) {
+    trackManagedChildProcess(process.pid);
+  }
   unawaited(
-    process.exitCode.then((_) {
-      started = null;
-      return ClaudeSettingsFile.delete(settingsFile);
-    }),
+    process.exitCode.then((_) => ClaudeSettingsFile.delete(settingsFile)),
   );
   if (cancelled) {
-    unawaited(killProcessTree(process.pid));
+    unawaited(
+      stopProcessTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        terminateJob: isolateProcessJobTerminator(process),
+      ),
+    );
     unawaited(process.stdin.close().catchError((Object _) {}));
     unawaited(process.stdout.drain<void>().catchError((Object _) {}));
     unawaited(process.stderr.drain<void>().catchError((Object _) {}));
@@ -453,7 +258,14 @@ Future<(String, int)> _run(
     // Looking at files takes turns.
     Duration(minutes: tools == null ? 2 : 5),
     onTimeout: () {
-      unawaited(killProcessTree(process.pid, force: true));
+      unawaited(
+        stopProcessTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          force: true,
+          terminateJob: isolateProcessJobTerminator(process),
+        ),
+      );
       throw const ClaudeHaikuException('Claude Code took too long to answer.');
     },
   );

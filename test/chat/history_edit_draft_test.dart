@@ -276,52 +276,28 @@ void main() {
     await _disposeChat(tester);
   });
 
-  testWidgets('pasted image survives blur and switching messages', (
+  testWidgets('attached image change keeps history editor open on blur', (
     tester,
   ) async {
-    final (:session, cli: _) = await _pumpChat(tester, twoTurns: true);
+    await _pumpChat(tester);
     await _openEdit(tester, _firstMessage);
 
-    const channel = MethodChannel('baocode/window');
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      return switch (call.method) {
-        'readPasteboardImages' => [
-          {'bytes': _tinyPng, 'type': 'image/png'},
-        ],
-        _ => null,
-      };
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final editor = find.descendant(
-      of: _historyEditor(),
-      matching: find.byType(MarkdownEditor),
-    );
-    await tester.runAsync(
-      () => tester.state<MarkdownEditorState>(editor).paste(),
-    );
+    final controller = _historyEditorController(tester);
+    final imageEmbed = ComposerImageEmbed.of(99).atom;
+    controller.replace(controller.length, controller.length, ' $imageEmbed');
     await tester.pumpAndSettle();
-    final pasted = session.editing!.draft.images.single;
-    expect(pasted.bytes, isNotEmpty);
 
     await _clickOutside(tester);
     expect(_historyEditor(), findsOneWidget);
-    await _openEdit(tester, _secondMessage);
-    await _openEdit(tester, _firstMessage);
-    expect(session.editing!.draft.images.single, same(pasted));
-    expect(
-      _historyEditorController(tester).text,
-      contains(ComposerImageEmbed.of(pasted.number!).atom),
-    );
+    expect(_historyEditorController(tester).text, contains(imageEmbed));
     await _disposeChat(tester);
-  }, variant: TargetPlatformVariant.desktop());
+  });
 
   testWidgets('removing an existing image keeps history editor open on blur', (
     tester,
   ) async {
-    final (:session, cli: _) = await _pumpChat(
+    await _pumpChat(
       tester,
-      twoTurns: true,
       firstImages: [
         ImageAttachment(bytes: _tinyPng, mediaType: 'image/png', number: 1),
       ],
@@ -329,9 +305,8 @@ void main() {
     await _openEdit(tester, _firstMessage);
 
     final controller = _historyEditorController(tester);
-    final original = controller.text;
     final imageEmbed = ComposerImageEmbed.of(1).atom;
-    final at = original.indexOf(imageEmbed);
+    final at = controller.text.indexOf(imageEmbed);
     expect(at, greaterThanOrEqualTo(0));
     controller.replace(at, at + imageEmbed.length, '');
     await tester.pumpAndSettle();
@@ -339,15 +314,6 @@ void main() {
     await _clickOutside(tester);
     expect(_historyEditor(), findsOneWidget);
     expect(_historyEditorController(tester).text, isNot(contains(imageEmbed)));
-    await _openEdit(tester, _secondMessage);
-    await _openEdit(tester, _firstMessage);
-    expect(session.editing!.draft.images, isEmpty);
-    final reopened = _historyEditorController(tester);
-    reopened.replace(0, reopened.length, original);
-    await tester.pump();
-    expect(session.editing!.draft.images.single.number, 1);
-    await _clickOutside(tester);
-    expect(_historyEditor(), findsNothing);
     await _disposeChat(tester);
   });
 
@@ -387,24 +353,12 @@ void main() {
       await _clickOutside(tester);
       expect(_historyEditor(), findsOneWidget);
 
-      final dock = find.byWidgetPredicate(
-        (widget) => widget is ChatComposer && widget.onSubmit == null,
+      // Sending a new turn replaces the live state and clears edit drafts.
+      session.send(
+        const ComposerMessage(text: 'Fresh message'),
+        fromUser: true,
       );
-      final dockEditor = find.descendant(
-        of: dock,
-        matching: find.byType(MarkdownEditor),
-      );
-      await tester.tap(dockEditor, kind: PointerDeviceKind.mouse);
-      await tester.pump();
-      expect(_historyEditor(), findsOneWidget);
-      final input =
-          tester.widget<MarkdownEditor>(dockEditor).controller
-              as ComposerController;
-      input.replace(0, 0, 'Fresh message');
-      final seq = session.userSendSeq;
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(session.userSendSeq, seq + 1);
       expect(_historyEditor(), findsNothing);
 
       session.stop();
@@ -743,15 +697,11 @@ void main() {
     final second = _historyEditorController(tester);
     second.replace(second.length, second.length, ' edited');
     await tester.pump();
-    final seq = session.userSendSeq;
     await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expect(cli.requests('rewind_conversation'), hasLength(1));
-    expect(session.userSendSeq, seq);
-    expect(_historyEditor(), findsNothing);
 
-    // Let the edited turn finish.
+    // Let rewind finish and the edited turn start.
     cli.push({
       'type': 'assistant',
       'message': {
@@ -879,71 +829,30 @@ void main() {
   );
 
   testWidgets(
-    'earlier pages move active and saved drafts, including while away',
-    (tester) async {
-      tester.view.physicalSize = const Size(1000, 720);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final (:session, :kernel) = _asyncSession();
-      Future<void> showHistory() => tester.pumpWidget(
-        MaterialApp(
-          theme: buildAppTheme(),
-          home: ChatScreen(session: session, embedded: true),
-        ),
-      );
-      await showHistory();
-      kernel.emitTurn(_firstMessage, _replyText);
-      kernel.emitTurn(_secondMessage, 'Second reply');
-      await tester.pumpAndSettle();
-      await _openEdit(tester, _firstMessage);
-      final first = _historyEditorController(tester);
-      first.replace(first.length, first.length, ' draft');
-      await tester.pump();
-      await _openEdit(tester, _secondMessage);
-      final second = _historyEditorController(tester);
-      second.replace(second.length, second.length, ' draft');
-      await tester.pump();
-
-      final index = session.editing!.index;
-      kernel.prepend('Earlier prompt');
-      await tester.pumpAndSettle();
-      expect(session.editing!.index, index + 1);
-      expect(_historyEditorController(tester).text, '$_secondMessage draft');
-      await _disposeChat(tester);
-
-      kernel.prepend('Oldest prompt');
-      await tester.pump();
-      await showHistory();
-      await tester.pumpAndSettle();
-      expect(session.editing!.index, index + 2);
-      expect(_historyEditorController(tester).text, '$_secondMessage draft');
-      await _openEdit(tester, _firstMessage);
-      expect(_historyEditorController(tester).text, '$_firstMessage draft');
-
-      await _disposeChat(tester);
-      session.send(
-        const ComposerMessage(text: 'Sent while away'),
-        fromUser: true,
-      );
-      await showHistory();
-      await tester.pumpAndSettle();
-      expect(_historyEditor(), findsNothing);
-      await _openEdit(tester, _firstMessage);
-      expect(_historyEditorController(tester).text, _firstMessage);
-      await _openEdit(tester, _secondMessage);
-      expect(_historyEditorController(tester).text, _secondMessage);
-      await _disposeChat(tester);
-    },
-  );
-
-  testWidgets(
     'async kernel user send closes editor immediately without clearing later draft on delayed event',
     (tester) async {
       tester.view.physicalSize = const Size(1000, 720);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
 
-      final (:session, :kernel) = _asyncSession();
+      late final _AsyncFakeKernel kernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'async-fake',
+        label: 'Async Fake',
+        icon: Icons.bolt,
+        description: '',
+        create: (_) {
+          kernel = _AsyncFakeKernel(descriptor);
+          return kernel;
+        },
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -996,25 +905,6 @@ void main() {
   );
 }
 
-({ChatSession session, _AsyncFakeKernel kernel}) _asyncSession() {
-  late final _AsyncFakeKernel kernel;
-  late final KernelDescriptor descriptor;
-  descriptor = KernelDescriptor(
-    id: 'async-fake',
-    label: 'Async Fake',
-    icon: Icons.bolt,
-    description: '',
-    create: (_) => kernel = _AsyncFakeKernel(descriptor),
-  );
-  final session = ChatSession(
-    kernel: descriptor,
-    kernels: [descriptor],
-    historyCount: 0,
-  );
-  addTearDown(session.dispose);
-  return (session: session, kernel: kernel);
-}
-
 class _AsyncFakeKernel
     with KernelEventSource
     implements AgentKernel, RewindsConversation {
@@ -1035,7 +925,7 @@ class _AsyncFakeKernel
 
   @override
   void send(KernelTurn turn) {
-    // Deliberately emit nothing synchronously.
+    // Deliberately emit nothing synchronously (simulates PluginKernel).
     _pending = turn;
   }
 
@@ -1045,12 +935,6 @@ class _AsyncFakeKernel
     emit(ItemUpserted(++_seq, turnId, UserMessageItem(text: prompt)));
     emit(ItemUpserted(++_seq, 'a-$_seq', AssistantTextItem(reply)));
     emit(TurnEnded(++_seq, turnId, interrupted: false));
-  }
-
-  void prepend(String text) {
-    emit(
-      HistoryPrepended(++_seq, [('old-$_seq', UserMessageItem(text: text))]),
-    );
   }
 
   void emitDelayedSend() {
@@ -1082,7 +966,7 @@ class _AsyncFakeKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   Future<void> get stopped => Future.value();

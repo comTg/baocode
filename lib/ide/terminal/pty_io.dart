@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:bao_remote/files.dart' show windowsAppExecutionAliasExists;
+import 'package:bao_remote/local.dart'
+    show posixKillProcessGroup, posixPgidOf, runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -15,13 +17,28 @@ import 'terminal_shell.dart';
 
 abstract final class PtyProcesses {
   /// Where the running terminal processes are kept track of across runs. A
-  /// leftover is hung up, as closing its terminal would have: it alone, as
-  /// what the user started from it may be to go on.
+  /// leftover is hung up, as closing its terminal would have: its shell alone,
+  /// as what the user started apart from it is to go on. So neither is it in
+  /// the app's job, which would end all of them as the app quits.
   @visibleForTesting
   static ChildProcessRegistry registry = ChildProcessRegistry(
     file: File(DataDirectory.current.processRegistryFile('pty')),
-    signal: (pid) => Process.killPid(pid, ProcessSignal.sighup),
+    signal: _reapTerminal,
+    holdsInAppJob: false,
   );
+
+  static bool _reapTerminal(int childPid) {
+    // Windows has no hanging up: the shell is ended.
+    if (Platform.isWindows) return Process.killPid(childPid);
+    // Shells spawned by bao_pty call setsid() so pgid == pid; verify before
+    // signaling the process group so a non-leader PID never targets another
+    // group.
+    if (posixPgidOf(childPid) == childPid) {
+      posixKillProcessGroup(childPid, ProcessSignal.sighup);
+    }
+    Process.killPid(childPid, ProcessSignal.sighup);
+    return true;
+  }
 
   static final Set<Pty> _live = {};
 
@@ -49,7 +66,9 @@ abstract final class PtyProcesses {
 
   static Future<List<String>> _readMacOSLocales() async {
     try {
-      final result = await Process.run('/usr/bin/locale', ['-a']);
+      final result = await runCommandOnProcessIsolate('/usr/bin/locale', [
+        '-a',
+      ]);
       if (result.exitCode == 0) {
         final names = (result.stdout as String).split(RegExp(r'\s+'));
         if (names.any((name) => name.contains('UTF-8'))) return names;

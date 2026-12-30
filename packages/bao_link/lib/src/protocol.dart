@@ -25,7 +25,6 @@ abstract final class LinkMethods {
   /// `"sessionUsage": true` offers [sessionUsage].
   /// `"queueHold": true` offers [setQueuedHeld] and the `held` flag on queued rows.
   /// `"chatActions": true` offers [editQueued], [chatMentions] and [chatCommand].
-  /// `"qoderUsage": true` opts into the model catalog refresh variant of [quota].
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
@@ -35,6 +34,10 @@ abstract final class LinkMethods {
 
   /// The phone unpairs itself.
   static const unpair = 'unpair';
+
+  /// `{}`: minimal liveness probe answered with `{"ok": true, "ts": <epochMs>}`.
+  /// Intended for fast foreground resume checks instead of requesting full [state].
+  static const ping = 'ping';
 
   /// `{}`: the [LinkState] now; [LinkEvents.state] follows each change.
   static const state = 'state';
@@ -131,7 +134,7 @@ abstract final class LinkMethods {
 
   /// `{"session", "id", "held": bool}`: marks the queued message `id` as held
   /// (待定, will not auto-send when the turn ends) or restores it to auto-send.
-  /// Answered with `{"changed": bool}`. `unknown` from a desktop
+  /// Answered with `{"changed": bool, "id"?: String}`. `unknown` from a desktop
   /// before held-queue support.
   static const setQueuedHeld = 'setQueuedHeld';
 
@@ -154,8 +157,7 @@ abstract final class LinkMethods {
 
   /// `{"session"}`: the quota of the session's model's accounts asked
   /// again ([LinkSessionUpdate.quota]); answered once it came, the update
-  /// following. With `"models": true`, refresh Qoder reference multipliers for
-  /// the session's model options instead (desktop hosts advertising `qoderUsage`).
+  /// following.
   static const quota = 'quota';
 
   /// `{"session", "title"}`.
@@ -325,23 +327,6 @@ abstract final class LinkMethods {
   /// clears them.
   static const setBotSelf = 'setBotSelf';
 
-  /// `{}`: the scheduled tasks, `{"schedules": [LinkSchedule]}`, with
-  /// `"elsewhere": true` where another copy of the app runs them (they are
-  /// not to be changed then); [LinkEvents.schedules] follows each change
-  /// from then on. `unknown` from a desktop before them.
-  static const schedules = 'schedules';
-
-  /// `{"schedule", "enabled"}`: turned on or off; answered with the
-  /// [LinkSchedule] as it then is (one with no time to come stays off).
-  static const setSchedule = 'setSchedule';
-
-  /// `{"schedule"}`: run now, its times left as they are; `busy` while a
-  /// run of it is under way.
-  static const runSchedule = 'runSchedule';
-
-  /// `{"schedule"}`: deleted; the agents it started stay.
-  static const deleteSchedule = 'deleteSchedule';
-
   /// `{"name", "gender", "signature", "picture"?}`: who the user is, as
   /// their phone's profile says, for their bots to know (`picture`,
   /// `{"data" (base64), "type"}` at most [LinkLimits.avatar], none for
@@ -426,6 +411,16 @@ abstract final class LinkMethods {
   /// from a desktop before it.
   static const screenSetResolution = 'screenSetResolution';
 
+  /// `{"text", "session"?, "project"?, "id"?}` -> `{"text"}`: polishes [text]
+  /// into a clearer, more specific prompt using the desktop's auxiliary model
+  /// (with the session's last reply, model, and working directory when
+  /// `session` or `project` is given). `id` lets [cancelPolishPrompt] stop an
+  /// in-flight request. `unknown` from a desktop before it.
+  static const polishPrompt = 'polishPrompt';
+
+  /// `{"id"}`: cancels an in-flight [polishPrompt] request for `id`.
+  static const cancelPolishPrompt = 'cancelPolishPrompt';
+
   /// Those whose answers, or requests, can be large: each goes on a stream
   /// of its own (see [LinkPeer]), holding up nothing else. A picture sent
   /// (the user's, a bot's) is up to a megabyte: on the control stream, an
@@ -450,6 +445,7 @@ abstract final class LinkMethods {
     groupImage,
     setMe,
     saveBot,
+    polishPrompt,
   };
 }
 
@@ -628,10 +624,6 @@ abstract final class LinkEvents {
 
   /// A [LinkOutput]: what a task watched ([LinkMethods.watchOutput]) wrote.
   static const output = 'output';
-
-  /// As [LinkMethods.schedules] answers, whenever they change, to a phone
-  /// that asked for them.
-  static const schedules = 'schedules';
 
   /// `{"session"}`: not sent: the phone's [LinkPeer] tells its app so when
   /// a session's update does not fit what it has (see
@@ -1119,7 +1111,6 @@ class LinkOption {
     this.group,
     this.groupLabel,
     this.caution = false,
-    this.qoderFactor,
   });
 
   factory LinkOption.fromJson(Map<String, Object?> json) => LinkOption(
@@ -1129,10 +1120,6 @@ class LinkOption {
     group: json['group'] as String?,
     groupLabel: json['groupLabel'] as String?,
     caution: json['caution'] as bool? ?? false,
-    qoderFactor: switch (json['qoderFactor']) {
-      final num factor when factor.isFinite && factor >= 0 => factor,
-      _ => null,
-    },
   );
 
   final String id;
@@ -1144,9 +1131,6 @@ class LinkOption {
   final String? groupLabel;
   final bool caution;
 
-  /// The paired host's reference Credit multiplier, when this is a Qoder model.
-  final num? qoderFactor;
-
   Map<String, Object?> toJson() => {
     'id': id,
     'label': label,
@@ -1154,7 +1138,6 @@ class LinkOption {
     'group': ?group,
     'groupLabel': ?groupLabel,
     if (caution) 'caution': true,
-    'qoderFactor': ?qoderFactor,
   };
 }
 
@@ -1319,13 +1302,11 @@ class LinkSessionUpdate {
   /// `back` is when the first of them can be used again, when none can
   /// now; an account's `until`, when it can; `at`, when its quota was
   /// learned; `left`, a percentage. Times in milliseconds since the epoch.
-  /// For Qoder, `{"qoder", "rounds"?, "loading"?, "balance"?}` instead:
-  /// `qoder` is the edition's kernel id and `balance` holds the remaining
-  /// Credits by bucket (`plan`, `addOn`, `organization`) and `exceeded`.
   final Map<String, Object?>? quota;
 
   /// The messages waiting in the desktop's queue for this session: each
-  /// `{"id", "item"}` (`item` a `UserMessageItem` encoded by `chat_codec.dart`),
+  /// `{"id", "item", "held"?: true}` (`item` a `UserMessageItem` encoded by
+  /// `chat_codec.dart`; `'held': true` when paused from auto-sending),
   /// the next first. Present (empty when none wait) when the desktop and this
   /// session's kernel support server-side queueing; null when they do not.
   final List<Map<String, Object?>>? queued;

@@ -8,19 +8,22 @@ import '../kernel/agent_kernel.dart';
 import '../kernel/kernel_event.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
+import '../kernel/plugins/plugin_model_ref.dart';
 import '../kernel/prompt_suggestions.dart';
-import '../kernel/qoder/qoder_edition.dart';
-import '../kernel/qoder/qoder_rounds.dart';
-import '../kernel/queued_messages.dart';
 import '../kernel/transcript.dart';
+import '../models/model_provider.dart' show parseModelRef;
+import '../orchestrator/orchestrator_runtime.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
+import '../scheduler/builtin_scheduler.dart';
+import '../scheduler/schedule_reminder.dart';
 import '../swarm/swarm_model.dart';
+import 'auto_keep_changes_setting.dart';
 import 'chat_feed.dart';
+import 'chat_message_marks.dart';
 import 'chat_models.dart';
 import 'composer/composer_draft.dart';
 import 'composer/paste_store.dart';
-import 'kernel_handoff.dart';
 import 'mock_conversation.dart';
 import 'open_editor.dart';
 import 'reply_suggestions.dart';
@@ -139,8 +142,7 @@ class ModelSettingChoice {
 /// waiting, the model in effect) is projected from those or read from the
 /// kernel. The UI reaches what the kernel can do through the facets here,
 /// null when the kernel does not declare it.
-class ChatSession extends ChangeNotifier
-    implements ChatFeed, RewindsFiles, StartsPlan {
+class ChatSession extends ChangeNotifier implements ChatFeed {
   ChatSession({
     KernelDescriptor? kernel,
     List<KernelDescriptor>? kernels,
@@ -150,59 +152,83 @@ class ChatSession extends ChangeNotifier
     ContextUsage? usage,
     this.quietAfterText = const Duration(seconds: 5),
     ChangeReviewOpener? openReview,
-    KernelHandoff? handoff,
-    this.settingsForKernel,
-    this.allowHandoff = true,
-    this._codexAgentEnabled,
-  }) : _handoff = handoff,
-       kernels = kernels ?? KernelRegistry.all,
-       _openReview =
-           openReview ?? (reviewSupported ? ChangeReview.open : null) {
-    final transcript = Transcript(
+    OrchestratorHostDelegate? orchestratorHost,
+    OrchestratorRuntime? orchestratorRuntime,
+    OrchestratorBoardStore? orchestratorBoardStore,
+  }) : kernels = kernels ?? KernelRegistry.all,
+       _openReview = openReview ?? (reviewSupported ? ChangeReview.open : null),
+       _customBoardStore = orchestratorBoardStore,
+       _customOrchestratorHost = orchestratorHost,
+       _orchestrator = orchestratorRuntime,
+       _ownsOrchestrator = orchestratorRuntime == null {
+    _transcript = Transcript(
       historyCount: historyCount,
       history: historyCount > 0 ? MockConversation.itemAt : null,
       changes: changes,
       usage: usage ?? (historyCount > 0 ? MockConversation.usage : null),
       queuedInPlace: _queuedInPlace,
     );
+    if (AutoKeepChangesSetting.current()) {
+      _keptSeq = _transcript.lastSeq;
+    }
     draft.addListener(_draftChanged);
-    final initial = kernel != null && _available(kernel)
-        ? kernel
-        : _availableKernels.first;
-    _active = _connect(initial, transcript, kernelContext);
-    if (handoff != null) {
-      for (final descriptor in _availableKernels) {
-        if (descriptor.id != initial.id &&
-            (handoff.ids.containsKey(descriptor.id) ||
-                descriptor.id == handoff.selected)) {
-          _connect(
-            descriptor,
-            Transcript(queuedInPlace: _queuedInPlace),
-            _contextFor(descriptor),
-          );
-        }
-      }
-      _active = _bindings[handoff.selected] ?? _active;
-      // Codex opens its read-only history through App Server. Claude reads
-      // its file in its constructor; preparing it would start an unused CLI.
-      for (final binding in _bindings.values) {
-        if (binding.kernel case LoadsHistory(loadingHistory: true)
-            when binding.kernel.descriptor.id == 'codex') {
-          scheduleMicrotask(() {
-            if (!_disposed) binding.kernel.prepare();
-          });
-        }
+    AutoKeepChangesSetting.changes?.addListener(_autoKeepChanged);
+    if (_orchestrator case final runtime?) {
+      _lastOrchestratorStructureRevision = runtime.structureRevision;
+      runtime.addListener(_orchestratorChanged);
+    }
+    final initialModeSetting = kernelContext
+        .settings[KernelChoiceKind.mode.name]
+        ?.trim();
+    if (initialModeSetting != null && initialModeSetting.isNotEmpty) {
+      _preferredSessionMode = initialModeSetting;
+      if (initialModeSetting == orchestratorModeId) {
+        _initialOrchestratorMode = true;
+      } else if (initialModeSetting != 'agent') {
+        _initialOrchestratorMode = false;
+        _pendingModeToApply = initialModeSetting;
+      } else {
+        _pendingModeToApply = initialModeSetting;
       }
     }
-    _codexAgentEnabled?.addListener(_codexAgentChanged);
+    _connect(kernel ?? this.kernels.first);
+    if (_initialOrchestratorMode == true) {
+      _ensureAgentKernelMode();
+      orchestrator.restoreEnabled(true);
+    } else if (_initialOrchestratorMode == false) {
+      _orchestrator?.restoreEnabled(false);
+      _applyPendingModeIfReady();
+    } else if (_pendingModeToApply != null) {
+      _applyPendingModeIfReady();
+    }
+    final restoreId =
+        kernelContext.resume?.id ??
+        (_customBoardStore != null ? _kernel.sessionId : null);
+    if (restoreId != null && restoreId.isNotEmpty) {
+      unawaited(_restoreOrchestratorBoard(restoreId));
+    }
   }
+
+  final OrchestratorBoardStore? _customBoardStore;
+  final OrchestratorHostDelegate? _customOrchestratorHost;
+  OrchestratorRuntime? _orchestrator;
+  final bool _ownsOrchestrator;
+  String? _boundOrchestratorSessionId;
+  String? _restoredOrchestratorSessionId;
+  int? _lastOrchestratorStructureRevision;
+  bool? _initialOrchestratorMode;
+  String? _preferredSessionMode;
+  String? _pendingModeToApply;
+  bool _modePickedThisRun = false;
+  bool _exitingOrchestrator = false;
+  bool _exitBeforeRestore = false;
 
   /// Whether its messages sent while the agent works show where they
   /// were sent ([KernelWorkspace.queuedInPlace]).
   bool get _queuedInPlace =>
       kernelContext.workspace?.call()?.queuedInPlace ?? false;
 
-  /// Kernels available for this conversation.
+  /// Kernels this session may switch to before its first message.
   final List<KernelDescriptor> kernels;
 
   /// Where its kernel works, and the session it continues.
@@ -224,234 +250,150 @@ class ChatSession extends ChangeNotifier
   /// outermost first): shown again when the view comes back to it.
   List<String> openAgents = const [];
 
-  /// Dedicated agents (e.g. bots) stay on their configured runtime.
-  final bool allowHandoff;
-  final ValueListenable<bool>? _codexAgentEnabled;
+  late AgentKernel _kernel;
+  StreamSubscription<KernelEvent>? _subscription;
+  late Transcript _transcript;
 
-  bool _enabled(KernelDescriptor descriptor) =>
-      descriptor.id != 'codex' || (_codexAgentEnabled?.value ?? true);
+  /// Changes reported at or below this sequence were kept.
+  int _keptSeq = -1;
 
-  /// Kept Codex chats remain readable while sending new turns is disabled.
-  bool get codexAgentDisabled => !_enabled(kernel);
+  /// Changes kept file by file: those to a path reported at or below its
+  /// sequence.
+  final Map<String, int> _keptPaths = {};
 
-  void _codexAgentChanged() {
-    if (codexAgentDisabled) {
-      if (_selectableKernels.firstOrNull case final fallback?
-          when !started && !isStreaming) {
-        setKernel(fallback);
-        return;
-      }
-      _kernel.release();
-    } else if (_views > 0 && kernel.id == 'codex') {
-      _kernel.prepare();
+  KernelContext _kernelContextFor({String? modeId}) {
+    final rawMode =
+        modeId ?? kernelContext.settings[KernelChoiceKind.mode.name];
+    if (rawMode == null || rawMode.isEmpty) return kernelContext;
+    final sanitizedMode = rawMode == orchestratorModeId ? 'agent' : rawMode;
+    if (kernelContext.settings[KernelChoiceKind.mode.name] == sanitizedMode) {
+      return kernelContext;
     }
-    notifyListeners();
-  }
-
-  final Map<String, String> Function(String kernel, String? nativeId)?
-  settingsForKernel;
-  KernelHandoff? _handoff;
-  KernelHandoff? get handoff => _handoff;
-  final _bindings = <String, _KernelBinding>{};
-  late _KernelBinding _active;
-  AgentKernel get _kernel => _active.kernel;
-  Transcript get _transcript => _active.transcript;
-  int get _keptSeq => _active.keptSeq;
-  set _keptSeq(int value) => _active.keptSeq = value;
-  Map<String, int> get _keptPaths => _active.keptPaths;
-
-  /// The sidebar and draft keep this id while the active native session changes.
-  String? get conversationId =>
-      _handoff?.id ?? sessionId ?? kernelContext.resume?.id;
-  HandoffHistory? _layout;
-  HandoffHistory? get _history => _handoff == null
-      ? null
-      : _layout ??= HandoffHistory(_handoff!, {
-          for (final e in _bindings.entries) e.key: e.value.transcript,
-        });
-  int get _historyCount => _history?.length ?? _transcript.length;
-
-  KernelContext _contextFor(KernelDescriptor descriptor) {
-    final kept = _handoff;
-    final id = kept?.ids[descriptor.id];
     return KernelContext(
       cwd: kernelContext.cwd,
+      resume: kernelContext.resume,
+      settings: {
+        ...kernelContext.settings,
+        KernelChoiceKind.mode.name: sanitizedMode,
+      },
       workspace: kernelContext.workspace,
-      permissionPreferences: kernelContext.permissionPreferences,
-      resume: kept?.recordFor(descriptor.id),
-      settings:
-          settingsForKernel?.call(descriptor.id, id) ?? kernelContext.settings,
     );
   }
 
-  _KernelBinding _connect(
-    KernelDescriptor descriptor,
-    Transcript transcript,
-    KernelContext context,
-  ) {
-    final kernel = descriptor.create(context);
-    final binding = _bindings[descriptor.id] = _KernelBinding(
-      kernel,
-      transcript,
+  void _connect(KernelDescriptor descriptor) {
+    _toldSchedulerTarget = null;
+    _kernel = descriptor.create(
+      _kernelContextFor(modeId: _preferredSessionMode),
     );
-    if (kernel case final WatchesEdits watcher
-        when _openReview != null && context.cwd != null) {
-      watcher.editWatch = _ReviewWatch(this);
+    if ((_kernel, _openReview, kernelContext.cwd) case (
+      final WatchesEdits kernel,
+      _?,
+      _?,
+    )) {
+      kernel.editWatch = _ReviewWatch(this);
     }
-    binding.subscription = kernel.events.listen(
-      (event) => _apply(binding, event),
-    );
-    return binding;
+    _subscription = _kernel.events.listen(_apply);
   }
 
-  /// The other agent's work sent with each turn not ended yet, by its id:
-  /// the agent it went to, and the last span it told of.
-  final _pendingContext = <String, ({String kernel, int through})>{};
+  bool _replayNotifyDeferred = false;
 
-  /// The last span [kernel]'s agent was told of: in a turn that ended, or
-  /// in one still to (a message queued behind it is not told it again).
-  int _toldThrough(String kernel) {
-    var through = _handoff?.seen[kernel] ?? -1;
-    for (final MapEntry(key: id, value: pending) in _pendingContext.entries) {
-      if (_held.containsKey(id)) continue;
-      if (pending.kernel == kernel && pending.through > through) {
-        through = pending.through;
-      }
-    }
-    return through;
-  }
-
-  int _lastEnd = 0;
-  bool _lastInterrupted = false;
-  bool _lastUnprompted = false;
-  void _apply(_KernelBinding binding, KernelEvent event) {
+  void _apply(KernelEvent event) {
     if (_disposed) return;
-    final active = identical(binding, _active);
-    final kept = _handoff;
-    final source = binding.kernel.descriptor.id;
-    final length = binding.transcript.length;
-    if (kept != null) {
-      if (binding.kernel.sessionId case final id?
-          when !kept.ids.containsKey(source) &&
-              kept.spans.any((s) => s.kernel == source)) {
-        kept.ids[source] = id;
-        kept.revision++;
-      }
-      if (event case TurnIdentified(:final prompt, :final stored)) {
-        kept.identified(source, prompt, stored);
+    _syncOrchestratorBinding();
+    if (event is KernelInfoChanged) {
+      if (isOrchestratorMode) {
+        if (!_exitingOrchestrator) {
+          _ensureAgentKernelMode();
+        }
+      } else {
+        _applyPendingModeIfReady();
       }
     }
-    if (event case TurnEnded(:final turnId, :final interrupted)) {
-      final pending = _pendingContext.remove(turnId);
-      if (kept != null &&
-          pending != null &&
-          !interrupted &&
-          pending.through > (kept.seen[pending.kernel] ?? -1)) {
-        kept.seen[pending.kernel] = pending.through;
-        kept.revision++;
+    if (event case SessionRenamed(:final title, :final automatic)) {
+      if (!automatic || _renamed == null || _renamed!.automatic) {
+        _renamed = (title: title, automatic: automatic);
       }
-    }
-    // The transcript forgets a withdrawn id. Capture its original display
-    // item before applying the event so an error hold preserves its details.
-    if (event case ItemRemoved(:final id, hold: final turn?) when active) {
-      final item = binding.transcript.queued
-          .where((e) => e.$1 == id)
-          .firstOrNull
-          ?.$2;
-      if (item != null && item.fromAgent == null && item.fromSession == null) {
-        _held[id] = (item: item.copyWith(held: true), turn: turn);
-      }
-    }
-    // Where the newest items were, before the history read puts more.
-    final laidOut = event is HistoryPrepended ? _historyCount : null;
-    if (event case SessionRenamed(:final title)) {
-      if (active) _renamed = title;
-    } else if (event is! KernelInfoChanged &&
-        event is! TurnIdentified &&
-        !binding.transcript.apply(event) &&
-        event is! QueueReordered) {
+      notifyListeners();
       return;
     }
-    if (length != binding.transcript.length || event is TurnIdentified) {
-      _layout = null;
+    if (event is QueuedReplaced) {
+      _transcript.apply(event);
+      _applyQueuedReplaced(event.replacements);
+      return;
     }
-    if (laidOut != null) {
-      _prepended += math.max(0, _historyCount - laidOut);
+    if (event is QueueReordered) {
+      final changed = _transcript.apply(event);
+      final orderChanged = _applyKernelQueueOrder(event.ids);
+      if (changed || orderChanged) {
+        _cache.clear();
+        notifyListeners();
+      }
+      return;
     }
-    _cache.clear();
-    if (active) {
-      // Text deltas and tool events must not rebuild the queue.
+    if (event is KernelInfoChanged || _transcript.apply(event)) {
       switch (event) {
-        case ItemUpserted(:final id, item: UserMessageItem(:final queued)):
-          if (queued && !binding.transcript.queuedInPlace) {
-            if (!_queueOrder.contains(id)) _queueOrder.add(id);
-          } else {
-            _forgetSlot(id);
-          }
+        case ItemRemoved(:final id, hold: final item?):
+          _holdQueued(id, item);
         case TurnStarted(:final turnId):
-          _forgetSlot(turnId);
-        case ItemRemoved(:final id):
-          if (!_holding.contains(id) && !_held.containsKey(id)) {
-            _forgetSlot(id);
+          _userStoppedTurnId = null;
+          _lastTurnUserStopped = false;
+          _pendingQueuedIds.remove(turnId);
+          _queueOrder.remove(turnId);
+        case TurnEnded(:final turnId, :final interrupted):
+          final wasUserStop = _userStoppedTurnId == turnId;
+          _lastTurnUserStopped = wasUserStop;
+          if (!_transcript.lastTurnUnprompted) {
+            _lastTurnFromUser = _userTurns.remove(turnId);
           }
-        case QueueReordered(:final ids, :final replacements):
-          for (final MapEntry(:key, :value) in replacements.entries) {
-            _replaceSlot(key, value);
+          if (wasUserStop) _userStoppedTurnId = null;
+          final kernelHandlesErrorHold = switch (_kernel) {
+            final QueuesMessages q => q.holdsQueuedOnError,
+            _ => false,
+          };
+          if (interrupted &&
+              !wasUserStop &&
+              !kernelHandlesErrorHold &&
+              _transcript.queued.isNotEmpty) {
+            final liveIds = [for (final (id, _) in _transcript.queued) id];
+            scheduleMicrotask(() {
+              if (_disposed || isStreaming) return;
+              for (final id in liveIds) {
+                if (_transcript.queued.any((e) => e.$1 == id)) {
+                  unawaited(setQueuedHeld(id, held: true));
+                }
+              }
+            });
           }
-          // Only the kernel's slots move. Leave held messages in place.
-          final live = ids.toSet();
-          final present = _queueOrder.toSet();
-          final ordered = ids.where(present.contains).iterator;
-          for (var i = 0; i < _queueOrder.length; i++) {
-            if (live.contains(_queueOrder[i]) && ordered.moveNext()) {
-              _queueOrder[i] = ordered.current;
-            }
+        case ItemUpserted(:final id, :final item):
+          _pendingQueuedIds.remove(id);
+          if (item is! UserMessageItem || !item.queued) {
+            _queueOrder.remove(id);
           }
         default:
       }
-      if (event is TurnEnded) {
-        _lastEnd = math.max(_lastEnd + 1, event.seq);
-        _lastInterrupted = event.interrupted;
-        _lastUnprompted = binding.transcript.lastTurnUnprompted;
+      _syncQueueOrder();
+      if (AutoKeepChangesSetting.current()) {
+        _keptSeq = _transcript.lastSeq;
+        _keptPaths.clear();
       }
+      _cache.clear();
       _timeQuiet();
       _reviewEvent(event);
-    }
-    if (binding.kernel case final LoadsHistory pager
-        when kept != null &&
-            !binding.checkedBoundaries &&
-            !pager.loadingHistory) {
-      if (binding.kernel.health.status == KernelHealthStatus.failed) {
-        // Checked once it is tried again. The other agent's CLI, started
-        // only to read its history, is not kept running meanwhile.
-        if (!active) binding.kernel.release();
-        notifyListeners();
+      if (event is! KernelInfoChanged && loadingHistory) {
+        if (!_replayNotifyDeferred) {
+          _replayNotifyDeferred = true;
+          scheduleMicrotask(_flushReplayNotify);
+        }
         return;
       }
-      binding.checkedBoundaries = true;
-      // Leave only the root's older pages to load on scroll. A second
-      // session started here; its first handoff is its first native turn.
-      final spans = kept.spans.where((s) => s.kernel == source);
-      final anchor =
-          (source == kept.root ? spans.skip(1) : spans).firstOrNull?.stored;
-      binding.readingBoundary =
-          anchor != null &&
-          pager.hasEarlierHistory &&
-          binding.transcript.indexOf(anchor) == null;
-      scheduleMicrotask(() async {
-        if (_disposed) return;
-        try {
-          if (binding.readingBoundary) await pager.loadUntil(anchor!);
-        } finally {
-          final read = binding.readingBoundary;
-          binding.readingBoundary = false;
-          if (!_disposed) {
-            if (binding != _active) binding.kernel.release();
-            if (read) notifyListeners();
-          }
-        }
-      });
+      _replayNotifyDeferred = false;
+      notifyListeners();
     }
+  }
+
+  void _flushReplayNotify() {
+    if (!_replayNotifyDeferred || _disposed) return;
+    _replayNotifyDeferred = false;
     notifyListeners();
   }
 
@@ -485,8 +427,11 @@ class ChatSession extends ChangeNotifier
         return null;
       }
       _review = review
-        ..session = conversationId
+        ..session = sessionId
         ..addListener(_reviewChanged);
+      if (AutoKeepChangesSetting.current() && review.changes.isNotEmpty) {
+        unawaited(review.keepAll());
+      }
       notifyListeners();
       return review;
     }, onError: (Object _) => null);
@@ -499,7 +444,7 @@ class ChatSession extends ChangeNotifier
   void _reviewEvent(KernelEvent event) {
     final review = _review;
     if (review == null) return;
-    review.session = conversationId;
+    review.session = sessionId;
     switch (event) {
       case TurnEnded():
         unawaited(review.look());
@@ -542,133 +487,107 @@ class ChatSession extends ChangeNotifier
   KernelHealth Function(KernelHealth health)? healthAs;
 
   /// Whether the conversation it continues is still being read.
-  Iterable<LoadsHistory> get _pagers =>
-      _bindings.values.map((b) => b.kernel).whereType<LoadsHistory>();
-  bool get loadingHistory => _pagers.any((p) => p.loadingHistory);
-  bool get hasEarlierHistory => _pagers.any((p) => p.hasEarlierHistory);
-
-  /// How many items were put before those there were, in all: what their
-  /// indexes moved by (see [Transcript.prepended]). In a mixed chat, what
-  /// the newest of them moved by: a boundary read lays the slices out
-  /// anew, not all its items going first.
-  int get prependedCount => _prepended;
-  int _prepended = 0;
-
-  bool get loadingEarlier =>
-      _pagers.any((p) => p.loadingEarlier) ||
-      _bindings.values.any((b) => b.readingBoundary);
-  Future<void> loadEarlier() async {
-    await Future.wait([
-      for (final pager in _pagers)
-        if (pager.hasEarlierHistory) pager.loadEarlier(),
-    ]);
-  }
-
-  /// Whether [binding]'s agent still reads the history it continues.
-  static bool _reading(_KernelBinding binding) => switch (binding.kernel) {
+  bool get loadingHistory => switch (_kernel) {
     LoadsHistory(:final loadingHistory) => loadingHistory,
     _ => false,
   };
 
-  /// Whether a mixed chat's history is still being put in order, which
-  /// sending and switching wait for: the read of the agent in use, a
-  /// boundary read, or the other agent's read while it holds work the
-  /// agent in use was not told of. Not older pages read on scrolling up.
-  bool get _settling {
-    final kept = _handoff;
-    if (kept == null) return false;
-    final told = _toldThrough(kernel.id);
-    for (final binding in _bindings.values) {
-      if (binding.readingBoundary) return true;
-      if (!_reading(binding)) continue;
-      if (identical(binding, _active)) return true;
-      final source = binding.kernel.descriptor.id;
-      for (var i = kept.spans.length - 1; i > told; i--) {
-        if (kept.spans[i].kernel == source) return true;
-      }
-    }
-    return false;
-  }
+  /// Whether there is more of that conversation before what was read.
+  bool get hasEarlierHistory => switch (_kernel) {
+    LoadsHistory(:final hasEarlierHistory) => hasEarlierHistory,
+    _ => false,
+  };
 
-  /// Which agent's older history each prompt [searchEarlier] found is in.
-  final _earlierHits = <String, LoadsHistory>{};
+  /// How many items were put before the others by [loadEarlier] so far: the
+  /// indexes of those there were moved by as many.
+  int get prependedCount => _transcript.prepended;
 
-  /// The prompts in the history not read yet that [pattern] is found in.
-  /// In a mixed chat, the first agent's first: its older pages go first.
+  /// Whether that is being read.
+  bool get loadingEarlier => switch (_kernel) {
+    LoadsHistory(:final loadingEarlier) => loadingEarlier,
+    _ => false,
+  };
+
+  /// Reads some more of the conversation, before what was.
+  Future<void> loadEarlier() => switch (_kernel) {
+    final LoadsHistory kernel => kernel.loadEarlier(),
+    _ => Future.value(),
+  };
+
+  /// Searches unloaded earlier turns for [pattern] via the session's turn
+  /// index. Returns matching turns oldest first, or empty when unavailable.
   Future<List<({String promptUuid, int occurrences})>> searchEarlier(
     RegExp pattern,
-  ) async {
-    int order(_KernelBinding binding) =>
-        _handoff?.spans.indexWhere(
-          (s) => s.kernel == binding.kernel.descriptor.id,
-        ) ??
-        0;
-    final pagers = [
-      for (final binding in [
-        ..._bindings.values,
-      ]..sort((a, b) => order(a).compareTo(order(b))))
-        if (binding.kernel case final LoadsHistory pager
-            when pager.hasEarlierHistory)
-          pager,
-    ];
-    final pages = await Future.wait([
-      for (final pager in pagers) pager.searchEarlier(pattern),
-    ]);
-    final hits = <({String promptUuid, int occurrences})>[];
-    for (final (i, page) in pages.indexed) {
-      for (final hit in page) {
-        _earlierHits[hit.promptUuid] = pagers[i];
-        hits.add(hit);
-      }
-    }
-    return hits;
-  }
+  ) => switch (_kernel) {
+    final LoadsHistory kernel => kernel.searchEarlier(pattern),
+    _ => Future.value(const []),
+  };
 
-  /// Reads the history back to [promptUuid]: only that of the agent it
-  /// was found in ([searchEarlier]), the other would read all of its own
-  /// looking for it.
-  Future<void> loadUntil(String promptUuid) async {
-    final pager =
-        _earlierHits[promptUuid] ??
-        switch (_bindings[_handoff?.root]?.kernel ?? _kernel) {
-          final LoadsHistory pager => pager,
-          _ => null,
-        };
-    if (pager != null && pager.hasEarlierHistory) {
-      await pager.loadUntil(promptUuid);
-    }
-  }
+  /// Loads earlier history back at least through the turn starting at
+  /// [promptUuid].
+  Future<void> loadUntil(String promptUuid) => switch (_kernel) {
+    final LoadsHistory kernel => kernel.loadUntil(promptUuid),
+    _ => Future.value(),
+  };
 
   /// The id the kernel keeps this conversation under, once known.
   String? get sessionId => _kernel.sessionId;
 
-  /// Completes once the kernel has stopped, after [dispose].
-  Future<void> get stopped async {
-    await Future.wait([for (final b in _bindings.values) b.kernel.stopped]);
-  }
+  /// Whether this session's kernel exposes BaoCode's in-process SDK MCP tools
+  /// (e.g. `session_read`).
+  bool get exposesSdkTools => switch (_kernel) {
+    final ExposesSdkTools kernel => kernel.exposesSdkTools,
+    _ => false,
+  };
 
-  /// Tries the kernel again after it failed: the turns it had under way
-  /// are gone, and what they told of the other agent with them.
-  void restart() {
-    if (codexAgentDisabled && !_reading(_active)) return;
-    _pendingContext.removeWhere((_, pending) => pending.kernel == kernel.id);
-    _kernel.restart();
-  }
+  /// Resolves `<system-reminder>` notes for `[Session <id>: <title>]`
+  /// references in a user-sent message (wired by the workspace).
+  List<String> Function(String text)? sessionReferenceNotes;
+
+  /// Completes once the kernel has stopped, after [dispose].
+  Future<void> get stopped => _kernel.stopped;
+
+  /// Tries the kernel again after it failed.
+  void restart() => _kernel.restart();
 
   int _views = 0;
+
+  /// Whether at least one UI view is currently attached to this session.
+  bool get hasView => _views > 0;
+
+  /// Frees the underlying kernel runtime/process when idle and not shown in
+  /// any view, or immediately regardless of view/busy state when [force] is
+  /// true (e.g. a killed, paused, or finished orchestrator worker). The
+  /// session and its transcript stay intact and resumable on the next [send].
+  void release({bool force = false}) {
+    if (_disposed) return;
+    if (force) {
+      if (_transcript.activeTurn case final activeTurn?) {
+        _userStoppedTurnId = activeTurn;
+      }
+      _kernel.release(force: true);
+      return;
+    }
+    if (_views == 0) _kernel.release();
+  }
+
+  /// Opens the review of the agent's changes without starting the kernel.
+  Future<ChangeReview?>? ensureReview() => _startReview();
+
+  /// Whether read-only history browsing needs [attach] (`prepare()`).
+  ///
+  /// Local `claude-code` sessions replay history on construction without
+  /// spawning the CLI; plugin-hosted kernels (e.g. Codex/Antigravity) and
+  /// remote sessions rely on `prepare()` to replay history and load choices.
+  bool get needsPrepareForOpen =>
+      kernel.id != 'claude-code' ||
+      (kernelContext.cwd != null &&
+          RemoteLocation.isRemote(kernelContext.cwd!));
 
   /// A view shows the conversation: the kernel gets ready.
   void attach() {
     _views++;
-    // A view can attach during build. Preparing may synchronously notify
-    // widgets above it through the workspace.
-    scheduleMicrotask(() {
-      if (_views > 0 &&
-          !_disposed &&
-          (!codexAgentDisabled || _reading(_active))) {
-        _kernel.prepare();
-      }
-    });
+    _kernel.prepare();
     _startReview();
   }
 
@@ -681,121 +600,79 @@ class ChatSession extends ChangeNotifier
     });
   }
 
-  bool get started =>
-      _handoff != null ||
-      _transcript.length > 0 ||
-      kernelContext.resume != null;
-  static const _handoffKernels = {'claude-code', 'codex'};
-  bool get offersHandoff =>
-      allowHandoff &&
-      _handoffKernels.contains(kernel.id) &&
-      _selectableKernels.where((d) => _handoffKernels.contains(d.id)).length ==
-          2;
+  /// Once the conversation has started, its kernel stays: kernels cannot
+  /// read each other's sessions.
   bool get kernelLocked =>
-      started &&
-      (!offersHandoff ||
-          conversationId == null ||
-          isStreaming ||
-          pendingInteraction != null ||
-          queued.isNotEmpty ||
-          (tasks?.isNotEmpty ?? false) ||
-          _reading(_active) ||
-          _settling ||
-          editing != null);
-
-  bool _available(KernelDescriptor descriptor) =>
-      descriptor.availableIn?.call(kernelContext.cwd) ?? true;
-
-  late final List<KernelDescriptor> _availableKernels = kernels
-      .where(_available)
-      .toList();
-
-  Iterable<KernelDescriptor> get _selectableKernels =>
-      _availableKernels.where(_enabled);
+      _transcript.length > 0 || kernelContext.resume != null;
 
   late final List<KernelOption> _kernelOptions = [
-    for (final descriptor in _availableKernels) descriptor.option,
+    for (final descriptor in kernels) descriptor.option,
   ];
-  late final _optionsWithoutCodex = _kernelOptions
-      .where((o) => o.id != 'codex')
-      .toList();
-  late final _handoffOptions = _kernelOptions
-      .where((o) => _handoffKernels.contains(o.id))
-      .toList();
 
-  /// Offered when the current conversation can change kernel.
+  /// Null once locked, or with nothing to choose from.
   KernelChoice? get kernelChoice {
-    if (kernelLocked || codexAgentDisabled) return null;
-    final options = started
-        ? _handoffOptions
-        : _codexAgentEnabled?.value == false
-        ? _optionsWithoutCodex
-        : _kernelOptions;
-    if (options.length < 2) return null;
+    if (kernelLocked || kernels.length < 2) return null;
     return KernelChoice(
-      options: options,
-      selected: kernel.option,
-      onSelected: (option) => setKernel(
-        _availableKernels.firstWhere(
-          (descriptor) => descriptor.id == option.id,
-        ),
-      ),
+      options: _kernelOptions,
+      selected: _kernelOptions[kernels.indexOf(kernel)],
+      onSelected: (option) =>
+          setKernel(kernels.firstWhere((k) => k.id == option.id)),
     );
   }
 
   void setKernel(KernelDescriptor descriptor) {
-    if (_disposed ||
-        kernelLocked ||
-        descriptor.id == kernel.id ||
-        !_enabled(descriptor) ||
-        !_availableKernels.contains(descriptor) ||
-        (started && !_handoffKernels.contains(descriptor.id))) {
-      return;
+    if (kernelLocked || descriptor.id == kernel.id) return;
+    unawaited(_subscription?.cancel());
+    _kernel.dispose();
+    _transcript = Transcript(
+      changes: [for (final edit in _transcript.edits) edit.change],
+      queuedInPlace: _queuedInPlace,
+    );
+    _connect(descriptor);
+    if (isOrchestratorMode) {
+      _ensureAgentKernelMode();
+    } else if (_preferredSessionMode case final wanted?
+        when wanted.isNotEmpty) {
+      _pendingModeToApply = wanted;
+      _applyPendingModeIfReady();
     }
-    final previous = _active;
-    if (started) {
-      final kept = _handoff ??= KernelHandoff(
-        root: kernel.id,
-        cwd: kernelContext.cwd ?? '.',
-        id: conversationId!,
-      );
-      if (kernelContext.resume case final record?) {
-        kept.records[kept.root] = record;
-      }
-      kept.selected = descriptor.id;
-      kept.revision++;
-    } else {
-      _bindings.remove(kernel.id);
-      unawaited(previous.subscription.cancel());
-      previous.kernel.dispose();
-    }
-    _active =
-        _bindings[descriptor.id] ??
-        _connect(
-          descriptor,
-          Transcript(
-            queuedInPlace: _queuedInPlace,
-            changes: _handoff == null
-                ? [for (final edit in previous.transcript.edits) edit.change]
-                : const [],
-          ),
-          _contextFor(descriptor),
-        );
-    _layout = null;
-    _cache.clear();
-    _quietTimer?.cancel();
-    openAgents = const [];
-    if (_handoff != null) previous.kernel.release();
-    if (_views > 0) _kernel.prepare();
+    _syncOrchestratorBinding();
     notifyListeners();
   }
 
   // --- Facets: what the kernel declares ------------------------------------------
 
-  KernelChoice? get models => switch (_kernel) {
-    final SelectsModel kernel => _choice(kernel.model),
-    _ => null,
-  };
+  KernelChoiceSource? _modelChoiceSource;
+  List<KernelOption>? _modelChoiceOptions;
+  String? _modelChoiceSelectedId;
+  KernelChoice? _modelChoice;
+
+  KernelChoice? get models {
+    final source = switch (_kernel) {
+      final SelectsModel kernel => kernel.model,
+      _ => null,
+    };
+    if (source == null) return null;
+    final options = source.options;
+    if (options.isEmpty) {
+      _modelChoiceSource = null;
+      _modelChoiceOptions = null;
+      _modelChoiceSelectedId = null;
+      _modelChoice = null;
+      return null;
+    }
+    final selectedId = source.selected;
+    if (identical(source, _modelChoiceSource) &&
+        identical(options, _modelChoiceOptions) &&
+        selectedId == _modelChoiceSelectedId) {
+      return _modelChoice;
+    }
+    final choice = _choiceFor(source, options, selectedId);
+    _modelChoiceSource = source;
+    _modelChoiceOptions = options;
+    _modelChoiceSelectedId = selectedId;
+    return _modelChoice = choice;
+  }
 
   /// Whether picking [model] (one of [models]' options) restarts the
   /// conversation's agent on another upstream.
@@ -818,17 +695,392 @@ class ChatSession extends ChangeNotifier
   }
 
   KernelChoice? get modes => switch (_kernel) {
-    final SelectsMode kernel => _choice(kernel.mode),
+    final SelectsMode kernel => _modeChoice(kernel.mode),
     _ => null,
   };
+
+  /// The session's active unified mode id (`agent`, `ask`, `plan`, or
+  /// [orchestratorModeId]), or null when the kernel declares no modes.
+  String? get activeModeId =>
+      isOrchestratorMode ? orchestratorModeId : modes?.selected.id;
+
+  KernelChoice? _modeChoice(KernelChoiceSource source) {
+    final options = source.options;
+    if (options.isEmpty) return null;
+    return KernelChoice(
+      options: options,
+      selected: options.firstWhere(
+        (option) => option.id == source.selected,
+        orElse: () => options.first,
+      ),
+      onSelected: (option) {
+        _modePickedThisRun = true;
+        _preferredSessionMode = option.id;
+        _pendingModeToApply = null;
+        if (isOrchestratorMode) {
+          // Guard against synchronous broadcast re-entrancy (`sync: true` in
+          // production AgentKernel): select the target mode on the kernel
+          // before exiting Orchestrator so listeners never see an intermediate
+          // `agent` state, while suppressing `_ensureAgentKernelMode()` during
+          // the synchronous `KernelInfoChanged` callback.
+          _exitingOrchestrator = true;
+          try {
+            source.select(option.id);
+          } finally {
+            _exitingOrchestrator = false;
+          }
+          exitOrchestratorMode(nextMode: option.id);
+          return;
+        }
+        if (kernelContext.resume != null || _customBoardStore != null) {
+          _exitBeforeRestore = true;
+          _exitBeforeRestoreMode = option.id;
+        }
+        source.select(option.id);
+      },
+    );
+  }
+
+  // --- Orchestrator v3 (event-sourced board) --------------------------------
+
+  /// Lazily initialized per-session [OrchestratorRuntime].
+  OrchestratorRuntime get orchestrator {
+    final existing = _orchestrator;
+    if (existing != null) return existing;
+    final runtime = OrchestratorRuntime(
+      host: _customOrchestratorHost,
+      boardStore: _customBoardStore,
+      sessionId: sessionId,
+      cwd: kernelContext.cwd,
+    );
+    _boundOrchestratorSessionId = sessionId;
+    _lastOrchestratorStructureRevision = runtime.structureRevision;
+    runtime.addListener(_orchestratorChanged);
+    return _orchestrator = runtime;
+  }
+
+  /// The session's [OrchestratorRuntime] if it has been created, or null.
+  OrchestratorRuntime? get orchestratorOrNull => _orchestrator;
+
+  /// Whether Orchestrator mode is currently enabled on this conversation.
+  bool get isOrchestratorMode => _orchestrator?.isEnabled ?? false;
+
+  /// Whether this conversation has any recorded orchestration board activity
+  /// or live running workers.
+  bool get isOrchestratorSwarmActive =>
+      _orchestrator != null && _orchestrator!.hasActivity;
+
+  /// Number of actively running orchestrator members under this session,
+  /// regardless of whether the main coordinator turn is currently streaming.
+  int get runningOrchestratorMemberCount =>
+      _orchestrator?.runningMemberCount ?? 0;
+
+  /// Whether this session currently has running orchestrator worker members
+  /// (even after the main coordinator turn has gone idle).
+  bool get hasRunningOrchestratorMembers => runningOrchestratorMemberCount > 0;
+
+  /// Whether this session has queued orchestrator coordinator wakes waiting
+  /// for delivery before the next turn starts.
+  bool get hasPendingCoordinatorWakes =>
+      _orchestrator?.hasPendingCoordinatorWakes ?? false;
+
+  /// Stops all running orchestrator workers immediately without cancelling an
+  /// idle coordinator kernel.
+  void stopOrchestratorMembers() {
+    _orchestrator?.stopAllMembers();
+  }
+
+  String? _exitBeforeRestoreMode;
+
+  /// Enters Orchestrator mode (keeping the underlying kernel in executable
+  /// `Agent` mode).
+  void enterOrchestratorMode() {
+    _modePickedThisRun = true;
+    _exitBeforeRestore = false;
+    _exitBeforeRestoreMode = null;
+    _preferredSessionMode = orchestratorModeId;
+    _pendingModeToApply = null;
+    _ensureAgentKernelMode();
+    final runtime = orchestrator;
+    final targetId = sessionId ?? kernelContext.resume?.id;
+    if (targetId != null &&
+        targetId.isNotEmpty &&
+        _boundOrchestratorSessionId != targetId) {
+      _boundOrchestratorSessionId = targetId;
+      runtime.bindSession(sessionId: targetId, cwd: kernelContext.cwd);
+    }
+    runtime.enter();
+  }
+
+  /// Exits Orchestrator mode and returns to regular single-agent mode.
+  ///
+  /// When [nextMode] is provided (e.g. `agent`, `ask`, `plan`), it is stored
+  /// as the session's remembered mode across restarts.
+  void exitOrchestratorMode({String? nextMode}) {
+    final targetMode = (nextMode != null && nextMode.trim().isNotEmpty)
+        ? nextMode.trim()
+        : 'agent';
+    _modePickedThisRun = true;
+    _exitBeforeRestore = true;
+    _exitBeforeRestoreMode = targetMode;
+    _preferredSessionMode = targetMode;
+    _pendingModeToApply = null;
+    final runtime = _orchestrator;
+    if (runtime == null) return;
+    final targetId = sessionId ?? kernelContext.resume?.id;
+    if (targetId != null &&
+        targetId.isNotEmpty &&
+        _boundOrchestratorSessionId != targetId) {
+      _boundOrchestratorSessionId = targetId;
+      runtime.bindSession(sessionId: targetId, cwd: kernelContext.cwd);
+    }
+    runtime.exit(nextMode: targetMode);
+  }
+
+  /// Selects a model and/or effort on this session while strictly respecting
+  /// [agentId] plugin scoping (`@plugin:<pluginId>/<modelId>`).
+  ///
+  /// When [agentId] targets a plugin (e.g. `codex`, `antigravity`) on a
+  /// `claude-code` host kernel, selection is restricted exclusively to options
+  /// belonging to that plugin (falling back to the plugin's default/first
+  /// model when [modelId] is empty), preventing same-named Claude provider
+  /// models from hijacking plugin workers.
+  void selectModelAndEffort({
+    String? agentId,
+    String? modelId,
+    String? effortId,
+  }) {
+    String? resolvedModelId;
+    var modelChanged = false;
+    final choice = models;
+    final rawModel = modelId?.trim() ?? '';
+    final explicitPlugin = parsePluginModelRef(rawModel);
+    final canonicalAgent = switch (agentId?.trim()) {
+      final String raw when raw.isNotEmpty => canonicalOrchestratorAgentId(raw),
+      _ => explicitPlugin?.pluginId.toLowerCase() ?? '',
+    };
+    final effectiveModel = explicitPlugin?.modelId.trim() ?? rawModel;
+    final wanted = effectiveModel.toLowerCase();
+
+    if (choice != null && (canonicalAgent.isNotEmpty || rawModel.isNotEmpty)) {
+      KernelOption? match;
+      final sessionKernelId = canonicalOrchestratorAgentId(kernel.id);
+      final isPluginTarget =
+          canonicalAgent.isNotEmpty &&
+          canonicalAgent != 'claude-code' &&
+          sessionKernelId != canonicalAgent;
+
+      if (isPluginTarget) {
+        final pluginOptions = [
+          for (final o in choice.options)
+            if (parsePluginModelRef(o.id)?.pluginId.toLowerCase() ==
+                    canonicalAgent ||
+                parsePluginGroupId(o.group?.id)?.toLowerCase() ==
+                    canonicalAgent)
+              o,
+        ];
+        if (pluginOptions.isNotEmpty) {
+          if (wanted.isNotEmpty) {
+            final fullRef = pluginModelRef(
+              canonicalAgent,
+              effectiveModel,
+            ).toLowerCase();
+            match =
+                pluginOptions
+                    .where((o) => o.id.toLowerCase() == fullRef)
+                    .firstOrNull ??
+                pluginOptions
+                    .where(
+                      (o) =>
+                          parsePluginModelRef(o.id)?.modelId.toLowerCase() ==
+                          wanted,
+                    )
+                    .firstOrNull ??
+                pluginOptions
+                    .where((o) => o.id.toLowerCase() == wanted)
+                    .firstOrNull ??
+                pluginOptions
+                    .where((o) => o.label.toLowerCase() == wanted)
+                    .firstOrNull;
+          }
+          match ??=
+              pluginOptions
+                  .where(
+                    (o) =>
+                        parsePluginModelRef(o.id)?.modelId.toLowerCase() ==
+                        pluginDefaultModelId,
+                  )
+                  .firstOrNull ??
+              pluginOptions.first;
+        } else if (wanted.isNotEmpty &&
+            !choice.options.any((o) => parsePluginModelRef(o.id) != null)) {
+          // Fallback only for mocked/non-plugin kernels that do not expose
+          // `@plugin:` options at all.
+          match =
+              choice.options
+                  .where((o) => o.id.toLowerCase() == wanted)
+                  .firstOrNull ??
+              choice.options
+                  .where((o) => o.label.toLowerCase() == wanted)
+                  .firstOrNull;
+        }
+      } else if (wanted.isNotEmpty) {
+        final pool = canonicalAgent == 'claude-code'
+            ? [
+                for (final o in choice.options)
+                  if (parsePluginModelRef(o.id) == null) o,
+              ]
+            : choice.options;
+        final rawLower = rawModel.toLowerCase();
+        match =
+            pool.where((o) => o.id.toLowerCase() == rawLower).firstOrNull ??
+            pool.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
+            pool.where((o) => o.label.toLowerCase() == wanted).firstOrNull ??
+            pool
+                .where(
+                  (o) => parseModelRef(o.id)?.model.toLowerCase() == wanted,
+                )
+                .firstOrNull;
+      }
+
+      if (match != null) {
+        resolvedModelId = match.id;
+        if (choice.selected.id != match.id) {
+          choice.onSelected(match);
+          modelChanged = true;
+        }
+      }
+      resolvedModelId ??= choice.selected.id;
+    }
+
+    if (effortId != null && effortId.trim().isNotEmpty) {
+      final activeModelId = resolvedModelId ?? models?.selected.id ?? rawModel;
+      if (activeModelId.isNotEmpty) {
+        final wantedEffort = effortId.trim().toLowerCase();
+        final setting = modelSettings(activeModelId)
+            .where((s) => s.kind == KernelChoiceKind.effort)
+            .firstOrNull;
+        if (setting != null) {
+          final match =
+              setting.options
+                  .where((o) => o.id.toLowerCase() == wantedEffort)
+                  .firstOrNull ??
+              setting.options
+                  .where((o) => o.label.toLowerCase() == wantedEffort)
+                  .firstOrNull;
+          if (match != null &&
+              (modelChanged || setting.selected?.id != match.id)) {
+            setting.onSelected(match);
+          }
+        }
+      }
+    }
+  }
+
+  void _applyPendingModeIfReady() {
+    final wanted = _pendingModeToApply;
+    if (wanted == null || wanted.isEmpty || isOrchestratorMode) return;
+    if (_kernel case final SelectsMode kernel) {
+      final options = kernel.mode.options;
+      if (options.isEmpty) return;
+      _pendingModeToApply = null;
+      final match = options.where((option) => option.id == wanted).firstOrNull;
+      if (match != null) {
+        if (kernel.mode.selected != match.id) {
+          kernel.mode.select(match.id);
+        }
+        return;
+      }
+      // Graceful fallback when the target kernel does not support the
+      // remembered mode (e.g. switching from Ask/Plan to a kernel without it).
+      final fallback =
+          options.where((option) => option.id == 'agent').firstOrNull ??
+          options.first;
+      if (kernel.mode.selected != fallback.id) {
+        kernel.mode.select(fallback.id);
+      }
+    }
+  }
+
+  void _ensureAgentKernelMode() {
+    if (_kernel case final SelectsMode kernel) {
+      final agent = kernel.mode.options
+          .where((option) => option.id == 'agent')
+          .firstOrNull;
+      if (agent != null && kernel.mode.selected != agent.id) {
+        kernel.mode.select(agent.id);
+      }
+    }
+  }
+
+  void _syncOrchestratorBinding() {
+    final currentId = sessionId;
+    if (currentId == null || currentId.isEmpty) return;
+
+    final runtime = _orchestrator;
+    if (runtime != null && currentId != _boundOrchestratorSessionId) {
+      _boundOrchestratorSessionId = currentId;
+      runtime.bindSession(sessionId: currentId, cwd: kernelContext.cwd);
+    }
+
+    final shouldRestore =
+        (kernelContext.resume != null || _customBoardStore != null) &&
+        currentId != _restoredOrchestratorSessionId &&
+        (runtime == null || !runtime.hasActivity);
+    if (shouldRestore) {
+      unawaited(_restoreOrchestratorBoard(currentId));
+    }
+  }
+
+  void _orchestratorChanged() {
+    if (_disposed) return;
+    final runtime = _orchestrator;
+    if (runtime == null) return;
+    final rev = runtime.structureRevision;
+    if (rev == _lastOrchestratorStructureRevision) return;
+    _lastOrchestratorStructureRevision = rev;
+    _cache.clear();
+    notifyListeners();
+  }
+
+  Future<void> _restoreOrchestratorBoard(String targetSessionId) async {
+    if (_disposed || _restoredOrchestratorSessionId == targetSessionId) return;
+    _restoredOrchestratorSessionId = targetSessionId;
+    final store = _customBoardStore ?? OrchestratorBoardStore.instance;
+    final existing = await store.readEvents(targetSessionId);
+    if (_disposed) return;
+    final persistedMode = await store.readSessionMode(targetSessionId);
+    if (_disposed) return;
+    final isImplicit = await store.readImplicitBoard(targetSessionId);
+    if (_disposed) return;
+    if (existing.isEmpty && persistedMode == null && !isImplicit) return;
+    if (_orchestrator != null && _orchestrator!.hasActivity) return;
+
+    final runtime = orchestrator;
+    _boundOrchestratorSessionId = targetSessionId;
+    if (_exitBeforeRestore) {
+      runtime.exit(nextMode: _exitBeforeRestoreMode);
+    } else if (_initialOrchestratorMode case final initial?) {
+      runtime.restoreEnabled(initial);
+    }
+    await runtime.loadFromDisk(targetSessionId);
+    if (_disposed) return;
+    if (runtime.isEnabled) {
+      _preferredSessionMode = orchestratorModeId;
+      _pendingModeToApply = null;
+      _ensureAgentKernelMode();
+    } else if (!_modePickedThisRun &&
+        !runtime.isImplicitBoardActive &&
+        runtime.restoredSessionMode != null &&
+        runtime.restoredSessionMode != orchestratorModeId) {
+      _preferredSessionMode = runtime.restoredSessionMode;
+      _pendingModeToApply = runtime.restoredSessionMode;
+      _applyPendingModeIfReady();
+    }
+  }
 
   KernelChoice? get permissions => switch (_kernel) {
     final SelectsPermission kernel => _choice(kernel.permission),
-    _ => null,
-  };
-
-  ({String id, String label})? get permissionScope => switch (_kernel) {
-    final ScopesPermission kernel => kernel.permissionScope,
     _ => null,
   };
 
@@ -845,27 +1097,9 @@ class ChatSession extends ChangeNotifier
               .where((o) => o.id == setting.selectedFor(model))
               .firstOrNull,
           toggle: setting.toggle,
-          onSelected: (option) {
-            setting.select(model, option.id);
-            if (kind == KernelChoiceKind.context &&
-                models?.selected.id == model &&
-                setting.selectedFor(model) == option.id) {
-              _pickedContext = (model, option.id);
-              notifyListeners();
-            }
-          },
+          onSelected: (option) => setting.select(model, option.id),
         ),
   ];
-
-  (String, String)? _pickedContext;
-
-  /// A user's explicit model/context choice, not a size reported by the CLI
-  /// or restored with the conversation.
-  (String model, String option)? takeContextPick() {
-    final picked = _pickedContext;
-    _pickedContext = null;
-    return picked;
-  }
 
   List<(KernelChoiceKind, ModelSetting)> get _modelSettings => [
     if (_kernel case final SelectsContextSize kernel)
@@ -894,15 +1128,21 @@ class ChatSession extends ChangeNotifier
   KernelChoice? _choice(KernelChoiceSource source) {
     final options = source.options;
     if (options.isEmpty) return null;
-    return KernelChoice(
-      options: options,
-      selected: options.firstWhere(
-        (option) => option.id == source.selected,
-        orElse: () => options.first,
-      ),
-      onSelected: (option) => source.select(option.id),
-    );
+    return _choiceFor(source, options, source.selected);
   }
+
+  KernelChoice _choiceFor(
+    KernelChoiceSource source,
+    List<KernelOption> options,
+    String? selectedId,
+  ) => KernelChoice(
+    options: options,
+    selected: options.firstWhere(
+      (option) => option.id == selectedId,
+      orElse: () => options.first,
+    ),
+    onSelected: (option) => source.select(option.id),
+  );
 
   List<KernelCommand> get commands => switch (_kernel) {
     final ProvidesCommands kernel => kernel.commands,
@@ -925,20 +1165,19 @@ class ChatSession extends ChangeNotifier
   /// Cost and account limits; null when the kernel does not report them.
   UsageStats? get stats => switch (_kernel) {
     final ReportsUsage kernel =>
-      _transcript.stats ?? UsageStats(limits: kernel.accountLimits),
-    _ => null,
-  };
-
-  int? qoderRoundCount(QoderEdition edition) => switch (_kernel) {
-    final ReportsQoderRounds kernel => kernel.qoderRoundCount(edition),
+      _transcript.stats ??
+          UsageStats(
+            limits: kernel.accountLimits,
+            account: kernel.usageAccount,
+          ),
     _ => null,
   };
 
   /// Asks for the account's limits now (see [ReportsUsage.refreshUsage]);
   /// done once they came.
-  Future<void> refreshUsage() async {
+  Future<void> refreshUsage({bool force = false}) async {
     if (_kernel case final ReportsUsage kernel) {
-      await kernel.refreshUsage();
+      await kernel.refreshUsage(force: force);
     }
   }
 
@@ -982,12 +1221,18 @@ class ChatSession extends ChangeNotifier
   /// The suggestions of the agent's last reply in the current turn: none
   /// once the user has written since. Falls back across earlier text items in
   /// the same turn if the agent appended a trailing note after writing them.
-  List<String> get _lastSuggestions =>
-      latestReplySuggestions(
-        _transcript.length,
-        _transcript.itemAt,
-      )?.suggestions ??
-      const [];
+  List<String> get _lastSuggestions {
+    for (var i = _transcript.length - 1; i >= 0; i--) {
+      switch (_transcript.itemAt(i)) {
+        case UserMessageItem():
+          return const [];
+        case final AssistantTextItem text:
+          if (text.suggestions.isNotEmpty) return text.suggestions;
+        default:
+      }
+    }
+    return const [];
+  }
 
   /// The kernel's MCP servers; null when it has none to manage, empty
   /// until first reported.
@@ -1022,43 +1267,51 @@ class ChatSession extends ChangeNotifier
       };
 
   @override
-  bool get canEditMessages =>
-      _singleNativeHistory && _kernel is RewindsConversation;
-
-  // Native rewind and fork take positions in one session file.
-  bool get _singleNativeHistory =>
-      _handoff == null ||
-      (_handoff!.spans.length == 1 && _handoff!.root == kernel.id);
+  bool get canEditMessages => switch (_kernel) {
+    final DynamicCapabilities dyn =>
+      _kernel is RewindsConversation &&
+          dyn.capabilities.contains(KernelCapability.rewind),
+    RewindsConversation() => true,
+    _ => false,
+  };
 
   /// Messages can be sent while the agent works.
   bool get canQueue => _kernel is QueuesMessages;
 
-  /// When the messages [queued] now are taken up; null with none queued.
-  QueuedMessages? get queuedMessages => switch (_kernel) {
-    final QueuesMessages kernel => kernel.queuedMessages,
-    _ => null,
-  };
-
   bool get canRename => _kernel is RenamesSession;
 
   /// Whether the conversation can be copied into a new one (see [fork]).
-  bool get canFork =>
-      _singleNativeHistory &&
-      switch (_kernel) {
-        final ForksConversation kernel => kernel.canFork,
-        _ => false,
-      };
+  bool get canFork => switch (_kernel) {
+    final ForksConversation kernel => kernel.canFork,
+    _ => false,
+  };
 
   /// Copies the conversation into a new session titled [title] (see
-  /// [ForksConversation.fork]): all of it so far, a turn under way with it,
-  /// or up to the user's message [before] (by its id) when given; null when
-  /// it could not.
-  Future<SessionRecord?> fork({required String title, String? before}) async {
-    if (_kernel case final ForksConversation kernel when canFork) {
+  /// [ForksConversation.fork]): all of it but a turn under way, or up to
+  /// the user's message [before] (by its id) when given; null when it
+  /// could not. [underWay], the turn under way too, where the kernel can
+  /// (see [ForksUnderWay]).
+  Future<SessionRecord?> fork({
+    required String title,
+    String? before,
+    bool underWay = false,
+  }) async {
+    if (_kernel case final ForksConversation kernel when kernel.canFork) {
+      if (!underWay || !_forksUnderWay) {
+        before ??= switch (_transcript.activeTurn) {
+          final turn? when _transcript.indexOf(turn) != null => turn,
+          _ => null,
+        };
+      }
       return kernel.fork(before: before, title: title);
     }
     return null;
   }
+
+  bool get _forksUnderWay => switch (_kernel) {
+    final ForksUnderWay kernel => kernel.forksUnderWay,
+    _ => false,
+  };
 
   /// Where a fork from the end of the turn item [index] ends (see [fork]):
   /// before the user's next message, by its id, or at the end (null) when
@@ -1067,6 +1320,7 @@ class ChatSession extends ChangeNotifier
   /// which has no id.
   ({String? before})? forkCutAfter(int index) {
     if (!canFork) return null;
+    if (index < 0 || index >= _transcript.length) return null;
     for (var i = index + 1; i < _transcript.length; i++) {
       if (_transcript.itemAt(i) is! UserMessageItem) continue;
       return switch (_transcript.idAt(i)) {
@@ -1077,11 +1331,17 @@ class ChatSession extends ChangeNotifier
     return (before: null);
   }
 
-  /// The id of the last item a fork made now would hold (see [fork]): the
-  /// last there is but messages still queued. Null with none, or where that
-  /// item has no id of its own.
+  /// The id of the last item a fork made now with the turn under way would
+  /// hold (see [fork]): the last there is but messages still queued, or the
+  /// last before the turn where the kernel cannot copy it. Null with none,
+  /// or where that item has no id of its own.
   String? get forkEndsAt {
-    for (var i = _transcript.length - 1; i >= 0; i--) {
+    final end = switch (_transcript.activeTurn) {
+      final turn? when !_forksUnderWay =>
+        _transcript.indexOf(turn) ?? _transcript.length,
+      _ => _transcript.length,
+    };
+    for (var i = end - 1; i >= 0; i--) {
       if (_transcript.itemAt(i) case UserMessageItem(queued: true)) continue;
       return _transcript.idAt(i);
     }
@@ -1090,11 +1350,11 @@ class ChatSession extends ChangeNotifier
 
   /// The id of the item at [index], as its kernel gave it; null for one
   /// of an earlier history read whole (see [Transcript.history]).
-  String? itemIdAt(int index) => index >= _historyCount
-      ? null
-      : _history == null
-      ? _transcript.idAt(index)
-      : _history!.at(index).id;
+  String? itemIdAt(int index) =>
+      index >= 0 && index < _transcript.length ? _transcript.idAt(index) : null;
+
+  /// The current position of a message, or null if it left the conversation.
+  int? indexOfItem(String id) => _transcript.indexOf(id);
 
   // --- Projections ------------------------------------------------------------
 
@@ -1114,11 +1374,7 @@ class ChatSession extends ChangeNotifier
   bool get isUnprompted => _transcript.activeTurnUnprompted;
 
   /// Whether the composer may send now.
-  bool get canSend =>
-      !codexAgentDisabled &&
-      health.canSend &&
-      !_settling &&
-      (!isStreaming || canQueue);
+  bool get canSend => !isStreaming || canQueue;
 
   InteractionRequest? get pendingInteraction => _transcript.pendingInteraction;
 
@@ -1145,7 +1401,6 @@ class ChatSession extends ChangeNotifier
 
   /// The plan put to the user for them to start (see [startPlan]): the
   /// last round's, until a message is sent after it.
-  @override
   PlanItem? get awaitingPlan {
     if (_kernel is! StartsPlans) return null;
     // Looked up once a change: asked on each, as the turn streams.
@@ -1168,26 +1423,24 @@ class ChatSession extends ChangeNotifier
 
   /// Whether the plan awaiting can be started now: not while the turn
   /// that put it is still under way.
-  @override
   bool get canStartPlan => awaitingPlan != null && !isStreaming;
 
   /// Starts the plan awaiting: out of planning, into building with the
   /// approvals and the model picked, [text] sent to say so.
-  @override
   void startPlan(String text) {
     if (!canStartPlan) return;
     (_kernel as StartsPlans).startBuilding();
-    send(ComposerMessage(text: text), fromUser: true);
+    send(ComposerMessage(text: text));
   }
 
   /// Sequence of the last turn to end, to tell whether it was seen.
-  int get lastTurnEndSeq => _lastEnd;
+  int get lastTurnEndSeq => _transcript.lastTurnEndSeq;
 
   /// What the agent said last, if it said anything after the last message
   /// sent (this run, or in the history read).
   String? get lastReply {
-    for (var i = _historyCount - 1; i >= 0; i--) {
-      switch (itemAt(i)) {
+    for (var i = _transcript.length - 1; i >= 0; i--) {
+      switch (_transcript.itemAt(i)) {
         case UserMessageItem():
           return null;
         case AssistantTextItem(:final text) when text.trim().isNotEmpty:
@@ -1202,8 +1455,8 @@ class ChatSession extends ChangeNotifier
   /// message answers it; null for nothing said since the last message sent.
   String? get lastTurnReply {
     final texts = <String>[];
-    for (var i = _historyCount - 1; i >= 0; i--) {
-      final item = itemAt(i);
+    for (var i = _transcript.length - 1; i >= 0; i--) {
+      final item = _transcript.itemAt(i);
       if (item is UserMessageItem) break;
       if (item is AssistantTextItem && item.text.trim().isNotEmpty) {
         texts.add(item.text.trim());
@@ -1213,28 +1466,50 @@ class ChatSession extends ChangeNotifier
   }
 
   /// Whether the last turn to end was stopped rather than done.
-  bool get lastTurnInterrupted => _lastInterrupted;
+  bool get lastTurnInterrupted => _transcript.lastTurnInterrupted;
+
+  /// Whether the last turn to end was stopped explicitly by [stop] or
+  /// preempted via `send(now: true)` / [sendQueuedNow].
+  bool get lastTurnUserStopped => _lastTurnUserStopped;
 
   /// Whether the last turn to end was one the agent took up on its own,
   /// e.g. about a background subagent's report.
-  bool get lastTurnUnprompted => _lastUnprompted;
+  bool get lastTurnUnprompted => _transcript.lastTurnUnprompted;
 
-  /// The history, and a status row at its end while a turn runs: the agent
-  /// is live. Hidden (but there, to come and go smoothly) where something
-  /// else says so, or it would only flash.
+  /// The history and a status row at the end while a turn runs: the agent is
+  /// live. Hidden (but there, to come and go smoothly) where something else
+  /// says so, or it would only flash.
   @override
-  int get itemCount => _historyCount + (isStreaming ? 1 : 0);
+  int get itemCount => _transcript.length + (isStreaming ? 1 : 0);
 
   @override
   ChatItem itemAt(int index) {
-    if (index < _historyCount) {
-      return _history?.at(index).item ?? _transcript.itemAt(index);
+    if (index < _transcript.length) {
+      return _transcript.itemAt(index);
     }
     // Waiting on its model unless its kernel says otherwise.
     final output = _transcript.output;
     return switch (_transcript.activity?.kind) {
       KernelActivityKind.compacting => LiveStatusItem(
         'Compacting conversation',
+        visible: _statusVisible,
+        output: output,
+        startedAt: _transcript.turnStartedAt,
+      ),
+      KernelActivityKind.retrying => LiveStatusItem(
+        'Retrying request',
+        visible: _statusVisible,
+        output: output,
+        startedAt: _transcript.turnStartedAt,
+      ),
+      KernelActivityKind.runningTool => LiveStatusItem(
+        'Running tool',
+        visible: _statusVisible,
+        output: output,
+        startedAt: _transcript.turnStartedAt,
+      ),
+      KernelActivityKind.waitingSubagent => LiveStatusItem(
+        'Waiting for subagent',
         visible: _statusVisible,
         output: output,
         startedAt: _transcript.turnStartedAt,
@@ -1252,9 +1527,14 @@ class ChatSession extends ChangeNotifier
 
   /// Not while the agent waits on the user; nor after a thought under way,
   /// which says so itself; nor after its text, unless all has been quiet
-  /// for [quietAfterText].
+  /// for [quietAfterText]. Always shown while retrying so an active retry
+  /// behind a streaming block stays visible.
   bool get _statusVisible {
     if (pendingInteraction != null) return false;
+    final kind = _transcript.activity?.kind;
+    if (kind == KernelActivityKind.retrying) {
+      return true;
+    }
     return switch (_last) {
       ThinkingItem() => !_transcript.isStreamingAt(_transcript.length - 1),
       AssistantTextItem() => _quiet,
@@ -1320,7 +1600,9 @@ class ChatSession extends ChangeNotifier
   /// running in the foreground.
   @override
   VoidCallback? moveToBackgroundAt(int index) =>
-      moveToBackgroundOf(_activeItemId(index));
+      index >= 0 && index < _transcript.length
+      ? moveToBackgroundOf(_transcript.idAt(index))
+      : null;
 
   /// As [moveToBackgroundAt], for what the tool call [id] runs, wherever it
   /// shows (e.g. in a subagent).
@@ -1334,8 +1616,43 @@ class ChatSession extends ChangeNotifier
     return null;
   }
 
-  ({AgentItem agent, List<String> path})? agentOf(KernelTask task) =>
-      SubagentFeed.agentOf(this, task);
+  /// The subagent [task] runs, wherever it shows: in the conversation
+  /// itself or in another subagent's (one a subagent started). With the ids
+  /// of those leading to it, outermost first and its own last: the path a
+  /// [SubagentFeed] takes.
+  ///
+  /// Found by the tool call that started it; where the kernel did not say
+  /// which, by its description, among those still running.
+  ({AgentItem agent, List<String> path})? agentOf(KernelTask task) {
+    final id = task.toolUseId;
+    bool matches(AgentItem agent) => id != null
+        ? agent.id == id
+        : agent.status == CommandStatus.running &&
+              agent.description == task.description;
+    ({AgentItem agent, List<String> path})? within(
+      AgentItem agent,
+      List<String> path,
+    ) {
+      final own = agent.id;
+      if (own == null) return null;
+      final here = [...path, own];
+      if (matches(agent)) return (agent: agent, path: here);
+      for (final child in agent.children.reversed) {
+        if (child is AgentItem) {
+          if (within(child, here) case final found?) return found;
+        }
+      }
+      return null;
+    }
+
+    if (id == null && task.kind != KernelTaskKind.agent) return null;
+    for (var index = _transcript.length - 1; index >= 0; index--) {
+      if (_transcript.itemAt(index) case final AgentItem agent) {
+        if (within(agent, const []) case final found?) return found;
+      }
+    }
+    return null;
+  }
 
   /// The command the tool call [id] ran, in the conversation itself: what a
   /// background command's task does.
@@ -1350,12 +1667,8 @@ class ChatSession extends ChangeNotifier
 
   /// Stops the subagent at [index]; null unless it runs as a task.
   @override
-  VoidCallback? stopAt(int index) => stopOf(_activeItemId(index));
-
-  String? _activeItemId(int index) =>
-      index < _historyCount &&
-          (_history == null || _history!.at(index).kernel == kernel.id)
-      ? itemIdAt(index)
+  VoidCallback? stopAt(int index) => index >= 0 && index < _transcript.length
+      ? stopOf(_transcript.idAt(index))
       : null;
 
   /// Stops what the tool call [id] runs, e.g. a subagent; null unless it
@@ -1397,18 +1710,12 @@ class ChatSession extends ChangeNotifier
   /// Sets [condition] as the goal, in place of any there is, and sets the
   /// agent to work toward it. At once: Claude Code takes up `/goal` only
   /// between turns.
-  void setGoal(String condition) => send(
-    ComposerMessage(text: '/goal ${condition.trim()}'),
-    now: true,
-    fromUser: true,
-  );
+  void setGoal(String condition) =>
+      send(ComposerMessage(text: '/goal ${condition.trim()}'), now: true);
 
   /// Clears the goal there is, at once.
-  void clearGoal() => send(
-    const ComposerMessage(text: '/goal clear'),
-    now: true,
-    fromUser: true,
-  );
+  void clearGoal() =>
+      send(const ComposerMessage(text: '/goal clear'), now: true);
 
   /// The project's directory, which [fileChanges]' paths are in (on its
   /// host, for a remote one).
@@ -1510,12 +1817,24 @@ class ChatSession extends ChangeNotifier
     );
   }
 
+  void _autoKeepChanged() {
+    if (_disposed || !AutoKeepChangesSetting.current()) return;
+    keepAllChanges();
+  }
+
   void keepAllChanges() {
     _keptSeq = _transcript.lastSeq;
     _keptPaths.clear();
     if (_activeReview case final review?) unawaited(review.keepAll());
     _cache.clear();
     notifyListeners();
+  }
+
+  /// Keeps all current changes and enables [AutoKeepChangesSetting] so future
+  /// edits are accepted automatically without holding them for review.
+  void keepAllChangesPermanently() {
+    keepAllChanges();
+    AutoKeepChangesSetting.write?.call(true);
   }
 
   /// Keeps the changes to [changes]' files: they are no longer listed.
@@ -1572,8 +1891,11 @@ class ChatSession extends ChangeNotifier
   /// Counts what its messages say (`[Image #3]`) too, as Claude Code does.
   int get lastImageNumber => _cached(#lastImageNumber, () {
     var last = 0;
-    for (var i = 0; i < _historyCount; i++) {
-      if (itemAt(i) case UserMessageItem(:final text, :final images)) {
+    for (var i = 0; i < _transcript.length; i++) {
+      if (_transcript.itemAt(i) case UserMessageItem(
+        :final text,
+        :final images,
+      )) {
         for (final image in images) {
           last = math.max(last, image.number ?? 0);
         }
@@ -1595,46 +1917,82 @@ class ChatSession extends ChangeNotifier
 
   // --- Commands ---------------------------------------------------------------
 
+  /// The file the agent was last told is open, once told (see
+  /// [_editorNotes]).
+  OpenEditor? _toldEditor;
+  bool _toldOfEditor = false;
+
+  /// Where the user was last said to write from, once said (see
+  /// [_placeNotes]).
+  UserPlace? _toldPlace;
+
   /// What the agent is told of where the user writes [from]: on the phone
   /// still, a word ([UserPlace.stillOnPhone]); at the computer still,
   /// nothing, nor of the computer before any other (as its system prompt
   /// has it); nothing for a message the app sent.
   List<String> _placeNotes(UserPlace? from) {
-    if (from == UserPlace.phone && _active.toldPlace == UserPlace.phone) {
+    if (from == UserPlace.phone && _toldPlace == UserPlace.phone) {
       return const [UserPlace.stillOnPhone];
     }
-    if (from == null || from == _active.toldPlace) return const [];
-    final before = _active.toldPlace;
-    _active.toldPlace = from;
+    if (from == null || from == _toldPlace) return const [];
+    final before = _toldPlace;
+    _toldPlace = from;
     if (before == null && from == UserPlace.computer) return const [];
     return [from.note];
   }
 
+  /// Whether the agent was last told to suggest replies, once told this
+  /// run (see [_suggestionNotes]).
+  bool? _toldToSuggest;
+
+  /// What the agent is told of suggesting what the user sends next, as
+  /// they have it on or off ([ReplySuggestions.notes]): with what the user
+  /// writes, not what the app or another agent sends.
   List<String> _suggestionNotes(bool wanted) {
     final notes = ReplySuggestions.notes(
       wanted: wanted,
-      told: _active.toldToSuggest,
-      suggested: _active.toldToSuggest == null && _lastSuggestions.isNotEmpty,
+      told: _toldToSuggest,
+      suggested: _toldToSuggest == null && _lastSuggestions.isNotEmpty,
     );
-    if (notes.isNotEmpty) _active.toldToSuggest = wanted;
+    if (notes.isNotEmpty) _toldToSuggest = wanted;
     return notes;
+  }
+
+  /// The kernel/plugin target last told about BaoCode's built-in scheduler
+  /// CLI (see [_schedulerNotes]).
+  String? _toldSchedulerTarget;
+
+  String get _schedulerTargetKey {
+    final selected = switch (_kernel) {
+      final SelectsModel kernel => kernel.model.selected,
+      _ => null,
+    };
+    final pluginId = parsePluginModelRef(selected)?.pluginId;
+    return pluginId == null ? kernel.id : '${kernel.id}:$pluginId';
+  }
+
+  /// What the agent is told of BaoCode's built-in `baocode-schedule` CLI:
+  /// once per local kernel/plugin target while the scheduler is running.
+  /// Remote (SSH/WSL) sessions do not reach desktop loopback and are skipped.
+  List<String> _schedulerNotes() {
+    if (!BuiltinScheduler.isAvailable) return const [];
+    if (RemoteLocation.isRemote(kernelContext.cwd ?? '')) return const [];
+    final target = _schedulerTargetKey;
+    if (_toldSchedulerTarget == target) return const [];
+    _toldSchedulerTarget = target;
+    return const [ScheduleReminder.note];
   }
 
   /// What the agent is told of [editor], the file open beside the chat now:
   /// nothing where it was told so already, nor of no file before any.
   List<String> _editorNotes(OpenEditor? editor) {
-    if (_active.toldOfEditor ? editor == _active.toldEditor : editor == null) {
+    if (_toldOfEditor ? editor == _toldEditor : editor == null) {
       return const [];
     }
-    _active.toldOfEditor = true;
-    _active.toldEditor = editor;
+    _toldOfEditor = true;
+    _toldEditor = editor;
     return [editor?.note ?? OpenEditor.closedNote];
   }
-
-  /// Only direct user submissions invalidate unsent history edits. Background
-  /// wakeups, scheduled tasks, queue promotion and edit resends do not.
-  int get userSendSeq => _userSendSeq;
-  int _userSendSeq = 0;
 
   /// Sends [message]; [now], taken up at once, the turn running stopped
   /// for it (rather than queued behind it). With a plan awaiting (see
@@ -1645,7 +2003,22 @@ class ChatSession extends ChangeNotifier
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
   /// shown (each a `<system-reminder>`). [suggestReplies] is the sending
-  /// desktop's preference, when the user is connected from another computer.
+  /// computer's preference, when the user writes from another one.
+  /// Monotonic count of direct user sends via [send] with `fromUser: true`
+  /// (including queued sends, excluding `<agent-message>`, automated/bot/
+  /// resume sends, and [editMessage] resends).
+  int get userSendSeq => _userSendSeq;
+  int _userSendSeq = 0;
+
+  /// Whether the last turn to end was asked for by the user, writing here or
+  /// on their phone: not by another agent, nor the app. A turn the agent
+  /// took up on its own (a report from the background) is as the one before.
+  bool get lastTurnFromUser => _lastTurnFromUser;
+  bool _lastTurnFromUser = false;
+
+  /// The turns under way or queued that the user's own messages start.
+  final Set<String> _userTurns = {};
+
   String? send(
     ComposerMessage message, {
     bool now = false,
@@ -1654,31 +2027,76 @@ class ChatSession extends ChangeNotifier
     List<String> notes = const [],
     bool? suggestReplies,
     bool fromUser = false,
-    List<String>? beforeQueued,
+  }) {
+    if (message.isEmpty) return null;
+    if (!canSend) return null;
+    final trimmed = message.text.trim();
+    final isAgentMsg = trimmed.startsWith('<agent-message');
+    if (!isAgentMsg && (_orchestrator?.snapshot.coordinatorPaused ?? false)) {
+      _orchestrator!.onUserDirectMessage();
+    }
+    final hasCoordinatorNote = notes.any(
+      (n) => n.contains('BaoCode Orchestrator'),
+    );
+    final orchestratorNote = (isAgentMsg && hasCoordinatorNote)
+        ? null
+        : (_orchestrator?.buildCoordinatorReminder() ??
+              _orchestrator?.takeExitNote());
+    return _sendInternal(
+      message,
+      now: now,
+      editor: editor,
+      from: from,
+      notes: notes,
+      trailingNotes: [?orchestratorNote],
+      restoreEditSlot: true,
+      suggestReplies: suggestReplies,
+      fromUser: fromUser,
+    );
+  }
+
+  String? _sendInternal(
+    ComposerMessage message, {
+    bool now = false,
+    OpenEditor? Function()? editor,
+    UserPlace? from,
+    List<String> notes = const [],
+    List<String> trailingNotes = const [],
+    required bool restoreEditSlot,
+    bool? suggestReplies,
+    bool fromUser = false,
+    String? replaceVisualId,
+    int? targetKernelIndex,
   }) {
     if (message.isEmpty || !canSend) return null;
-    int? targetIndex;
+    int? visualIndex;
+    int? kernelIndex = targetKernelIndex;
     final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
-    final before = beforeQueued ?? _editBeforeIds;
-    if (!isAgentMessage && before != null) {
-      if (beforeQueued == null) _editBeforeIds = null;
+    if (restoreEditSlot && !isAgentMessage && _editBeforeIds != null) {
+      final before = _editBeforeIds!;
+      _editBeforeIds = null;
       if (!now) {
         final current = queued;
         for (final afterId in before) {
-          final at = current.indexWhere((item) => item.$1 == _liveId(afterId));
+          final at = current.indexWhere((item) => item.$1 == afterId);
           if (at >= 0) {
-            targetIndex = at;
+            visualIndex = at;
+            kernelIndex = current
+                .take(at)
+                .where((item) => !item.$2.held)
+                .length;
             break;
           }
         }
       }
     }
-    // Not with a command the agent's CLI takes up itself (`/compact` folds
-    // it into a summary): told with the next message. One that takes none
-    // (Codex) has its model read what is typed.
-    final context = _kernel is ProvidesCommands && _isCommand(message.text)
-        ? null
-        : _history?.contextFor(kernel.id, _toldThrough(kernel.id));
+    final wasBusy = isStreaming;
+    // A picture whose file is gone (see PictureStore) is not sent empty:
+    // the model's API would turn down every request with it.
+    final pictures = [
+      for (final image in message.images)
+        if (!image.picture.isGone) image,
+    ];
     final turn = KernelTurn(
       id: newTurnId(),
       // Pastes too long to send, kept in files the agent reads; a remote
@@ -1690,38 +2108,76 @@ class ChatSession extends ChangeNotifier
         _ => PasteStore.offload(message.text.trim()),
       },
       mentions: message.mentions,
-      images: acceptsImages ? message.images : const [],
+      images: acceptsImages ? pictures : const [],
       now: now,
       notes: [
-        ?context?.note,
         ...notes,
-        ?_imageFilesNote(message.images),
+        if (fromUser && !isAgentMessage)
+          ...?sessionReferenceNotes?.call(message.text),
+        ?_imageFilesNote(pictures),
         ..._placeNotes(from),
         if (editor != null) ..._editorNotes(editor()),
         if (from != null)
           ..._suggestionNotes(suggestReplies ?? PromptSuggestions.current()),
+        ..._schedulerNotes(),
+        ...trailingNotes,
       ],
     );
-    if (context != null) {
-      _pendingContext[turn.id] = (kernel: kernel.id, through: context.through);
+    if (canQueue) {
+      _queuedMeta[turn.id] = _QueuedSendMeta(
+        message: message,
+        from: from,
+        notes: [...notes, ...trailingNotes],
+        suggestReplies: suggestReplies,
+      );
+      _pendingQueuedIds.add(turn.id);
+      _syncQueueOrder();
+      if (replaceVisualId != null) {
+        if (wasBusy) {
+          final at = _queueOrder.indexOf(replaceVisualId);
+          if (at >= 0) {
+            _queueOrder[at] = turn.id;
+          } else {
+            _queueOrder.add(turn.id);
+          }
+        } else {
+          _queueOrder.remove(replaceVisualId);
+        }
+      } else if (visualIndex != null) {
+        _queueOrder.insert(visualIndex.clamp(0, _queueOrder.length), turn.id);
+      } else {
+        _queueOrder.add(turn.id);
+      }
+    } else if (replaceVisualId != null) {
+      _queueOrder.remove(replaceVisualId);
     }
-    final direct = fromUser && !isAgentMessage;
-    if (direct) _userSendSeq++;
-    _dispatch(turn, targetIndex);
-    if (direct && !_disposed) notifyListeners();
+    // Increment before calling the kernel so synchronous listeners see it,
+    // and notify afterward so async kernels (e.g. PluginKernel) close the
+    // history edit box immediately rather than on a later unrelated event.
+    final countsAsUserSend = fromUser && !isAgentMessage;
+    if (countsAsUserSend) _userSendSeq++;
+    // Sent again as edited or retried, it has a place and no [fromUser].
+    if ((fromUser || from != null) && !isAgentMessage) _userTurns.add(turn.id);
+    if (!wasBusy) _lastTurnUserStopped = false;
+    final prevUserStoppedTurnId = _userStoppedTurnId;
+    if (wasBusy && now) _userStoppedTurnId = _transcript.activeTurn;
+    try {
+      _kernel.send(turn);
+    } catch (_) {
+      _pendingQueuedIds.remove(turn.id);
+      _userTurns.remove(turn.id);
+      _queuedMeta.remove(turn.id);
+      _queueOrder.remove(turn.id);
+      _userStoppedTurnId = prevUserStoppedTurnId;
+      rethrow;
+    }
+    if (wasBusy && kernelIndex != null) {
+      if (_kernel case final QueuesMessages kernel) {
+        kernel.moveQueued(turn.id, kernelIndex);
+      }
+    }
+    if (countsAsUserSend && !_disposed) notifyListeners();
     return turn.id;
-  }
-
-  void _dispatch(KernelTurn turn, int? targetIndex) {
-    _handoff?.sent(kernel.id, turn.id);
-    _layout = null;
-    if (targetIndex != null && canQueue && !_transcript.queuedInPlace) {
-      _queueOrder.insert(targetIndex.clamp(0, _queueOrder.length), turn.id);
-    }
-    _kernel.send(turn);
-    if (_kernel case final QueuesMessages kernel when targetIndex != null) {
-      kernel.moveQueued(turn.id, _liveIndex(targetIndex));
-    }
   }
 
   /// Where the agent finds [images] as files: they reach it as pictures
@@ -1747,12 +2203,6 @@ class ChatSession extends ChangeNotifier
         '</system-reminder>';
   }
 
-  /// What runs one of the agent's commands (`/compact`, `/goal …`), for an
-  /// agent that takes commands ([ProvidesCommands]). Not a path
-  /// (`/usr/bin/…`).
-  static final _command = RegExp(r'^/[\w:.-]+(?:\s|$)');
-  static bool _isCommand(String text) => _command.hasMatch(text.trimLeft());
-
   static final _random = math.Random.secure();
 
   /// A random UUID (v4): kernels may use it as the message's id.
@@ -1764,150 +2214,258 @@ class ChatSession extends ChangeNotifier
     return '${hex(8)}-${hex(4)}-4${hex(3)}-$variant${hex(3)}-${hex(12)}';
   }
 
-  final _queueOrder = <String>[];
-  // Only drafts successfully withdrawn from the kernel live here.
-  final _held = <String, ({UserMessageItem item, KernelTurn turn})>{};
-  final _holding = <String>{};
-  // A linked desktop or an open edit can still refer to a pre-reorder id.
-  final _queuedAliases = <String, String>{};
+  /// Messages marked as held (待定) in the queue: cancelled from the kernel's
+  /// queue so they will not auto-send when the running turn ends, kept here
+  /// until resumed, edited, sent manually, or removed.
+  ///
+  /// Restart behavior: on app quit, `Workspace.keepQueued()` moves user-typed
+  /// queued items (including held ones) back into the composer draft so they
+  /// are not lost across restarts, matching normal queued prompts.
+  final Map<String, _HeldQueuedMessage> _heldQueued = {};
 
-  String _liveId(String id) => _queuedAliases[id] ?? id;
+  /// Original send metadata for recently sent messages, so holding and later
+  /// resuming a queued message preserves its mentions, notes, and source.
+  final Map<String, _QueuedSendMeta> _queuedMeta = {};
 
-  void _forgetSlot(String id) {
-    _queueOrder.remove(id);
-    _queuedAliases.removeWhere((_, current) => current == id);
-  }
+  /// Unified visual order across live kernel-queued ids and held ids.
+  final List<String> _queueOrder = [];
 
-  void _replaceSlot(String oldId, String newId) {
-    final index = _queueOrder.indexOf(oldId);
-    if (index < 0) return;
-    _queueOrder[index] = newId;
-    _queuedAliases.updateAll((_, id) => id == oldId ? newId : id);
-    _queuedAliases[oldId] = newId;
-    if (_pendingContext.remove(oldId) case final context?) {
-      _pendingContext[newId] = context;
+  /// Turn ids recently passed to `_kernel.send` whose `ItemUpserted` event has
+  /// not arrived on the stream yet.
+  final Set<String> _pendingQueuedIds = {};
+
+  /// Turn id stopped explicitly by the user via [stop] or preempted via
+  /// [sendQueuedNow] / `send(now: true)`, so [TurnEnded] distinguishes an
+  /// explicit user stop from an unexpected/error interruption.
+  String? _userStoppedTurnId;
+
+  bool _lastTurnUserStopped = false;
+
+  /// Turn ids currently being cancelled from the kernel to move into
+  /// [_heldQueued], kept in [_queueOrder] so their slot is preserved.
+  final Set<String> _holdingIds = {};
+
+  /// Maps old live queued ids to replacement ids emitted via [QueuedReplaced]
+  /// so in-flight actions targeting pre-resend ids still resolve while the
+  /// replacement remains queued.
+  final Map<String, String> _queuedIdAliases = {};
+
+  String _resolveQueuedId(String id) {
+    var current = id;
+    for (var i = 0; i < 8; i++) {
+      final next = _queuedIdAliases[current];
+      if (next == null || next == current) break;
+      current = next;
     }
-    _handoff?.identified(kernel.id, oldId, newId);
+    return current;
   }
 
-  int _liveIndex(int index) => _held.isEmpty
-      ? index
-      : _queueOrder.take(index).where((id) => !_held.containsKey(id)).length;
+  void _applyQueuedReplaced(Map<String, String> replacements) {
+    if (replacements.isEmpty) return;
+    _syncQueueOrder();
+    for (final entry in replacements.entries) {
+      final oldId = entry.key;
+      final newId = entry.value;
+      if (oldId == newId) continue;
+      if (_userTurns.remove(oldId)) _userTurns.add(newId);
+      if (_heldQueued.containsKey(oldId) || _heldQueued.containsKey(newId)) {
+        continue;
+      }
+      final at = _queueOrder.indexOf(oldId);
+      if (at >= 0) _queueOrder[at] = newId;
+      if (_queuedMeta.remove(oldId) case final meta?) {
+        _queuedMeta[newId] = meta;
+      }
+      if (_holdingIds.remove(oldId)) _holdingIds.add(newId);
+      _pendingQueuedIds.remove(oldId);
+      _pendingQueuedIds.add(newId);
+      _queuedIdAliases.updateAll(
+        (_, target) => target == oldId ? newId : target,
+      );
+      _queuedIdAliases[oldId] = newId;
+    }
+    _cache.clear();
+    notifyListeners();
+  }
 
-  /// Unlike a held draft, these keep a scheduled run or a session tool busy.
-  bool get hasQueuedWork => _transcript.hasQueued;
+  void _syncQueueOrder() {
+    final liveIds = {for (final (id, _) in _transcript.queued) id};
+    final keep = <String>{
+      ...liveIds,
+      ..._heldQueued.keys,
+      ..._pendingQueuedIds,
+      ..._holdingIds,
+    };
+    _queueOrder.removeWhere((id) => !keep.contains(id));
+    final present = _queueOrder.toSet();
+    for (final (id, _) in _transcript.queued) {
+      if (present.add(id)) _queueOrder.add(id);
+    }
+    for (final id in _heldQueued.keys) {
+      if (present.add(id)) _queueOrder.add(id);
+    }
+    _queuedMeta.removeWhere((id, _) => !keep.contains(id));
+    _queuedIdAliases.removeWhere((_, target) => !keep.contains(target));
+  }
 
-  /// The visual queue includes drafts no longer owned by the kernel.
+  bool _applyKernelQueueOrder(List<String> ids) {
+    _syncQueueOrder();
+    final idSet = ids.toSet();
+    final positions = <int>[
+      for (var i = 0; i < _queueOrder.length; i++)
+        if (idSet.contains(_queueOrder[i])) i,
+    ];
+    if (positions.length != ids.length) return false;
+    var changed = false;
+    for (var i = 0; i < ids.length; i++) {
+      if (_queueOrder[positions[i]] != ids[i]) {
+        _queueOrder[positions[i]] = ids[i];
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /// The messages sent while the agent works, waiting their turn (and any held
+  /// pending/todo prompts), with their ids: the next first. Not in the
+  /// conversation until taken up.
   List<(String, UserMessageItem)> get queued {
     final live = _transcript.queued;
-    if (_held.isEmpty) return live;
-    final items = {for (final (id, item) in live) id: item};
-    return [
-      for (final id in _queueOrder)
-        if (_held[id]?.item ?? items[id] case final item?) (id, item),
-    ];
-  }
-
-  Future<bool> setQueuedHeld(String id, {required bool held}) async {
-    id = _liveId(id);
-    if (_holding.contains(id)) return false;
-    if (!held) {
-      return _held.containsKey(id) ? _resumeHeld(id) : _queueOrder.contains(id);
-    }
-    if (_held.containsKey(id)) return true;
-    final item = _transcript.queued
-        .where((row) => row.$1 == id)
-        .firstOrNull
-        ?.$2;
-    if (item == null || item.fromAgent != null || item.fromSession != null) {
-      return false;
-    }
-    final agent = switch (_kernel) {
-      final QueuesMessages queue => queue,
-      _ => null,
-    };
-    if (agent == null) return false;
-    final turn = agent.queuedTurn(id);
-    if (turn == null) return false;
-    // ItemRemoved can arrive before the cancellation reply. Don't claim the
-    // draft until the kernel confirms it wasn't already taken up.
-    _holding.add(id);
-    try {
-      if (!await agent.cancelQueued(id) ||
-          _disposed ||
-          !identical(agent, _kernel) ||
-          !_queueOrder.contains(id)) {
-        return false;
-      }
-      _held[id] = (item: item.copyWith(held: true), turn: turn);
-      notifyListeners();
-      return true;
-    } finally {
-      _holding.remove(id);
-      if (!_held.containsKey(id) &&
-          !_transcript.queued.any((row) => row.$1 == id)) {
-        _queueOrder.remove(id);
+    if (_heldQueued.isEmpty) return live;
+    final liveMap = {for (final (id, item) in live) id: item};
+    final result = <(String, UserMessageItem)>[];
+    final seen = <String>{};
+    for (final id in _queueOrder) {
+      if (liveMap[id] case final item?) {
+        seen.add(id);
+        result.add((id, item));
+      } else if (_heldQueued[id] case final held?) {
+        seen.add(id);
+        result.add((id, held.item));
       }
     }
+    for (final (id, item) in live) {
+      if (seen.add(id)) result.add((id, item));
+    }
+    for (final entry in _heldQueued.values) {
+      if (seen.add(entry.id)) result.add((entry.id, entry.item));
+    }
+    return result;
   }
 
-  bool _resumeHeld(String id, {bool now = false}) {
-    final turn = _held[id]?.turn;
-    if (turn == null ||
-        !canSend ||
-        (turn.images.isNotEmpty && !acceptsImages)) {
-      return false;
-    }
-    final index = _queueOrder.indexOf(id);
-    if (index < 0) return false;
-    final next = KernelTurn(
-      id: newTurnId(),
-      text: turn.text,
-      images: turn.images,
-      mentions: turn.mentions,
-      notes: turn.notes,
+  void _holdQueued(String id, UserMessageItem item) {
+    final meta = _queuedMeta[id];
+    _heldQueued[id] = _HeldQueuedMessage(
+      id: id,
+      item: item.copyWith(queued: true, held: true),
+      message:
+          meta?.message ??
+          ComposerMessage(text: item.text, images: item.images),
+      from: meta?.from,
+      notes: meta?.notes ?? const [],
+      suggestReplies: meta?.suggestReplies,
     );
-    _held.remove(id);
-    _replaceSlot(id, next.id);
-    _queueOrder.remove(next.id);
-    _dispatch(next, isStreaming && !now ? index : null);
-    if (_kernel case final QueuesMessages kernel when now) {
-      kernel.sendQueuedNow(next.id);
+  }
+
+  /// Marks the queued message [id] as held (待定, will not auto-send when the
+  /// current turn ends) or restores it back to auto-send ([held] == false).
+  /// Returns the item's resulting id when the state was applied, or `null` if
+  /// the item was not found or could not be changed.
+  ///
+  /// When resuming a held item, a new turn id is generated and returned. On
+  /// app quit, `Workspace.keepQueued()` moves user-typed held prompts back into
+  /// the composer draft so they survive restart as drafts.
+  Future<String?> setQueuedHeld(String id, {required bool held}) async {
+    id = _resolveQueuedId(id);
+    if (held) {
+      if (_heldQueued.containsKey(id)) return id;
+      if (_holdingIds.contains(id)) return null;
+      final live = _transcript.queued;
+      final index = live.indexWhere((item) => item.$1 == id);
+      if (index < 0) return null;
+      final item = live[index].$2;
+      if (_kernel case final QueuesMessages kernel) {
+        _syncQueueOrder();
+        _holdingIds.add(id);
+        try {
+          final cancelled = await kernel.cancelQueued(id);
+          if (!cancelled || _disposed) return null;
+          final currentId = _resolveQueuedId(id);
+          if (_heldQueued.containsKey(currentId)) return currentId;
+          if (currentId != id &&
+              _transcript.queued.any((entry) => entry.$1 == currentId)) {
+            return null;
+          }
+          _holdQueued(id, item);
+          _cache.clear();
+          notifyListeners();
+          return id;
+        } finally {
+          _holdingIds
+            ..remove(id)
+            ..remove(_resolveQueuedId(id));
+          _syncQueueOrder();
+        }
+      }
+      return null;
     }
+
+    // Restoring a held item back to normal queued (or sending immediately if idle).
+    final entry = _heldQueued[id];
+    if (entry == null) {
+      return _transcript.queued.any((item) => item.$1 == id) ? id : null;
+    }
+    if (!canSend || entry.message.isEmpty) return null;
+    _syncQueueOrder();
+    final visualIndex = _queueOrder.indexOf(id);
+    final liveIds = {for (final (liveId, _) in _transcript.queued) liveId};
+    final targetKernelIndex = visualIndex < 0
+        ? _transcript.queued.length
+        : _queueOrder.take(visualIndex).where(liveIds.contains).length;
+    final newId = _sendInternal(
+      entry.message,
+      now: false,
+      from: entry.from,
+      notes: entry.notes,
+      suggestReplies: entry.suggestReplies,
+      restoreEditSlot: false,
+      replaceVisualId: id,
+      targetKernelIndex: targetKernelIndex,
+    );
+    if (newId == null) return null;
+    _heldQueued.remove(id);
+    _queuedMeta.remove(id);
+    _queuedIdAliases[id] = newId;
+    _cache.clear();
     notifyListeners();
-    return true;
+    return newId;
   }
 
   /// Takes back the queued message [id]; returns whether it was cancelled
   /// before starting.
   Future<bool> cancelQueued(String id) async {
-    id = _liveId(id);
-    if (_holding.contains(id)) return false;
-    if (_held.remove(id) != null) {
-      _forgetSlot(id);
-      _pendingContext.remove(id);
+    id = _resolveQueuedId(id);
+    if (_heldQueued.remove(id) != null) {
+      _queueOrder.remove(id);
+      _queuedMeta.remove(id);
+      _cache.clear();
       notifyListeners();
       return true;
     }
     if (_kernel case final QueuesMessages kernel) {
-      return _cancelled(id, await kernel.cancelQueued(id));
+      final cancelled = await kernel.cancelQueued(id);
+      if (cancelled && !_disposed) {
+        final resolved = _resolveQueuedId(id);
+        if (_heldQueued.remove(resolved) != null) {
+          _queueOrder.remove(resolved);
+          _queuedMeta.remove(resolved);
+          _cache.clear();
+          notifyListeners();
+        }
+      }
+      return cancelled;
     }
     return false;
-  }
-
-  /// Whether the queued message [id] was taken back: what it was to tell
-  /// the agent of the other's work is then still to be told.
-  bool _cancelled(String id, bool cancelled) {
-    if (cancelled) {
-      _pendingContext.remove(id);
-      // The backend may have confirmed an automatic error hold while an
-      // explicit cancel or edit was waiting for the same acknowledgement.
-      if (_held.remove(id) != null) {
-        _forgetSlot(id);
-        notifyListeners();
-      }
-    }
-    return cancelled;
   }
 
   /// Queued ids that followed a message taken back via [editQueued]: resending
@@ -1928,88 +2486,174 @@ class ChatSession extends ChangeNotifier
   /// [draft], once taken back (not if it started meanwhile). Remembers its
   /// slot in the queue so resending restores its original order.
   Future<void> editQueued(String id) async {
-    id = _liveId(id);
-    final queued = this.queued;
-    final index = queued.indexWhere((item) => item.$1 == id);
+    id = _resolveQueuedId(id);
+    final current = queued;
+    final index = current.indexWhere((item) => item.$1 == id);
     if (index < 0) return;
-    final message = queued[index].$2;
+    final message = current[index].$2;
     final afterIds = [
-      for (var i = index + 1; i < queued.length; i++) queued[i].$1,
+      for (var i = index + 1; i < current.length; i++) current[i].$1,
     ];
-    if (await cancelQueued(id) && !_disposed) {
+    if (_heldQueued.remove(id) != null) {
+      _queueOrder.remove(id);
+      _queuedMeta.remove(id);
+      _editBeforeIds = afterIds;
+      draft.restore(message.text, message.images);
+      _cache.clear();
+      notifyListeners();
+      return;
+    }
+    if (_kernel case final QueuesMessages kernel
+        when await kernel.cancelQueued(id) && !_disposed) {
+      final resolved = _resolveQueuedId(id);
+      if (_heldQueued.remove(resolved) != null) {
+        _queueOrder.remove(resolved);
+        _queuedMeta.remove(resolved);
+        _cache.clear();
+        notifyListeners();
+      }
       _editBeforeIds = afterIds;
       draft.restore(message.text, message.images);
     }
   }
 
-  /// A linked editor keeps the original waiting until Submit. Preserve its
-  /// host-side pictures and position without consuming the host's own edit.
+  /// Puts [text] in place of the queued message [id]'s, its pictures and its
+  /// place in the queue kept: another computer's edit of it. False when it no
+  /// longer waits (replaced already, by another edit), or cannot be sent
+  /// again.
   Future<bool> replaceQueuedText(
     String id,
     String text, {
     UserPlace? from,
   }) async {
-    id = _liveId(id);
     final waiting = queued;
     final index = waiting.indexWhere((row) => row.$1 == id);
-    if (index < 0 || text.trim().isEmpty || !canSend) return false;
+    final edited = text.trim();
+    if (index < 0 || edited.isEmpty || !canSend) return false;
     final original = waiting[index].$2;
     if (original.fromAgent != null ||
         (original.images.isNotEmpty && !acceptsImages)) {
       return false;
     }
-    if (original.held) {
-      final turn = _held[id]?.turn;
-      if (turn == null) return false;
-      final edited = RemoteLocation.isRemote(kernelContext.cwd ?? '')
-          ? PasteStore.inline(text.trim())
-          : PasteStore.offload(text.trim());
-      _held[id] = (
-        turn: KernelTurn(
-          id: id,
+    if (_heldQueued[id] case final entry?) {
+      _heldQueued[id] = _HeldQueuedMessage(
+        id: id,
+        item: UserMessageItem(
           text: edited,
-          images: turn.images,
-          mentions: turn.mentions,
-          notes: turn.notes,
+          images: original.images,
+          sentAt: original.sentAt,
+          queued: true,
+          held: true,
         ),
-        item: original.copyWith(text: edited),
+        message: ComposerMessage(
+          text: edited,
+          images: entry.message.images,
+          mentions: entry.message.mentions,
+        ),
+        from: from ?? entry.from,
+        notes: entry.notes,
+        suggestReplies: entry.suggestReplies,
       );
+      _cache.clear();
       notifyListeners();
       return true;
     }
-    final following = waiting.skip(index + 1).map((row) => row.$1).toList();
-    if (!await cancelQueued(id) || _disposed) return false;
-    final replacement = send(
-      ComposerMessage(text: text, images: original.images),
-      from: from,
-      beforeQueued: following,
-    );
-    return replacement != null;
+    if (_kernel case final QueuesMessages kernel) {
+      _syncQueueOrder();
+      final meta = _queuedMeta[id];
+      final liveIds = {for (final (liveId, _) in _transcript.queued) liveId};
+      final visualIndex = _queueOrder.indexOf(id);
+      final kernelIndex = visualIndex < 0
+          ? _transcript.queued.length
+          : _queueOrder.take(visualIndex).where(liveIds.contains).length;
+      // Its slot is kept while it is taken back and sent again.
+      _holdingIds.add(id);
+      try {
+        if (!await kernel.cancelQueued(id) || _disposed) return false;
+        final newId = _sendInternal(
+          ComposerMessage(
+            text: edited,
+            images: meta?.message.images ?? original.images,
+            mentions: meta?.message.mentions ?? const [],
+          ),
+          from: from ?? meta?.from,
+          notes: meta?.notes ?? const [],
+          suggestReplies: meta?.suggestReplies,
+          restoreEditSlot: false,
+          fromUser: true,
+          replaceVisualId: id,
+          targetKernelIndex: kernelIndex,
+        );
+        if (newId == null) return false;
+        _queuedMeta.remove(id);
+        _queuedIdAliases[id] = newId;
+        _cache.clear();
+        notifyListeners();
+        return true;
+      } finally {
+        _holdingIds.remove(id);
+        _syncQueueOrder();
+      }
+    }
+    return false;
   }
 
   /// Takes up the queued message [id] now: the turn running stops for it.
   void sendQueuedNow(String id) {
-    id = _liveId(id);
-    if (_holding.contains(id)) return;
-    if (_held.containsKey(id)) {
-      _resumeHeld(id, now: isStreaming);
+    id = _resolveQueuedId(id);
+    if (_heldQueued[id] case final entry?) {
+      if (!canSend || entry.message.isEmpty) return;
+      final wasBusy = isStreaming;
+      final newId = _sendInternal(
+        entry.message,
+        now: false,
+        from: entry.from,
+        notes: entry.notes,
+        suggestReplies: entry.suggestReplies,
+        restoreEditSlot: false,
+      );
+      if (newId == null) return;
+      _heldQueued.remove(id);
+      _queueOrder.remove(id);
+      _queuedMeta.remove(id);
+      _queuedIdAliases[id] = newId;
+      if (wasBusy) {
+        _userStoppedTurnId = _transcript.activeTurn;
+        if (_kernel case final QueuesMessages kernel) {
+          kernel.sendQueuedNow(newId);
+        }
+      }
+      _cache.clear();
+      notifyListeners();
       return;
     }
+    if (isStreaming) _userStoppedTurnId = _transcript.activeTurn;
     if (_kernel case final QueuesMessages kernel) kernel.sendQueuedNow(id);
   }
 
   /// Puts the queued message [id] at [index] among those queued: the next
   /// first.
   void moveQueued(String id, int index) {
-    id = _liveId(id);
-    if (_holding.isNotEmpty) return;
-    if (_held.isNotEmpty) {
-      if (!_queueOrder.remove(id)) return;
-      final target = index.clamp(0, _queueOrder.length);
-      _queueOrder.insert(target, id);
-      if (!_held.containsKey(id)) {
-        (_kernel as QueuesMessages).moveQueued(id, _liveIndex(target));
+    id = _resolveQueuedId(id);
+    _syncQueueOrder();
+    final from = _queueOrder.indexOf(id);
+    if (from >= 0) {
+      final to = index.clamp(0, _queueOrder.length - 1);
+      if (from != to) {
+        _queueOrder.removeAt(from);
+        _queueOrder.insert(to, id);
       }
+      if (_heldQueued.containsKey(id)) {
+        _cache.clear();
+        notifyListeners();
+        return;
+      }
+      final liveIds = {for (final (liveId, _) in _transcript.queued) liveId};
+      final kernelIndex = _queueOrder.take(to).where(liveIds.contains).length;
+      if (_kernel case final QueuesMessages kernel) {
+        kernel.moveQueued(id, kernelIndex);
+      }
+      _cache.clear();
       notifyListeners();
       return;
     }
@@ -2027,10 +2671,45 @@ class ChatSession extends ChangeNotifier
     UserPlace? from,
     bool revertFiles = false,
   }) {
-    if (_kernel case final RewindsConversation kernel
-        when canEditMessages &&
-            !message.isEmpty &&
-            itemAt(index) is UserMessageItem) {
+    if (message.isEmpty) return;
+    // Sent once the agent has gone back: turned down, it would follow
+    // all of the conversation.
+    unawaited(
+      _rewindTo(index, revertFiles: revertFiles).then((rewound) {
+        if (rewound && !_disposed) send(message, from: from);
+      }),
+    );
+  }
+
+  /// Rewinds to before the user message at [index] without resending it,
+  /// optionally undoing file changes ([rewindFiles]). Returns the original
+  /// message for the composer, or null if the rewind did not happen.
+  Future<ComposerMessage?> rewindToMessage(
+    int index, {
+    bool rewindFiles = false,
+  }) async {
+    if (!canEditMessages || index < 0 || index >= _transcript.length) {
+      return null;
+    }
+    final item = _transcript.itemAt(index);
+    if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
+      return null;
+    }
+    final message = ComposerMessage(text: item.text, images: item.images);
+    return await _rewindTo(index, revertFiles: rewindFiles) ? message : null;
+  }
+
+  /// Rewinds the kernel to before the user message at [index] and drops
+  /// the marks and review of the turns from it on; whether it went back.
+  Future<bool> _rewindTo(int index, {required bool revertFiles}) async {
+    if (!canEditMessages || index < 0 || index >= _transcript.length) {
+      return false;
+    }
+    final item = _transcript.itemAt(index);
+    if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
+      return false;
+    }
+    if (_kernel case final RewindsConversation kernel) {
       stop();
       var turns = 0;
       String? lastSeen;
@@ -2041,31 +2720,34 @@ class ChatSession extends ChangeNotifier
         }
       }
       final dropped = _turnsFrom(index);
-      // Sent once the agent has gone back: turned down, it would follow
-      // all of the conversation.
-      unawaited(
-        kernel
-            .rewind(
-              itemId: _transcript.idAt(index) ?? '$index',
-              index: index,
-              turns: turns,
-              lastSeen: lastSeen,
-            )
-            .then((rewound) async {
-              if (!rewound || _disposed) return;
-              if (_activeReview case final review?) {
-                if (revertFiles) {
-                  // What a turn stopped just now may still be writing.
-                  await review.look();
-                  await review.rewind(dropped);
-                } else {
-                  await review.forgetTurns(dropped);
-                }
-              }
-              if (!_disposed) send(message, from: from);
-            }),
+      final droppedMarks = ChatMessageMarks.keysFrom(
+        index,
+        _transcript.length,
+        _transcript.itemAt,
+        itemIdAt: _transcript.idAt,
       );
+      final rewound = await kernel.rewind(
+        itemId: _transcript.idAt(index) ?? '$index',
+        index: index,
+        turns: turns,
+        lastSeen: lastSeen,
+      );
+      if (!rewound || _disposed) return false;
+      if (sessionId case final id? when droppedMarks.isNotEmpty) {
+        ChatMessageMarks.removeKeys(id, droppedMarks);
+      }
+      if (_activeReview case final review?) {
+        if (revertFiles) {
+          // What a turn stopped just now may still be writing.
+          await review.look();
+          await review.rewind(dropped);
+        } else {
+          await review.forgetTurns(dropped);
+        }
+      }
+      return true;
     }
+    return false;
   }
 
   /// The user messages from [index] on (by their ids): the turns they
@@ -2077,13 +2759,16 @@ class ChatSession extends ChangeNotifier
 
   /// What sending the message at [index] again could put back of the
   /// files the turns from it on changed: empty when nothing.
-  @override
   Future<List<RewindFile>> rewindPlanAt(int index) async {
     final review = _activeReview;
     if (review == null ||
         !canEditMessages ||
-        index >= _transcript.length ||
-        _transcript.itemAt(index) is! UserMessageItem) {
+        index < 0 ||
+        index >= _transcript.length) {
+      return const [];
+    }
+    final item = _transcript.itemAt(index);
+    if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
       return const [];
     }
     final turns = _turnsFrom(index);
@@ -2102,7 +2787,11 @@ class ChatSession extends ChangeNotifier
     return null;
   }
 
-  void stop() => _kernel.cancel();
+  void stop() {
+    _userStoppedTurnId = _transcript.activeTurn;
+    _kernel.cancel();
+    _orchestrator?.stopAllMembers();
+  }
 
   void answer(InteractionAnswer answer) {
     if (pendingInteraction case final request?) {
@@ -2114,11 +2803,11 @@ class ChatSession extends ChangeNotifier
     if (_kernel case final RenamesSession kernel) kernel.rename(title);
   }
 
-  String? _renamed;
+  ({String title, bool automatic})? _renamed;
 
   /// The name it was last given in the agent itself (Claude Code's
-  /// `/rename`), once: null after.
-  String? takeRenamed() {
+  /// `/rename`, or a backend's automatic title), once: null after.
+  ({String title, bool automatic})? takeRenamed() {
     final renamed = _renamed;
     _renamed = null;
     return renamed;
@@ -2129,39 +2818,65 @@ class ChatSession extends ChangeNotifier
 
   bool _disposed = false;
 
+  /// Whether [dispose] has been called on this session.
+  bool get isDisposed => _disposed;
+
   @override
   void dispose() {
     _disposed = true;
-    _held.clear();
-    _queuedAliases.clear();
+    _heldQueued.clear();
+    _queuedMeta.clear();
     _queueOrder.clear();
-    _codexAgentEnabled?.removeListener(_codexAgentChanged);
+    _pendingQueuedIds.clear();
+    _holdingIds.clear();
+    _queuedIdAliases.clear();
     draft.removeListener(_draftChanged);
+    AutoKeepChangesSetting.changes?.removeListener(_autoKeepChanged);
+    final runtime = _orchestrator;
+    if (runtime != null) {
+      runtime.removeListener(_orchestratorChanged);
+      if (_ownsOrchestrator) runtime.dispose();
+    }
     _quietTimer?.cancel();
     _review
       ?..removeListener(_reviewChanged)
       ..dispose();
-    for (final binding in _bindings.values) {
-      unawaited(binding.subscription.cancel());
-      binding.kernel.dispose();
-    }
+    unawaited(_subscription?.cancel());
+    _kernel.dispose();
     super.dispose();
   }
 }
 
-class _KernelBinding {
-  _KernelBinding(this.kernel, this.transcript);
-  final AgentKernel kernel;
-  final Transcript transcript;
-  late final StreamSubscription<KernelEvent> subscription;
-  OpenEditor? toldEditor;
-  bool toldOfEditor = false;
-  UserPlace? toldPlace;
-  bool? toldToSuggest;
-  bool checkedBoundaries = false;
-  bool readingBoundary = false;
-  int keptSeq = -1;
-  final keptPaths = <String, int>{};
+class _QueuedSendMeta {
+  const _QueuedSendMeta({
+    required this.message,
+    this.from,
+    this.notes = const [],
+    this.suggestReplies,
+  });
+
+  final ComposerMessage message;
+  final UserPlace? from;
+  final List<String> notes;
+  final bool? suggestReplies;
+}
+
+class _HeldQueuedMessage {
+  const _HeldQueuedMessage({
+    required this.id,
+    required this.item,
+    required this.message,
+    this.from,
+    this.notes = const [],
+    this.suggestReplies,
+  });
+
+  final String id;
+  final bool? suggestReplies;
+  final UserMessageItem item;
+  final ComposerMessage message;
+  final UserPlace? from;
+  final List<String> notes;
 }
 
 /// What [session]'s agent tells of its edits as it makes them, for the
@@ -2173,7 +2888,7 @@ class _ReviewWatch implements EditWatch {
 
   Future<ChangeReview?> _review() async {
     final review = await session._startReview();
-    review?.session = session.conversationId;
+    review?.session = session.sessionId;
     return review;
   }
 

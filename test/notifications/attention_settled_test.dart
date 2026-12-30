@@ -1,24 +1,27 @@
 import 'dart:async';
 
-import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_models.dart' show UserMessageItem;
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
+import 'package:baocode/link/phone_push.dart';
 import 'package:baocode/notifications/attention_host.dart';
 import 'package:baocode/notifications/attention_service.dart';
 import 'package:baocode/notifications/attention_settings.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart' show Uint8List;
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 
-/// Told of as done once its work is: not while a subagent or another
-/// conversation still works for it, and not by each of those.
+/// Told of as done once its work is: not while another conversation still
+/// works for it, and not by each of those.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   late Workspace workspace;
   late _Host host;
   late List<_Kernel> kernels;
@@ -39,17 +42,23 @@ void main() {
     );
     workspace = Workspace(
       kernels: [descriptor],
-      projects: [Project('app', '/app')],
+      projects: [const Project('app', '/app')],
     );
     host = _Host();
     SessionToolsSetting.current = () => true;
+    SessionTools.setStartLimiterForTesting(
+      SessionStartLimiter(staggerDelay: Duration.zero),
+    );
   });
 
   tearDown(() {
     SessionTools.unregister();
+    SessionTools.setStartLimiterForTesting(null);
     SessionToolsSetting.current = () => false;
     workspace.dispose();
   });
+
+  Future<void> settle() => pumpEventQueue(times: 50);
 
   void watch() {
     final service = AttentionService(
@@ -64,99 +73,51 @@ void main() {
   }
 
   /// A conversation named [title], its first turn under way.
-  (AgentThread, _Kernel) start(String title) {
+  Future<(AgentThread, _Kernel)> start(String title) async {
     final thread = workspace.startAgent(workspace.projects.single);
     thread.session.send(const ComposerMessage(text: 'go'));
     workspace.rename(thread, title);
+    await settle();
     return (thread, kernels.last);
   }
 
-  /// Has [from] start a conversation named [title].
-  Future<(AgentThread, _Kernel)> hand(_Kernel from, String title) async {
+  Future<void> tool(
+    String name,
+    Map<String, Object?> arguments,
+    _Kernel from,
+  ) async {
     await ClaudeSdkTools.handle({
       'jsonrpc': '2.0',
       'id': 1,
       'method': 'tools/call',
-      'params': {
-        'name': 'session_new',
-        'arguments': {'text': 'do it', 'title': title},
-      },
+      'params': {'name': name, 'arguments': arguments},
     }, ClaudeSdkCall(cwd: '/app', sessionId: from.sessionId));
+    await settle();
+  }
+
+  /// Has [from] start a conversation named [title].
+  Future<(AgentThread, _Kernel)> hand(_Kernel from, String title) async {
+    await tool('session_new', {'text': 'do it', 'title': title}, from);
     return (
       workspace.threads.firstWhere((thread) => thread.title == title),
       kernels.last,
     );
   }
 
-  group('a subagent in the background', () {
-    testWidgets('its agent is done once it took up the report, with a sound', (
-      tester,
-    ) async {
-      watch();
-      final (_, kernel) = start('Lead');
-      kernel.tasks([KernelTaskKind.agent]);
-      await tester.pump();
-      kernel.end();
-      await tester.pump(const Duration(minutes: 5));
-      expect(host.told, isEmpty);
+  /// Sends [text] in [thread] as the user writing it does.
+  Future<void> write(AgentThread thread, String text) async {
+    thread.session.send(
+      ComposerMessage(text: text),
+      from: UserPlace.computer,
+      fromUser: true,
+    );
+    await settle();
+  }
 
-      kernel.tasks([]);
-      await tester.pump(const Duration(seconds: 1));
-      expect(host.told, isEmpty);
-      kernel.wake();
-      await tester.pump(const Duration(minutes: 1));
-      expect(host.told, isEmpty);
-      kernel.end();
-      await tester.pump();
-      expect(host.told, ['Lead']);
-      expect(host.sounds, 1);
-      await tester.pump(const Duration(minutes: 1));
-      expect(host.told, hasLength(1));
-    });
-
-    testWidgets('its agent not going on, it is done all the same', (
-      tester,
-    ) async {
-      watch();
-      final (_, kernel) = start('Lead');
-      kernel.tasks([KernelTaskKind.agent]);
-      await tester.pump();
-      kernel.end();
-      await tester.pump(const Duration(seconds: 10));
-      kernel.tasks([]);
-      await tester.pump(const Duration(seconds: 1));
-      expect(host.told, isEmpty);
-      await tester.pump(AttentionService.takesUp);
-      expect(host.told, ['Lead']);
-    });
-
-    testWidgets('a command, which may run for good, is not waited for', (
-      tester,
-    ) async {
-      watch();
-      final (_, kernel) = start('Lead');
-      kernel.tasks([KernelTaskKind.command, KernelTaskKind.agent]);
-      await tester.pump();
-      kernel.end();
-      await tester.pump(const Duration(seconds: 10));
-      expect(host.told, isEmpty);
-      kernel.tasks([KernelTaskKind.command]);
-      await tester.pump(AttentionService.takesUp);
-      await tester.pump();
-      expect(host.told, ['Lead']);
-    });
-
-    testWidgets('stopped by the user: not told of', (tester) async {
-      watch();
-      final (_, kernel) = start('Lead');
-      kernel.tasks([KernelTaskKind.agent]);
-      await tester.pump();
-      kernel.end(interrupted: true);
-      kernel.tasks([]);
-      await tester.pump(const Duration(minutes: 1));
-      expect(host.told, isEmpty);
-    });
-  });
+  Future<void> end(_Kernel kernel) async {
+    kernel.end();
+    await settle();
+  }
 
   // Whichever of the two hears first that a turn is over.
   for (final reportsFirst in [true, false]) {
@@ -168,104 +129,241 @@ void main() {
         if (!reportsFirst) SessionTools.register(workspace);
       }
 
-      testWidgets('told of once, as the agent that handed it is done', (
-        tester,
-      ) async {
+      test('told of once, as the agent that handed it is done', () async {
         begin();
-        final (_, lead) = start('Lead');
-        await tester.pump();
+        final (_, lead) = await start('Lead');
         final (_, one) = await hand(lead, 'One');
         final (_, two) = await hand(lead, 'Two');
-        await tester.pump();
-        lead.end();
-        await tester.pump(const Duration(minutes: 1));
+        await end(lead);
         expect(host.told, isEmpty);
 
         // Reports: the lead takes it up, the other still at work.
-        one.end();
-        await tester.pump(const Duration(seconds: 10));
+        await end(one);
         expect(lead.sent, hasLength(2));
-        lead.end();
-        await tester.pump(const Duration(minutes: 1));
+        await end(lead);
         expect(host.told, isEmpty);
 
-        two.end();
-        await tester.pump(const Duration(seconds: 10));
+        await end(two);
         expect(lead.sent, hasLength(3));
         expect(host.told, isEmpty);
-        lead.end();
-        await tester.pump();
+        await end(lead);
         expect(host.told, ['Lead']);
         expect(host.sounds, 1);
       });
 
-      testWidgets('a report taken up only after a while is waited for', (
-        tester,
-      ) async {
+      test('a report taken up only after a while is waited for', () async {
         begin();
-        final (_, lead) = start('Lead');
-        await tester.pump();
+        final (_, lead) = await start('Lead');
         final (_, one) = await hand(lead, 'One');
-        lead
-          ..end()
-          ..slow = true;
-        await tester.pump();
-        one.end();
-        await tester.pump(const Duration(minutes: 1));
+        await end(lead);
+        lead.slow = true;
+        await end(one);
         expect(lead.sent, hasLength(2));
         expect(host.told, isEmpty);
-        lead.wake();
-        await tester.pump();
-        lead.end();
-        await tester.pump();
+        // Nor as something else changes meanwhile.
+        await start('Elsewhere');
+        expect(host.told, isEmpty);
+        lead.slow = false;
+        lead.begin();
+        await settle();
+        expect(host.told, isEmpty);
+        await end(lead);
         expect(host.told, ['Lead']);
       });
 
-      testWidgets('one asking the user is told of; one they write to '
-          'themselves, as it is done', (tester) async {
+      test('a report queued behind a turn under way is waited for', () async {
         begin();
-        final (_, lead) = start('Lead');
-        await tester.pump();
+        final (_, lead) = await start('Lead');
+        final (_, one) = await hand(lead, 'One');
+        // It comes while the lead is still at work.
+        lead.queues = true;
+        await end(one);
+        expect(lead.sent, hasLength(2));
+        await end(lead);
+        // Nor as something else changes meanwhile.
+        await start('Elsewhere');
+        expect(host.told, isEmpty);
+        lead.begin();
+        await settle();
+        await end(lead);
+        expect(host.told, ['Lead']);
+      });
+
+      test('one asking the user is told of; one they write to themselves, '
+          'as it is done', () async {
+        begin();
+        final (_, lead) = await start('Lead');
         final (thread, one) = await hand(lead, 'One');
-        await tester.pump();
         one.ask();
-        await tester.pump();
+        await settle();
         expect(host.told, ['One']);
         one.answered();
-        await tester.pump();
-        one.end();
-        await tester.pump(const Duration(seconds: 10));
+        await end(one);
         expect(host.told, ['One']);
 
-        thread.session.send(const ComposerMessage(text: 'one more thing'));
-        await tester.pump();
-        one.end();
-        await tester.pump();
+        await write(thread, 'one more thing');
+        await end(one);
+        expect(host.told, ['One', 'One']);
+
+        // What the app sends there is not theirs.
+        thread.session.send(const ComposerMessage(text: 'and this'));
+        await settle();
+        await end(one);
         expect(host.told, ['One', 'One']);
       });
 
-      testWidgets('the agent to tell archived: told of itself', (tester) async {
+      test('what the user writes to it while it works for another is told '
+          'of as that turn is done', () async {
         begin();
-        final (thread, lead) = start('Lead');
-        await tester.pump();
-        final (child, one) = await hand(lead, 'One');
-        lead.end();
-        await tester.pump();
-        // Its own conversations go with it: this one taken back.
-        workspace
-          ..setArchived(thread, true)
-          ..setArchived(child, false);
-        await tester.pump();
-        one.end();
-        await tester.pump(const Duration(seconds: 10));
+        final (_, lead) = await start('Lead');
+        final (thread, one) = await hand(lead, 'One');
+        await write(thread, 'meanwhile');
+        await end(one);
         expect(host.told, ['One']);
+      });
+
+      test('a turn it takes up on its own after theirs is told of too, '
+          'without a sound', () async {
+        begin();
+        final (_, lead) = await start('Lead');
+        final (thread, one) = await hand(lead, 'One');
+        await end(one);
+        await write(thread, 'one more thing');
+        await end(one);
+        expect(host.told, ['One']);
+        expect(host.sounds, 1);
+        one.wake();
+        await settle();
+        await end(one);
+        expect(host.told, ['One', 'One']);
+        expect(host.sounds, 1);
+      });
+
+      test('their message still theirs, sent again under another id', () async {
+        begin();
+        final (_, lead) = await start('Lead');
+        final (thread, one) = await hand(lead, 'One');
+        await end(one);
+        one.slow = true;
+        await write(thread, 'one more thing');
+        one.replaced('again');
+        await end(one);
+        expect(host.told, ['One']);
+      });
+
+      test('handed work by session_send, a conversation of the user\'s own '
+          'leaves it to the sender to tell', () async {
+        begin();
+        final (thread, other) = await start('Other');
+        await end(other);
+        final (_, lead) = await start('Lead');
+        host.told.clear();
+
+        await tool('session_send', {
+          'session': thread.id,
+          'text': 'and lint',
+        }, lead);
+        await end(lead);
+        expect(host.told, isEmpty);
+        await end(other);
+        expect(host.told, isEmpty);
+        expect(lead.sent, hasLength(2));
+        await end(lead);
+        expect(host.told, ['Lead']);
+
+        // Their own turns there are told of as before.
+        await write(thread, 'now this');
+        await end(other);
+        expect(host.told, ['Lead', 'Other']);
+      });
+
+      test('the sender archived: told of itself', () async {
+        begin();
+        final (thread, other) = await start('Other');
+        await end(other);
+        final (sender, lead) = await start('Lead');
+        await tool('session_send', {
+          'session': thread.id,
+          'text': 'and lint',
+        }, lead);
+        await end(lead);
+        workspace.setArchived(sender, true);
+        await settle();
+        host.told.clear();
+        await end(other);
+        expect(host.told, ['Other']);
+      });
+
+      test(
+        'one it handed work deleted, it waits for that one no more',
+        () async {
+          begin();
+          final (_, lead) = await start('Lead');
+          final (child, _) = await hand(lead, 'One');
+          await end(lead);
+          expect(host.told, isEmpty);
+          workspace.delete(child);
+          await settle();
+          expect(host.told, ['Lead']);
+        },
+      );
+
+      test('the phones are told the same', () async {
+        begin();
+        final pushed = <String>[];
+        final watcher = PushWatcher(
+          workspace: workspace,
+          bots: null,
+          desktopId: () => 'desk',
+          desktopName: () => 'Mac',
+          away: () => const [
+            PhonePush(
+              token:
+                  '0123456789abcdef0123456789abcdef0123456789abcdef0123456'
+                  '789abcdef',
+              needsInput: '{device} needs input',
+              done: '{device} done',
+            ),
+          ],
+          every: const Duration(milliseconds: 5),
+          send: (_, message) async {
+            pushed.add(message.title);
+            return true;
+          },
+        )..start();
+        addTearDown(watcher.dispose);
+        Future<void> looked() async {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          await settle();
+        }
+
+        final (_, lead) = await start('Lead');
+        await looked();
+        final (thread, one) = await hand(lead, 'One');
+        await looked();
+        await end(lead);
+        await looked();
+        expect(pushed, isEmpty);
+        await end(one);
+        await looked();
+        expect(pushed, isEmpty);
+        await end(lead);
+        await looked();
+        expect(pushed, ['Lead']);
+
+        await write(thread, 'one more thing');
+        await looked();
+        await end(one);
+        await looked();
+        expect(pushed, ['Lead', 'One']);
       });
     });
   }
 }
 
-/// A kernel that does what the test says.
-class _Kernel implements AgentKernel, RunsBackgroundTasks {
+/// A kernel that does what the test says, taking up what is sent while it
+/// works as it comes.
+class _Kernel implements AgentKernel, QueuesMessages {
   _Kernel(this.descriptor, this.sessionId);
 
   @override
@@ -274,7 +372,7 @@ class _Kernel implements AgentKernel, RunsBackgroundTasks {
   @override
   final String sessionId;
 
-  final _events = StreamController<KernelEvent>.broadcast(sync: true);
+  final _events = StreamController<KernelEvent>.broadcast();
   int _seq = 0;
   String _turn = '';
 
@@ -283,27 +381,36 @@ class _Kernel implements AgentKernel, RunsBackgroundTasks {
   /// Whether a message is not taken up at once.
   bool slow = false;
 
-  void end({bool interrupted = false}) =>
-      _events.add(TurnEnded(++_seq, _turn, interrupted: interrupted));
+  /// Whether what is sent waits its turn, shown as queued.
+  bool queues = false;
+
+  /// Takes up the last message sent.
+  void begin() {
+    _events.add(TurnStarted(++_seq, _turn = sent.last.id));
+    if (queues) _show(queued: false);
+  }
+
+  void _show({required bool queued}) => _events.add(
+    ItemUpserted(
+      ++_seq,
+      sent.last.id,
+      UserMessageItem(text: sent.last.text, queued: queued),
+    ),
+  );
+
+  void end() => _events.add(TurnEnded(++_seq, _turn));
 
   /// Goes on by itself.
   void wake() => _events.add(
     TurnStarted(++_seq, _turn = 'own${_seq + 1}', unprompted: true),
   );
 
-  void tasks(List<KernelTaskKind> kinds) => _events.add(
-    TasksReported(++_seq, [
-      for (final kind in kinds)
-        KernelTask(
-          id: kind.name,
-          description: kind.name,
-          kind: kind,
-          status: CommandStatus.running,
-          startedAt: DateTime(2026),
-          background: true,
-        ),
-    ]),
-  );
+  /// The last message sent is taken up again under [id].
+  void replaced(String id) {
+    _events
+      ..add(QueuedReplaced(++_seq, {sent.last.id: id}))
+      ..add(TurnStarted(++_seq, _turn = id));
+  }
 
   void ask() => _events.add(
     InteractionRequested(
@@ -317,17 +424,30 @@ class _Kernel implements AgentKernel, RunsBackgroundTasks {
   @override
   void send(KernelTurn turn) {
     sent.add(turn);
-    if (!slow) _events.add(TurnStarted(++_seq, _turn = turn.id));
+    if (queues) {
+      _show(queued: true);
+    } else if (!slow) {
+      begin();
+    }
   }
 
   @override
-  bool get interruptStopsBackgroundTasks => false;
+  bool get holdsQueuedOnError => true;
+
+  @override
+  Future<bool> cancelQueued(String turnId) async => false;
+
+  @override
+  void sendQueuedNow(String turnId) {}
+
+  @override
+  void moveQueued(String turnId, int index) {}
 
   @override
   Stream<KernelEvent> get events => _events.stream;
 
   @override
-  KernelHealth get health => KernelHealth.ready;
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
 
   @override
   void answer(String requestId, InteractionAnswer answer) {}
@@ -342,13 +462,7 @@ class _Kernel implements AgentKernel, RunsBackgroundTasks {
   void prepare() {}
 
   @override
-  void release() {}
-
-  @override
-  void stopTask(String taskId) {}
-
-  @override
-  void moveToBackground(String toolUseId) {}
+  void release({bool force = false}) {}
 
   @override
   Future<void> get stopped => Future.value();

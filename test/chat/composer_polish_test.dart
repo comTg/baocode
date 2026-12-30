@@ -115,26 +115,21 @@ void main() {
 
     test('the agent\'s last turn goes before the message, its end only '
         'past the limit', () async {
-      String? systemPrompt;
       final prompts = <String>[];
       composerPolishAsker =
           (system, prompt, {cancel, model, exact = false, location}) async {
-            systemPrompt = system;
             prompts.add(prompt);
             return 'Do option 2.';
           };
-      final tail = 'b' * 4000;
-      final reply = 'Option 1 or option 2? $tail';
-      await polishComposerText(composerPolishText('do 2'), reply: reply);
+      await polishComposerText(
+        composerPolishText('do 2'),
+        reply: 'Option 1 or option 2?',
+      );
       expect(
         prompts.last,
-        '<agent_reply>\n$reply\n</agent_reply>\n\n'
+        '<agent_reply>\nOption 1 or option 2?\n</agent_reply>\n\n'
         '<message>\ndo 2\n</message>',
       );
-      expect(systemPrompt, isNot(contains('\n')));
-      expect(systemPrompt, contains('not the language of <agent_reply>'));
-      expect(systemPrompt, contains('in the language of <message>'));
-      expect(systemPrompt, contains('do not pad, invent extra requirements'));
 
       await polishComposerText(
         composerPolishText('do 2'),
@@ -147,20 +142,23 @@ void main() {
       expect(prompts.last, '<message>\ndo 2\n</message>');
     });
 
-    test('a reply far longer (written on), or empty, is not taken', () async {
+    test('a long expanded reply for a short CJK message is taken', () async {
+      final asked = composerPolishText('帮我改一下这个 bug');
+      final expanded = '请修复以下问题：\n${'检查并补充边界条件与对应测试。' * 80}';
+      String? capturedSystem;
+      composerPolishAsker =
+          (system, prompt, {cancel, model, exact = false, location}) async {
+            capturedSystem = system;
+            return expanded;
+          };
+      expect(await polishComposerText(asked), expanded);
+      expect(capturedSystem, isNot(contains('\n')));
+      expect(capturedSystem, contains('not the language of <agent_reply>'));
+      expect(capturedSystem, contains('in the language of <message>'));
+    });
+
+    test('an empty reply is not taken', () async {
       final asked = composerPolishText('fix it');
-      composerPolishAsker = (
-        system,
-        prompt, {
-        cancel,
-        model,
-        exact = false,
-        location,
-      }) async => 'x' * 1000;
-      await expectLater(
-        polishComposerText(asked),
-        throwsA(isA<ComposerPolishException>()),
-      );
       composerPolishAsker = (
         system,
         prompt, {

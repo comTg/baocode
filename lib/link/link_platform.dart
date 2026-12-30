@@ -4,6 +4,32 @@ import 'link_platform_stub.dart'
     if (dart.library.io) 'link_platform_io.dart'
     as platform;
 
+/// Optional capability implemented by platforms that refresh Git branches
+/// asynchronously in the background and want connected bridges notified once
+/// a branch value becomes available or changes.
+abstract interface class LinkBranchUpdates {
+  set onBranchUpdated(void Function()? callback);
+}
+
+/// Optional capability implemented by platforms whose proxy configuration
+/// changes at runtime and should trigger a gentle endpoint rebind.
+abstract interface class LinkProxyUpdates {
+  set onProxyChanged(void Function()? callback);
+}
+
+/// Optional capability implemented by inbound transport connections that keep
+/// NAT `hold_open` keepalive probes disabled until peer authentication
+/// succeeds.
+abstract interface class LinkConnectionHoldOpen {
+  void setHoldOpen(bool enabled);
+}
+
+/// Optional capability implemented by dual-ALPN iroh nodes that can force
+/// immediate path re-evaluation even when the OS IP address looks unchanged.
+abstract interface class LinkForceNetworkChange {
+  Future<void> forceNetworkChange();
+}
+
 /// This desktop made known on the LAN, until stopped.
 abstract interface class LinkAdvertising {
   Future<void> stop();

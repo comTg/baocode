@@ -45,8 +45,10 @@ class EngineOptions {
     this.autocompact,
     this.persist = true,
     this.directories = const [],
+    this.extraSkillDirs = const [],
     this.flagSettings = const {},
     this.sdkServers = const [],
+    this.hubMcpServers,
     this.appendSystemPrompt,
     this.promptSuggestions = false,
     this.environment = const {},
@@ -60,7 +62,6 @@ class EngineOptions {
     this.strictMcpConfig = false,
     this.slashCommands = true,
     this.canAsk = true,
-    this.hostSchedules = false,
   });
 
   factory EngineOptions.fromJson(Map<String, Object?> json) => EngineOptions(
@@ -74,8 +75,17 @@ class EngineOptions {
     autocompact: asInt(json['autocompact']),
     persist: json['persist'] != false,
     directories: [...asList(json['directories']).whereType<String>()],
+    extraSkillDirs: [...asList(json['extraSkillDirs']).whereType<String>()],
     flagSettings: asMap(json['flagSettings']),
     sdkServers: [...asList(json['sdkServers']).whereType<String>()],
+    hubMcpServers: json['hubMcpServers'] is Map
+        ? {
+            for (final MapEntry(:key, :value) in asMap(
+              json['hubMcpServers'],
+            ).entries)
+              if (value is Map) key: asMap(value),
+          }
+        : null,
     appendSystemPrompt: asString(json['appendSystemPrompt']),
     promptSuggestions: json['promptSuggestions'] == true,
     environment: {
@@ -94,7 +104,6 @@ class EngineOptions {
     strictMcpConfig: json['strictMcpConfig'] == true,
     slashCommands: json['slashCommands'] != false,
     canAsk: json['canAsk'] != false,
-    hostSchedules: json['hostSchedules'] == true,
   );
 
   final String cwd;
@@ -119,11 +128,20 @@ class EngineOptions {
   /// Folders worked in besides [cwd] (`--add-dir`).
   final List<String> directories;
 
+  /// Additional `<skill>/SKILL.md` directories (e.g. BaoCode-managed skills)
+  /// loaded without adding them as project working directories.
+  final List<String> extraSkillDirs;
+
   /// Settings over the user's own (`--settings`).
   final Map<String, Object?> flagSettings;
 
   /// The host's own MCP servers.
   final List<String> sdkServers;
+
+  /// Optional per-server Streamable HTTP endpoint overrides provided by
+  /// `HostMcpHub` (replacing local stdio transports with shared pooled lazy
+  /// endpoints while preserving server names and scopes).
+  final Map<String, Map<String, Object?>>? hubMcpServers;
 
   /// Added to the system prompt (`--append-system-prompt`).
   final String? appendSystemPrompt;
@@ -168,10 +186,37 @@ class EngineOptions {
   /// are not offered.
   final bool canAsk;
 
-  /// Whether the host has scheduled tasks of its own, and tools for them
-  /// (the app's: `mcp__baocode__schedule_create`): CronCreate's jobs are
-  /// then the session's alone, and those kept in the project the host's.
-  final bool hostSchedules;
+  /// Returns a copy of these options with [hubMcpServers] set.
+  EngineOptions withHubMcpServers(Map<String, Map<String, Object?>>? servers) =>
+      EngineOptions(
+        cwd: cwd,
+        resume: resume,
+        sessionId: sessionId,
+        model: model,
+        permissionMode: permissionMode,
+        effort: effort,
+        thinkingDisplay: thinkingDisplay,
+        autocompact: autocompact,
+        persist: persist,
+        directories: directories,
+        extraSkillDirs: extraSkillDirs,
+        flagSettings: flagSettings,
+        sdkServers: sdkServers,
+        hubMcpServers: servers,
+        appendSystemPrompt: appendSystemPrompt,
+        promptSuggestions: promptSuggestions,
+        environment: environment,
+        rootCertificates: rootCertificates,
+        configDir: configDir,
+        productName: productName,
+        systemPrompt: systemPrompt,
+        coreSystemPrompt: coreSystemPrompt,
+        tools: tools,
+        maxTurns: maxTurns,
+        strictMcpConfig: strictMcpConfig,
+        slashCommands: slashCommands,
+        canAsk: canAsk,
+      );
 
   Map<String, Object?> toJson() => {
     'cwd': cwd,
@@ -184,8 +229,10 @@ class EngineOptions {
     'autocompact': ?autocompact,
     'persist': persist,
     'directories': directories,
+    'extraSkillDirs': extraSkillDirs,
     'flagSettings': flagSettings,
     'sdkServers': sdkServers,
+    'hubMcpServers': ?hubMcpServers,
     'appendSystemPrompt': ?appendSystemPrompt,
     'promptSuggestions': promptSuggestions,
     'environment': environment,
@@ -199,7 +246,6 @@ class EngineOptions {
     'strictMcpConfig': strictMcpConfig,
     'slashCommands': slashCommands,
     'canAsk': canAsk,
-    'hostSchedules': hostSchedules,
   };
 }
 
@@ -338,10 +384,7 @@ class AgentSession {
   final Map<String, SubagentJob> subagents = {};
 
   /// The prompts scheduled for later (CronCreate, ScheduleWakeup).
-  late final Scheduler scheduler = Scheduler(
-    cwd: cwd,
-    keeps: !options.hostSchedules,
-  );
+  late final Scheduler scheduler = Scheduler(cwd: cwd);
 
   /// Told of a message a subagent sends the main conversation.
   void Function(String from, String text)? onAgentMessage;
@@ -556,32 +599,36 @@ class AgentSession {
       milliseconds:
           asInt(environment['CLAUDE_CODE_API_KEY_HELPER_TIMEOUT_MS']) ?? 15000,
     );
+    Process? process;
     try {
-      final process = await Process.start(
+      process = await Process.start(
         shell.executable,
         shell.run(helper),
         environment: commandEnvironment,
         includeParentEnvironment: false,
       );
-      final bytes = <int>[];
-      final output = ProcessOutput(process, bytes.addAll, (_) {});
-      final exitCode = await process.exitCode.timeout(
-        timeout,
-        onTimeout: () async {
-          await killTree(process.pid, force: true);
-          return -1;
-        },
-      );
-      // A detached child may still hold the pipes open. Stop reading them
-      // after a bounded grace period; never kill an already exited PID.
-      await output.ended();
-      if (exitCode != 0) return null;
-      final key = utf8.decode(bytes, allowMalformed: true).trim();
-      if (key.isNotEmpty) {
+      trackManagedChildProcess(process.pid);
+      final stdoutFuture = process.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join();
+      final stderrFuture = process.stderr.drain<void>().catchError((_) {});
+      final exitCode = await process.exitCode.timeout(timeout);
+      final key = (await stdoutFuture.timeout(const Duration(seconds: 2)))
+          .trim();
+      await stderrFuture.timeout(const Duration(seconds: 2), onTimeout: () {});
+      if (exitCode == 0 && key.isNotEmpty) {
         _helperKey = key;
         _helperAt = DateTime.now();
         return key;
       }
+    } on TimeoutException {
+      if (process != null) {
+        await killTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+        );
+      }
+      return null;
     } on ProcessException {
       return null;
     }
@@ -669,11 +716,21 @@ class AgentSession {
 
   // --- Mode ---------------------------------------------------------------------
 
+  /// Whether the session left plan mode via the host (outside `ExitPlanMode`)
+  /// and still needs a one-shot reminder before the next main-loop request.
+  bool wasInPlan = false;
+
   /// Switches to [mode]; [byModel] when the model did (it entered or left
   /// plan mode), so the host is told.
   void setPermissionMode(String mode, {bool byModel = false}) {
     if (mode == permissionMode) return;
-    if (mode == 'plan') modeBeforePlan = permissionMode;
+    final leavingPlan = permissionMode == 'plan' && mode != 'plan';
+    if (mode == 'plan') {
+      modeBeforePlan = permissionMode;
+      wasInPlan = false;
+    } else if (leavingPlan) {
+      wasInPlan = !byModel;
+    }
     permissionMode = mode;
     onModeChanged?.call(mode);
     if (byModel) {
@@ -725,6 +782,7 @@ class AgentSession {
     paths.projectDir(cwd),
     ?autoMemoryDir,
     p.join(paths.configDir, 'skills'),
+    ...options.extraSkillDirs,
     p.join(paths.configDir, 'agents'),
     p.join(paths.configDir, 'commands'),
     for (final plugin in plugins) plugin.root,

@@ -11,18 +11,20 @@ import 'package:bao_remote/client.dart';
 import 'package:bao_remote/files.dart';
 import 'package:bao_remote/git.dart';
 import 'package:bao_remote/local.dart'
-    show
-        ClaudeEnvironment,
-        ClaudeSessions,
-        ClaudeUnavailable,
-        CliLocator,
-        watchRecursively;
+    show ClaudeEnvironment, CliLocator, ClaudeUnavailable, watchRecursively;
 import 'package:bao_remote/lsp.dart';
 import 'package:bao_remote/search.dart';
 import 'package:bao_remote/server.dart' show ServerClaude;
+import 'package:baocode/kernel/agent_kernel.dart'
+    show ForksUnderWay, KernelContext;
+import 'package:baocode/kernel/kernel_registry.dart' show KernelRegistry;
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/remote/remote_claude.dart'
+    show ClaudeCatalog, claudeForksUnderWay, forkClaudeSession;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import '../kernel/fake_antigravity_plugin_manager.dart';
 import 'remote_harness.dart';
 
 /// The server's methods, through the client, against folders of this
@@ -65,12 +67,51 @@ void main() {
       );
 
       expect(await client().read(root, at('b.txt')), 'one\r\ntwo\r\n');
+      // Saving with CRLF keeps CRLF; saving with LF writes LF verbatim (#1474).
       await client().write(root, at('b.txt'), 'one\r\ntwo\r\nthree\r\n');
       expect(File(at('b.txt')).readAsStringSync(), 'one\r\ntwo\r\nthree\r\n');
-      // As given: line endings changed in the editor are the file's too.
       await client().write(root, at('b.txt'), 'one\ntwo\nthree\n');
       expect(File(at('b.txt')).readAsStringSync(), 'one\ntwo\nthree\n');
     });
+
+    test(
+      'readEncoded and writeEncoded round-trip GBK and convert encodings',
+      () async {
+        const source = '-- 远程服务端脚本配置\r\nlocal id = 1\r\n';
+        File(at('gbk.lua'))
+            .writeAsBytesSync(TextEncodings.encode(source, 'gbk'));
+
+        final decoded = await client().readEncoded(root, at('gbk.lua'));
+        expect(decoded.encoding, 'gbk');
+        expect(decoded.text, source);
+
+        // Saving with CRLF keeps GBK and CRLF.
+        await client().writeEncoded(
+          root,
+          at('gbk.lua'),
+          '-- 远程服务端脚本配置\r\nlocal id = 2\r\n',
+          expectedText: source,
+        );
+        expect(
+          File(at('gbk.lua')).readAsBytesSync(),
+          TextEncodings.encode('-- 远程服务端脚本配置\r\nlocal id = 2\r\n', 'gbk'),
+        );
+
+        // Converting to UTF-8 with BOM via writeEncoded writes LF verbatim.
+        await client().writeEncoded(
+          root,
+          at('gbk.lua'),
+          '-- 远程服务端脚本配置\nlocal id = 2\n',
+          encoding: 'utf8bom',
+        );
+        final converted = File(at('gbk.lua')).readAsBytesSync();
+        expect(converted.sublist(0, 3), [0xEF, 0xBB, 0xBF]);
+        expect(
+          TextEncodings.decode(converted, 'utf8bom'),
+          '-- 远程服务端脚本配置\nlocal id = 2\n',
+        );
+      },
+    );
 
     test('a file changed on disk since it was read is not saved', () async {
       File(at('a.txt')).writeAsStringSync('mine');
@@ -598,8 +639,189 @@ printf '%s\n' "$line"
       final goal = await client().claudeGoal('abc');
       expect([for (final e in goal) e['uuid']], ['g1']);
       expect(await client().claudeGoal('none'), isEmpty);
-      await client().claudeDelete('abc');
+      final linked = await client().claudeDelete('abc');
+      expect(linked, isEmpty);
       expect(await client().claudeProjects(), isEmpty);
+    });
+
+    test('a session is copied with its turn under way, as the server says it '
+        'can', () async {
+      final sessions = Directory(p.join(home.path, '.claude', 'projects', '-x'))
+        ..createSync(recursive: true);
+      File(p.join(sessions.path, 'abc.jsonl')).writeAsStringSync(
+        [
+          jsonEncode({
+            'type': 'user',
+            'uuid': 'u1',
+            'cwd': root,
+            'message': {'role': 'user', 'content': 'Go'},
+          }),
+          jsonEncode({
+            'type': 'assistant',
+            'uuid': 'a1',
+            'parentUuid': 'u1',
+            'message': {
+              'id': 'm1',
+              'role': 'assistant',
+              'content': [
+                {'type': 'tool_use', 'id': 'run', 'name': 'Bash', 'input': {}},
+              ],
+            },
+          }),
+        ].join('\n'),
+      );
+      final hello = client().hello!;
+      expect(hello.forksUnderWay, isTrue);
+      // A server from before does not say so, and is not taken to.
+      expect(
+        RemoteHello.fromJson(hello.toJson()..remove('forksUnderWay'))
+            .forksUnderWay,
+        isFalse,
+      );
+      // Nor is a host not connected, which the app's Claude Code asks of.
+      expect(claudeForksUnderWay('ssh://not-connected/tmp'), isFalse);
+      expect(claudeForksUnderWay(root), isTrue);
+      final kernel = KernelRegistry.claudeCode.create(
+        const KernelContext(cwd: 'ssh://not-connected/tmp'),
+      );
+      addTearDown(kernel.dispose);
+      expect((kernel as ForksUnderWay).forksUnderWay, isFalse);
+
+      final left = await client().claudeFork('abc', 'left');
+      expect(File(left).readAsStringSync(), isNot(contains('still running')));
+      final copy = await client().claudeFork('abc', 'copy', underWay: true);
+      expect(File(copy).readAsStringSync(), contains('still running'));
+      // As a project of this machine's is copied.
+      final here = await forkClaudeSession(root, 'abc', 'here', underWay: true);
+      expect(File(here).readAsStringSync(), contains('still running'));
+    });
+
+    test('claudeDelete returns linked plugin markers and ClaudeCatalog calls forgetSession', () async {
+      final sessions = Directory(p.join(home.path, '.claude', 'projects', '-x'))
+        ..createSync(recursive: true);
+      final outside = File(p.join(home.path, 'outside.jsonl'))
+        ..writeAsStringSync(
+          '${jsonEncode({'type': 'antigravity-session', 'agySessionId': 'escaped'})}\n',
+        );
+      Link(p.join(sessions.path, 'sym.jsonl')).createSync(outside.path);
+
+      File(p.join(sessions.path, 'sess-linked.jsonl')).writeAsStringSync(
+        [
+          jsonEncode({'type': 'user', 'uuid': 'u1', 'cwd': root}),
+          jsonEncode({'type': 'antigravity-session', 'agySessionId': 'agy-1'}),
+          jsonEncode({
+            'type': 'kernel-session',
+            'kernelId': 'antigravity-acp',
+            'remoteSessionId': 'agy-2',
+          }),
+          jsonEncode({
+            'type': 'kernel-session',
+            'kernelId': 'codex',
+            'remoteSessionId': 'cx-1',
+          }),
+          '{truncated json',
+          // Duplicate marker is deduplicated.
+          jsonEncode({'type': 'antigravity-session', 'agySessionId': 'agy-1'}),
+        ].join('\n'),
+      );
+      File(p.join(sessions.path, 'sess-plain.jsonl')).writeAsStringSync(
+        '${jsonEncode({'type': 'user', 'uuid': 'u1', 'cwd': root})}\n',
+      );
+
+      final forgotten =
+          <
+            ({String pluginId, String sessionId, String? remote, String? cwd})
+          >[];
+      final prev = KernelPluginManager.current;
+      addTearDown(() => KernelPluginManager.current = prev);
+      KernelPluginManager.current = FakeAntigravityPluginManager(
+        onForgetSession:
+            (id, {required sessionId, remoteSessionId, cwd}) async {
+              forgotten.add((
+                pluginId: id,
+                sessionId: sessionId,
+                remote: remoteSessionId,
+                cwd: cwd,
+              ));
+              if (id == 'antigravity' && remoteSessionId == 'agy-1') {
+                throw StateError('transient cleanup failure');
+              }
+            },
+      );
+
+      final catalog = ClaudeCatalog(clientFor: (_) async => client());
+
+      // Plain Claude session deletes cleanly without invoking any plugin.
+      await catalog.deleteIn('sess-plain', 'ssh://devbox$root');
+      expect(forgotten, isEmpty);
+      expect(
+        File(p.join(sessions.path, 'sess-plain.jsonl')).existsSync(),
+        isFalse,
+      );
+
+      // Symlinked session file is not followed for plugin marker scanning.
+      expect(await client().claudeDelete('sym'), isEmpty);
+
+      // Invalid session id is still rejected.
+      await expectLater(
+        client().claudeDelete('../escape'),
+        throwsA(isA<Object>()),
+      );
+
+      // Linked session returns markers and forgets all of them even if one throws.
+      await catalog.deleteIn('sess-linked', 'ssh://devbox$root');
+      expect(
+        File(p.join(sessions.path, 'sess-linked.jsonl')).existsSync(),
+        isFalse,
+      );
+      expect(
+        forgotten,
+        unorderedEquals([
+          (
+            pluginId: 'antigravity',
+            sessionId: 'sess-linked',
+            remote: 'agy-1',
+            cwd: null,
+          ),
+          (
+            pluginId: 'antigravity',
+            sessionId: 'sess-linked',
+            remote: 'agy-2',
+            cwd: null,
+          ),
+          (
+            pluginId: 'codex',
+            sessionId: 'sess-linked',
+            remote: 'cx-1',
+            cwd: null,
+          ),
+        ]),
+      );
+
+      // `delete` without cwd looks up the cached host and uses ssh://<host>/.
+      forgotten.clear();
+      File(p.join(sessions.path, 'sess-by-id.jsonl')).writeAsStringSync(
+        [
+          jsonEncode({
+            'type': 'user',
+            'uuid': 'u1',
+            'cwd': root,
+            'timestamp': '2026-10-01T10:00:00Z',
+            'message': {'role': 'user', 'content': 'Hi'},
+          }),
+          jsonEncode({'type': 'antigravity-session', 'agySessionId': 'agy-9'}),
+        ].join('\n'),
+      );
+      await catalog.sessionsIn('ssh://devbox$root');
+      await catalog.delete('sess-by-id');
+      expect(forgotten, [
+        (
+          pluginId: 'antigravity',
+          sessionId: 'sess-by-id',
+          remote: 'agy-9',
+          cwd: null,
+        ),
+      ]);
     });
 
     test(
@@ -717,12 +939,6 @@ printf '%s\n' "$line"
         // Shorter than a page: all of it.
         final whole = await client().claudeHistoryPage(path, turns: 10);
         expect(whole.entries, await client().claudeHistory(path));
-
-        // In outline: each of its lines, for its results to be counted.
-        final outline = await client().claudeOutline(path);
-        expect(outline, [
-          for (final line in whole.entries) ClaudeSessions.outlineOf(line),
-        ]);
         expect(whole.earlier, isNull);
 
         // A line that is gone (rewound meanwhile): nothing before it.

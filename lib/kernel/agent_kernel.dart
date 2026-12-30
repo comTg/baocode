@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/widgets.dart';
 
@@ -41,8 +42,9 @@ abstract interface class AgentKernel {
   void prepare();
 
   /// Frees what it holds while idle and out of view; it starts again when
-  /// next used.
-  void release();
+  /// next used. When [force] is true, tears down the runtime immediately even
+  /// while busy (e.g. a killed or paused background worker).
+  void release({bool force = false});
 
   void dispose();
 
@@ -58,7 +60,6 @@ class KernelContext {
     this.resume,
     this.settings = const {},
     this.workspace,
-    this.permissionPreferences,
   });
 
   /// The project directory.
@@ -74,18 +75,58 @@ class KernelContext {
   /// Initial choices by [KernelChoiceKind] name, e.g. the permission mode
   /// new agents start in.
   final Map<String, String> settings;
-
-  /// Live permission preferences for upstreams that keep them apart from
-  /// the kernel's own. Only explicit choices are written, not startup modes.
-  final KernelPermissionPreferences? permissionPreferences;
 }
 
-typedef KernelPermissionPreferences = ({
-  String? Function(String scope) read,
-  void Function(String scope, String choice) write,
-});
-
 // --- Capabilities -----------------------------------------------------------
+
+/// Capabilities an [AgentKernel] may declare dynamically via
+/// [DynamicCapabilities], allowing a single proxy class to expose only the
+/// facets supported by its underlying runtime.
+enum KernelCapability {
+  model,
+  mode,
+  permission,
+  effort,
+  contextSize,
+  fast,
+  commands,
+  suggestFiles,
+  context,
+  usage,
+  usageLimit,
+  backgroundTasks,
+  queue,
+  revertChanges,
+  watchEdits,
+  rewind,
+  fork,
+  rename,
+  images,
+  loadHistory,
+  mcp,
+  confirmModelSwitch,
+  modelFallback,
+  startPlans,
+  catalog,
+  swarm,
+  subagents,
+  quota,
+  accounts,
+  auxiliary,
+  remote,
+  auth,
+  actions,
+  statusPanel,
+  skills,
+  mcpServers,
+  claudeStream,
+}
+
+/// Implemented by an [AgentKernel] whose supported capabilities are decided at
+/// runtime rather than solely by the Dart capability interfaces it implements.
+abstract interface class DynamicCapabilities {
+  Set<KernelCapability> get capabilities;
+}
 
 /// The folders an agent works in besides its directory, those of a
 /// multi-folder workspace, and what it is told of them.
@@ -97,10 +138,14 @@ class KernelWorkspace {
     this.tools,
     this.userServers = false,
     this.allowedTools = const [],
+    this.disallowedTools = const [],
     this.approvesAll = false,
+    this.noQuestions = false,
     this.reaches = const [],
     this.queuedMessages,
     this.queuedInPlace = false,
+    this.parentSessionId,
+    this.workerName,
   });
 
   final List<String> folders;
@@ -129,10 +174,30 @@ class KernelWorkspace {
   /// (permission rules: `WebFetch`, say).
   final List<String> allowedTools;
 
+  /// Built-in or MCP tools denied and hidden from the model for this session
+  /// (e.g. `AskUserQuestion`, `EnterPlanMode`, `ExitPlanMode`).
+  final List<String> disallowedTools;
+
   /// Whether in full access it is let do all it would do, what Claude
   /// Code asks about all the same too (its safety checks): no one is
   /// there to ask. A bot's.
   final bool approvesAll;
+
+  /// Whether interactive questions and elicitations are strictly disabled:
+  /// no question tools are offered, any stray question/elicitation is denied
+  /// immediately, and the agent is instructed to proceed with sensible
+  /// defaults instead of asking clarifying questions.
+  final bool noQuestions;
+
+  /// Optional coordinator session id owning this worker session so usage
+  /// metering rolls up even the very first API call before the worker emits
+  /// its own session id.
+  final String? parentSessionId;
+
+  /// Optional orchestrator member name snapshot (e.g. `'后端'`) recorded with
+  /// usage calls so history stays labeled even if the worker is renamed or
+  /// killed later.
+  final String? workerName;
 
   /// Folders it works in besides, not of a workspace of its own: working
   /// directories (`--add-dir`), their `CLAUDE.md` not read, nor their
@@ -200,11 +265,6 @@ abstract interface class SelectsPermission {
   KernelChoiceSource get permission;
 }
 
-/// An upstream with its own permission options and remembered choice.
-abstract interface class ScopesPermission {
-  ({String id, String label})? get permissionScope;
-}
-
 /// A setting that goes with the model, picked beside it: what it offers
 /// depends on the model, e.g. its effort levels.
 abstract interface class ModelSetting {
@@ -233,12 +293,6 @@ abstract interface class ModelSetting {
 /// the one last picked with any (its name): `effort@<model>`.
 String modelSettingKey(KernelChoiceKind kind, String model) =>
     '${kind.name}@$model';
-
-/// The key a choice of [kind] last picked on the kernel [kernel] (by id) is
-/// kept under for new agents, where its options are not those of the
-/// shared one (its name): `<kernel>.permission`. Neither undoes the other.
-String kernelSettingKey(KernelChoiceKind kind, String kernel) =>
-    '$kernel.${kind.name}';
 
 /// How much the model thinks before it answers.
 abstract interface class SelectsEffort {
@@ -273,9 +327,14 @@ abstract interface class ReportsUsage {
   /// shows before it reports its own.
   List<RateLimitWindow> get accountLimits;
 
+  /// Masked account identifier (e.g. `al***th@gmail.com`) whose plan usage is
+  /// shown, or `null` when unknown / not applicable.
+  String? get usageAccount;
+
   /// Asks for the account's usage now, rather than wait for a reply to
   /// report it; the limits come as [StatsReported], in every session.
-  Future<void> refreshUsage();
+  /// When [force] is `true`, bypasses any freshness cooldown.
+  Future<void> refreshUsage({bool force = false});
 }
 
 /// Tells when the account's usage limit, hit, resets: the agent stopped
@@ -313,13 +372,10 @@ abstract interface class ReportsWork {
 
 /// Takes messages while busy, and runs them in turn.
 abstract interface class QueuesMessages {
-  /// When the messages queued now are taken up: after the turn running,
-  /// or within it.
-  QueuedMessages get queuedMessages;
-
-  /// The actual pending turn, including its mentions and private notes.
-  /// Reordering may have reissued it under a new id.
-  KernelTurn? queuedTurn(String turnId);
+  /// Whether this kernel itself transitions queued prompts into composer hold
+  /// (via [ItemRemoved.hold]) when a turn ends abnormally, so [ChatSession]
+  /// does not race it with a duplicate cancellation pass.
+  bool get holdsQueuedOnError;
 
   /// Takes back a queued message not yet started; completes with whether
   /// it was (it may have started meanwhile).
@@ -380,11 +436,18 @@ abstract interface class ForksConversation {
   bool get canFork;
 
   /// Copies the conversation into a new session of the kernel's catalog,
-  /// all of it so far (a turn under way too, which goes on in this one
-  /// alone), or without the user message [before] (an item id) and what
-  /// follows when given, titled [title]: its record, to continue it by;
-  /// null when it could not (the kernel says why in the conversation).
+  /// without the user message [before] (an item id) and what follows when
+  /// given, titled [title]: its record, to continue it by; null when it
+  /// could not (the kernel says why in the conversation).
   Future<SessionRecord?> fork({String? before, required String title});
+}
+
+/// A conversation that can be copied with its turn under way: the copy holds
+/// all there is so far, and the turn goes on in this one alone.
+abstract interface class ForksUnderWay implements ForksConversation {
+  /// Whether a copy made now would hold the turn under way; else it ends
+  /// before it, as other kernels' do.
+  bool get forksUnderWay;
 }
 
 abstract interface class RenamesSession {
@@ -441,6 +504,11 @@ abstract interface class ManagesMcpServers {
   Future<Uri?> authenticateMcpServer(String name);
 }
 
+/// Exposes BaoCode's in-process SDK MCP tools (such as `session_read`).
+abstract interface class ExposesSdkTools {
+  bool get exposesSdkTools;
+}
+
 // --- Sessions ------------------------------------------------------------------
 
 /// A conversation a kernel kept, to list and continue.
@@ -451,6 +519,7 @@ class SessionRecord {
     required this.updatedAt,
     required this.cwd,
     this.path,
+    this.lastUserMessage,
   });
 
   final String id;
@@ -465,6 +534,9 @@ class SessionRecord {
 
   /// Where the kernel keeps it.
   final String? path;
+
+  /// Plain-text preview of the user's most recent message, if known.
+  final String? lastUserMessage;
 }
 
 /// A project directory and its sessions, newest first.
@@ -519,7 +591,10 @@ class KernelDescriptor {
     required this.description,
     required this.create,
     this.catalog,
-    this.availableIn,
+    this.iconBuilder,
+    this.supportsRemote = false,
+    this.usesAppModels = false,
+    this.isBuiltin = false,
   });
 
   final String id;
@@ -528,13 +603,26 @@ class KernelDescriptor {
   final String description;
   final AgentKernel Function(KernelContext context) create;
 
-  /// Whether this kernel can run in the project's execution environment.
-  final bool Function(String? cwd)? availableIn;
-
   /// Its kept sessions, when it keeps any.
   final SessionCatalog? catalog;
 
-  KernelOption get option => KernelOption(id, label, icon, description);
+  /// Drawn in place of [icon], at a size and in a color (e.g. a brand logo
+  /// or plugin icon).
+  final Widget Function(double size, Color color)? iconBuilder;
+
+  /// Whether this kernel can run on remote projects (e.g. `ssh://...`).
+  final bool supportsRemote;
+
+  /// Whether this kernel uses the app's configured `ModelProviders` defaults
+  /// and the "Manage Models" footer in the model picker.
+  final bool usesAppModels;
+
+  /// Whether this kernel is built into the app rather than provided by a
+  /// plugin.
+  final bool isBuiltin;
+
+  KernelOption get option =>
+      KernelOption(id, label, icon, description, iconBuilder: iconBuilder);
 }
 
 /// The event plumbing adapters share: sequence numbers and a synchronous
@@ -543,6 +631,9 @@ mixin KernelEventSource {
   final StreamController<KernelEvent> _events = StreamController.broadcast(
     sync: true,
   );
+  final Queue<KernelEvent> _pendingEvents = Queue<KernelEvent>();
+  bool _emitting = false;
+  bool _closing = false;
   int _seq = 0;
 
   Stream<KernelEvent> get events => _events.stream;
@@ -550,13 +641,36 @@ mixin KernelEventSource {
   int get nextSeq => ++_seq;
 
   void emit(KernelEvent event) {
-    if (!_events.isClosed) _events.add(event);
+    if (_closing || _events.isClosed) return;
+    if (_emitting) {
+      _pendingEvents.addLast(event);
+      return;
+    }
+    _emitting = true;
+    try {
+      _events.add(event);
+      while (!_closing && !_events.isClosed && _pendingEvents.isNotEmpty) {
+        _events.add(_pendingEvents.removeFirst());
+      }
+    } finally {
+      _emitting = false;
+      _pendingEvents.clear();
+      if (_closing && !_events.isClosed) {
+        _events.close();
+      }
+    }
   }
 
   /// Tells listeners the kernel's own state changed.
   void emitInfoChanged() => emit(KernelInfoChanged(nextSeq));
 
-  void closeEvents() => _events.close();
+  void closeEvents() {
+    _closing = true;
+    _pendingEvents.clear();
+    if (!_emitting && !_events.isClosed) {
+      _events.close();
+    }
+  }
 }
 
 /// A [KernelChoiceSource] over a list the kernel keeps, for kernels that

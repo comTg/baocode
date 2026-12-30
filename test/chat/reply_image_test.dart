@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:bao_editor/textmate/textmate_syntax.dart';
 import 'package:baocode/chat/chat_feed.dart';
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
+import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/widgets/code_citation.dart';
+import 'package:baocode/chat/widgets/content_image.dart';
 import 'package:baocode/chat/widgets/copy_button.dart';
 import 'package:baocode/chat/widgets/mermaid_code_block.dart';
 import 'package:baocode/chat/widgets/reply_image.dart';
@@ -18,10 +22,12 @@ import 'package:baocode/platform/app_platform.dart';
 import 'package:baocode/settings/pages/appearance_page.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/theme/app_theme.dart';
-import 'package:baocode/theme/workbench_theme.dart' show themeColors;
-import 'package:flutter/gestures.dart';
+import 'package:baocode/theme/workbench_theme.dart'
+    show WorkbenchThemeService, themeColors;
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 class _RecordingSettings extends UserSettings {
   _RecordingSettings() : super('/unused/settings.json');
@@ -507,12 +513,234 @@ flowchart LR
       );
       expect(image, isNull);
     });
+
+    testWidgets(
+      'waits for async FileExistence, FileIcon SVGs, FileImageChip, and ContentImage without shimmer freeze',
+      (tester) async {
+        Uint8List solidPng(int r, int g, int b) {
+          final pic = img.Image(width: 24, height: 24);
+          img.fill(pic, color: img.ColorRgba8(r, g, b, 255));
+          return Uint8List.fromList(img.encodePng(pic));
+        }
+
+        const chipColor = Color(0xFFFF00AA);
+        const inlineColor = Color(0xFF00EEFF);
+        final chipBytes = solidPng(255, 0, 170);
+        final inlineBytes = solidPng(0, 238, 255);
+
+        ChatFileImageCache.clear();
+        addTearDown(ChatFileImageCache.clear);
+
+        final existence = FileExistence((path) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return path.endsWith('/lib/main.dart');
+        });
+        addTearDown(existence.dispose);
+
+        late BuildContext captured;
+        await _pump(
+          tester,
+          FileOpenScope(
+            root: '/repo',
+            onOpen: (_) {},
+            existence: existence,
+            readBytes: (path) async {
+              await Future<void>.delayed(const Duration(milliseconds: 25));
+              if (path.endsWith('/chip.png')) return chipBytes;
+              if (path.endsWith('/inline.png')) return inlineBytes;
+              throw StateError('unexpected path: $path');
+            },
+            child: Builder(
+              builder: (context) {
+                captured = context;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        svg.cache.clear();
+        PaintingBinding.instance.imageCache.clear();
+
+        const markdown = '''
+Updated `lib/main.dart` and attached [shot](chip.png):
+
+![inline preview](inline.png)
+''';
+
+        final stats = await tester.runAsync(() async {
+          final rendered = await renderMarkdownReplyImage(
+            captured,
+            markdown,
+            contentWidth: 640,
+            branding: true,
+          );
+          expect(rendered, isNotNull);
+          return (
+            chip: await _inspectPng(rendered!, targetColor: chipColor),
+            inline: await _inspectPng(rendered, targetColor: inlineColor),
+          );
+        });
+
+        expect(
+          existence.known('/repo/lib/main.dart'),
+          isTrue,
+          reason: 'async FileExistence check must finish before snapshot',
+        );
+        expect(
+          stats!.chip.hasColor,
+          isTrue,
+          reason: 'FileImageChip thumbnail must render real image pixels',
+        );
+        expect(
+          stats.inline.hasColor,
+          isTrue,
+          reason:
+              'MarkdownImage ContentImage must paint image instead of shimmer',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'renders real TextMate syntax token colors for MarkdownCodeBlock and CodeCitationCard',
+      (tester) async {
+        const snippet = '''
+// Compute Fibonacci sum
+const label = 'reply_snapshot';
+final total = 42;
+Future<int> run() async => total;''';
+        const markdown =
+            '''
+Fenced block:
+
+```dart
+$snippet
+```
+
+Cited file:
+
+```10:13:lib/example.dart
+$snippet
+```
+''';
+
+        late TextMateSyntax syntax;
+        late BuildContext highlightedCtx;
+        late BuildContext plainCtx;
+        await _pump(
+          tester,
+          Column(
+            children: [
+              CodeCitationScope(
+                syntax: () => syntax,
+                colorize: (p, c) => syntax.colorizeForPath(p, c),
+                colorizeBlock: (l, c) => syntax.colorize(l, c, snippet: true),
+                child: Builder(
+                  builder: (context) {
+                    highlightedCtx = context;
+                    return const SizedBox.shrink();
+                  },
+                ),
+              ),
+              Builder(
+                builder: (context) {
+                  plainCtx = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+
+        final result = await tester.runAsync(() async {
+          syntax = TextMateSyntax(themes: WorkbenchThemeService.instance);
+          try {
+            final spans = await syntax.colorize('dart', snippet, snippet: true);
+            expect(spans, isNotNull);
+            final plainFg = themeColors['editor.foreground'].toARGB32();
+            final bg = themeColors['editor.background'].toARGB32();
+            final targets = <Color>[];
+            final seen = <int>{};
+            for (final line in spans!) {
+              for (final span in line) {
+                if ((span.text ?? '').trim().isEmpty) continue;
+                final color = span.style?.color;
+                if (color == null) continue;
+                final argb = color.toARGB32();
+                if (argb == plainFg || argb == bg) continue;
+                if (seen.add(argb)) targets.add(color);
+              }
+            }
+            expect(targets.length, greaterThanOrEqualTo(3));
+
+            final highlighted = await renderMarkdownReplyImage(
+              highlightedCtx,
+              markdown,
+              contentWidth: 680,
+              branding: false,
+            );
+            final plain = await renderMarkdownReplyImage(
+              plainCtx,
+              markdown,
+              contentWidth: 680,
+              branding: false,
+            );
+            expect(highlighted, isNotNull);
+            expect(plain, isNotNull);
+
+            Future<Set<int>> matched(ImageAttachment pic) async {
+              final found = <int>{};
+              final codec = await ui.instantiateImageCodec(pic.bytes);
+              final frame = await codec.getNextFrame();
+              final decoded = frame.image;
+              try {
+                final pixels = (await decoded.toByteData())!;
+                for (var i = 0; i < pixels.lengthInBytes; i += 4) {
+                  final r = pixels.getUint8(i);
+                  final g = pixels.getUint8(i + 1);
+                  final b = pixels.getUint8(i + 2);
+                  for (final t in targets) {
+                    final argb = t.toARGB32();
+                    if (found.contains(argb)) continue;
+                    if ((r - (t.r * 255).round()).abs() <= 16 &&
+                        (g - (t.g * 255).round()).abs() <= 16 &&
+                        (b - (t.b * 255).round()).abs() <= 16) {
+                      found.add(argb);
+                    }
+                  }
+                }
+              } finally {
+                decoded.dispose();
+                codec.dispose();
+              }
+              return found;
+            }
+
+            return (
+              highlighted: await matched(highlighted!),
+              plain: await matched(plain!),
+            );
+          } finally {
+            syntax.dispose();
+          }
+        });
+
+        expect(
+          result!.highlighted.difference(result.plain).length,
+          greaterThanOrEqualTo(3),
+          reason: 'Markdown code blocks and code citations must paint real TextMate syntax token colors',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
-  group('Copy reply button context menu', () {
+  group('TurnFooter copy-as-image button', () {
     testWidgets(
-      'right-clicking copy reply in ChatHistoryView opens Copy as Image menu '
-      'and copies PNG',
+      'clicking CopyImageButton in ChatHistoryView copies PNG and shows copied state',
       (tester) async {
         tester.view
           ..physicalSize = const Size(900, 700)
@@ -520,7 +748,9 @@ flowchart LR
         addTearDown(tester.view.reset);
 
         final written = Completer<ImageAttachment>();
+        var writes = 0;
         debugWriteReplyImage = (image) async {
+          writes++;
           if (!written.isCompleted) written.complete(image);
           return true;
         };
@@ -537,22 +767,18 @@ flowchart LR
         await _pump(tester, ChatHistoryView(feed: feed));
         await tester.pump();
 
-        final copyButton = find.byType(CopyButton);
-        expect(copyButton, findsOneWidget);
+        expect(find.byType(CopyButton), findsOneWidget);
+        final imageButton = find.byType(CopyImageButton);
+        expect(imageButton, findsOneWidget);
 
-        await tester.tap(
-          copyButton,
-          buttons: kSecondaryMouseButton,
-          kind: PointerDeviceKind.mouse,
+        final initialHover = tester.widget<IdeHover>(
+          find.descendant(of: imageButton, matching: find.byType(IdeHover)),
         );
-        await tester.pumpAndSettle();
+        expect(initialHover.message, 'Copy as Image');
 
-        expect(find.text('Copy as Image'), findsOneWidget);
-        // Replaces the chat selection menu instead of showing Select All.
-        expect(find.text('Select All'), findsNothing);
-
-        await tester.tap(find.text('Copy as Image'));
-        await tester.pumpAndSettle();
+        // Rapid double-tap only triggers one render/write while in flight.
+        await tester.tap(imageButton);
+        await tester.tap(imageButton);
         await tester.pump();
 
         final deadline = DateTime.now().add(const Duration(seconds: 5));
@@ -563,6 +789,7 @@ flowchart LR
           await tester.pump();
         }
         expect(written.isCompleted, isTrue);
+        expect(writes, 1);
         final copied = await written.future;
 
         expect(copied.mediaType, 'image/png');
@@ -570,7 +797,7 @@ flowchart LR
 
         await tester.pump();
         final hover = tester.widget<IdeHover>(
-          find.descendant(of: copyButton, matching: find.byType(IdeHover)),
+          find.descendant(of: imageButton, matching: find.byType(IdeHover)),
         );
         expect(hover.message, 'Copied');
         // Let the 1500ms copied-state timer finish cleanly.
@@ -580,8 +807,7 @@ flowchart LR
     );
 
     testWidgets(
-      'right-clicking copy reply in standalone TurnFooter opens localized '
-      'Chinese menu',
+      'standalone TurnFooter shows localized Chinese tooltip on CopyImageButton',
       (tester) async {
         final written = Completer<ImageAttachment>();
         debugWriteReplyImage = (image) async {
@@ -596,20 +822,16 @@ flowchart LR
         );
         await tester.pump();
 
-        final copyButton = find.byType(CopyButton);
-        expect(copyButton, findsOneWidget);
+        expect(find.byType(CopyButton), findsOneWidget);
+        final imageButton = find.byType(CopyImageButton);
+        expect(imageButton, findsOneWidget);
 
-        await tester.tap(
-          copyButton,
-          buttons: kSecondaryMouseButton,
-          kind: PointerDeviceKind.mouse,
+        final hover = tester.widget<IdeHover>(
+          find.descendant(of: imageButton, matching: find.byType(IdeHover)),
         );
-        await tester.pumpAndSettle();
+        expect(hover.message, '复制为图片');
 
-        expect(find.text('复制为图片'), findsOneWidget);
-
-        await tester.tap(find.text('复制为图片'));
-        await tester.pumpAndSettle();
+        await tester.tap(imageButton);
         await tester.pump();
 
         final deadline = DateTime.now().add(const Duration(seconds: 5));

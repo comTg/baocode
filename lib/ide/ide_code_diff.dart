@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show SynchronousFuture, listEquals;
 import 'package:flutter/material.dart';
 
 import 'package:bao_editor/monaco/flutter/diff_editor.dart';
@@ -194,6 +194,8 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
 
   /// Bumped as the texts change: an older language pick is dropped.
   int _texts = 0;
+  Completer<void>? _languageReady;
+  Future<void>? _snapshotReady;
 
   /// Scrolled to [IdeCodeDiff.line] or the first change, once compared.
   bool _revealed = false;
@@ -381,10 +383,17 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
     if (widget.onEdit != null) {
       _edits = document.changes.listen((_) => _edited());
     }
-    unawaited(_pickLanguage(texts));
+    final languageReady = _languageReady = Completer<void>();
+    unawaited(_pickLanguage(texts, languageReady));
   }
 
   void _close() {
+    final languageReady = _languageReady;
+    _languageReady = null;
+    if (languageReady != null && !languageReady.isCompleted) {
+      languageReady.complete();
+    }
+    _snapshotReady = null;
     unawaited(_edits?.cancel());
     _edits = null;
     _highlight?.removeListener(_changed);
@@ -489,7 +498,56 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
 
   // --- Language --------------------------------------------------------------
 
-  Future<void> _pickLanguage(int texts) async {
+  /// Returns a future that completes once this diff's mappings and syntax
+  /// highlighting (both modified and original sides) have settled, or null
+  /// when everything is already ready to paint synchronously.
+  Future<void>? pendingSnapshotReady() {
+    if (_snapshotReady case final existing?) return existing;
+    final diff = _diff;
+    final mappings = diff.model.waitForMappings();
+    final language = _languageReady;
+    final modified = _highlight;
+    final original = diff.textMate;
+    final needsMappings = mappings is! SynchronousFuture<void>;
+    final needsLanguage = language != null && !language.isCompleted;
+    final needsModified = modified != null && !modified.isTokenized;
+    final needsOriginal = original != null && !original.isTokenized;
+    if (!needsMappings && !needsLanguage && !needsModified && !needsOriginal) {
+      return null;
+    }
+    late final Future<void> pending;
+    pending = _waitForSnapshotReady(diff, mappings, language).whenComplete(() {
+      if (identical(_snapshotReady, pending)) _snapshotReady = null;
+    });
+    return _snapshotReady = pending;
+  }
+
+  Future<void> _waitForSnapshotReady(
+    IdeOriginalDiff diff,
+    Future<void> mappings,
+    Completer<void>? language,
+  ) async {
+    if (mappings is! SynchronousFuture<void>) {
+      await mappings;
+    }
+    if (language != null && !language.isCompleted) {
+      await language.future;
+    }
+    if (!mounted || !identical(diff, _diff)) return;
+    final modified = _highlight;
+    final original = diff.textMate;
+    final waits = <Future<void>>[
+      if (modified != null && !modified.isTokenized)
+        modified.waitUntilTokenized(),
+      if (original != null && !original.isTokenized)
+        original.waitUntilTokenized(),
+    ];
+    if (waits.isNotEmpty) {
+      await Future.wait(waits);
+    }
+  }
+
+  Future<void> _pickLanguage(int texts, Completer<void> ready) async {
     final path = widget.path;
     final text = _modified.document.text;
     final end = text.indexOf('\n');
@@ -524,6 +582,8 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
     } on Object {
       // Plain text, then.
       if (mounted && texts == _texts) _firstColors();
+    } finally {
+      if (!ready.isCompleted) ready.complete();
     }
   }
 
@@ -597,7 +657,7 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
     if (_revealed || mappings == null) return;
     _revealed = true;
     if (widget.line case final line?) {
-      _revealLine(line);
+      _revealLine(line, animate: true, pulse: true);
       return;
     }
     if (mappings.isEmpty) {
@@ -607,13 +667,19 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
     _showChange(widget.start == IdeDiffStart.last ? mappings.length - 1 : 0);
   }
 
-  void _revealLine(int line) {
+  void _revealLine(int line, {bool animate = false, bool pulse = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final snapshot = _modified.document.snapshot;
       final at = (line - 1).clamp(0, snapshot.lineCount - 1);
       final offset = snapshot.lineStarts[at];
-      _view?.revealRange(offset, offset, center: true);
+      _view?.revealRange(
+        offset,
+        offset,
+        center: true,
+        animate: animate,
+        pulse: pulse,
+      );
       _viewTick.value++;
       _placed = true;
       _readyIf();

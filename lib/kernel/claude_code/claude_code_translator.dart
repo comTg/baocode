@@ -10,6 +10,7 @@ import '../../swarm/swarm_model.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import '../output_meter.dart';
+import '../plugins/kernel_plugin_manager.dart' show KernelPluginManager;
 import 'claude_goal.dart';
 import 'claude_numbers.dart';
 import 'claude_sdk_tools.dart';
@@ -55,8 +56,24 @@ class ClaudeTranslator {
   /// Stable kernel endpoint id for Claude Code (CLI and built-in engine).
   static const claudeCodeKernelId = 'claude-code';
 
-  /// Stable kernel endpoint id for Antigravity ACP (`agy acp`).
+  /// Stable kernel endpoint id for legacy Antigravity ACP turns.
   static const antigravityKernelId = 'antigravity-acp';
+
+  /// Canonical kernel id used when comparing turns for switch pills, so
+  /// resuming a legacy `'antigravity-acp'` session on the `'antigravity'`
+  /// plugin does not emit a spurious switch pill.
+  static String canonicalKernelId(String id) {
+    if (KernelPluginManager.current?.findByKernelId(id) case final record?) {
+      return record.id;
+    }
+    if (id == antigravityKernelId) return 'antigravity';
+    return id;
+  }
+
+  /// Whether [a] and [b] refer to the same logical kernel (accounting for
+  /// migrated legacy kernel ids).
+  static bool sameKernel(String a, String b) =>
+      a == b || canonicalKernelId(a) == canonicalKernelId(b);
 
   /// Stable item id for the [KernelSwitchItem] shown right before [promptId].
   static String kernelSwitchItemId(String promptId) =>
@@ -113,9 +130,58 @@ class ClaudeTranslator {
   void begin() {
     _endedMessageId = null;
     _lastReplyEventId = null;
+    _streamingMessage = false;
+    _retryNoticeId = null;
+    _planWrittenInTurn = false;
     _replyTexts.clear();
     _resetUsage();
     _report(_waiting());
+  }
+
+  /// Whether a streamed API message is currently open (`message_start` seen,
+  /// `message_stop` not yet received). Tool calls streamed inside an open
+  /// message have not started executing yet.
+  bool _streamingMessage = false;
+
+  /// Active retry notice item id for the current turn, cleared once the
+  /// retried request begins streaming progress.
+  String? _retryNoticeId;
+
+  /// Whether at least one foreground (non-backgrounded) tool call or
+  /// foreground subagent is currently executing.
+  bool get hasForegroundToolRunning =>
+      !_streamingMessage && _unanswered.any((id) => !_inBackground(id));
+
+  /// Whether at least one foreground subagent is currently executing.
+  bool get hasForegroundSubagentRunning =>
+      !_streamingMessage &&
+      _unanswered.any(
+        (id) => _agents.containsKey(id) && !(_agents[id]!.item.background),
+      );
+
+  void _clearRetryNotice() {
+    final id = _retryNoticeId;
+    if (id == null) return;
+    _retryNoticeId = null;
+    emit(ItemRemoved(nextSeq(), id));
+  }
+
+  void _syncForegroundActivity() {
+    if (replaying || _activity?.kind == KernelActivityKind.compacting) return;
+    if (hasForegroundSubagentRunning) {
+      if (_activity?.kind != KernelActivityKind.waitingSubagent) {
+        _report(
+          KernelActivity(KernelActivityKind.waitingSubagent, DateTime.now()),
+        );
+      }
+    } else if (hasForegroundToolRunning) {
+      if (_activity?.kind != KernelActivityKind.runningTool) {
+        _report(KernelActivity(KernelActivityKind.runningTool, DateTime.now()));
+      }
+    } else if (_activity?.kind == KernelActivityKind.runningTool ||
+        _activity?.kind == KernelActivityKind.waitingSubagent) {
+      _report(_waiting());
+    }
   }
 
   KernelActivity _waiting() =>
@@ -256,7 +322,7 @@ class ClaudeTranslator {
     _firstPromptKernel ??= (promptId: promptId, kernelId: kernel);
     final previous = _lastKernel;
     if (previous != null &&
-        previous != kernel &&
+        !sameKernel(previous, kernel) &&
         _emittedSwitchPrompts.add(promptId)) {
       _put(
         kernelSwitchItemId(promptId),
@@ -311,6 +377,7 @@ class ClaudeTranslator {
   /// last reported.
   final OutputMeter _meter = OutputMeter();
   DateTime? _outputReported;
+  TurnOutput? _reportedOutput;
 
   /// How often what is written is reported, at most, while it streams.
   static const _outputEvery = Duration(milliseconds: 250);
@@ -425,6 +492,9 @@ class ClaudeTranslator {
   /// the plan is put to the user.
   String? _planRound;
   int _planRounds = 0;
+
+  /// Whether the turn under way wrote or edited a plan file successfully.
+  bool _planWrittenInTurn = false;
 
   /// Each round's card, by its id.
   final Map<String, PlanItem> _plans = {};
@@ -557,6 +627,7 @@ class ClaudeTranslator {
     final plan = _plans[card]!;
     if (tool.name == 'ExitPlanMode') {
       if (_planRound == card) _planRound = null;
+      _planWrittenInTurn = false;
       // Put to the user: it awaits their next message.
       if (text.contains(planPresented)) return;
       _resolvePlan(
@@ -573,6 +644,7 @@ class ClaudeTranslator {
     if (outcome != _Outcome.done) return;
     final path = _string(tool.input['file_path'])!;
     _planPath = path;
+    _planWrittenInTurn = true;
     if (!replaying) emit(PlanWritten(nextSeq(), path));
   }
 
@@ -581,6 +653,37 @@ class ClaudeTranslator {
     if (_awaitingPlan == card) _awaitingPlan = null;
     _plans[card] = plan;
     _put(card, plan);
+  }
+
+  /// Whether the turn under way wrote or edited a plan without putting it
+  /// to the user via ExitPlanMode (see [putDraftPlan]).
+  bool get hasDraftPlan => _draftPlan() != null;
+
+  /// The card of the round of planning written during this turn and still
+  /// in [PlanStatus.drafting]; null when none is.
+  String? _draftPlan() {
+    if (!_planWrittenInTurn) return null;
+    final card = _planRound;
+    if (card == null || _awaitingPlan == card) return null;
+    final plan = _plans[card];
+    if (plan == null || plan.status != PlanStatus.drafting) return null;
+    if (plan.text case final text?) {
+      return text.trim().isEmpty ? null : card;
+    }
+    return plan.path.isEmpty ? null : card;
+  }
+
+  /// Puts the draft plan of the round under way to the user: its card
+  /// goes from [PlanStatus.drafting] to [PlanStatus.awaiting], ends the
+  /// drafting round, and awaits their next message (see [awaitingPlan]).
+  void putDraftPlan() {
+    final card = _draftPlan();
+    if (card == null) return;
+    final plan = _plans[card]!;
+    if (_planRound == card) _planRound = null;
+    _planWrittenInTurn = false;
+    _resolvePlan(card, plan.copyWith(status: PlanStatus.awaiting));
+    _awaitingPlan = card;
   }
 
   /// The plan awaiting the user, started ([feedback] null) or sent back
@@ -869,6 +972,8 @@ class ClaudeTranslator {
       _toolResult({'tool_use_id': id, 'is_error': true}, null);
     }
     _streamed.clear();
+    _streamingMessage = false;
+    _clearRetryNotice();
     _endedMessageId = null;
     _replyTexts.clear();
     _activity = null;
@@ -927,6 +1032,7 @@ class ClaudeTranslator {
   }) {
     switch (event['type']) {
       case 'message_start':
+        _streamingMessage = true;
         final message = _map(event['message']);
         _messageId = message['id'] as String?;
         _messageSeq++;
@@ -958,11 +1064,14 @@ class ClaudeTranslator {
           _markFinalReply();
         }
       case 'message_stop':
+        _streamingMessage = false;
         if (claudeInt(abandoned['from_block_index']) case final from?) {
           _abandon(abandoned['api_message_id'] as String?, from);
         }
         _endMessage();
+        if (hasForegroundToolRunning) _syncForegroundActivity();
       case 'content_block_start':
+        _clearRetryNotice();
         final index = claudeInt(event['index']) ?? 0;
         final block = _map(event['content_block']);
         final id = '$_messageSeq:$_messageId:$index';
@@ -1081,8 +1190,15 @@ class ClaudeTranslator {
     _reportOutput(now);
   }
 
-  void _reportOutput([DateTime? now]) {
+  void reportOutput(TurnOutput output) {
     if (replaying) return;
+    _reportedOutput = output;
+    _outputReported = DateTime.now();
+    emit(OutputReported(nextSeq(), output));
+  }
+
+  void _reportOutput([DateTime? now]) {
+    if (replaying || _reportedOutput != null) return;
     _outputReported = now ?? DateTime.now();
     emit(OutputReported(nextSeq(), _meter.output));
   }
@@ -1100,11 +1216,13 @@ class ClaudeTranslator {
       // Cut off before its count: as guessed.
       tokens: _messageCounted ? output : null,
       // Its text's and calls', told apart from its thoughts'.
-      written: switch (_messageThinking) {
-        final thinking? => output - thinking,
-        null when !_messageThought => output,
-        null => null,
-      },
+      written: !_messageCounted
+          ? null
+          : switch (_messageThinking) {
+              final thinking? => output - thinking,
+              null when !_messageThought => output,
+              null => null,
+            },
     );
     _messageUsage = {};
     _messageCounted = false;
@@ -1121,6 +1239,7 @@ class ClaudeTranslator {
     _turnInput = _turnOutput = 0;
     _meter.begin();
     _outputReported = null;
+    _reportedOutput = null;
   }
 
   /// What the turn's requests spent, as streamed; null when none streamed.
@@ -1130,15 +1249,22 @@ class ClaudeTranslator {
       : TurnUsage(
           inputTokens: _turnInput,
           outputTokens: _turnOutput,
-          tokensPerSecond: _meter.averageSpeed,
+          tokensPerSecond: averageSpeedFor(_turnOutput),
         );
 
   /// How fast the turn wrote, on average, as streamed: for a turn whose
   /// messages told no usage (Antigravity's), whose result alone counts it.
-  double? get averageSpeed => _meter.averageSpeed;
+  double? get averageSpeed =>
+      _reportedOutput?.tokensPerSecond ?? _meter.averageSpeed;
+
+  /// How fast the turn wrote on average, preferring [outputTokens] reported
+  /// by the interface when the meter has no timed count of its own (#1644).
+  double? averageSpeedFor(int? outputTokens) =>
+      _reportedOutput?.tokensPerSecond ?? _meter.averageSpeedFor(outputTokens);
 
   /// Fallback estimated output speed for turns that never reached timed warm-up.
-  double? get estimatedSpeed => _meter.estimatedSpeed;
+  double? get estimatedSpeed =>
+      _reportedOutput?.estimatedTokensPerSecond ?? _meter.estimatedSpeed;
 
   void _completeThought(String id, String? whole) {
     final streamed = _thoughts.remove(id)?.toString() ?? '';
@@ -1167,19 +1293,24 @@ class ClaudeTranslator {
   // --- Whole messages -----------------------------------------------------------
 
   void _assistant(Map<String, Object?> message, String? parent) {
+    if (parent == null && !replaying) _clearRetryNotice();
     final body = _map(message['message']);
     final messageId = body['id'] as String? ?? '${message['uuid']}';
     final eventId = message['uuid'] as String? ?? messageId;
     final at = _sentAt(message);
     final synthetic = body['model'] == '<synthetic>';
     // A subagent's: the model it runs on, as the upstream answered.
-    if (_agents[parent] case final agent? when !synthetic) {
-      if (_string(body['model']) case final answered?
-          when answered.isNotEmpty) {
-        final model = _ownModel(answered);
-        if (model != agent.item.model) {
-          agent.item = agent.item.copyWith(model: model);
-          _putAgent(parent!);
+    if (parent case final id? when !synthetic) {
+      if (_agents[id] case final agent?) {
+        if (_string(body['model']) case final answered?
+            when answered.isNotEmpty) {
+          final model = _ownModel(answered);
+          if (model != agent.item.model) {
+            agent.item = agent.item.copyWith(model: model);
+            _putAgent(id);
+            // Its task's strip row runs on the same model now.
+            _syncTaskModelOf(id);
+          }
         }
       }
     }
@@ -1612,6 +1743,7 @@ class ClaudeTranslator {
           );
         }
         _putAgent(id);
+        if (!replaying && parent == null) _syncForegroundActivity();
         return;
       // A workflow (a script running subagents, in the background): a
       // card as a subagent's, the ones it runs in it (see
@@ -1635,6 +1767,7 @@ class ClaudeTranslator {
           );
         }
         _putAgent(id);
+        if (!replaying && parent == null) _syncForegroundActivity();
         return;
       // Each swarm worker added becomes a native subagent card in the chat.
       case 'Swarm' when _string(input['action']) == 'add':
@@ -1683,6 +1816,7 @@ class ClaudeTranslator {
       _toolItem(tool, replaying ? _Outcome.done : _Outcome.running),
       parent: tool.parent,
     );
+    if (!replaying && tool.parent == null) _syncForegroundActivity();
   }
 
   ChatItem _toolItem(
@@ -1782,9 +1916,7 @@ class ClaudeTranslator {
       ),
       'Edit' || 'MultiEdit' || 'Write' || 'NotebookEdit' => ToolCallItem(
         kind: ToolKind.edit,
-        label: name == 'Write'
-            ? tense('Wrote', 'Writing')
-            : tense('Edited', 'Editing'),
+        tool: name,
         target: base(path('file_path') ?? path('notebook_path')),
         path: path('file_path') ?? path('notebook_path'),
         status: status,
@@ -1902,6 +2034,8 @@ class ClaudeTranslator {
       'SendMessage' => switch (_string(input['message'])?.trim()) {
         final message? when message.isNotEmpty => ToolCallItem(
           kind: ToolKind.message,
+          tool: name,
+          input: input,
           target: message.replaceAll(RegExp(r'\s+'), ' '),
           status: status,
           output: status == ToolStatus.failed ? output : message,
@@ -1909,6 +2043,8 @@ class ClaudeTranslator {
         // Not words (e.g. a request to shut down): what it is for.
         _ => ToolCallItem(
           kind: ToolKind.message,
+          tool: name,
+          input: input,
           target: _string(input['summary']) ?? _summary(input),
           status: status,
           output: output,
@@ -2035,20 +2171,22 @@ class ClaudeTranslator {
   }) {
     final running = status == ToolStatus.running;
     final action = _string(input['action']) ?? 'read';
+    final isStatus = action != 'wait' && input['status'] == true;
     final since = input['since'];
     final channel = _string(input['channel']);
     final label = action == 'wait'
         ? (running ? 'Waiting on swarm board' : 'Waited on swarm board')
+        : isStatus
+        ? (running ? 'Checking swarm status' : 'Checked swarm status')
         : (running ? 'Reading swarm board' : 'Read swarm board');
-    final target = [
-      if (channel != null && channel != 'main') '#$channel',
-      if (since != null) '#$since+',
-    ].join(' ');
+    final target = channel != null && channel != 'main' ? '#$channel' : '';
+    final detail = since != null ? '#$since+' : null;
     return ToolCallItem(
       kind: ToolKind.message,
       tool: 'SwarmBoard',
       label: label,
       target: target,
+      detail: detail,
       input: input,
       status: status,
       output: output,
@@ -2232,6 +2370,19 @@ class ClaudeTranslator {
     final tool = id == null ? null : _tools[id];
     if (id == null || tool == null) return;
     _unanswered.remove(id);
+    try {
+      _applyToolResult(id, tool, block, result);
+    } finally {
+      if (!replaying && tool.parent == null) _syncForegroundActivity();
+    }
+  }
+
+  void _applyToolResult(
+    String id,
+    _Tool tool,
+    Map<String, Object?> block,
+    Object? result,
+  ) {
     final error = block['is_error'] == true;
     final text = _resultText(block['content']);
     final structured = result is Map ? result.cast<String, Object?>() : null;
@@ -2264,6 +2415,9 @@ class ClaudeTranslator {
             background: true,
           );
           _putAgent(id);
+          // The task may have started before this answer: its strip row
+          // gets the model the CLI resolved all the same.
+          _syncTaskModelOf(id);
           return;
         }
         agent.item = agent.item.copyWith(
@@ -2696,14 +2850,23 @@ class ClaudeTranslator {
         final delay = ((claudeInt(message['retry_delay_ms']) ?? 0) / 1000)
             .ceil();
         final status = message['error_status'];
+        final rawError = _string(message['error'])?.trim() ?? '';
+        final errorBrief = rawError.isEmpty
+            ? ''
+            : rawError.length > 160
+            ? ': ${rawError.substring(0, 160)}…'
+            : ': $rawError';
+        final retryId = 'retry:$turnId';
+        _retryNoticeId = retryId;
         _put(
-          'retry:$turnId',
+          retryId,
           NoticeItem(
             NoticeKind.retry,
-            'Request failed${status == null ? '' : ' ($status)'}; '
+            'Request failed${status == null ? '' : ' ($status)'}$errorBrief; '
             'retrying in ${delay}s (attempt $attempt of $max)',
           ),
         );
+        _report(KernelActivity(KernelActivityKind.retrying, DateTime.now()));
       case 'informational':
         final level = message['level'];
         final content = _string(message['content']);
@@ -2740,7 +2903,7 @@ class ClaudeTranslator {
             from.isNotEmpty &&
             to != null &&
             to.isNotEmpty &&
-            from != to) {
+            !sameKernel(from, to)) {
           final promptId = _string(message['prompt_uuid']);
           final id = promptId != null ? kernelSwitchItemId(promptId) : uuid;
           if (promptId != null) _emittedSwitchPrompts.add(promptId);
@@ -2755,13 +2918,28 @@ class ClaudeTranslator {
             ),
           );
         }
+      case 'account_switch':
+        final kernel = _string(message['kernel']) ?? 'antigravity-acp';
+        if (kernel.isNotEmpty) {
+          _put(
+            uuid,
+            KernelSwitchItem(
+              fromKernel: kernel,
+              toKernel: kernel,
+              toName: _string(message['kernel_name']),
+              account: _string(message['account']),
+            ),
+          );
+        }
       case 'permission_denied':
         final id = message['tool_use_id'] as String?;
         final tool = id == null ? null : _tools[id];
         if (id == null || tool == null) return;
         _denied.add(id);
-        // A round of planning's card says what became of it.
-        if (_planCalls.containsKey(id)) return;
+        // A round of planning card says what became of it.
+        if (_planCalls.containsKey(id)) {
+          return;
+        }
         _put(id, _toolItem(tool, _Outcome.denied), parent: tool.parent);
       case 'thinking_tokens':
         final estimate = claudeInt(message['estimated_tokens']);
@@ -2813,6 +2991,9 @@ class ClaudeTranslator {
           background: workflow || message['is_backgrounded'] == true,
           stoppable: message['stoppable'] != false,
           outputFile: _string(message['output_file']) ?? _taskOutputs[taskId],
+          // A subagent's: the model it came to know it runs on, kept as
+          // the card learns it (see [_syncTaskModelOf]).
+          model: _agents[card]?.item.model,
         );
         _reportTasks();
         // Continued: at work again, in its card.
@@ -2956,6 +3137,27 @@ class ClaudeTranslator {
     if (agent == null || agent.item.background) return;
     agent.item = agent.item.copyWith(background: true);
     _putAgent(toolUseId!);
+    if (!replaying) _syncForegroundActivity();
+  }
+
+  /// Carries the model [card] came to know it runs on to its running
+  /// task's strip row (see [_assistant]).
+  void _syncTaskModelOf(String card) {
+    if (replaying) return;
+    final model = _agents[card]?.item.model;
+    if (model == null) return;
+    var changed = false;
+    for (final task in [..._tasks.values]) {
+      if (task.kind != KernelTaskKind.agent ||
+          task.toolUseId != card ||
+          task.status != CommandStatus.running ||
+          task.model == model) {
+        continue;
+      }
+      _tasks[task.id] = task.copyWith(model: model);
+      changed = true;
+    }
+    if (changed) _reportTasks();
   }
 
   /// Whether a task sent to the background is at work still: the CLI
@@ -3502,7 +3704,12 @@ class ClaudeTranslator {
             startedAt: startedAt,
             toolUseId: workerId,
             background: true,
+            model: agent.item.model,
           );
+          tasksChanged = true;
+        } else if (agent.item.model != null && prev.model != agent.item.model) {
+          // A worker switched model while running: its row follows.
+          _tasks[workerId] = prev.copyWith(model: agent.item.model);
           tasksChanged = true;
         }
       } else if (_tasks[workerId] case final prev?
@@ -3601,6 +3808,7 @@ class ClaudeTranslator {
           case 'edit_file' || 'write_file':
             return ToolCallItem(
               kind: ToolKind.edit,
+              tool: step.toolName == 'write_file' ? 'Write' : 'Edit',
               target: step.target ?? step.title,
               path: step.path,
               status: toolStatus,
@@ -4039,6 +4247,8 @@ class ClaudeTranslator {
       '${switch (_map(raw)['status']) {
         'completed' => '☒',
         'in_progress' => '◐',
+        'skipped' => '⊘',
+        'failed' => '✕',
         _ => '☐',
       }} ${_string(_map(raw)['content']) ?? ''}',
   ].join('\n');

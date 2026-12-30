@@ -10,8 +10,9 @@ import 'picture_bytes.dart';
 PictureStore? storeIn(String folder) => PictureFolder(folder);
 
 /// The pictures' files, in a folder of [root] for each run of the app. A
-/// run holds the lock in its folder: one whose lock is free is of a run
-/// that is over, and goes as the next starts.
+/// run holds the lock in its folder, and deletes it as it quits ([clear]):
+/// one whose lock is free is of a run that is over (killed, say), and goes
+/// as the next starts.
 class PictureFolder implements PictureStore {
   PictureFolder(this.root) {
     // Before this run has its own, which its lock would not tell apart from
@@ -36,6 +37,7 @@ class PictureFolder implements PictureStore {
   final Set<PictureBytes> _waits = Set.identity();
   Future<void>? _writing;
   int _next = 0;
+  bool _cleared = false;
 
   /// Deletes a picture's file once nothing has the picture.
   static final _gone = Finalizer<File>(
@@ -44,7 +46,8 @@ class PictureFolder implements PictureStore {
 
   @override
   void keep(PictureBytes picture) {
-    if (picture.file != null ||
+    if (_cleared ||
+        picture.file != null ||
         picture.length < leastBytes ||
         !_waits.add(picture)) {
       return;
@@ -105,13 +108,32 @@ class PictureFolder implements PictureStore {
     try {
       final folder = Directory(root);
       if (!await folder.exists()) return;
-      await for (final run in folder.list()) {
-        if (run is Directory && await _isOver(run)) {
-          await run.delete(recursive: true);
+      await for (final run in folder.list(followLinks: false)) {
+        try {
+          if (run is Directory && await _isOver(run)) {
+            await run.delete(recursive: true);
+          }
+        } on FileSystemException catch (error) {
+          // Deleted by another starting with this one: the others still go.
+          debugPrint('Pictures of a run before not deleted: $error');
         }
       }
     } on FileSystemException catch (error) {
       debugPrint('Pictures of the runs before not deleted: $error');
+    }
+  }
+
+  @override
+  Future<void> clear() async {
+    _cleared = true;
+    _waiting.clear();
+    final folder = await _opened;
+    // Its lock first: Windows does not delete a file held open.
+    await close();
+    try {
+      await folder?.delete(recursive: true);
+    } on FileSystemException catch (error) {
+      debugPrint('Pictures not deleted: $error');
     }
   }
 

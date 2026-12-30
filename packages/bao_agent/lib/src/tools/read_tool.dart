@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../permissions/decision.dart';
 import '../util/json.dart';
+import '../util/processes.dart';
 import 'file_state.dart';
 import 'image_fit.dart';
 import 'pdf_info.dart';
@@ -149,7 +150,7 @@ class ReadTool extends Tool {
       );
     }
     if (type == FileSystemEntityType.notFound) {
-      return ToolOutput.error(_notFound(path, context.cwd));
+      return ToolOutput.error(notFoundMessage(path, context.cwd));
     }
     final file = File(path);
     final extension = p.extension(path).toLowerCase();
@@ -178,7 +179,13 @@ class ReadTool extends Tool {
         },
       );
     }
-    if (extension == '.ipynb') return _notebook(file, context);
+    if (extension == '.ipynb') {
+      return readNotebook(
+        file,
+        context.run.readFiles,
+        shownBy: context.toolUseId,
+      );
+    }
     final length = file.lengthSync();
     if (length > maxBytes && offset == null && limit == null) {
       return ToolOutput.error(
@@ -291,7 +298,7 @@ class ReadTool extends Tool {
   };
 
   /// What is said of a file not there: where else it might be.
-  static String _notFound(String path, String cwd) {
+  static String notFoundMessage(String path, String cwd) {
     final buffer = StringBuffer('No file is there.');
     final folder = Directory(p.dirname(path));
     if (folder.existsSync()) {
@@ -369,7 +376,7 @@ class ReadTool extends Tool {
   Future<ToolOutput> _pdf(File file, String? pages) async {
     final length = file.lengthSync();
     if (length == 0) return ToolOutput.error('The PDF is empty.');
-    if (pages != null) return _pdfPages(file, pages);
+    if (pages != null) return readPdfPages(file, pages);
     if (length > pdfMaxBytes) {
       return ToolOutput.error(
         'PDF file exceeds maximum allowed size of '
@@ -418,7 +425,7 @@ class ReadTool extends Tool {
   /// [pages] of the PDF [file], as pictures of the pages by `pdftoppm`;
   /// as their text by `pdftotext` where only that is installed. Never the
   /// whole document.
-  Future<ToolOutput> _pdfPages(File file, String pages) async {
+  static Future<ToolOutput> readPdfPages(File file, String pages) async {
     final match = RegExp(r'^\s*(\d+)\s*(?:-\s*(\d*)\s*)?$').firstMatch(pages);
     final first = match == null ? 0 : int.parse(match[1]!);
     final open = match?[2]?.isEmpty ?? false;
@@ -602,14 +609,15 @@ class ReadTool extends Tool {
     List<String> arguments,
   ) async {
     final process = await Process.start(executable, arguments);
+    trackManagedChildProcess(process.pid);
     final out = process.stdout.transform(utf8.decoder).join();
     final err = process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
         .join();
     final code = await process.exitCode.timeout(
       const Duration(seconds: 120),
-      onTimeout: () {
-        process.kill(ProcessSignal.sigkill);
+      onTimeout: () async {
+        await killTree(process.pid, force: true);
         return -1;
       },
     );
@@ -619,7 +627,11 @@ class ReadTool extends Tool {
   static String _mb(int bytes) =>
       '${(bytes / 1024 / 1024).toStringAsFixed(1)}MB';
 
-  ToolOutput _notebook(File file, ToolContext context) {
+  static ToolOutput readNotebook(
+    File file,
+    ReadFileState readFiles, {
+    String? shownBy,
+  }) {
     final text = readText(file).text;
     Map<String, Object?> notebook;
     try {
@@ -627,10 +639,10 @@ class ReadTool extends Tool {
     } on FormatException catch (error) {
       return ToolOutput.error('The notebook is not valid JSON: $error');
     }
-    context.run.readFiles[file.path] = FileRecord(
+    readFiles[file.path] = FileRecord(
       content: text,
       modified: file.lastModifiedSync(),
-      shownBy: context.toolUseId,
+      shownBy: shownBy,
     );
     final language =
         asString(asMap(asMap(notebook['metadata'])['language_info'])['name']) ??

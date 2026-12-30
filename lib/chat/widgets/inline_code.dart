@@ -2,10 +2,16 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../theme/app_theme.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_find.dart' show ChatFindMarks;
 
+/// Compact horizontal breathing space inside an [InlineCodeSpan] pill (~3px)
+/// so the rounded chip never overlaps adjacent CJK/Latin glyphs while avoiding
+/// oversized full-width monospace gaps.
+const inlineCodePad = TextSpan(text: ' ', style: TextStyle(fontSize: 5.5));
+
 /// Inline code (or another inline highlight such as `<mark>`): its text, on
-/// `textPreformat.background` (or [background]) painted by the
+/// [AppColors.inlineCodeBackground] (or [background]) painted by the
 /// [InlineCodeText] it is in.
 class InlineCodeSpan extends TextSpan {
   const InlineCodeSpan({
@@ -46,48 +52,136 @@ class InlineCodeText extends StatelessWidget {
   final TextOverflow? overflow;
 
   @override
-  Widget build(BuildContext context) => _InlineCodeBackdrop(
-    color: AppColors.inlineCodeBackground,
-    child: ChatFindMarks(
-      child: Text.rich(
-        span,
-        maxLines: maxLines,
-        overflow:
-            overflow ?? (maxLines == null ? null : TextOverflow.ellipsis),
+  Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    return _InlineCodeBackdrop(
+      color: style?.inlineCodeFillColor ?? AppColors.inlineCodeBackground,
+      borderColor: style?.inlineCodeBorderColor ?? AppColors.inlineCodeBorder,
+      radius: style != null
+          ? const Radius.circular(4.0)
+          : RenderInlineCodeBackdrop.radius,
+      verticalOutset: style != null ? 1.25 : 0.0,
+      child: ChatFindMarks(
+        child: Text.rich(
+          span,
+          maxLines: maxLines,
+          overflow:
+              overflow ?? (maxLines == null ? null : TextOverflow.ellipsis),
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _InlineCodeBackdrop extends SingleChildRenderObjectWidget {
-  const _InlineCodeBackdrop({required this.color, required super.child});
+  const _InlineCodeBackdrop({
+    required this.color,
+    this.borderColor,
+    required this.radius,
+    this.verticalOutset = 0.0,
+    required super.child,
+  });
 
   final Color color;
+  final Color? borderColor;
+  final Radius radius;
+  final double verticalOutset;
 
   @override
   RenderInlineCodeBackdrop createRenderObject(BuildContext context) =>
-      RenderInlineCodeBackdrop(color);
+      RenderInlineCodeBackdrop(
+        color,
+        borderColor: borderColor,
+        cornerRadius: radius,
+        verticalOutset: verticalOutset,
+      );
 
   @override
   void updateRenderObject(
     BuildContext context,
     RenderInlineCodeBackdrop renderObject,
-  ) => renderObject.color = color;
+  ) {
+    renderObject
+      ..color = color
+      ..borderColor = borderColor
+      ..cornerRadius = radius
+      ..verticalOutset = verticalOutset;
+  }
 }
 
 /// Paints, under its child, the background of each [InlineCodeSpan] of
 /// the paragraph in it.
 class RenderInlineCodeBackdrop extends RenderProxyBox {
-  RenderInlineCodeBackdrop(this._color);
+  RenderInlineCodeBackdrop(
+    this._color, {
+    this._borderColor,
+    this._cornerRadius = radius,
+    this._verticalOutset = 0.0,
+  });
 
-  static const radius = Radius.circular(3);
+  static const radius = Radius.circular(3.5);
+  static final _fillPaint = Paint();
+  static final _borderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.85;
 
   Color get color => _color;
   Color _color;
   set color(Color value) {
     if (value == _color) return;
     _color = value;
+    _cachedShapes = null;
     markNeedsPaint();
+  }
+
+  Color? get borderColor => _borderColor;
+  Color? _borderColor;
+  set borderColor(Color? value) {
+    if (value == _borderColor) return;
+    _borderColor = value;
+    markNeedsPaint();
+  }
+
+  Radius get cornerRadius => _cornerRadius;
+  Radius _cornerRadius;
+  set cornerRadius(Radius value) {
+    if (value == _cornerRadius) return;
+    _cornerRadius = value;
+    _cachedShapes = null;
+    markNeedsPaint();
+  }
+
+  double get verticalOutset => _verticalOutset;
+  double _verticalOutset;
+  set verticalOutset(double value) {
+    if (value == _verticalOutset) return;
+    _verticalOutset = value;
+    _cachedShapes = null;
+    markNeedsPaint();
+  }
+
+  RenderParagraph? _cachedParagraph;
+  InlineSpan? _cachedText;
+  Size? _cachedParaSize;
+  Matrix4? _cachedTransform;
+  TextAlign? _cachedTextAlign;
+  TextDirection? _cachedTextDirection;
+  TextScaler? _cachedTextScaler;
+  int? _cachedMaxLines;
+  List<({RRect rrect, Color color, bool bordered})>? _cachedShapes;
+
+  @override
+  void detach() {
+    _cachedParagraph = null;
+    _cachedText = null;
+    _cachedParaSize = null;
+    _cachedTransform = null;
+    _cachedTextAlign = null;
+    _cachedTextDirection = null;
+    _cachedTextScaler = null;
+    _cachedMaxLines = null;
+    _cachedShapes = null;
+    super.detach();
   }
 
   /// The paragraph within: [Text] may put a mouse region around it.
@@ -106,9 +200,7 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
     for (final entry in _backdropRanges(span)) entry.range,
   ];
 
-  static List<
-    ({TextSelection range, Color? color, double horizontalPadding})
-  >
+  static List<({TextSelection range, Color? color, double horizontalPadding})>
   _backdropRanges(InlineSpan span) {
     final ranges =
         <({TextSelection range, Color? color, double horizontalPadding})>[];
@@ -195,58 +287,114 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
   }
 
   @override
+  void performLayout() {
+    _cachedShapes = null;
+    super.performLayout();
+  }
+
+  @override
   void paint(PaintingContext context, Offset offset) {
     if (_paragraph case final paragraph?) {
-      final ranges = _backdropRanges(paragraph.text);
-      if (ranges.isNotEmpty) {
-        final transform = paragraph.getTransformTo(this);
-        final text = paragraph.text.toPlainText(includeSemanticsLabels: false);
-        // Cut to some lines, what is past them has no background to draw: a
-        // long message may have thousands of code spans there.
-        final shownEnd = paragraph.maxLines == null
-            ? text.length
-            : paragraph
-                  .getPositionForOffset(paragraph.size.bottomRight(Offset.zero))
-                  .offset;
-        for (final entry in ranges) {
-          if (entry.range.start > shownEnd) break;
-          final color = entry.color ?? _color;
-          if (color.a <= 0) continue;
-          final paint = Paint()..color = color;
-          final range = entry.range;
-          // A line may break after the code's leading space: that space alone
-          // at the end of the line above is no code, so it gets no background.
-          final lines = [
-            for (final box in paragraph.getBoxesForSelection(
-              _trimmed(text, range),
-            ))
-              box.toRect(),
-          ];
-          bool onCodeLine(Rect rect) =>
-              lines.any((line) => _sameLine(line, rect));
-          final boxes = [
-            for (final box in paragraph.getBoxesForSelection(range))
-              if (onCodeLine(box.toRect())) box.toRect(),
-          ];
-          final pad = entry.horizontalPadding;
-          for (final box in mergeLineRects(boxes)) {
-            var rect = MatrixUtils.transformRect(transform, box);
-            if (pad > 0) {
-              rect = Rect.fromLTRB(
-                rect.left - pad,
-                rect.top,
-                rect.right + pad,
-                rect.bottom,
-              );
-            }
-            context.canvas.drawRRect(
-              RRect.fromRectAndRadius(rect.shift(offset), radius),
-              paint,
-            );
+      final textSpan = paragraph.text;
+      final paraSize = paragraph.size;
+      final transform = paragraph.getTransformTo(this);
+      final textAlign = paragraph.textAlign;
+      final textDirection = paragraph.textDirection;
+      final textScaler = paragraph.textScaler;
+      final maxLines = paragraph.maxLines;
+      var shapes = _cachedShapes;
+      if (shapes == null ||
+          !identical(_cachedParagraph, paragraph) ||
+          !identical(_cachedText, textSpan) ||
+          _cachedParaSize != paraSize ||
+          _cachedTransform != transform ||
+          _cachedTextAlign != textAlign ||
+          _cachedTextDirection != textDirection ||
+          _cachedTextScaler != textScaler ||
+          _cachedMaxLines != maxLines) {
+        shapes = _computeShapes(paragraph, textSpan, transform);
+        _cachedParagraph = paragraph;
+        _cachedText = textSpan;
+        _cachedParaSize = paraSize;
+        _cachedTransform = transform;
+        _cachedTextAlign = textAlign;
+        _cachedTextDirection = textDirection;
+        _cachedTextScaler = textScaler;
+        _cachedMaxLines = maxLines;
+        _cachedShapes = shapes;
+      }
+      if (shapes.isNotEmpty) {
+        final canvas = context.canvas;
+        final borderColor = _borderColor;
+        if (borderColor != null) _borderPaint.color = borderColor;
+        for (final shape in shapes) {
+          final rrect = shape.rrect.shift(offset);
+          _fillPaint.color = shape.color;
+          canvas.drawRRect(rrect, _fillPaint);
+          if (borderColor != null && shape.bordered) {
+            canvas.drawRRect(rrect.deflate(0.4), _borderPaint);
           }
         }
       }
     }
     super.paint(context, offset);
+  }
+
+  List<({RRect rrect, Color color, bool bordered})> _computeShapes(
+    RenderParagraph paragraph,
+    InlineSpan textSpan,
+    Matrix4 transform,
+  ) {
+    final ranges = _backdropRanges(textSpan);
+    if (ranges.isEmpty) return const [];
+    final text = textSpan.toPlainText(includeSemanticsLabels: false);
+    // When clamped by maxLines, skip spans past the last laid-out character so
+    // huge messages with thousands of backticks do not query offscreen boxes.
+    final visibleEnd = paragraph.maxLines != null
+        ? paragraph
+              .getPositionForOffset(
+                Offset(paragraph.size.width, paragraph.size.height),
+              )
+              .offset
+        : text.length;
+    final shapes = <({RRect rrect, Color color, bool bordered})>[];
+    for (final entry in ranges) {
+      if (entry.range.start > visibleEnd) break;
+      final color = entry.color ?? _color;
+      if (color.a <= 0) continue;
+      final range = entry.range;
+      // A line may break after the code's leading space: that space alone
+      // at the end of the line above is no code, so it gets no background.
+      final lines = [
+        for (final box in paragraph.getBoxesForSelection(_trimmed(text, range)))
+          box.toRect(),
+      ];
+      bool onCodeLine(Rect rect) => lines.any((line) => _sameLine(line, rect));
+      final boxes = [
+        for (final box in paragraph.getBoxesForSelection(range))
+          if (onCodeLine(box.toRect())) box.toRect(),
+      ];
+      final pad = entry.horizontalPadding;
+      final isCode = entry.color == null;
+      final vOutset = isCode ? _verticalOutset : 0.0;
+      final r = isCode ? _cornerRadius : radius;
+      for (final box in mergeLineRects(boxes)) {
+        var rect = MatrixUtils.transformRect(transform, box);
+        if (pad > 0 || vOutset > 0) {
+          rect = Rect.fromLTRB(
+            rect.left - pad,
+            rect.top - vOutset,
+            rect.right + pad,
+            rect.bottom + vOutset,
+          );
+        }
+        shapes.add((
+          rrect: RRect.fromRectAndRadius(rect, r),
+          color: color,
+          bordered: isCode,
+        ));
+      }
+    }
+    return shapes;
   }
 }

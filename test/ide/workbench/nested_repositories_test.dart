@@ -1,7 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/ide/git/repository_scan.dart';
-import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_status_bar.dart';
 import 'package:baocode/ide/ide_workspace.dart';
 
@@ -106,42 +106,48 @@ void main() {
     );
   });
 
-  testWidgets(
-    'Source Control can switch to a repository found in a subfolder',
-    (tester) async {
-      final own = FakeGit(testRoot)..status = '## main\x00 M README.md\x00';
-      final app = FakeGit(inRoot('app'))
-        ..status = '## dev\x00 M main.dart\x00?? new.dart\x00';
-      await pumpWorkbench(
-        tester,
-        const {'README.md': '', 'app/main.dart': '', 'app/new.dart': ''},
-        git: own.repository(),
-        repositoryDetection: IdeRepositoryDetection(
-          find: (_) async => [inRoot('app')],
-          open: (_) => app.repository(),
-        ),
-      );
-      await tester.pumpAndSettle();
+  testWidgets('Source Control lists the repositories found in the folder, '
+      'and shows the one picked', (tester) async {
+    final own = FakeGit(testRoot)..status = '## main\x00 M README.md\x00';
+    final app = FakeGit(inRoot('app'))
+      ..status = '## dev\x00 M main.dart\x00?? new.dart\x00';
+    await pumpWorkbench(
+      tester,
+      const {'README.md': '', 'app/main.dart': '', 'app/new.dart': ''},
+      git: own.repository(),
+      repositoryDetection: IdeRepositoryDetection(
+        find: (_) async => [inRoot('app')],
+        open: (_) => app.repository(),
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
-      await tester.pumpAndSettle();
-      expect(_statusBar('main'), findsOneWidget);
-      expect(find.text('README.md'), findsWidgets);
-      expect(find.text('new.dart'), findsNothing);
-
-      await tester.tap(
-        find.byWidgetPredicate(
-          (widget) => widget is IdeHover && widget.message == 'Repository',
+    await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
+    await tester.pumpAndSettle();
+    // The log shows the selected repository alone; other repositories are
+    // available in its dropdown, not simultaneously in the changes tree.
+    expect(find.text('README.md'), findsWidgets);
+    expect(find.text('new.dart'), findsNothing);
+    expect(_statusBar('dev'), findsNothing);
+    await tester.tap(find.byTooltip('Repository'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining(RegExp(r'^app(\s+\(2\))?$')));
+    await tester.pumpAndSettle();
+    final appHeader = find.byKey(ValueKey('r:${inRoot('app')}')).first;
+    expect(
+      find.descendant(
+        of: appHeader,
+        matching: find.textContaining(
+          RegExp(r'^app\s+dev$'),
+          findRichText: true,
         ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('app  (2)'));
-      await tester.pumpAndSettle();
-      expect(_statusBar('dev'), findsOneWidget);
-      expect(find.text('README.md'), findsNothing);
-      expect(find.text('new.dart'), findsOneWidget);
-    },
-  );
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('README.md'), findsNothing);
+    expect(find.text('new.dart'), findsOneWidget);
+    expect(_statusBar('dev'), findsOneWidget);
+  });
 }
 
 /// [text] in the status bar (the branch of the repository shown), not the

@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.23.0+80
+version: 3.0.0+81
 
 environment:
   sdk: ^3.13.4
@@ -25,11 +25,13 @@ environment:
 # pub.dev yet): see each one's HANDOFF.md.
 workspace:
   - packages/bao_agent
+  - packages/bao_asr
   - packages/bao_conpty
   - packages/bao_editor
   - packages/bao_iroh
   - packages/bao_link
   - packages/bao_markdown
+  - packages/bao_proto
   - packages/bao_pty
   - packages/bao_remote
   - packages/bao_sampler
@@ -46,10 +48,14 @@ workspace:
 dependencies:
   bao_agent:
     path: packages/bao_agent
+  bao_asr:
+    path: packages/bao_asr
   bao_editor:
     path: packages/bao_editor
   bao_link:
     path: packages/bao_link
+  bao_proto:
+    path: packages/bao_proto
   bao_pty:
     path: packages/bao_pty
   bao_remote:
@@ -144,6 +150,9 @@ flutter:
     - assets/network/
     # The demo conversation new users first see (tool/welcome_demo/export_test.dart).
     - assets/welcome/
+    # Bundled Bun kernel host runtime, official plugins archive, and catalog
+    # (tool/bundle_kernel_host.dart).
+    - assets/kernel_host/
     # VS Code TextMate grammars and color themes (tool/generate_textmate_assets.mjs).
 
   # VS Code's icon font (tool/generate_codicons.mjs; lib/theme/codicons.dart).

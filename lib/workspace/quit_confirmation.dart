@@ -29,15 +29,9 @@ abstract final class QuitConfirmation {
 
   /// Whether to go on quitting, asked in [context]'s navigator; yes without
   /// asking when there is none yet. Asked once at a time: a request while
-  /// the question is up does not quit (see [quitAnyway]). What it ends is
-  /// told: agents and terminals [working], [remote] sessions and terminals
-  /// on remote hosts, and [scheduled] tasks that will not run.
-  static Future<bool> confirm(
-    BuildContext? context, {
-    bool working = true,
-    int remote = 0,
-    int scheduled = 0,
-  }) async {
+  /// the question is up does not quit (see [quitAnyway]). [remote] sessions
+  /// and terminals on remote hosts, if any, are told of too.
+  static Future<bool> confirm(BuildContext? context, {int remote = 0}) async {
     if (_skipNext) {
       _skipNext = false;
       return true;
@@ -51,11 +45,9 @@ abstract final class QuitConfirmation {
         showIdeDialog(
           context,
           message: l10n.quitConfirmMessage,
-          detail: [
-            if (working || remote > 0) l10n.quitConfirmDetail,
-            if (remote > 0) l10n.quitConfirmRemote(remote),
-            if (scheduled > 0) l10n.quitConfirmScheduled(scheduled),
-          ].join('\n'),
+          detail: remote > 0
+              ? '${l10n.quitConfirmDetail}\n${l10n.quitConfirmRemote(remote)}'
+              : l10n.quitConfirmDetail,
           buttons: [l10n.quitConfirmQuit],
           type: IdeDialogType.question,
         ).then(

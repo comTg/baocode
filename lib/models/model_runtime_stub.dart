@@ -19,8 +19,22 @@ Future<List<GeneratedImage>> generateImages(
   ProviderModel model,
   ImageRequest request, {
   String? session,
+  void Function(ProviderAccount account)? onAccount,
 }) async => throw const UpstreamException('Not available on the web.');
 
 Future<void> stopModelProxy() async {}
+
+Future<({String baseUrl, String token})?> issuePluginModelProxyToken(
+  String pluginId, {
+  required String pluginLabel,
+  required Set<String> allowedProviders,
+}) async => null;
+
+void updatePluginModelProxyProviders(
+  String pluginId,
+  Set<String> allowedProviders,
+) {}
+
+void revokePluginModelProxyToken(String pluginId) {}
 
 final CodexService codexService = CodexUnavailable();

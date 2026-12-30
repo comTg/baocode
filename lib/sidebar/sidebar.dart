@@ -14,9 +14,13 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../base/give_way_row.dart';
 import '../base/smooth_scroll.dart';
 import '../chat/chat_keys.dart';
+import '../chat/composer/composer_files.dart' show ComposerFile;
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
+import '../chat/composer/file_drop.dart';
 import '../chat/floating/floating_placement.dart';
+import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
+import '../chat/widgets/hover_scroll_text.dart';
 import '../chat/widgets/inline_rename_field.dart';
 import '../chat/widgets/pixel_loader.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
@@ -24,14 +28,15 @@ import '../chat/widgets/undo_toast.dart';
 import '../forge/forge_api.dart' show ForgeState;
 import '../forge/forge_ref.dart' show ForgeItemKind;
 import '../forge/forge_view.dart' show forgeStateLook;
-import '../icons/brand_logos.dart' show BrandLogo;
 import '../icons/project_icon.dart';
 import '../icons/project_icon_picker.dart';
 import '../icons/project_icon_view.dart';
+import '../ide/host_paths.dart';
 import '../ide/ide_button.dart' show IdeButtonColors;
 import '../ide/ide_commands.dart' show ideUsesMacKeys;
 import '../ide/ide_dialog.dart';
 import '../ide/ide_hover.dart';
+import '../ide/ide_modal.dart';
 import '../ide/ide_list.dart';
 import '../ide/ide_speed_search.dart';
 import '../ide/ide_spinning.dart';
@@ -48,11 +53,15 @@ import '../remote/remote_status.dart' show sshErrorText;
 import '../remote/ssh_host.dart' show SshHost, SshHostState, SshHosts;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
+import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../update/update_service.dart';
 import '../workspace/chat_drag.dart';
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
+import '../workspace/thread_tag.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
@@ -60,12 +69,15 @@ import '../workspace/workspace_dialog.dart';
 import 'sidebar_attention.dart';
 import 'sidebar_menu.dart';
 import 'sidebar_times.dart';
+import 'thread_tag_picker.dart';
+import 'thread_tag_view.dart';
 import '../theme/svg_icons.dart';
 
 part 'linked_conversations.dart';
 part 'host_shortcuts.dart';
 
 enum SidebarGrouping {
+  folders('Folder tree', Icons.folder_open_outlined),
   project('Project', Icons.folder_outlined),
   time('Date', Icons.schedule_rounded),
   status('Status', Icons.radio_button_checked_rounded);
@@ -77,6 +89,7 @@ enum SidebarGrouping {
   final IconData icon;
 
   String localizedLabel(AppLocalizations l10n) => switch (this) {
+    folders => l10n.sidebarFolderTree,
     project => l10n.sidebarGroupingProject,
     time => l10n.sidebarGroupingDate,
     status => l10n.sidebarGroupingStatus,
@@ -84,6 +97,7 @@ enum SidebarGrouping {
 
   /// `By project`, as the list's heading says how it is grouped.
   String localizedBy(AppLocalizations l10n) => switch (this) {
+    folders => localizedLabel(l10n),
     project => l10n.sidebarByProject,
     time => l10n.sidebarByDate,
     status => l10n.sidebarByStatus,
@@ -111,20 +125,36 @@ class _Group {
     this.threads, {
     this.project,
     this.archivedOf,
+    this.parents = const [],
+    this.folderPath,
+    this.descendantThreads,
     this.linkedProject,
     this.linkedSessions = const [],
   });
 
+  final List<String> parents;
+  final String? folderPath;
+  final List<AgentThread>? descendantThreads;
+  bool get folder => folderPath != null;
+
+  /// The agents summarized by this header (count, statuses, located state).
+  List<AgentThread> get summaryThreads => descendantThreads ?? threads;
+
   final String id;
   final String label;
   final List<AgentThread> threads;
-  final List<_LinkedRow> linkedSessions;
 
   /// Set for a project group, which can start a new agent there.
   final Project? project;
+
+  /// Set for a linked computer's project.
   final _LinkedProject? linkedProject;
+
+  /// The linked computers' conversations listed in it.
+  final List<_LinkedRow> linkedSessions;
+
+  /// A project's, this computer's or a linked one's.
   bool get isProject => project != null || linkedProject != null;
-  bool get isEmpty => threads.isEmpty && linkedSessions.isEmpty;
 
   /// Set for a group of a folder's archived agents.
   final Project? archivedOf;
@@ -132,13 +162,91 @@ class _Group {
   bool get pinned => id == _pinnedGroup;
 }
 
+class _FolderNode {
+  final children = <String, _FolderNode>{};
+  _Group? projectGroup;
+
+  List<AgentThread> descendantThreads() => [
+    ...?projectGroup?.threads,
+    for (final child in children.values) ...child.descendantThreads(),
+  ];
+
+  Iterable<_Group> flatten(List<String> parents) sync* {
+    for (final MapEntry(key: path, value: node) in children.entries) {
+      final group = node.projectGroup;
+      // Skip unbranched ancestors such as the drive and home directory.
+      if (group == null && node.children.length == 1) {
+        yield* node.flatten(parents);
+        continue;
+      }
+      final id = group?.id ?? Workspace.folderGroup(path);
+      final name = hostBasename(path);
+      yield _Group(
+        id,
+        group?.label ?? (name.isEmpty ? path : name),
+        group?.threads ?? const [],
+        project: group?.project,
+        linkedProject: group?.linkedProject,
+        linkedSessions: group?.linkedSessions ?? const [],
+        parents: parents,
+        folderPath: group == null ? path : null,
+        descendantThreads: group == null || node.children.isNotEmpty
+            ? node.descendantThreads()
+            : null,
+      );
+      yield* node.flatten([...parents, id]);
+    }
+  }
+}
+
+List<_Group> _folderTree(List<_Group> projects, Workspace workspace) {
+  final root = _FolderNode();
+  final pinned = <_Group>[];
+  for (final group in projects) {
+    // A linked computer's folders are not among this one's.
+    if (group.linkedProject case final linked?) {
+      if (linked.info.pinned == true) {
+        pinned.add(group);
+      } else {
+        root.children[group.id] = _FolderNode()..projectGroup = group;
+      }
+      continue;
+    }
+    final project = group.project!;
+    if (workspace.isPinnedProject(project)) {
+      pinned.add(group);
+      continue;
+    }
+    // A workspace's own path is private storage. Only a single member
+    // gives it an unambiguous place in the local folder tree.
+    final space = workspace.workspaceOf(project);
+    final path = switch (space?.folders) {
+      null => project.path,
+      [final folder] => folder,
+      _ => null,
+    };
+    final treePaths =
+        path == null || project.host != null || RemoteLocation.isRemote(path)
+        ? const <String>[]
+        : Workspace.folderTreePaths(path, parentOnly: space != null);
+    if (treePaths.isEmpty) {
+      root.children[group.id] = _FolderNode()..projectGroup = group;
+      continue;
+    }
+    var node = root;
+    for (final key in treePaths) {
+      node = node.children.putIfAbsent(key, _FolderNode.new);
+    }
+    // Keep the workspace distinct from a project opened at the same path.
+    if (space != null) {
+      node = node.children.putIfAbsent(group.id, _FolderNode.new);
+    }
+    node.projectGroup = group;
+  }
+  return [...pinned, ...root.flatten(const [])];
+}
+
 const _pinnedGroup = 'pinned';
-
-/// The recent sessions a project shows before expanding its list, and the
-/// asides a conversation does.
-const _recentSessions = 5;
-
-const _moreRowHeight = 24.0;
 
 /// How much further in an aside's row is than the one it was asked
 /// beside (see [Workspace.askBeside]).
@@ -183,9 +291,10 @@ typedef _Rows = ({
 /// 0 when all are and can be fewer again, null without a toggle.
 typedef _Asides<T> = ({List<T> head, int? more, List<T> tail});
 
-/// The most recent of [asides] (newest first), unless [expanded]: the [open]
-/// one too, and those at work or waiting on the user, as a project's agents
-/// (see [_SidebarState._rows]). [folded], none but the [open] one.
+/// The most recent of [asides] (the last active first), unless [expanded]:
+/// past them the [open] one too, and those at work or waiting on the user,
+/// as a project's agents (see [_SidebarState._rows]). [folded], none but the
+/// [open] one.
 _Asides<T> _asidesShown<T>(
   List<T> asides, {
   required bool folded,
@@ -196,10 +305,11 @@ _Asides<T> _asidesShown<T>(
   if (folded) {
     return (head: [...asides.where(open)], more: null, tail: const []);
   }
-  if (asides.length <= _recentSessions) {
+  const recent = _SidebarState._recent;
+  if (asides.length <= recent) {
     return (head: asides, more: null, tail: const []);
   }
-  final older = asides.sublist(_recentSessions);
+  final older = asides.sublist(recent);
   final tail = [
     for (final aside in older)
       if (expanded ||
@@ -209,13 +319,27 @@ _Asides<T> _asidesShown<T>(
   ];
   final more = older.length - tail.length;
   return (
-    head: asides.sublist(0, _recentSessions),
+    head: asides.sublist(0, recent),
     more: expanded || more > 0 ? more : null,
     tail: tail,
   );
 }
 
-enum _ListRowKind { header, thread, linked, more, pinZone }
+enum _ListRowKind { header, thread, linked, scrollSection, more, pinZone }
+
+/// Tree connector shape drawn on a child conversation row under its parent.
+enum SidebarAsideLine {
+  /// Has another visible sibling below (`├─`).
+  middle,
+
+  /// Last visible child under its parent (`╰─`).
+  last,
+
+  /// The trunk alone, past the Show More row between siblings.
+  through,
+}
+
+typedef _ThreadLocation = ({int outerIndex, int? innerIndex, String? groupId});
 
 /// Visible row data, independent of whether the list built its widget.
 class _ListRow {
@@ -227,7 +351,8 @@ class _ListRow {
     this.thread,
     this.linked,
     this.more,
-    this.aside = false,
+    this.asideLine,
+    this.sectionRows,
   });
 
   final _ListRowKind kind;
@@ -237,12 +362,20 @@ class _ListRow {
   final AgentThread? thread;
   final _LinkedRow? linked;
 
-  /// The toggle's: the group it expands (see [Workspace.isExpanded]), and
-  /// how many more that shows, 0 to show fewer again.
-  final ({String group, int count})? more;
+  /// The toggle's: the group it expands (see [Workspace.isExpanded]), how
+  /// many more that shows (0 to show fewer again), and whether it is a
+  /// conversation's asides' rather than a project's.
+  final ({String group, int count, bool aside})? more;
 
-  /// Whether this row is listed under the one it follows.
-  final bool aside;
+  /// Non-null when [thread] is a nested child conversation under its parent,
+  /// specifying whether siblings continue below it (and on the toggle
+  /// between them).
+  final SidebarAsideLine? asideLine;
+
+  bool get aside => asideLine != null;
+
+  /// Rows scrolled inside a height-capped project section ([_ListRowKind.scrollSection]).
+  final List<_ListRow>? sectionRows;
 }
 
 /// What the window asks of its sidebar, for the chat's keybindings: the
@@ -272,11 +405,13 @@ class Sidebar extends StatefulWidget {
     this.onOpenFolderOn,
     this.editSshHost,
     this.onOpenSettings,
+    this.onPlugins,
+    this.pluginsOpen = false,
+    this.onSchedules,
+    this.schedulesOpen = false,
     this.onSearch,
     this.onCustomize,
     this.customizing = false,
-    this.onSchedule,
-    this.scheduling = false,
     this.onStash,
     this.stashing = false,
     this.stashes,
@@ -288,12 +423,13 @@ class Sidebar extends StatefulWidget {
     this.updates,
     this.onUpdate,
     this.setup,
+    this.surface,
+    this.atRight = false,
+    this.showTopBar = true,
     this.linkedDesktop,
     this.onNewLinkedChat,
     this.onConnectDesktop,
     this.leaveLinkedDesktop,
-    this.surface,
-    this.atRight = false,
   });
 
   /// Under it: [AppColors.sidebarSurface] by default; none where the
@@ -304,16 +440,16 @@ class Sidebar extends StatefulWidget {
   /// left, by the conversations.
   final bool atRight;
 
+  /// Whether to draw the top title bar row with its own collapse button
+  /// (disabled when the workbench draws a single shared top title bar above
+  /// the sidebar and conversations).
+  final bool showTopBar;
+
   /// Over the foot's row: the setup checklist folded ("Setup n/m"), which
   /// shows nothing when the checklist does not fold there.
   final Widget? setup;
 
   final Workspace workspace;
-
-  final DesktopLink? linkedDesktop;
-  final ValueChanged<ProjectInfo?>? onNewLinkedChat;
-  final VoidCallback? onConnectDesktop;
-  final VoidCallback? leaveLinkedDesktop;
 
   /// The app's updates: while one waits to be installed
   /// ([UpdateService.pending]), an Update button beside the gear, which
@@ -361,6 +497,20 @@ class Sidebar extends StatefulWidget {
   /// Opens the settings: the gear at the bottom; none without it.
   final VoidCallback? onOpenSettings;
 
+  /// Shows the plugins manager in place of the chat; no Plugins row
+  /// without it.
+  final VoidCallback? onPlugins;
+
+  /// It shows: the Plugins row is selected.
+  final bool pluginsOpen;
+
+  /// Shows the built-in task scheduler in place of the chat; no Schedules row
+  /// without it.
+  final VoidCallback? onSchedules;
+
+  /// It shows: the Schedules row is selected.
+  final bool schedulesOpen;
+
   /// Opens the search palette (agents, what was said in them, files,
   /// actions); no Search row without it.
   final VoidCallback? onSearch;
@@ -371,13 +521,6 @@ class Sidebar extends StatefulWidget {
 
   /// They show: the Customize row is selected.
   final bool customizing;
-
-  /// Shows the scheduled tasks in place of the chat
-  /// (docs/scheduled-tasks.md); no row for them without it.
-  final VoidCallback? onSchedule;
-
-  /// They show: their row is selected.
-  final bool scheduling;
 
   /// Shows the stashes in place of the chat (docs/stash.md); no Stash row
   /// without it.
@@ -396,20 +539,62 @@ class Sidebar extends StatefulWidget {
   /// Reaches this sidebar from the window.
   final SidebarLink? link;
 
+  /// The computers this one is linked to (lib/link/desktop_link.dart), whose
+  /// conversations the list shows: among this computer's under All, or alone
+  /// once switched to one. None of it shows while none is linked.
+  final DesktopLink? linkedDesktop;
+
+  /// Starts a conversation on the linked computer shown, in the project
+  /// given (asked for without one).
+  final ValueChanged<ProjectInfo?>? onNewLinkedChat;
+
+  /// Pairs with another computer.
+  final VoidCallback? onConnectDesktop;
+
+  /// Shows this computer's conversations again.
+  final VoidCallback? leaveLinkedDesktop;
+
   @override
   State<Sidebar> createState() => _SidebarState();
+}
+
+enum _FolderDropTarget { newChat, list }
+
+final class _FolderDropDelegate implements FileDropDelegate {
+  const _FolderDropDelegate(this._onOver, this._onLeave, this._onDrop);
+
+  final VoidCallback _onOver;
+  final VoidCallback _onLeave;
+  final ValueChanged<List<ComposerFile>> _onDrop;
+
+  @override
+  void fileDragOver(Offset position, List<ComposerFile> files) => _onOver();
+
+  @override
+  void fileDragLeave() => _onLeave();
+
+  @override
+  void fileDrop(Offset position, List<ComposerFile> files) => _onDrop(files);
 }
 
 class _SidebarState extends State<Sidebar>
     with IdeKeyboardList<Sidebar>, SingleTickerProviderStateMixin<Sidebar>
     implements ChatDragList {
   static const _rowHeight = IdeListColors.rowHeight;
+  static const _headerHeight = 32.0;
+  static const _moreHeight = 24.0;
+  static const _listBottomPadding = 12.0;
+  static const _maxOtherProjectsVisible = 6;
   static const _selectionSlideMinMs = 180.0;
   static const _selectionSlideMaxExtraMs = 70.0;
   static const _selectionSlideMaxStepMs = 32.0;
   static final Listenable _neverNotify = ChangeNotifier();
 
+  /// The agents a project shows until asked for more (pinned ones apart).
+  static const _recent = 5;
+
   AgentThread? _renaming;
+  final Set<AgentThread> _summarizing = {};
 
   /// Renaming the SSH host switched to, in the heading.
   bool _renamingHost = false;
@@ -430,6 +615,11 @@ class _SidebarState extends State<Sidebar>
   bool get _showArchived => _workspace.showArchived;
 
   final ScrollController _listScroll = SmoothScrollController();
+  final Map<String, SmoothScrollController> _sectionScrolls = {};
+  final ValueNotifier<int> _sectionScrollTick = ValueNotifier(0);
+  final Set<String> _activeSectionIds = {};
+  bool _sectionPruneScheduled = false;
+  double? _listViewportHeight;
   final FocusNode _listFocus = FocusNode();
   final IdeListSelection<AgentThread> _listSelection = IdeListSelection();
 
@@ -442,6 +632,7 @@ class _SidebarState extends State<Sidebar>
   late final Listenable _selectionSlideRepaint = Listenable.merge([
     _selectionSlideProgress,
     _listScroll,
+    _sectionScrollTick,
   ]);
   Ticker? _selectionTicker;
   Duration? _lastSlideElapsed;
@@ -449,13 +640,21 @@ class _SidebarState extends State<Sidebar>
   AgentThread? _selectionThread;
   double? _selectionFrom;
   double? _selectionTo;
+  double? _selectionFromLeft;
+  double? _selectionToLeft;
   bool _selectionSliding = false;
 
   bool _rowsDirty = true;
   AgentThread? _listedCurrent;
-  bool _listedDesktop = false;
-  List<(LinkedDesktop, LinkState)> _listedDesktopStates = const [];
-  DesktopSession? _listedDesktopSession;
+
+  /// What [_ensureRows] last listed of the linked computers.
+  bool _listedShowingLinked = false;
+  String? _listedFilteredHost;
+  (String?, String?) _listedLinkedOpen = (null, null);
+  List<(LinkedDesktop, LinkState)> _listedLinkedStates = const [];
+
+  /// What a linked computer's list is searched for; null while it is not.
+  String? _linkedSearch;
 
   /// The agent whose row was just clicked to open it: in view, under the
   /// pointer, it is not scrolled to (see [_revealCurrent]).
@@ -471,7 +670,8 @@ class _SidebarState extends State<Sidebar>
   Map<AgentThread, List<AgentThread>> _asides = const {};
   List<double> _rowOffsets = const [0];
   Map<Key, int> _rowIndices = const {};
-  Map<AgentThread, int> _threadIndices = const {};
+  Map<AgentThread, _ThreadLocation> _threadLocations = const {};
+  List<AgentThread> _orderedThreads = const [];
   Timer? _autoScroll;
   Offset? _dragPosition;
   Offset? _projectDragPosition;
@@ -570,24 +770,29 @@ class _SidebarState extends State<Sidebar>
       _detachDrag(oldWidget.drag);
       _attachDrag(widget.drag);
     }
-    // Customize or the Stash shown: its row is the one picked, not the
-    // conversation picked before it.
-    if (_onOwnPage(widget) && !_onOwnPage(oldWidget)) {
+    // Plugins, Schedules, Customize or the Stash shown: its row is the one
+    // picked, not the conversation picked before it.
+    if (_onOwnPage &&
+        !(oldWidget.pluginsOpen ||
+            oldWidget.schedulesOpen ||
+            oldWidget.customizing ||
+            oldWidget.stashing)) {
       _listSelection.select(null);
     }
   }
 
-  /// A page or a paired desktop's conversation is shown instead of the local chat.
-  bool get _onPage => _onOwnPage(widget) || _showingLinked;
+  /// Plugins, Schedules, Customize or the Stash is shown in place of the chat.
+  bool get _onOwnPage =>
+      widget.pluginsOpen ||
+      widget.schedulesOpen ||
+      widget.customizing ||
+      widget.stashing;
 
-  static bool _onOwnPage(Sidebar widget) =>
-      widget.customizing || widget.stashing || widget.scheduling;
+  /// One of them, or a linked computer's conversation, is shown in place of
+  /// this computer's.
+  bool get _onPage => _onOwnPage || _showingLinked;
 
   bool get _showingLinked => widget.linkedDesktop?.host != null;
-  bool get _hasAllHosts =>
-      _workspace.sshHosts.isNotEmpty ||
-      widget.linkedDesktop?.hosts.isNotEmpty == true;
-  bool get _allHosts => _hasAllHosts && _workspace.sidebarAllSelected;
 
   @override
   void dispose() {
@@ -603,27 +808,49 @@ class _SidebarState extends State<Sidebar>
     _listFocus.removeListener(_focusChanged);
     _listFocus.dispose();
     _listScroll.dispose();
+    for (final controller in _sectionScrolls.values) {
+      controller.removeListener(_onSectionScroll);
+      controller.dispose();
+    }
+    _sectionScrolls.clear();
+    _sectionScrollTick.dispose();
     super.dispose();
   }
 
   /// The agents listed, top to bottom (see [_buildList]).
   List<AgentThread> _visibleThreads() => [
     for (final group in _groups())
-      for (final thread in _rows(group).threads) ...[
-        thread,
-        if (_asidesListed(thread) case (:final head, more: _, :final tail)) ...[
-          ...head,
-          ...tail,
+      if (_speedQuery.isEmpty
+          ? !group.parents.any(_workspace.isCollapsed)
+          : _speedHits.containsKey(group.id))
+        for (final thread in _rows(group).threads) ...[
+          thread,
+          if (_asidesListed(thread) case (
+            :final head,
+            more: _,
+            :final tail,
+          )) ...[
+            ...head,
+            ...tail,
+          ],
         ],
-      ],
   ];
+
+  double _rowIndent(_Group group) =>
+      _speedQuery.isEmpty ? math.min(60.0, group.parents.length * 12.0) : 0;
+
+  bool _groupContains(_Group group, AgentThread? thread) =>
+      thread != null &&
+      group.summaryThreads.any(
+        (one) => one == thread || (_asides[one]?.contains(thread) ?? false),
+      );
 
   static String _asidesGroup(AgentThread thread) =>
       Workspace.asidesGroup(thread.id ?? '');
 
   /// The asides listed under [thread].
   _Asides<AgentThread> _asidesListed(AgentThread thread) => _asidesShown(
-    _asides[thread] ?? const [],
+    _asides[thread] ?? const <AgentThread>[],
     folded: _workspace.asidesFolded(thread),
     expanded: _workspace.isExpanded(_asidesGroup(thread)),
     open: (aside) => identical(aside, _current),
@@ -634,37 +861,48 @@ class _SidebarState extends State<Sidebar>
   bool _collapsible(_Group group) => !group.isProject || _projectsShown;
 
   bool _collapsed(_Group group) =>
-      _collapsible(group) && _workspace.isCollapsed(group.id);
+      _collapsible(group) &&
+      !_searchingLinked &&
+      _workspace.isCollapsed(group.id);
 
-  /// What [thread] needs, its asides' too where they are folded under it:
-  /// the most pressing (see [ThreadStatus]'s order).
-  ThreadStatus _statusOf(AgentThread thread) {
-    var status = thread.shownStatus;
+  /// Folded asides share their parent's slot, with the most urgent mark first.
+  ThreadIndicator _indicatorOf(AgentThread thread) {
+    var indicator = thread.indicator;
     if (_workspace.asidesFolded(thread)) {
       for (final aside in _asides[thread] ?? const <AgentThread>[]) {
-        if (aside.shownStatus.index < status.index) status = aside.shownStatus;
+        final next = aside.indicator;
+        if (next.index < indicator.index) indicator = next;
       }
     }
-    return status;
+    return indicator;
   }
+
+  /// Keep all active threads visible, even when an unread dot takes the
+  /// place of a background command's icon; and those with an active aside,
+  /// listed under them, or told on them while folded.
+  bool _activeRow(AgentThread thread) => [
+    thread,
+    ...?_asides[thread],
+  ].any((one) => one.shownStatus.index <= ThreadStatus.running.index);
 
   /// How many of [group]'s agents (and their asides) are at work, waiting
   /// on the user, or finished unseen: told on its header while it is
   /// folded, where its rows are not.
-  Map<ThreadStatus, int> _groupStatuses(_Group group) {
-    final counts = <ThreadStatus, int>{};
-    for (final thread in group.threads) {
+  Map<ThreadIndicator, int> _groupStatuses(_Group group) {
+    final counts = <ThreadIndicator, int>{};
+    for (final thread in group.summaryThreads) {
       for (final one in [thread, ...?_asides[thread]]) {
-        final status = one.shownStatus;
-        if (status != ThreadStatus.idle) {
+        final status = one.indicator;
+        if (status != ThreadIndicator.idle) {
           counts[status] = (counts[status] ?? 0) + 1;
         }
       }
     }
     for (final row in group.linkedSessions) {
       for (final one in row.withChildren) {
-        if (one.status != ThreadStatus.idle) {
-          counts.update(one.status, (count) => count + 1, ifAbsent: () => 1);
+        final status = one.indicator;
+        if (status != ThreadIndicator.idle) {
+          counts[status] = (counts[status] ?? 0) + 1;
         }
       }
     }
@@ -673,16 +911,16 @@ class _SidebarState extends State<Sidebar>
 
   /// A project's most recent agents, unless asked for all (the open one
   /// too, wherever it is, and those at work or waiting on the user: not to
-  /// be lost under "show more"). Linked conversations count by their roots,
-  /// a parent and its children shown together.
+  /// be lost under "show more").
   _Rows _rows(_Group group) {
     if (_collapsed(group)) {
       return (threads: const [], linked: const [], more: 0, less: false);
     }
     final all = group.threads;
     final linked = group.linkedSessions;
-    final count = all.length + linked.length;
-    if (!group.isProject || count <= _recentSessions) {
+    if (!group.isProject ||
+        _searchingLinked ||
+        all.length + linked.length <= _recent) {
       return (threads: all, linked: linked, more: 0, less: false);
     }
     if (_workspace.isExpanded(group.id)) {
@@ -691,25 +929,20 @@ class _SidebarState extends State<Sidebar>
     final current = _current;
     final shown = [
       for (final (i, thread) in all.indexed)
-        if (i < _recentSessions ||
+        if (i < _recent ||
             identical(thread, current) ||
-            _statusOf(thread).index <= ThreadStatus.running.index)
+            (_asides[thread]?.contains(current) ?? false) ||
+            _activeRow(thread))
           thread,
     ];
     final shownLinked = [
       for (final (i, row) in linked.indexed)
-        if (i < _recentSessions ||
-            row.keepBeforeMore(
-              (one) =>
-                  _isLinkedSelected(one) ||
-                  one.status.index <= ThreadStatus.running.index,
-            ))
-          row,
+        if (i < _recent || _keptLinked(row)) row,
     ];
     return (
       threads: shown,
       linked: shownLinked,
-      more: count - shown.length - shownLinked.length,
+      more: all.length + linked.length - shown.length - shownLinked.length,
       less: false,
     );
   }
@@ -748,9 +981,7 @@ class _SidebarState extends State<Sidebar>
     _open(thread);
   }
 
-  List<AgentThread> get _selectable => [
-    for (final row in _listRows) ?row.thread,
-  ];
+  List<AgentThread> get _selectable => _orderedThreads;
 
   void _selectRange(AgentThread thread) =>
       setState(() => _listSelection.range(thread, _selectable));
@@ -760,16 +991,9 @@ class _SidebarState extends State<Sidebar>
           !_listSelection.values.contains(thread)
       ? [thread]
       : [
-          for (final row in _listRows)
-            if (row.thread case final t? when _listSelection.values.contains(t))
-              t,
+          for (final t in _orderedThreads)
+            if (_listSelection.values.contains(t)) t,
         ];
-
-  void _rowContext(AgentThread thread) {
-    _listFocus.requestFocus();
-    if (_listSelection.values.contains(thread)) return;
-    setState(() => _listSelection.select(thread));
-  }
 
   @override
   bool get listHasFocus => _listFocus.hasFocus;
@@ -828,6 +1052,7 @@ class _SidebarState extends State<Sidebar>
     if (event is KeyUpEvent || _renaming != null) {
       return KeyEventResult.ignored;
     }
+    if (FloatingRegistry.handleKey(event) case final result?) return result;
     // Searching, its keys come first; else a key bound is the binding's.
     if (_speedQuery.isNotEmpty && _speedKey(event)) {
       return KeyEventResult.handled;
@@ -868,10 +1093,102 @@ class _SidebarState extends State<Sidebar>
         : KeyEventResult.ignored;
   }
 
+  void _onSectionScroll() {
+    if (_selectionSliding) {
+      _stopSelectionSlide();
+      _selectionFrom = _selectionTo;
+      _selectionSlideDone.value++;
+    }
+    _sectionScrollTick.value++;
+  }
+
+  SmoothScrollController _sectionScrollFor(String groupId) =>
+      _sectionScrolls.putIfAbsent(
+        groupId,
+        () => SmoothScrollController()..addListener(_onSectionScroll),
+      );
+
+  void _scheduleSectionScrollPrune() {
+    if (_sectionPruneScheduled) return;
+    _sectionPruneScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _sectionPruneScheduled = false;
+      if (!mounted) return;
+      final stale = [
+        for (final id in _sectionScrolls.keys)
+          if (!_activeSectionIds.contains(id)) id,
+      ];
+      for (final id in stale) {
+        final controller = _sectionScrolls.remove(id);
+        controller?.removeListener(_onSectionScroll);
+        controller?.dispose();
+      }
+    });
+  }
+
+  /// Maximum body height for a project group when other projects share the
+  /// sidebar: keeps up to [_maxOtherProjectsVisible] other project headers
+  /// reachable without scrolling past a long project.
+  double? _maxProjectSectionHeight(int projectCount) {
+    final viewport = _listViewportHeight;
+    if ((_grouping != SidebarGrouping.project &&
+            _grouping != SidebarGrouping.folders &&
+            _filteredDesktop == null) ||
+        _speedQuery.isNotEmpty ||
+        projectCount <= 1 ||
+        viewport == null ||
+        !viewport.isFinite ||
+        viewport <= 0) {
+      return null;
+    }
+    final otherProjects = math.min(projectCount - 1, _maxOtherProjectsVisible);
+    final reserved = math.min(otherProjects * _headerHeight, viewport * 0.45);
+    final available =
+        viewport - _headerHeight - _moreHeight - _listBottomPadding - reserved;
+    final minHeight = math.min(
+      _recent * _rowHeight,
+      math.max(_rowHeight * 2, viewport - _headerHeight - _moreHeight),
+    );
+    return math.max(minHeight, available).floorToDouble();
+  }
+
   void _revealRow(AgentThread thread) {
-    final index = _threadIndices[thread];
-    if (index == null) return;
-    ideRevealRange(_listScroll, _rowOffsets[index], _rowOffsets[index + 1]);
+    final loc = _threadLocations[thread];
+    if (loc == null) return;
+    if (loc.innerIndex case final inner?) {
+      final groupId = loc.groupId!;
+      final sectionScroll = _sectionScrolls[groupId];
+      final top = inner * _rowHeight;
+      final bottom = top + _rowHeight;
+      if (sectionScroll != null && sectionScroll.hasClients) {
+        ideRevealRange(sectionScroll, top, bottom);
+        final sectionTop = _rowOffsets[loc.outerIndex];
+        final sectionBottom = _rowOffsets[loc.outerIndex + 1];
+        final rowTop = (sectionTop + top - sectionScroll.offset)
+            .clamp(sectionTop, math.max(sectionTop, sectionBottom - _rowHeight))
+            .toDouble();
+        ideRevealRange(_listScroll, rowTop, rowTop + _rowHeight);
+      } else {
+        ideRevealRange(
+          _listScroll,
+          _rowOffsets[loc.outerIndex],
+          _rowOffsets[loc.outerIndex + 1],
+        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final scroll = _sectionScrolls[groupId];
+          if (scroll != null && scroll.hasClients) {
+            ideRevealRange(scroll, top, bottom);
+          }
+        });
+      }
+      return;
+    }
+    ideRevealRange(
+      _listScroll,
+      _rowOffsets[loc.outerIndex],
+      _rowOffsets[loc.outerIndex + 1],
+    );
   }
 
   /// The open agent brought into view, once another is open (its pane
@@ -882,13 +1199,80 @@ class _SidebarState extends State<Sidebar>
     final current = _current;
     // Searching, the list is the search's.
     if (current == null || _onPage || _speedQuery.isNotEmpty) return;
-    if (_threadIndices[current] case final index?) return _bringTo(index);
+    if (_threadLocations[current] case final loc?) {
+      if (loc.innerIndex case final inner?) {
+        _bringSectionRowTo(loc.outerIndex, loc.groupId!, inner);
+        return;
+      }
+      return _bringTo(loc.outerIndex);
+    }
     for (final (index, row) in _listRows.indexed) {
       if (row.kind == _ListRowKind.header &&
           _collapsed(row.group) &&
-          row.group.threads.contains(current)) {
+          _groupContains(row.group, current)) {
         return _bringTo(index);
       }
+    }
+  }
+
+  void _bringSectionRowTo(int outerIndex, String groupId, int innerIndex) {
+    void scrollInner() {
+      final scroll = _sectionScrolls[groupId];
+      if (scroll == null || !scroll.hasClients) return;
+      final position = scroll.position;
+      final view = position.viewportDimension;
+      final top = innerIndex * _rowHeight - position.pixels;
+      final bottom = top + _rowHeight;
+      if (top >= view * .15 && bottom <= view * .85) return;
+      final target = (innerIndex * _rowHeight - view / 3).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if ((target - position.pixels).abs() < 1) return;
+      unawaited(
+        position.animateTo(
+          target,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
+
+    if (_listScroll.hasClients) {
+      final position = _listScroll.position;
+      final view = position.viewportDimension;
+      final sectionTop = _rowOffsets[outerIndex];
+      final sectionBottom = _rowOffsets[outerIndex + 1];
+      final visibleTop = sectionTop - position.pixels;
+      final visibleBottom = sectionBottom - position.pixels;
+      if (visibleTop < 0 || visibleBottom > view) {
+        final header = _listRows
+            .take(outerIndex)
+            .toList()
+            .lastIndexWhere((row) => row.kind == _ListRowKind.header);
+        final anchor = header >= 0 ? _rowOffsets[header] - 8 : sectionTop - 8;
+        final target = anchor.clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        );
+        if ((target - position.pixels).abs() >= 1) {
+          unawaited(
+            position.animateTo(
+              target,
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+            ),
+          );
+        }
+      }
+    }
+    final scroll = _sectionScrolls[groupId];
+    if (scroll != null && scroll.hasClients) {
+      scrollInner();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) scrollInner();
+      });
     }
   }
 
@@ -986,7 +1370,7 @@ class _SidebarState extends State<Sidebar>
   void _speedEnd() {
     if (_speedQuery.isEmpty) return;
     final found = _speedHits.containsKey(_speedFound) ? _speedFound : null;
-    final shown = {for (final row in _listRows) ?row.thread};
+    final shown = {..._orderedThreads};
     setState(_speedClear);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1050,7 +1434,7 @@ class _SidebarState extends State<Sidebar>
         : null;
     setState(_speedClear);
     if (group == null) return;
-    if (_collapsed(group)) _workspace.toggleCollapsed(group.id);
+    _workspace.setCollapsed([...group.parents, group.id], false);
     final first = _rows(group).threads.firstOrNull;
     if (first != null) setState(() => _listSelection.select(first));
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1081,8 +1465,10 @@ class _SidebarState extends State<Sidebar>
   }
 
   List<_Group> _groups() {
+    // Switched to a linked computer, its conversations alone.
+    if (_filteredDesktop case final host?) return _filteredGroups(host);
     final l10n = context.l10n;
-    final allHosts = _allHosts;
+    final tagFiltering = _workspace.hasSidebarTagFilter;
     final threads = [
       for (final thread in _workspace.threads)
         // Archived ones are listed whatever their project: the footer
@@ -1091,13 +1477,13 @@ class _SidebarState extends State<Sidebar>
         if ((thread.archived
                 ? _workspace.listsHost(thread.project.host)
                 : _listed(thread)) &&
-            _workspace.listsInSidebar(thread))
+            _workspace.listsInSidebar(thread) &&
+            (!tagFiltering || _workspace.matchesSidebarTagFilter(thread)))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     // Sub-conversations (/btw asides and delegated child conversations)
     // nested under their parent whenever the parent is listed with them
-    // (both archived, or neither), including cross-project children; the
-    // last active first.
+    // (both archived, or neither), including cross-project children.
     final listed = threads.toSet();
     _asides = {
       for (final MapEntry(key: parent, value: asides)
@@ -1106,7 +1492,8 @@ class _SidebarState extends State<Sidebar>
           parent: [
             for (final aside in asides)
               if (_workspace.listsInSidebar(aside) &&
-                  aside.archived == parent.archived)
+                  aside.archived == parent.archived &&
+                  (!tagFiltering || _workspace.matchesSidebarTagFilter(aside)))
                 aside,
           ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)),
     }..removeWhere((_, asides) => asides.isEmpty);
@@ -1124,85 +1511,148 @@ class _SidebarState extends State<Sidebar>
       for (final thread in active)
         if (!thread.pinned) thread,
     ];
-    final linkedProjects = _linkedProjects();
-    final linkedPinned = _linkedPinned(linkedProjects);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    int daysAgo(DateTime time) =>
+        today.difference(DateTime(time.year, time.month, time.day)).inDays;
+
+    // The linked computers' conversations have no tags.
+    final linked = tagFiltering ? const <_LinkedProject>[] : _linkedProjects();
+    final linkedPinned = _linkedPinned(linked);
+    // Those not pinned that [take] takes, the newest first.
+    List<_LinkedRow> linkedWhere(bool Function(_LinkedRow row) take) => [
+      for (final project in linked)
+        for (final row in project.rows)
+          if (!row.session.pinned && take(row)) row,
+    ]..sort(_newerLinkedFirst);
 
     List<_Group> grouped() {
-      if (_grouping == SidebarGrouping.project) {
-        final byProject = <Project, List<AgentThread>>{};
-        for (final thread in rest) {
-          (byProject[thread.project] ??= []).add(thread);
-        }
-        return _mergeProjectGroups([
-          for (final project in _workspace.sidebarProjectsHere)
-            _Group(
-              Workspace.projectGroup(project.path),
-              switch (project.host) {
-                final host? when allHosts =>
-                  '${project.name} · ${_workspace.hostLabel(host)}',
-                null when allHosts =>
-                  '${project.name} · ${l10n.sidebarThisMachine}',
-                _ => project.name,
-              },
-              _workspace.inProjectOrder(
-                project,
-                byProject[project] ?? const [],
-              ),
-              project: project,
-            ),
-        ], linkedProjects);
-      }
-      final now = DateTime.now();
-      final today = DateTime(now.year, now.month, now.day);
-      String bucket(DateTime time, ThreadStatus status) {
-        if (_grouping == SidebarGrouping.status) return status.name;
-        final days = today
-            .difference(DateTime(time.year, time.month, time.day))
-            .inDays;
-        return days <= 0
-            ? 'today'
-            : days == 1
-            ? 'yesterday'
-            : days <= 7
-            ? 'week'
-            : 'older';
-      }
-
-      final local = <String, List<AgentThread>>{};
-      final linked = <String, List<_LinkedRow>>{};
-      for (final thread in rest) {
-        (local[bucket(thread.updatedAt, thread.shownStatus)] ??= []).add(
-          thread,
-        );
-      }
-      for (final project in linkedProjects) {
-        for (final row in project.rows) {
-          if (row.session.pinned) continue;
-          (linked[bucket(row.session.updatedAt, row.status)] ??= []).add(row);
-        }
-      }
-      final labels = _grouping == SidebarGrouping.time
-          ? {
-              'today': l10n.sidebarToday,
-              'yesterday': l10n.sidebarYesterday,
-              'week': l10n.sidebarPrevious7Days,
-              'older': l10n.sidebarOlder,
+      switch (_grouping) {
+        case SidebarGrouping.folders:
+        case SidebarGrouping.project:
+          final byProject = <Project, List<AgentThread>>{};
+          for (final thread in rest) {
+            (byProject[thread.project] ??= []).add(thread);
+          }
+          final projects = [
+            for (final project in _workspace.sidebarProjectsHere)
+              if (!tagFiltering || (byProject[project]?.isNotEmpty ?? false))
+                _Group(
+                  Workspace.projectGroup(project.path),
+                  // Every host's together: a remote one's says where it is.
+                  switch (project.host) {
+                    final host? when _workspace.sidebarAllHosts =>
+                      '${project.name} · ${_workspace.hostLabel(host)}',
+                    _ => project.name,
+                  },
+                  _workspace.inProjectOrder(
+                    project,
+                    byProject[project] ?? const [],
+                  ),
+                  project: project,
+                ),
+          ];
+          final merged = _mergeProjectGroups(projects, linked);
+          return _grouping == SidebarGrouping.folders && merged.length > 1
+              ? _folderTree(merged, _workspace)
+              : merged;
+        case SidebarGrouping.time:
+          final todayList = <AgentThread>[];
+          final yesterdayList = <AgentThread>[];
+          final weekList = <AgentThread>[];
+          final olderList = <AgentThread>[];
+          for (final thread in rest) {
+            final days = daysAgo(thread.updatedAt);
+            if (days <= 0) {
+              todayList.add(thread);
+            } else if (days == 1) {
+              yesterdayList.add(thread);
+            } else if (days <= 7) {
+              weekList.add(thread);
+            } else {
+              olderList.add(thread);
             }
-          : {
-              'needsInput': l10n.sidebarNeedsInput,
-              'running': l10n.sidebarRunning,
-              'unread': l10n.sidebarUnread,
-              'idle': l10n.sidebarDone,
-            };
-      return [
-        for (final MapEntry(:key, :value) in labels.entries)
-          _Group(
-            key,
-            value,
-            local[key] ?? const [],
-            linkedSessions: (linked[key]?..sort(_newerLinkedFirst)) ?? const [],
-          ),
-      ];
+          }
+          List<_LinkedRow> linkedDays(int from, [int? to]) =>
+              linkedWhere((row) {
+                final days = daysAgo(row.session.updatedAt);
+                return days >= from && (to == null || days <= to);
+              });
+          return [
+            _Group(
+              'today',
+              l10n.sidebarToday,
+              todayList,
+              linkedSessions: linkedWhere(
+                (row) => daysAgo(row.session.updatedAt) <= 0,
+              ),
+            ),
+            _Group(
+              'yesterday',
+              l10n.sidebarYesterday,
+              yesterdayList,
+              linkedSessions: linkedDays(1, 1),
+            ),
+            _Group(
+              'week',
+              l10n.sidebarPrevious7Days,
+              weekList,
+              linkedSessions: linkedDays(2, 7),
+            ),
+            _Group(
+              'older',
+              l10n.sidebarOlder,
+              olderList,
+              linkedSessions: linkedDays(8),
+            ),
+          ];
+        case SidebarGrouping.status:
+          final needsInput = <AgentThread>[];
+          final running = <AgentThread>[];
+          final unread = <AgentThread>[];
+          final idle = <AgentThread>[];
+          for (final thread in rest) {
+            switch (thread.indicator.status) {
+              case ThreadStatus.needsInput:
+                needsInput.add(thread);
+              case ThreadStatus.running:
+                running.add(thread);
+              case ThreadStatus.unread:
+                unread.add(thread);
+              case ThreadStatus.idle:
+                idle.add(thread);
+            }
+          }
+          _Group group(
+            String id,
+            String label,
+            List<AgentThread> threads,
+            ThreadStatus status,
+          ) => _Group(
+            id,
+            label,
+            threads,
+            linkedSessions: linkedWhere(
+              (row) => row.indicator.status == status,
+            ),
+          );
+          return [
+            group(
+              'needsInput',
+              l10n.sidebarNeedsInput,
+              needsInput,
+              ThreadStatus.needsInput,
+            ),
+            group(
+              'running',
+              l10n.sidebarRunning,
+              running,
+              ThreadStatus.running,
+            ),
+            group('unread', l10n.sidebarUnread, unread, ThreadStatus.unread),
+            group('idle', l10n.sidebarDone, idle, ThreadStatus.idle),
+          ];
+      }
     }
 
     return [
@@ -1246,41 +1696,218 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
-  Widget _buildContent() {
-    if (widget.linkedDesktop case final link? when link.filteredHost != null) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (!WindowControls.drawsHeader) _buildTopBar(),
-          Expanded(
-            child: _LinkedConversations(
-              key: ValueKey(link.filteredHost!.id),
-              link: link,
-              workspace: _workspace,
-              header: (search, collapse) => _buildNavigation(
-                linkedSearch: search,
-                linkedCollapse: collapse,
-              ),
-              onNewChat: widget.onNewLinkedChat,
-              onOpened: widget.onOpened,
+  _FolderDropTarget? _folderDropOver;
+  late final FileDropDelegate _newChatDropDelegate = _FolderDropDelegate(
+    () => _setFolderDropOver(_FolderDropTarget.newChat),
+    () => _clearFolderDropOver(_FolderDropTarget.newChat),
+    _dropProjectFolders,
+  );
+  late final FileDropDelegate _listDropDelegate = _FolderDropDelegate(
+    () => _setFolderDropOver(_FolderDropTarget.list),
+    () => _clearFolderDropOver(_FolderDropTarget.list),
+    _dropProjectFolders,
+  );
+
+  FileDropDelegate _folderDropDelegate(_FolderDropTarget target) =>
+      switch (target) {
+        _FolderDropTarget.newChat => _newChatDropDelegate,
+        _FolderDropTarget.list => _listDropDelegate,
+      };
+
+  void _setFolderDropOver(_FolderDropTarget target) {
+    if (!mounted || _folderDropOver == target) return;
+    setState(() => _folderDropOver = target);
+  }
+
+  void _clearFolderDropOver(_FolderDropTarget target) {
+    if (!mounted || _folderDropOver != target) return;
+    setState(() => _folderDropOver = null);
+  }
+
+  void _dropProjectFolders(List<ComposerFile> files) {
+    if (mounted && _folderDropOver != null) {
+      setState(() => _folderDropOver = null);
+    }
+    _workspace.addProjectFolders(files.map((file) => file.path));
+  }
+
+  // Keep the list in place when its grouping or host changes. The translucent
+  // drop region lets pointer events reach the controls beneath it.
+  Widget _folderDrop({
+    required _FolderDropTarget target,
+    required bool enabled,
+    required BorderRadius borderRadius,
+    EdgeInsetsGeometry margin = EdgeInsets.zero,
+    required Widget child,
+  }) {
+    if (!enabled && _folderDropOver == target) {
+      _folderDropOver = null;
+    }
+    final highlighted = enabled && _folderDropOver == target;
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        child,
+        // Keep the drop region in the same slot so showing the highlight
+        // never remounts it and clears [FileDrops._over].
+        if (enabled)
+          Positioned.fill(
+            child: FileDropRegion(
+              delegate: _folderDropDelegate(target),
+              directoriesOnly: true,
             ),
           ),
-          _buildFooter(linked: true),
-        ],
-      );
-    }
+        if (highlighted)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Padding(
+                padding: margin,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: AppColors.accent.withValues(alpha: 0.08),
+                    border: Border.all(
+                      color: AppColors.accent.withValues(alpha: 0.45),
+                    ),
+                    borderRadius: borderRadius,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildContent() {
     return ListenableBuilder(
       listenable: _workspace,
       builder: (context, _) {
         _ensureRows();
+        final host = _workspace.sidebarHost;
+        final needsFolder = _workspace.sidebarProjectsHere.isEmpty;
+        // Over a linked computer's list, New Agent and Search are its; the
+        // pages stay this computer's.
+        final linked = _filteredDesktop != null;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // The toggle lives in the window's header on Windows (see
             // window_header/), which is where this row would have been.
-            if (!WindowControls.drawsHeader) _buildTopBar(),
-            _buildNavigation(),
-            Expanded(child: _buildList()),
+            if (!WindowControls.drawsHeader && widget.showTopBar)
+              _buildTopBar(),
+            _folderDrop(
+              target: _FolderDropTarget.newChat,
+              enabled:
+                  !linked &&
+                  needsFolder &&
+                  host == null &&
+                  widget.onOpenFolder != null,
+              margin: const EdgeInsets.fromLTRB(
+                8,
+                AppMetrics.contentInset,
+                8,
+                6,
+              ),
+              borderRadius: BorderRadius.circular(Islands.controlRadius),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  8,
+                  AppMetrics.contentInset,
+                  8,
+                  6,
+                ),
+                // A new chat picks its folder over its input (see
+                // NewChatFolderBar): a folder first only without any.
+                child: _NewAgentButton(
+                  onTap: switch (host) {
+                    _ when linked => _newChatThere(),
+                    _ when !needsFolder => _create,
+                    final remote? => () => widget.onOpenFolderOn?.call(remote),
+                    null => widget.onOpenFolder ?? () {},
+                  },
+                ),
+              ),
+            ),
+            if (widget.onPlugins case final plugins?)
+              _NavRow(
+                icon: Codicons.extensions,
+                label: context.l10n.sidebarPlugins,
+                hover: _thisMachineHint(context.l10n.sidebarPlugins),
+                selected: widget.pluginsOpen,
+                onTap: _onThisMachine(plugins, shown: widget.pluginsOpen),
+              ),
+            if (widget.onSchedules case final schedules?)
+              _NavRow(
+                icon: Codicons.clock,
+                label: context.l10n.sidebarSchedules,
+                hover: _thisMachineHint(context.l10n.sidebarSchedules),
+                selected: widget.schedulesOpen,
+                onTap: _onThisMachine(schedules, shown: widget.schedulesOpen),
+              ),
+            if (linked)
+              _buildLinkedSearch()
+            else if (widget.onSearch case final search?)
+              _NavRow(
+                icon: Codicons.search,
+                label: context.l10n.sidebarSearch,
+                hover: ChatKeys.titleWithKey(
+                  context.l10n.cmdChatSearch,
+                  ChatCommandIds.search,
+                  ChatKeys.chatLayout,
+                ),
+                onTap: search,
+              ),
+            if (widget.onCustomize case final customize?)
+              _NavRow(
+                icon: Codicons.plug,
+                label: context.l10n.sidebarCustomize,
+                hover: _thisMachineHint(context.l10n.sidebarCustomize),
+                selected: widget.customizing,
+                onTap: _onThisMachine(customize, shown: widget.customizing),
+              ),
+            if (widget.onStash case final stash?)
+              switch (widget.stashes) {
+                final stashes? => ListenableBuilder(
+                  listenable: stashes.changes,
+                  builder: (context, _) => _NavRow(
+                    icon: Codicons.note,
+                    label: context.l10n.stashTitle,
+                    hover: _thisMachineHint(context.l10n.stashTitle),
+                    selected: widget.stashing,
+                    badge: stashes.news(),
+                    badgeHover: context.l10n.stashNewsSidebar(stashes.news()),
+                    onTap: _onThisMachine(stash, shown: widget.stashing),
+                  ),
+                ),
+                null => _NavRow(
+                  icon: Codicons.note,
+                  label: context.l10n.stashTitle,
+                  hover: _thisMachineHint(context.l10n.stashTitle),
+                  selected: widget.stashing,
+                  onTap: _onThisMachine(stash, shown: widget.stashing),
+                ),
+              },
+            if (linked ||
+                widget.onPlugins != null ||
+                widget.onSchedules != null ||
+                widget.onSearch != null ||
+                widget.onCustomize != null ||
+                widget.onStash != null)
+              const SizedBox(height: 4),
+            _buildGroupingBar(),
+            Expanded(
+              child: _folderDrop(
+                target: _FolderDropTarget.list,
+                enabled:
+                    !linked &&
+                    (_grouping == SidebarGrouping.project ||
+                        _grouping == SidebarGrouping.folders) &&
+                    _workspace.listsHost(null),
+                margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                borderRadius: BorderRadius.circular(Islands.controlRadius),
+                child: _buildList(),
+              ),
+            ),
             _buildFooter(),
           ],
         );
@@ -1288,180 +1915,111 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
-  /// The navigation and switcher stay under the pointer when moving between
-  /// this machine and a paired desktop. Only New Chat and Search run there.
-  Widget _buildNavigation({Widget? linkedSearch, Widget? linkedCollapse}) {
-    final linked = linkedSearch != null;
-    final l10n = context.l10n;
-    final host = linked ? null : _workspace.sidebarHost;
-    final open = switch (host) {
-      final host? when widget.onOpenFolderOn != null =>
-        () => widget.onOpenFolderOn!(host),
-      null => widget.onOpenFolder,
-      _ => null,
-    };
-    final newChat = widget.onNewLinkedChat;
-    final VoidCallback? create = linked
-        ? widget.linkedDesktop!.canCreateSession && newChat != null
-              ? () => newChat(null)
-              : null
-        : switch (host) {
-            final host? when _workspace.sidebarProjectsOn(host).isEmpty => open,
-            null when _workspace.sidebarProjectsHere.isEmpty => open,
-            _ => _create,
-          };
-    String? localHint(String label) =>
-        linked ? '$label · ${l10n.sidebarThisMachine}' : null;
-    VoidCallback onLocal(VoidCallback action) => !linked
-        ? action
-        : () {
-            _selectSidebarHost(null);
-            action();
-          };
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, AppMetrics.contentInset, 8, 6),
-          child: _NewAgentButton(onTap: create),
-        ),
-        if (open != null)
-          _NavRow(
-            icon: Codicons.folderOpened,
-            label: l10n.sidebarOpenProject,
-            hover: localHint(l10n.sidebarOpenProject),
-            onTap: open,
-          ),
-        if (linkedSearch != null)
-          linkedSearch
-        else if (widget.onSearch case final search?)
-          _NavRow(
-            icon: Codicons.search,
-            label: context.l10n.sidebarSearch,
-            hover: ChatKeys.titleWithKey(
-              context.l10n.cmdChatSearch,
-              ChatCommandIds.search,
-              ChatKeys.chatLayout,
-            ),
-            onTap: search,
-          ),
-        if (widget.onCustomize case final customize?)
-          _NavRow(
-            icon: Codicons.plug,
-            label: l10n.sidebarCustomize,
-            hover: localHint(l10n.sidebarCustomize),
-            selected: widget.customizing,
-            onTap: onLocal(customize),
-          ),
-        if (widget.onSchedule case final schedule?)
-          _NavRow(
-            icon: Codicons.calendar,
-            label: l10n.scheduleTitle,
-            hover: localHint(l10n.scheduleTitle),
-            selected: widget.scheduling,
-            onTap: onLocal(schedule),
-          ),
-        if (widget.onStash case final stash?)
-          _buildStashRow(onLocal(stash), localHint(l10n.stashTitle)),
-        if (linked ||
-            widget.onSearch != null ||
-            widget.onCustomize != null ||
-            widget.onSchedule != null ||
-            widget.onStash != null)
-          const SizedBox(height: 4),
-        _buildGroupingBar(linked: linked, linkedCollapse: linkedCollapse),
-      ],
-    );
+  /// [action], which shows or closes a page of this computer's: from a linked
+  /// computer's list, showing one switches to this computer first. Closing
+  /// ([shown] already) goes back to what was there.
+  VoidCallback _onThisMachine(VoidCallback action, {required bool shown}) =>
+      shown || _filteredDesktop == null
+      ? action
+      : () {
+          _selectSidebarHost(null);
+          action();
+        };
+
+  /// Over a linked computer's list, what a row opens says whose it is.
+  String? _thisMachineHint(String label) => _filteredDesktop == null
+      ? null
+      : '$label · ${context.l10n.sidebarThisMachine}';
+
+  /// New Agent over a linked computer's list: one there, once it can.
+  VoidCallback? _newChatThere() {
+    final create = widget.onNewLinkedChat;
+    return create != null && (widget.linkedDesktop?.canCreateSession ?? false)
+        ? () => create(null)
+        : null;
   }
 
-  Widget _buildStashRow(VoidCallback onTap, String? hover) {
-    final stashes = widget.stashes;
-    Widget row() {
-      final news = stashes?.news() ?? 0;
-      return _NavRow(
-        icon: Codicons.note,
-        label: context.l10n.stashTitle,
-        hover: hover,
-        selected: widget.stashing,
-        badge: news,
-        badgeHover: news == 0 ? null : context.l10n.stashNewsSidebar(news),
-        onTap: onTap,
-      );
-    }
-
-    return stashes == null
-        ? row()
-        : ListenableBuilder(
-            listenable: stashes.changes,
-            builder: (context, _) => row(),
-          );
+  void _setLinkedSearch(String? query) {
+    if (query == _linkedSearch) return;
+    if (_listScroll.hasClients) _listScroll.jumpTo(0);
+    setState(() {
+      _linkedSearch = query;
+      _rowsDirty = true;
+    });
   }
 
-  /// Under the window's traffic lights; the collapse button on the side
-  /// by the conversations.
+  /// Under the window's traffic lights; aligned with the IDE's sidebar toggle
+  /// right next to the traffic lights on the left (both docked and drawer), or
+  /// tucked to the trailing edge when the sidebar is on the right.
   Widget _buildTopBar() {
     final right = widget.atRight;
     return TitleBarDoubleClick(
       child: SizedBox(
         height: AppMetrics.titleBarHeight,
         child: Row(
-          textDirection: right ? TextDirection.rtl : TextDirection.ltr,
           children: [
-            const Spacer(),
-            SidebarIconButton(
-              icon: right
-                  ? Codicons.layoutSidebarRight
-                  : Codicons.layoutSidebarLeft,
-              tooltip: context.l10n.windowHideSidebar,
-              command: 'workbench.action.toggleSidebarVisibility',
-              onTap: widget.onCollapse,
-            ),
-            const SizedBox(width: 6),
+            if (!right) ...[
+              SizedBox(width: AppMetrics.trafficLightsWidth + 6),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: SidebarIconButton(
+                  icon: Codicons.layoutSidebarLeft,
+                  tooltip: context.l10n.windowHideSidebar,
+                  command: 'workbench.action.toggleSidebarVisibility',
+                  size: 22,
+                  iconSize: 16,
+                  color: IdeActionButton.foreground,
+                  onTap: widget.onCollapse,
+                ),
+              ),
+              const Spacer(),
+            ] else ...[
+              const Spacer(),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: SidebarIconButton(
+                  icon: Codicons.layoutSidebarRight,
+                  tooltip: context.l10n.windowHideSidebar,
+                  command: 'workbench.action.toggleSidebarVisibility',
+                  size: 22,
+                  iconSize: 16,
+                  color: IdeActionButton.foreground,
+                  onTap: widget.onCollapse,
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
           ],
         ),
       ),
     );
   }
 
-  Widget _buildGroupingBar({required bool linked, Widget? linkedCollapse}) {
+  Widget _buildGroupingBar() {
     // Searching, the filter is the whole row.
-    if (!linked && _speedQuery.isNotEmpty) {
+    if (_speedQuery.isNotEmpty) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(8, 5, 8, 1),
         child: _buildSpeedHeading(),
       );
     }
-    final collapse = linked ? linkedCollapse : _buildCollapseAll();
-    final shortcuts = _workspace.favoriteHosts.any(
-      (key) => key.startsWith('ssh:') || widget.onConnectDesktop != null,
-    );
-    final attention = SidebarAttentionButton(
-      workspace: _workspace,
-      surface: widget.surface,
-      onSelect: _open,
-    );
-    final heading = !_hasAllHosts && widget.onConnectDesktop == null
-        ? Text(
-            context.l10n.sidebarAgents,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: AppColors.textFaint,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w500,
-            ),
-          )
-        : _buildHostSwitcher();
-    // A paired desktop only lists by project. Reserve the local menu's
-    // width so switching hosts doesn't move the buttons or fit extra tabs.
-    Widget grouping({required bool compact}) => Visibility(
-      visible: !linked,
-      maintainState: true,
-      maintainAnimation: true,
-      maintainSize: true,
-      child: _buildGroupingMenu(compact: compact),
-    );
+    final collapseAll = _buildCollapseAll();
+    final shortcuts = _hasShortcuts;
+    // A linked computer's list is by project alone: the grouping menu keeps
+    // its room, so the buttons stay put as the list is switched.
+    Widget grouping({required bool compact}) {
+      final menu = _buildGroupingMenu(compact: compact);
+      return _filteredDesktop == null
+          ? menu
+          : Visibility(
+              visible: false,
+              maintainState: true,
+              maintainAnimation: true,
+              maintainSize: true,
+              child: menu,
+            );
+    }
+
     return Padding(
       padding: shortcuts
           ? const EdgeInsets.fromLTRB(8, 5, 6, 5)
@@ -1470,17 +2028,42 @@ class _SidebarState extends State<Sidebar>
         children: [
           GiveWay.fill(
             minWidth: shortcuts ? 158 : 44,
-            Align(alignment: Alignment.centerLeft, child: heading),
+            _workspace.sshHosts.isEmpty && !_hasDevices
+                ? Text(
+                    context.l10n.sidebarAgents,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.textFaint,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  )
+                : Align(
+                    alignment: Alignment.centerLeft,
+                    child: _buildHostSwitcher(),
+                  ),
           ),
-          if (!linked || shortcuts) GiveWay(attention),
-          if (collapse != null || shortcuts)
-            GiveWay(collapse ?? const SizedBox(width: 22)),
-          if (!linked || shortcuts)
-            GiveWay(
-              grouping(compact: false),
-              priority: 0,
-              compact: grouping(compact: true),
+          GiveWay(
+            SidebarAttentionButton(
+              workspace: _workspace,
+              surface: widget.surface,
+              onSelect: _open,
             ),
+            priority: 1,
+            compact: SidebarAttentionButton(
+              workspace: _workspace,
+              surface: widget.surface,
+              onSelect: _open,
+              compact: true,
+            ),
+          ),
+          GiveWay(collapseAll ?? SizedBox(width: shortcuts ? 22 : 0)),
+          GiveWay(
+            grouping(compact: false),
+            priority: 0,
+            compact: grouping(compact: true),
+          ),
         ],
       ),
     );
@@ -1488,10 +2071,22 @@ class _SidebarState extends State<Sidebar>
 
   Widget _buildGroupingMenu({required bool compact}) {
     final label = _grouping.localizedBy(context.l10n);
+    final tags = _workspace.threadTags;
+    final filterCount = _workspace.sidebarTagFilter.length;
+    final filterActive = filterCount > 0;
     return SidebarMenu(
       // `Recent activity` and its check whole.
       width: 168,
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
+      sidePanelWidth: 176,
+      sidePanelBuilder: tags.isEmpty
+          ? null
+          : (context, close) => ThreadTagFilterPanel(
+              tags: _workspace.threadTags,
+              selectedTagIds: _workspace.sidebarTagFilter,
+              onClear: _workspace.clearSidebarTagFilter,
+              onToggle: (tag) => _workspace.toggleSidebarTagFilter(tag.id),
+            ),
       items: () => [
         for (final grouping in SidebarGrouping.values)
           SidebarMenuItem(
@@ -1524,46 +2119,100 @@ class _SidebarState extends State<Sidebar>
         ],
       ],
       builder: (context, menu) {
-        final trigger = HoverBuilder(
-          cursor: SystemMouseCursors.click,
-          builder: (context, hovered) => GestureDetector(
-            onTap: menu.open,
-            child: Container(
-              height: 20,
-              padding: compact
-                  ? const EdgeInsets.symmetric(horizontal: 3.5)
-                  : const EdgeInsets.only(left: 6, right: 2),
-              decoration: BoxDecoration(
-                color: hovered || menu.isOpen
-                    ? AppColors.hover
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (compact)
-                    Icon(_grouping.icon, size: 13, color: AppColors.textMuted)
-                  else ...[
-                    Text(
-                      label,
-                      style: TextStyle(
-                        color: AppColors.textMuted,
-                        fontSize: 11.5,
+        final style = ThemeSurfaceStyle.current;
+        final dark = themeColors.dark;
+        final activeAccent = style != null
+            ? style.selectedTimeColor
+            : AppColors.accent;
+        final fgColor = filterActive
+            ? (style != null ? AppColors.textPrimary : activeAccent)
+            : style != null && (menu.isOpen)
+            ? AppColors.textPrimary
+            : AppColors.textMuted;
+        final trigger = Semantics(
+          button: true,
+          label: label,
+          excludeSemantics: true,
+          child: HoverBuilder(
+            cursor: SystemMouseCursors.click,
+            builder: (context, hovered) {
+              final textColor = filterActive
+                  ? fgColor
+                  : style != null && (hovered || menu.isOpen)
+                  ? AppColors.textPrimary
+                  : AppColors.textMuted;
+              final chevronColor = filterActive
+                  ? activeAccent
+                  : style != null && menu.isOpen
+                  ? AppColors.accent
+                  : AppColors.textFaint;
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: menu.open,
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.menuTrigger,
+                  hovered: hovered,
+                  selected: menu.isOpen || filterActive,
+                  height: 20,
+                  padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
+                  borderRadius: BorderRadius.circular(5),
+                  fallbackDecoration: BoxDecoration(
+                    color: filterActive
+                        ? AppColors.accent.withValues(
+                            alpha: hovered || menu.isOpen
+                                ? (dark ? 0.24 : 0.16)
+                                : (dark ? 0.16 : 0.10),
+                          )
+                        : hovered || menu.isOpen
+                        ? AppColors.hover
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (compact)
+                        Icon(_grouping.icon, size: 13, color: textColor)
+                      else
+                        Text(
+                          label,
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: 11.5,
+                            fontWeight: filterActive ? FontWeight.w500 : null,
+                          ),
+                        ),
+                      if (filterActive) ...[
+                        const SizedBox(width: 3),
+                        Text(
+                          '$filterCount',
+                          style: TextStyle(
+                            color: activeAccent,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 14,
+                        color: chevronColor,
                       ),
-                    ),
-                    Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 14,
-                      color: AppColors.textFaint,
-                    ),
-                  ],
-                ],
-              ),
-            ),
+                    ],
+                  ),
+                ),
+              );
+            },
           ),
         );
-        return compact ? IdeHover(message: label, child: trigger) : trigger;
+        return compact
+            ? IdeHover(
+                message: filterActive ? '$label · $filterCount' : label,
+                excludeFromSemantics: true,
+                child: trigger,
+              )
+            : trigger;
       },
     );
   }
@@ -1573,22 +2222,29 @@ class _SidebarState extends State<Sidebar>
   Widget _buildSpeedHeading() => IdeSpeedSearchField(
     query: _speedQuery,
     found: _speedHits.length,
-    total: _listProjects.length,
+    total: _listGroups.where((group) => group.isProject).length,
     onClear: _speedEnd,
   );
 
   /// Folds every group that folds, or, all folded, unfolds them (#300):
   /// shown where there are several to fold.
   Widget? _buildCollapseAll() {
+    if (_searchingLinked) return null;
     final groups = [
       for (final group in _listGroups)
         if (_collapsible(group)) group.id,
     ];
     if (groups.length < 2) return null;
     final expand = groups.every(_workspace.isCollapsed);
-    return _CollapseGroupsButton(
-      expand: expand,
-      onTap: () => _workspace.setCollapsed(groups, !expand),
+    final l10n = context.l10n;
+    return Padding(
+      padding: const EdgeInsets.only(right: 2),
+      child: SidebarIconButton(
+        icon: expand ? SvgIcons.expandAll : SvgIcons.collapseAll,
+        tooltip: expand ? l10n.sidebarExpandAll : l10n.sidebarCollapseAll,
+        size: 20,
+        onTap: () => _workspace.setCollapsed(groups, !expand),
+      ),
     );
   }
 
@@ -1604,6 +2260,7 @@ class _SidebarState extends State<Sidebar>
       builder: (context, _) {
         final current = _workspace.sidebarHost;
         final all = _allHosts;
+        final linked = _filteredDesktop;
         final elsewhere = _needingYou(
           where: (host) => !_workspace.listsHost(host),
         );
@@ -1614,7 +2271,6 @@ class _SidebarState extends State<Sidebar>
             for (final host in _workspace.sshHosts)
               if (hosts[host].down) host,
         ];
-        final linked = widget.linkedDesktop?.filteredHost?.name;
         final icon = linked == null
             ? _HostIcon(
                 key: _hostIconKey,
@@ -1647,7 +2303,7 @@ class _SidebarState extends State<Sidebar>
           );
         }
         final label =
-            linked ??
+            linked?.name ??
             (all
                 ? l10n.sidebarAllHosts
                 : current == null
@@ -1658,6 +2314,7 @@ class _SidebarState extends State<Sidebar>
           placement: (side: FloatingSide.bottom, align: FloatingAlign.start),
           items: () => _hostItems(l10n),
           builder: (context, menu) {
+            // With some starred, they are tabs beside the menu's button.
             final favorites = _favoriteTargets(menu);
             if (favorites.isNotEmpty) {
               return _hostShortcuts(
@@ -1686,11 +2343,16 @@ class _SidebarState extends State<Sidebar>
                   ].join('\n'),
                 ),
                 child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
                   onTap: menu.open,
-                  child: Container(
+                  child: OpticalControlSurface(
+                    tier: OpticalControlTier.menuTrigger,
+                    hovered: hovered,
+                    selected: menu.isOpen,
                     height: 20,
                     padding: const EdgeInsets.only(left: 4, right: 2),
-                    decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(5),
+                    fallbackDecoration: BoxDecoration(
                       color: hovered || menu.isOpen
                           ? AppColors.hover
                           : Colors.transparent,
@@ -1707,7 +2369,11 @@ class _SidebarState extends State<Sidebar>
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: AppColors.textMuted,
+                              color:
+                                  ThemeSurfaceStyle.current != null &&
+                                      (hovered || menu.isOpen)
+                                  ? AppColors.textPrimary
+                                  : AppColors.textMuted,
                               fontSize: 11.5,
                               fontWeight: FontWeight.w500,
                             ),
@@ -1715,12 +2381,8 @@ class _SidebarState extends State<Sidebar>
                         ),
                         if (linked != null) ...[
                           const SizedBox(width: 5),
-                          Icon(
-                            Codicons.circleFilled,
-                            size: 7,
-                            color: widget.linkedDesktop?.connected == true
-                                ? const Color(0xff61bf6b)
-                                : AppColors.textFaint,
+                          _LinkedDot(
+                            widget.linkedDesktop!.isConnected(linked.id),
                           ),
                         ] else if (current != null) ...[
                           const SizedBox(width: 5),
@@ -1732,7 +2394,10 @@ class _SidebarState extends State<Sidebar>
                         Icon(
                           Icons.keyboard_arrow_down_rounded,
                           size: 14,
-                          color: AppColors.textFaint,
+                          color:
+                              ThemeSurfaceStyle.current != null && menu.isOpen
+                              ? AppColors.accent
+                              : AppColors.textFaint,
                         ),
                       ],
                     ),
@@ -1777,25 +2442,24 @@ class _SidebarState extends State<Sidebar>
     final open = widget.onOpenFolderOn;
     final ssh = current == null ? null : hosts[current];
     final all = _allHosts;
-    final local = widget.linkedDesktop?.filteredHost == null;
+    final local = _filteredDesktop == null;
     return [
-      if (_hasAllHosts)
-        SidebarMenuItem(
-          l10n.sidebarAllHosts,
-          leading: _HostIcon(
-            workspace: _workspace,
-            host: null,
-            all: true,
-            attention: null,
-          ),
-          checked: local && all,
-          onSelected: _selectAllHosts,
+      SidebarMenuItem(
+        l10n.sidebarAllHosts,
+        leading: _HostIcon(
+          workspace: _workspace,
+          host: null,
+          all: true,
+          attention: null,
         ),
+        checked: local && all,
+        onSelected: _selectAllHosts,
+      ),
       SidebarMenuItem(
         l10n.sidebarThisMachine,
         leading: _HostIcon(workspace: _workspace, host: null, attention: null),
         detail: waiting(null),
-        checked: local && current == null && !all,
+        checked: local && !all && current == null,
         onSelected: () => _selectSidebarHost(null),
       ),
       for (final host in _workspace.sshHosts)
@@ -1814,21 +2478,22 @@ class _SidebarState extends State<Sidebar>
           trailing: _favoriteAction('ssh:$host'),
           onSelected: () => _selectSidebarHost(host),
         ),
-      if (widget.onConnectDesktop case final connect?) ...[
+      if (_hasDevices) ...[
         const SidebarMenuItem.divider(),
         for (final desktop in widget.linkedDesktop!.hosts)
           SidebarMenuItem(
             desktop.name,
             icon: Codicons.deviceDesktop,
-            checked: widget.linkedDesktop?.filteredHost?.id == desktop.id,
+            checked: _filteredDesktop?.id == desktop.id,
             trailing: _favoriteAction('desktop:${desktop.id}'),
             onSelected: () => _selectDesktop(desktop.id),
           ),
-        SidebarMenuItem(
-          l10n.desktopLinkConnect,
-          icon: Codicons.add,
-          onSelected: connect,
-        ),
+        if (widget.onConnectDesktop case final connect?)
+          SidebarMenuItem(
+            l10n.desktopLinkConnect,
+            icon: Codicons.add,
+            onSelected: connect,
+          ),
       ],
       if (add != null) ...[
         const SidebarMenuItem.divider(),
@@ -1900,10 +2565,8 @@ class _SidebarState extends State<Sidebar>
   }
 
   Future<void> _confirmRemoveHost(String host) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      // Black, not the theme's: as upstream's dialogs dim the window.
-      barrierColor: const Color(0x99000000),
+    final confirmed = await showIdeModal<bool>(
+      context,
       builder: (context) {
         final l10n = context.l10n;
         return _ConfirmDialog(
@@ -1917,6 +2580,55 @@ class _SidebarState extends State<Sidebar>
   }
 
   /// A host switched to with no project there: a folder there to open.
+  Widget _buildNoTagMatches() {
+    final l10n = context.l10n;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            l10n.sidebarTagFilterEmpty,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+          ),
+          const SizedBox(height: 10),
+          Semantics(
+            button: true,
+            label: l10n.sidebarTagFilterClear,
+            child: HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _workspace.clearSidebarTagFilter,
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.glass,
+                  hovered: hovered,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  fallbackDecoration: BoxDecoration(
+                    color: hovered ? AppColors.hover : Colors.transparent,
+                    border: Border.all(color: AppColors.border),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    l10n.sidebarTagFilterClear,
+                    style: TextStyle(
+                      color: hovered ? AppColors.text : AppColors.textMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildNoProjectsOn(String host) {
     final open = widget.onOpenFolderOn;
     return Padding(
@@ -1934,13 +2646,16 @@ class _SidebarState extends State<Sidebar>
             HoverBuilder(
               cursor: SystemMouseCursors.click,
               builder: (context, hovered) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: () => open(host),
-                child: Container(
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.glass,
+                  hovered: hovered,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 5,
                   ),
-                  decoration: BoxDecoration(
+                  fallbackDecoration: BoxDecoration(
                     color: hovered ? AppColors.hover : Colors.transparent,
                     border: Border.all(color: AppColors.border),
                     borderRadius: BorderRadius.circular(6),
@@ -1951,7 +2666,9 @@ class _SidebarState extends State<Sidebar>
                       Icon(
                         Codicons.folderOpened,
                         size: 13,
-                        color: AppColors.textMuted,
+                        color: ThemeSurfaceStyle.current != null && hovered
+                            ? AppColors.textPrimary
+                            : AppColors.textMuted,
                       ),
                       const SizedBox(width: 6),
                       Flexible(
@@ -1962,7 +2679,9 @@ class _SidebarState extends State<Sidebar>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: AppColors.textMuted,
+                            color: ThemeSurfaceStyle.current != null && hovered
+                                ? AppColors.textPrimary
+                                : AppColors.textMuted,
                             fontSize: 12,
                           ),
                         ),
@@ -1994,6 +2713,8 @@ class _SidebarState extends State<Sidebar>
     _selectionThread = null;
     _selectionFrom = null;
     _selectionTo = null;
+    _selectionFromLeft = null;
+    _selectionToLeft = null;
   }
 
   void _onSelectionSlideTick(Duration elapsed) {
@@ -2014,14 +2735,31 @@ class _SidebarState extends State<Sidebar>
       if (_selectionSliding && mounted) {
         _selectionSliding = false;
         _selectionFrom = _selectionTo;
+        _selectionFromLeft = _selectionToLeft;
         _selectionSlideDone.value++;
       }
     }
   }
 
+  /// Current origin of [thread] in the outer list's coordinate space.
+  ({double left, double top})? _threadOuterRect(AgentThread thread) {
+    final loc = _threadLocations[thread];
+    if (loc == null) return null;
+    final left = _rowIndent(_listRows[loc.outerIndex].group);
+    if (loc.innerIndex case final inner?) {
+      final scroll = _sectionScrolls[loc.groupId];
+      final offset = scroll != null && scroll.hasClients ? scroll.offset : 0.0;
+      return (
+        left: left,
+        top: _rowOffsets[loc.outerIndex] + inner * _rowHeight - offset,
+      );
+    }
+    return (left: left, top: _rowOffsets[loc.outerIndex]);
+  }
+
   /// The single visible thread row currently highlighted, if any; multi-select
   /// or an empty/hidden selection returns null so each row paints itself.
-  ({AgentThread thread, double top})? _singleSelectedRow() {
+  ({AgentThread thread, double left, double top})? _singleSelectedRow() {
     final AgentThread? thread;
     if (_listSelection.values.length == 1) {
       thread = _listSelection.values.single;
@@ -2033,22 +2771,32 @@ class _SidebarState extends State<Sidebar>
       thread = null;
     }
     if (thread == null) return null;
-    final index = _threadIndices[thread];
-    if (index == null) return null;
-    return (thread: thread, top: _rowOffsets[index]);
+    final rect = _threadOuterRect(thread);
+    if (rect == null) return null;
+    return (thread: thread, left: rect.left, top: rect.top);
   }
 
-  double _currentSelectionTop() {
-    final from = _selectionFrom ?? _selectionTo ?? 0;
-    final to = _selectionTo ?? from;
-    if (!_selectionSliding) return to;
+  ({double left, double top}) _currentSelectionRect() {
+    final fromTop = _selectionFrom ?? _selectionTo ?? 0;
+    final fromLeft = _selectionFromLeft ?? _selectionToLeft ?? 0;
+    final live = switch (_selectionThread) {
+      final thread? => _threadOuterRect(thread),
+      null => null,
+    };
+    final liveTop = live?.top ?? _selectionTo ?? fromTop;
+    final liveLeft = live?.left ?? _selectionToLeft ?? fromLeft;
+    if (!_selectionSliding) return (left: liveLeft, top: liveTop);
     final t = Curves.easeOutCubic.transform(_selectionSlideProgress.value);
-    return from + (to - from) * t;
+    return (
+      left: fromLeft + (liveLeft - fromLeft) * t,
+      top: fromTop + (liveTop - fromTop) * t,
+    );
   }
 
-  double _selectionSlideScreenY() {
+  ({double left, double top}) _selectionSlideScreenRect() {
     final scroll = _listScroll.hasClients ? _listScroll.offset : 0.0;
-    return _currentSelectionTop() - scroll;
+    final rect = _currentSelectionRect();
+    return (left: rect.left, top: rect.top - scroll);
   }
 
   void _syncSelectionSlide(bool disableAnimations) {
@@ -2063,42 +2811,61 @@ class _SidebarState extends State<Sidebar>
       _selectionThread = target.thread;
       _selectionFrom = target.top;
       _selectionTo = target.top;
+      _selectionFromLeft = target.left;
+      _selectionToLeft = target.left;
       _selectionSliding = false;
       return;
     }
     if (identical(target.thread, _selectionThread)) {
-      final previous = _selectionTo ?? target.top;
-      if (target.top != previous) {
+      final previousTop = _selectionTo ?? target.top;
+      if (target.top != previousTop) {
         if (_selectionSliding) {
-          final delta = target.top - previous;
-          _selectionFrom = (_selectionFrom ?? previous) + delta;
+          final delta = target.top - previousTop;
+          _selectionFrom = (_selectionFrom ?? previousTop) + delta;
         } else {
           _selectionFrom = target.top;
         }
         _selectionTo = target.top;
       }
+      final previousLeft = _selectionToLeft ?? target.left;
+      if (target.left != previousLeft) {
+        if (_selectionSliding) {
+          final delta = target.left - previousLeft;
+          _selectionFromLeft = (_selectionFromLeft ?? previousLeft) + delta;
+        } else {
+          _selectionFromLeft = target.left;
+        }
+        _selectionToLeft = target.left;
+      }
       return;
     }
-    final currentTop = _selectionSliding
-        ? _currentSelectionTop()
-        : (_selectionTo ?? target.top);
-    final rawDelta = target.top - currentTop;
-    if (disableAnimations || rawDelta.abs() < 0.5) {
+    final current = _selectionSliding
+        ? _currentSelectionRect()
+        : (
+            left: _selectionToLeft ?? target.left,
+            top: _selectionTo ?? target.top,
+          );
+    final rawDelta = target.top - current.top;
+    final leftDelta = target.left - current.left;
+    if (disableAnimations || (rawDelta.abs() < 0.5 && leftDelta.abs() < 0.5)) {
       _stopSelectionSlide();
       _selectionThread = target.thread;
       _selectionFrom = target.top;
       _selectionTo = target.top;
+      _selectionFromLeft = target.left;
+      _selectionToLeft = target.left;
       return;
     }
     // Keep the slide exact whenever the previous row is on screen; when
     // jumping across a long list from far offscreen, cap the travel so the
     // highlight enters smoothly from the right direction.
-    var start = currentTop;
+    var start = current.top;
     if (_listScroll.hasClients) {
       final scroll = _listScroll.offset;
       final viewport = _listScroll.position.viewportDimension;
       final inView =
-          currentTop + _rowHeight >= scroll && currentTop <= scroll + viewport;
+          current.top + _rowHeight >= scroll &&
+          current.top <= scroll + viewport;
       final maxTravel = math.max(viewport, 320.0);
       if (!inView && rawDelta.abs() > maxTravel) {
         start = target.top - rawDelta.sign * maxTravel;
@@ -2111,6 +2878,8 @@ class _SidebarState extends State<Sidebar>
     _selectionThread = target.thread;
     _selectionFrom = start;
     _selectionTo = target.top;
+    _selectionFromLeft = current.left;
+    _selectionToLeft = target.left;
     _selectionSliding = true;
     _selectionSlideProgress.value = 0;
     final ticker = _selectionTicker ??= createTicker(_onSelectionSlideTick);
@@ -2127,69 +2896,85 @@ class _SidebarState extends State<Sidebar>
     final radius = BorderRadius.circular(
       Islands.on(context) ? Islands.rowRadius : 4,
     );
-    final colors = themeColors;
-    final outline =
-        colors.get('list.focusAndSelectionOutline') ??
-        colors.get('contrastActiveBorder') ??
-        colors.get('list.focusOutline');
-    if (foreground && outline == null) return const SizedBox.shrink();
-    return Flow(
-      delegate: _SelectionSlideDelegate(
-        offsetOf: _selectionSlideScreenY,
-        repaint: _selectionSlideRepaint,
-      ),
-      children: [
-        RepaintBoundary(
-          child: Container(
-            key: foreground
-                ? const ValueKey('sidebar.selectionSlide.outline')
-                : const ValueKey('sidebar.selectionSlide.fill'),
-            height: _rowHeight,
-            margin: const EdgeInsets.symmetric(horizontal: IdeListColors.inset),
-            decoration: foreground
-                ? BoxDecoration(
-                    borderRadius: radius,
-                    border: Border.all(color: outline!),
-                  )
-                : BoxDecoration(
-                    borderRadius: radius,
-                    color: IdeListColors.activeSelection,
-                  ),
-          ),
+    final outline = IdeListColors.selectionOutline(
+      focused: _listFocus.hasFocus,
+    );
+    final focusBorder = foreground && outline != null
+        ? ThemeSurfaceStyle.focusOutlineBorder(
+            context,
+            fallback: outline,
+            selected: true,
+          )
+        : null;
+    if (foreground && focusBorder == null) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: _selectionSlideRepaint,
+      child: RepaintBoundary(
+        child: Container(
+          key: foreground
+              ? const ValueKey('sidebar.selectionSlide.outline')
+              : const ValueKey('sidebar.selectionSlide.fill'),
+          height: _rowHeight,
+          margin: const EdgeInsets.symmetric(horizontal: IdeListColors.inset),
+          decoration: foreground
+              ? BoxDecoration(borderRadius: radius, border: focusBorder)
+              : BoxDecoration(
+                  borderRadius: radius,
+                  color: IdeListColors.activeSelection,
+                ),
         ),
-      ],
+      ),
+      builder: (context, child) {
+        final rect = _selectionSlideScreenRect();
+        return Stack(
+          fit: StackFit.expand,
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              left: rect.left,
+              right: 0,
+              top: rect.top,
+              height: _rowHeight,
+              child: child!,
+            ),
+          ],
+        );
+      },
     );
   }
 
   void _ensureRows() {
     final switched = !identical(_listedCurrent, _current);
-    final switchedDesktop = _listedDesktop != _showingLinked;
+    // The linked computers' conversations change apart from the workspace.
+    final showingLinked = _showingLinked;
+    final switchedLinked = showingLinked != _listedShowingLinked;
+    final filtered = _filteredDesktop?.id;
+    if (filtered != _listedFilteredHost) _linkedSearch = null;
     final link = widget.linkedDesktop;
-    final session = link?.session;
-    // A streaming remote chat also rebuilds the workbench, but its list of
-    // projects and sessions only changes when the host sends a snapshot.
-    final desktopStates = [
-      if (link != null &&
-          _workspace.sidebarAllSelected &&
-          link.filteredHost == null)
-        for (final host in link.hosts)
-          if (link.stateOf(host.id) case final state?) (host, state),
-    ];
-    if (!(_rowsDirty ||
-        switched ||
-        switchedDesktop ||
-        !identical(_listedDesktopSession, session) ||
-        !listEquals(_listedDesktopStates, desktopStates))) {
-      return;
+    final open = (link?.host?.id, link?.session?.id);
+    final states = _linkedStates();
+    if (switched ||
+        switchedLinked ||
+        filtered != _listedFilteredHost ||
+        open != _listedLinkedOpen ||
+        !listEquals(states, _listedLinkedStates)) {
+      _rowsDirty = true;
     }
+    if (!_rowsDirty) return;
     _listedCurrent = _current;
-    _listedDesktop = _showingLinked;
-    _listedDesktopSession = session;
-    _listedDesktopStates = desktopStates;
+    _listedShowingLinked = showingLinked;
+    _listedFilteredHost = filtered;
+    _listedLinkedOpen = open;
+    _listedLinkedStates = states;
     final all = [
       for (final group in _groups())
         // Empty projects stay to start an agent in; other empty groups go.
-        if (!group.isEmpty || group.isProject || group.pinned) group,
+        if (group.folder ||
+            group.threads.isNotEmpty ||
+            group.linkedSessions.isNotEmpty ||
+            group.isProject ||
+            group.pinned)
+          group,
     ];
     _listGroups = all;
     _listProjects = [for (final group in all) ?group.project];
@@ -2201,57 +2986,62 @@ class _SidebarState extends State<Sidebar>
               if (_speedHits.containsKey(group.id)) group,
           ];
     final rows = <_ListRow>[];
+    final maxSectionHeight = _maxProjectSectionHeight(
+      all.where((group) => group.isProject).length,
+    );
+    final activeSections = <String>{};
     for (final group in groups) {
-      rows.add(_ListRow(_ListRowKind.header, group, ValueKey(group.id), 32));
-      if (group.pinned && group.threads.isEmpty && _pinZone) {
+      if (_speedQuery.isEmpty && group.parents.any(_workspace.isCollapsed)) {
+        continue;
+      }
+      rows.add(
+        _ListRow(_ListRowKind.header, group, ValueKey(group.id), _headerHeight),
+      );
+      if (group.pinned &&
+          group.threads.isEmpty &&
+          (group.linkedSessions.isEmpty || _pinZone)) {
         rows.add(
           _ListRow(_ListRowKind.pinZone, group, const ValueKey(#pinZone), 30),
         );
       }
       final shown = _rows(group);
-      // Leave the toggle after the same five sessions in both states, even
-      // when an older selected or running session stays visible below it.
-      final toggle = shown.more > 0 || shown.less
-          ? _ListRow(
-              _ListRowKind.more,
-              group,
-              ValueKey('${group.id}.more'),
-              _moreRowHeight,
-              more: (group: group.id, count: shown.more),
-            )
-          : null;
+      final groupRows = <_ListRow>[];
+      // A conversation's asides, the toggle (as high as a row, for the
+      // section's scrolling) before those past the most recent: the trunk
+      // runs through it while more follow.
       void addAsides<T>(
-        String id,
         _Asides<T> asides,
-        _ListRow Function(T aside) row,
+        String expands,
+        Key parent,
+        _ListRow Function(T aside, SidebarAsideLine line) row,
       ) {
-        rows.addAll(asides.head.map(row));
-        if (asides.more case final count?) {
-          rows.add(
+        final (:head, :more, :tail) = asides;
+        SidebarAsideLine line(bool last) =>
+            last ? SidebarAsideLine.last : SidebarAsideLine.middle;
+        for (final (i, aside) in head.indexed) {
+          groupRows.add(row(aside, line(tail.isEmpty && i == head.length - 1)));
+        }
+        if (more != null) {
+          groupRows.add(
             _ListRow(
               _ListRowKind.more,
               group,
-              ValueKey('$id.more'),
-              _moreRowHeight,
-              more: (group: id, count: count),
-              aside: true,
+              ValueKey((#moreAsides, parent)),
+              _rowHeight,
+              more: (group: expands, count: more, aside: true),
+              asideLine: tail.isEmpty ? null : SidebarAsideLine.through,
             ),
           );
         }
-        rows.addAll(asides.tail.map(row));
-      }
-
-      var sessionCount = 0;
-      void finishSession() {
-        if (++sessionCount == _recentSessions && toggle != null) {
-          rows.add(toggle);
+        for (final (i, aside) in tail.indexed) {
+          groupRows.add(row(aside, line(i == tail.length - 1)));
         }
       }
 
       var linkedIndex = 0;
       void addLinked() {
         final row = shown.linked[linkedIndex++];
-        rows.add(
+        groupRows.add(
           _ListRow(
             _ListRowKind.linked,
             group,
@@ -2261,22 +3051,22 @@ class _SidebarState extends State<Sidebar>
           ),
         );
         addAsides(
+          _linkedAsidesListed(row),
           row.childrenGroup,
-          row.childrenListed(_workspace, _isLinkedSelected),
-          (child) => _ListRow(
+          row.key,
+          (child, line) => _ListRow(
             _ListRowKind.linked,
             group,
             child.key,
             _rowHeight,
             linked: child,
-            aside: true,
+            asideLine: line,
           ),
         );
-        finishSession();
       }
 
-      // Date and status groups use the same activity order across computers.
-      // Pinned and project groups keep their respective manual orders.
+      // By date or status, every computer's by when they were last active;
+      // pinned and project groups keep their own orders.
       final byActivity =
           !group.pinned && !group.isProject && group.archivedOf == null;
       for (final thread in shown.threads) {
@@ -2287,7 +3077,7 @@ class _SidebarState extends State<Sidebar>
             )) {
           addLinked();
         }
-        rows.add(
+        groupRows.add(
           _ListRow(
             _ListRowKind.thread,
             group,
@@ -2297,22 +3087,60 @@ class _SidebarState extends State<Sidebar>
           ),
         );
         addAsides(
-          _asidesGroup(thread),
           _asidesListed(thread),
-          (aside) => _ListRow(
+          _asidesGroup(thread),
+          ObjectKey(thread),
+          (aside, line) => _ListRow(
             _ListRowKind.thread,
             group,
             ObjectKey(aside),
             _rowHeight,
             thread: aside,
-            aside: true,
+            asideLine: line,
           ),
         );
-        finishSession();
       }
       while (linkedIndex < shown.linked.length) {
         addLinked();
       }
+      final contentHeight = groupRows.length * _rowHeight;
+      if (group.isProject &&
+          maxSectionHeight != null &&
+          contentHeight > maxSectionHeight) {
+        activeSections.add(group.id);
+        rows.add(
+          _ListRow(
+            _ListRowKind.scrollSection,
+            group,
+            ValueKey('${group.id}.section'),
+            maxSectionHeight,
+            sectionRows: groupRows,
+          ),
+        );
+      } else {
+        rows.addAll(groupRows);
+      }
+      if (shown.more > 0 || shown.less) {
+        rows.add(
+          _ListRow(
+            _ListRowKind.more,
+            group,
+            ValueKey('${group.id}.more'),
+            _moreHeight,
+            more: (
+              group: group.id,
+              count: shown.less ? 0 : shown.more,
+              aside: false,
+            ),
+          ),
+        );
+      }
+    }
+    _activeSectionIds
+      ..clear()
+      ..addAll(activeSections);
+    if (_sectionScrolls.keys.any((id) => !activeSections.contains(id))) {
+      _scheduleSectionScrollPrune();
     }
     _listRows = rows;
     final offsets = <double>[0];
@@ -2321,17 +3149,40 @@ class _SidebarState extends State<Sidebar>
     }
     _rowOffsets = offsets;
     _rowIndices = {for (final (index, row) in rows.indexed) row.key: index};
-    _threadIndices = {
-      for (final (index, row) in rows.indexed) ?row.thread: index,
-    };
+    final locations = <AgentThread, _ThreadLocation>{};
+    final orderedThreads = <AgentThread>[];
+    for (final (index, row) in rows.indexed) {
+      if (row.thread case final thread?) {
+        locations[thread] = (
+          outerIndex: index,
+          innerIndex: null,
+          groupId: null,
+        );
+        orderedThreads.add(thread);
+      } else if (row.sectionRows case final sectionRows?) {
+        for (final (innerIndex, innerRow) in sectionRows.indexed) {
+          if (innerRow.thread case final thread?) {
+            locations[thread] = (
+              outerIndex: index,
+              innerIndex: innerIndex,
+              groupId: row.group.id,
+            );
+            orderedThreads.add(thread);
+          }
+        }
+      }
+    }
+    _threadLocations = locations;
+    _orderedThreads = orderedThreads;
     // Another agent shown, opened from wherever (a new one, the search,
     // a shortcut): the rows picked follow it, not left on the one before.
-    if (switchedDesktop && _showingLinked) {
+    // Showing a linked computer's conversation, none of these is the one.
+    if (switchedLinked && showingLinked) {
       _listSelection.select(null);
-    } else if ((switched || switchedDesktop) &&
+    } else if ((switched || switchedLinked) &&
         !_listSelection.values.contains(_current)) {
       _listSelection.select(
-        _onPage || !_threadIndices.containsKey(_current) ? null : _current,
+        _onPage || !_threadLocations.containsKey(_current) ? null : _current,
       );
     }
     // And the list goes to it, laid out first; not from its own row,
@@ -2347,171 +3198,285 @@ class _SidebarState extends State<Sidebar>
     }
     // The rows picked stay while the search hides them.
     if (_speedQuery.isEmpty) {
-      _listSelection.values.retainWhere(_threadIndices.containsKey);
-      if (!_threadIndices.containsKey(_listSelection.focused)) {
+      _listSelection.values.retainWhere(_threadLocations.containsKey);
+      if (!_threadLocations.containsKey(_listSelection.focused)) {
         _listSelection.focused = null;
       }
-      if (!_threadIndices.containsKey(_listSelection.anchor)) {
+      if (!_threadLocations.containsKey(_listSelection.anchor)) {
         _listSelection.anchor = null;
       }
     }
     _rowsDirty = false;
   }
 
-  Widget _buildList() {
-    _ensureRows();
-    final rows = _listRows;
-    final projects = _listProjects;
-    _syncSelectionSlide(MediaQuery.disableAnimationsOf(context));
-    if (rows.isEmpty && _speedQuery.isEmpty) {
-      if (_workspace.sidebarHost case final host?) {
-        return _buildNoProjectsOn(host);
-      }
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Text(
-          context.l10n.sidebarNoAgentsYet,
-          textAlign: TextAlign.center,
-          style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+  void _toggleExpandedGroup(String groupId) {
+    final expanding = !_workspace.isExpanded(groupId);
+    _workspace.toggleExpanded(groupId);
+    if (!expanding) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_listScroll.hasClients) return;
+      final headerIndex = _rowIndices[ValueKey(groupId)];
+      final moreIndex = _rowIndices[ValueKey('$groupId.more')];
+      if (headerIndex == null || moreIndex == null) return;
+      final position = _listScroll.position;
+      final view = position.viewportDimension;
+      final headerTop = _rowOffsets[headerIndex];
+      final moreBottom = _rowOffsets[moreIndex + 1] + _listBottomPadding;
+      if (moreBottom <= position.pixels + view) return;
+      final desired = math.min(headerTop, moreBottom - view);
+      final target = desired.clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if ((target - position.pixels).abs() < 1) return;
+      unawaited(
+        position.animateTo(
+          target,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
         ),
       );
-    }
-    return Focus(
-      focusNode: _listFocus,
-      onKeyEvent: _onListKey,
-      child: _Slot(
-        slot: _listSlot,
-        slots: _slots,
-        child: GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: () {
-            _listFocus.requestFocus();
-            listClear();
-          },
-          // Faded out towards an edge scrolled past, as the conversation's
-          // list is. Keep the sliding highlight outside ScrollEdgeFade and in
-          // its own RepaintBoundary so animating frames never repaint the
-          // shader mask or list rows.
-          child: ClipRect(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: RepaintBoundary(
-                      child: ListenableBuilder(
-                        listenable: _selectionSlideDone,
-                        builder: (context, _) => _selectionSliding
-                            ? _buildSelectionSlide(context, foreground: false)
-                            : const SizedBox.shrink(),
+    });
+  }
+
+  Widget _buildScrollSection(_ListRow section) {
+    final items = section.sectionRows!;
+    final controller = _sectionScrollFor(section.group.id);
+    final spot = _spot;
+    return ScrollEdgeFade(
+      fadeLength: 18,
+      child: ListView.builder(
+        key: ValueKey('sidebar.sectionList.${section.group.id}'),
+        controller: controller,
+        primary: false,
+        padding: EdgeInsets.zero,
+        itemCount: items.length,
+        itemExtent: _rowHeight,
+        itemBuilder: (context, index) {
+          final item = items[index];
+          if (item.linked != null) {
+            return KeyedSubtree(key: item.key, child: _buildLinkedRow(item));
+          }
+          if (item.kind == _ListRowKind.more) {
+            return KeyedSubtree(key: item.key, child: _buildMoreRow(item));
+          }
+          final thread = item.thread!;
+          final child = _buildRow(
+            thread,
+            section.group,
+            asideLine: item.asideLine,
+          );
+          final before = identical(spot?.before, thread);
+          final after = identical(spot?.after, thread);
+          if (!before && !after) {
+            return KeyedSubtree(key: item.key, child: child);
+          }
+          return Stack(
+            key: item.key,
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(child: child),
+              if (before)
+                const Positioned(top: 0, left: 0, right: 0, child: _DropLine()),
+              if (after)
+                const Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  child: _DropLine(),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildList() => LayoutBuilder(
+    builder: (context, constraints) {
+      final height = constraints.maxHeight;
+      if (height.isFinite &&
+          height > 0 &&
+          (_listViewportHeight == null ||
+              (height - _listViewportHeight!).abs() > 0.5)) {
+        _listViewportHeight = height;
+        _rowsDirty = true;
+      }
+      _ensureRows();
+      final rows = _listRows;
+      final projects = _listProjects;
+      _syncSelectionSlide(MediaQuery.disableAnimationsOf(context));
+      if (rows.isEmpty && _speedQuery.isEmpty) {
+        if (_filteredDesktop case final host?) {
+          return _buildNoLinkedProjects(host);
+        }
+        if (_workspace.hasSidebarTagFilter) {
+          return _buildNoTagMatches();
+        }
+        if (_workspace.sidebarHost case final host?) {
+          return _buildNoProjectsOn(host);
+        }
+        return Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            context.l10n.sidebarNoAgentsYet,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+          ),
+        );
+      }
+      return Focus(
+        focusNode: _listFocus,
+        onKeyEvent: _onListKey,
+        child: _Slot(
+          slot: _listSlot,
+          slots: _slots,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: () {
+              _listFocus.requestFocus();
+              listClear();
+            },
+            // Faded out towards an edge scrolled past, as the conversation's
+            // list is. Keep the sliding highlight outside ScrollEdgeFade and in
+            // its own RepaintBoundary so animating frames never repaint the
+            // shader mask or list rows.
+            child: ClipRect(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: RepaintBoundary(
+                        child: ListenableBuilder(
+                          listenable: _selectionSlideDone,
+                          builder: (context, _) => _selectionSliding
+                              ? _buildSelectionSlide(context, foreground: false)
+                              : const SizedBox.shrink(),
+                        ),
                       ),
                     ),
                   ),
-                ),
-                RepaintBoundary(
-                  child: ScrollEdgeFade(
-                    child: ListView.builder(
-                      controller: _listScroll,
-                      padding: const EdgeInsets.only(bottom: 12),
-                      itemCount: rows.length,
-                      itemExtentBuilder: (index, _) =>
-                          index < rows.length ? rows[index].extent : null,
-                      findChildIndexCallback: (key) => _rowIndices[key],
-                      itemBuilder: (context, index) {
-                        final row = rows[index];
-                        final child = switch (row.kind) {
-                          _ListRowKind.header => _Slot(
-                            slot: row.group.id,
-                            slots: _slots,
-                            child: _buildHeader(row.group, projects),
-                          ),
-                          _ListRowKind.thread => _buildRow(
-                            row.thread!,
-                            row.group,
-                            aside: row.aside,
-                          ),
-                          _ListRowKind.linked => _buildMergedLinkedRow(
-                            row.linked!,
-                            showProject:
-                                !row.group.isProject ||
-                                (row.aside &&
-                                    row.linked!.project !=
-                                        row.group.linkedProject),
-                            aside: row.aside,
-                          ),
-                          _ListRowKind.pinZone => _PinZone(
-                            height: _rowHeight,
-                            active: _spot?.group.id == row.group.id,
-                          ),
-                          _ListRowKind.more => _MoreRow(
-                            count: row.more!.count,
-                            aside: row.aside,
-                            onTap: () =>
-                                _workspace.toggleExpanded(row.more!.group),
-                          ),
-                        };
-                        final spot = _spot;
-                        final before =
-                            (row.thread != null &&
-                                identical(spot?.before, row.thread)) ||
-                            (row.kind == _ListRowKind.header &&
-                                row.group.project != null &&
-                                _projectSpot ==
-                                    projects.indexOf(row.group.project!));
-                        final after =
-                            (row.thread != null &&
-                                identical(spot?.after, row.thread)) ||
-                            (row.kind == _ListRowKind.header &&
-                                spot != null &&
-                                spot.group.id == row.group.id &&
-                                spot.before == null &&
-                                spot.after == null &&
-                                row.group.threads.isNotEmpty) ||
-                            (index == rows.length - 1 &&
-                                _projectSpot == projects.length);
-                        return Stack(
-                          key: row.key,
-                          clipBehavior: Clip.none,
-                          children: [
-                            Positioned.fill(child: child),
-                            if (before)
-                              const Positioned(
-                                top: 0,
-                                left: 0,
-                                right: 0,
-                                child: _DropLine(),
-                              ),
-                            if (after)
-                              const Positioned(
-                                bottom: 0,
-                                left: 0,
-                                right: 0,
-                                child: _DropLine(),
-                              ),
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                ),
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: RepaintBoundary(
-                      child: ListenableBuilder(
-                        listenable: _selectionSlideDone,
-                        builder: (context, _) => _selectionSliding
-                            ? _buildSelectionSlide(context, foreground: true)
-                            : const SizedBox.shrink(),
+                  RepaintBoundary(
+                    child: ScrollEdgeFade(
+                      child: ListView.builder(
+                        controller: _listScroll,
+                        padding: const EdgeInsets.only(
+                          bottom: _listBottomPadding,
+                        ),
+                        itemCount: rows.length,
+                        itemExtentBuilder: (index, _) =>
+                            index < rows.length ? rows[index].extent : null,
+                        findChildIndexCallback: (key) => _rowIndices[key],
+                        itemBuilder: (context, index) {
+                          final row = rows[index];
+                          final child = switch (row.kind) {
+                            _ListRowKind.header => _Slot(
+                              slot: row.group.id,
+                              slots: _slots,
+                              child: _buildHeader(row.group, projects),
+                            ),
+                            _ListRowKind.thread => _buildRow(
+                              row.thread!,
+                              row.group,
+                              asideLine: row.asideLine,
+                            ),
+                            _ListRowKind.linked => _buildLinkedRow(row),
+                            _ListRowKind.scrollSection => _buildScrollSection(
+                              row,
+                            ),
+                            _ListRowKind.pinZone => _PinZone(
+                              height: _rowHeight,
+                              active: _spot?.group.id == row.group.id,
+                            ),
+                            _ListRowKind.more => _buildMoreRow(row),
+                          };
+                          final spot = _spot;
+                          final before =
+                              (row.thread != null &&
+                                  identical(spot?.before, row.thread)) ||
+                              (row.kind == _ListRowKind.header &&
+                                  row.group.project != null &&
+                                  _projectSpot ==
+                                      projects.indexOf(row.group.project!));
+                          final after =
+                              (row.thread != null &&
+                                  identical(spot?.after, row.thread)) ||
+                              (row.kind == _ListRowKind.header &&
+                                  spot != null &&
+                                  spot.group.id == row.group.id &&
+                                  spot.before == null &&
+                                  spot.after == null &&
+                                  row.group.threads.isNotEmpty) ||
+                              (index == rows.length - 1 &&
+                                  _projectSpot == projects.length);
+                          final indent = _rowIndent(row.group);
+                          return Stack(
+                            key: row.key,
+                            clipBehavior: Clip.none,
+                            children: [
+                              Positioned.fill(left: indent, child: child),
+                              if (before)
+                                Positioned(
+                                  top: 0,
+                                  left: indent,
+                                  right: 0,
+                                  child: const _DropLine(),
+                                ),
+                              if (after)
+                                Positioned(
+                                  bottom: 0,
+                                  left: indent,
+                                  right: 0,
+                                  child: const _DropLine(),
+                                ),
+                            ],
+                          );
+                        },
                       ),
                     ),
                   ),
-                ),
-              ],
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: RepaintBoundary(
+                        child: ListenableBuilder(
+                          listenable: _selectionSlideDone,
+                          builder: (context, _) => _selectionSliding
+                              ? _buildSelectionSlide(context, foreground: true)
+                              : const SizedBox.shrink(),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      ),
+      );
+    },
+  );
+
+  Widget _buildMoreRow(_ListRow row) {
+    final more = row.more!;
+    final line = row.asideLine;
+    final toggle = _MoreRow(
+      label: more.count == 0
+          ? context.l10n.sidebarShowLess
+          : context.l10n.sidebarShowMore(more.count),
+      aside: more.aside,
+      height: row.extent,
+      onTap: () => _toggleExpandedGroup(more.group),
     );
+    return line == null
+        ? toggle
+        : CustomPaint(
+            foregroundPainter: SidebarAsideTreeLinePainter(
+              line: line,
+              color: _ThreadRow._asideTreeLineColor(),
+            ),
+            child: toggle,
+          );
   }
 
   Widget _buildHeader(_Group group, List<Project> projects) {
@@ -2519,11 +3484,7 @@ class _SidebarState extends State<Sidebar>
     final linked = group.linkedProject;
     final collapsible = _collapsible(group);
     final header = _GroupHeader(
-      label: group.label,
-      count: group.threads.length + group.linkedSessions.length,
-      project: project,
-      projectPath: linked?.info.path,
-      showFullTitleOnHover: group.isProject && _allHosts,
+      group: group,
       // Every host's together: how each remote project's host is, which
       // the heading does not say then.
       host: switch (project?.host) {
@@ -2534,7 +3495,7 @@ class _SidebarState extends State<Sidebar>
       statuses: _collapsed(group) ? _groupStatuses(group) : const {},
       light: !collapsible,
       // As a row clicked: the list has the keys then (its speed search).
-      onToggle: collapsible
+      onToggle: collapsible && !_searchingLinked
           ? () {
               _listFocus.requestFocus();
               _workspace.toggleCollapsed(group.id);
@@ -2573,14 +3534,29 @@ class _SidebarState extends State<Sidebar>
               _collapsed(group) &&
               (_showingLinked
                   ? group.linkedSessions.any(
-                      (row) => row.withChildren.any(_isLinkedSelected),
+                      (row) => row.withChildren.any(_isLinkedOpen),
                     )
-                  : group.threads.contains(_current))),
-      pinned: _isPinnedProject(group),
-      icon: project == null
-          ? (linked == null
-                ? null
-                : _linkedProjectIcon(linked.info, _workspace))
+                  : _groupContains(group, _current))),
+      pinned: project != null
+          ? _workspace.isPinnedProject(project)
+          : linked?.info.pinned ?? false,
+      icon: group.folder
+          ? SizedBox.square(
+              dimension: _HeaderIcon.extent,
+              child: Center(
+                child: Icon(
+                  _collapsed(group)
+                      ? Icons.folder_outlined
+                      : Icons.folder_open_outlined,
+                  size: _HeaderIcon.iconSize * ProjectIconView.glyphScale,
+                  color: AppColors.textMuted,
+                ),
+              ),
+            )
+          : linked != null
+          ? _linkedProjectIcon(linked.info, _workspace)
+          : project == null
+          ? null
           : _Slot(
               slot: _iconSlot(project),
               slots: _slots,
@@ -2593,7 +3569,11 @@ class _SidebarState extends State<Sidebar>
     );
     // Projects are ordered by dragging their headers, where there are
     // several to order.
-    if (project == null || projects.length < 2) return header;
+    if (project == null ||
+        projects.length < 2 ||
+        _grouping == SidebarGrouping.folders) {
+      return header;
+    }
     return _ProjectDragSource(
       onStart: () => setState(() => _draggedProject = project),
       onUpdate: (position) => _moveProjectDrag(position, projects),
@@ -2602,15 +3582,19 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
-  Widget _buildRow(AgentThread thread, _Group group, {bool aside = false}) =>
-      switch (widget.stashes) {
-        // Linked to one, or done with it, meanwhile.
-        final stashes? => ListenableBuilder(
-          listenable: stashes.changes,
-          builder: (context, _) => _buildThreadRow(thread, group, aside: aside),
-        ),
-        null => _buildThreadRow(thread, group, aside: aside),
-      };
+  Widget _buildRow(
+    AgentThread thread,
+    _Group group, {
+    SidebarAsideLine? asideLine,
+  }) => switch (widget.stashes) {
+    // Linked to one, or done with it, meanwhile.
+    final stashes? => ListenableBuilder(
+      listenable: stashes.changes,
+      builder: (context, _) =>
+          _buildThreadRow(thread, group, asideLine: asideLine),
+    ),
+    null => _buildThreadRow(thread, group, asideLine: asideLine),
+  };
 
   /// The model [thread] runs on, by its upstream and name: its session's,
   /// open, else the one it opens with again (#245).
@@ -2635,17 +3619,51 @@ class _SidebarState extends State<Sidebar>
   Widget _buildThreadRow(
     AgentThread thread,
     _Group group, {
-    bool aside = false,
+    SidebarAsideLine? asideLine,
   }) {
+    final aside = asideLine != null;
     final isSlideTarget =
         _selectionSliding && identical(thread, _selectionThread);
+    final projectIconData = switch (_workspace.iconOf(thread.project)) {
+      null when _workspace.workspaceOf(thread.project) != null => (
+        widget: Icon(
+          Codicons.folderLibrary,
+          size: 12,
+          color: AppColors.textFaint,
+        ),
+        size: 12.0,
+      ),
+      null => null,
+      final icon => (
+        widget: ProjectIconView(
+          icon: icon,
+          library: _workspace.icons,
+          size: 14,
+          color: AppColors.textFaint,
+        ),
+        size: 14.0,
+      ),
+    };
     return ListenableBuilder(
       listenable: isSlideTarget ? _selectionSlideDone : _neverNotify,
       builder: (context, _) => _ThreadRow(
         thread: thread,
-        status: _statusOf(thread),
+        indicator: _indicatorOf(thread),
         model: () => _modelOf(thread),
         height: _rowHeight,
+        tags: _workspace.tagsOf(thread),
+        allTags: _workspace.threadTags,
+        hasTag: _workspace.hasThreadTag,
+        onToggleTagAll: (threads, tagId, applied) =>
+            _workspace.setThreadTagAll(threads, tagId, applied),
+        onOpenTagPicker: (targets, anchor, {required bool closeOnCreate}) =>
+            ThreadTagPicker.open(
+              context,
+              workspace: _workspace,
+              targets: targets,
+              anchor: anchor,
+              closeOnCreate: closeOnCreate,
+            ),
         stashes: switch ((widget.stashes, thread.id)) {
           (final stashes?, final session?) => stashes.of(session),
           _ => const [],
@@ -2667,7 +3685,6 @@ class _SidebarState extends State<Sidebar>
         focusedItem: identical(_listSelection.focused, thread),
         focused: _listFocus.hasFocus,
         menuTargets: () => _targetsFor(thread),
-        onContextMenu: () => _rowContext(thread),
         onPinAll: (threads, pinned) => _workspace.setPinnedAll(threads, pinned),
         onArchiveAll: (threads, archived) =>
             _workspace.setArchivedAll(threads, archived),
@@ -2680,21 +3697,8 @@ class _SidebarState extends State<Sidebar>
             (group.project == null && group.archivedOf == null) ||
             (aside && _workspace.parentOf(thread)?.project != thread.project),
         showTime: SidebarTimes.shown.value,
-        showAgentIcon: _workspace.codexAgentEnabled,
-        projectIcon: switch (_workspace.iconOf(thread.project)) {
-          null when _workspace.workspaceOf(thread.project) != null => Icon(
-            Codicons.folderLibrary,
-            size: 12,
-            color: AppColors.textFaint,
-          ),
-          null => null,
-          final icon => ProjectIconView(
-            icon: icon,
-            library: _workspace.icons,
-            size: 14,
-            color: AppColors.textFaint,
-          ),
-        },
+        projectIcon: projectIconData?.widget,
+        projectIconSize: projectIconData?.size ?? 14.0,
         renaming: identical(thread, _renaming),
         onTap: () => _handleRowTap(thread),
         onRename: () => setState(() => _renaming = thread),
@@ -2702,6 +3706,10 @@ class _SidebarState extends State<Sidebar>
           if (title != null) _workspace.rename(thread, title);
           setState(() => _renaming = null);
         },
+        canSummarizeTitle: () => _workspace.canSummarizeTitle(thread),
+        onSummarizeTitle: () => _workspace.summarizeTitle(thread),
+        onRegenerateTitle: () => unawaited(_summarizeTitle(thread)),
+        summarizingTitle: _summarizing.contains(thread),
         onPin: () => _workspace.setPinned(thread, !thread.pinned),
         onArchive: () => _workspace.setArchived(thread, !thread.archived),
         onFork: () => unawaited(
@@ -2709,6 +3717,7 @@ class _SidebarState extends State<Sidebar>
             if (forked != null && mounted) _open(forked);
           }),
         ),
+        asideLine: asideLine,
         onDetach: aside ? () => _workspace.detach(thread) : null,
         asides: switch (_asides[thread]?.length) {
           final count? when !aside => (
@@ -2721,6 +3730,30 @@ class _SidebarState extends State<Sidebar>
         onDelete: () => _delete([thread]),
       ),
     );
+  }
+
+  Future<void> _summarizeTitle(AgentThread thread) async {
+    if (!_summarizing.add(thread)) return;
+    final renameVersion = thread.manualRenameVersion;
+    setState(() {});
+    String? title;
+    try {
+      title = await _workspace.summarizeTitle(thread);
+    } on Object {
+      title = null;
+    }
+    if (!mounted) return;
+    setState(() => _summarizing.remove(thread));
+    if (_renaming == thread ||
+        thread.manualRenameVersion != renameVersion ||
+        !_workspace.threads.contains(thread)) {
+      return;
+    }
+    if (title != null) {
+      _workspace.rename(thread, title);
+    } else {
+      showNoticeToast(context, context.l10n.chatTitleSummarizeFailed);
+    }
   }
 
   // --- A project's menu ------------------------------------------------------
@@ -2993,7 +4026,7 @@ class _SidebarState extends State<Sidebar>
       threads.isNotEmpty &&
       threads.every(
         (thread) =>
-            _threadIndices.containsKey(thread) &&
+            _threadLocations.containsKey(thread) &&
             !thread.archived &&
             _workspace.parentOf(thread) == null &&
             (group.pinned || group.project == thread.project),
@@ -3031,6 +4064,25 @@ class _SidebarState extends State<Sidebar>
         row.aside) {
       return null;
     }
+    if (row.kind == _ListRowKind.scrollSection) {
+      final items = row.sectionRows;
+      if (items == null || items.isEmpty) return null;
+      final sectionScroll = _sectionScrolls[group.id];
+      final innerOffset = sectionScroll != null && sectionScroll.hasClients
+          ? sectionScroll.offset
+          : 0.0;
+      final innerY = (y - _rowOffsets[index]) + innerOffset;
+      final innerIndex = (innerY / _rowHeight).floor();
+      if (innerIndex < 0 || innerIndex >= items.length) return null;
+      final innerRow = items[innerIndex];
+      final thread = innerRow.thread;
+      if (innerRow.aside || thread == null || threads.contains(thread)) {
+        return null;
+      }
+      return innerY < innerIndex * _rowHeight + _rowHeight / 2
+          ? _Spot(group, before: thread)
+          : _Spot(group, after: thread);
+    }
     final thread = row.thread;
     if (thread == null) return _Spot(group);
     if (threads.contains(thread)) return null;
@@ -3044,33 +4096,66 @@ class _SidebarState extends State<Sidebar>
     _autoScroll = null;
   }
 
-  double _scrollStep(Offset? position) {
+  ({ScrollController controller, double step})? _scrollStep(Offset? position) {
     final list = _box(_listSlot);
-    if (position == null || list == null || !_listScroll.hasClients) return 0;
+    if (position == null || list == null || !_listScroll.hasClients) {
+      return null;
+    }
     final at = list.globalToLocal(position);
-    if (!(Offset.zero & list.size).contains(at)) return 0;
+    if (!(Offset.zero & list.size).contains(at)) return null;
+    if (_projectDragPosition == null) {
+      final y = at.dy + _listScroll.offset;
+      final index = _rowAt(y);
+      if (index != null &&
+          _listRows[index].kind == _ListRowKind.scrollSection) {
+        final sectionScroll = _sectionScrolls[_listRows[index].group.id];
+        if (sectionScroll != null && sectionScroll.hasClients) {
+          final sectionTop = _rowOffsets[index] - _listScroll.offset;
+          final sectionBottom = _rowOffsets[index + 1] - _listScroll.offset;
+          const innerEdge = 24.0;
+          final topDist = at.dy - sectionTop;
+          if (topDist >= 0 && topDist < innerEdge && sectionScroll.offset > 0) {
+            return (
+              controller: sectionScroll,
+              step: -10 * (1 - topDist / innerEdge),
+            );
+          }
+          final bottomDist = sectionBottom - at.dy;
+          if (bottomDist >= 0 &&
+              bottomDist < innerEdge &&
+              sectionScroll.offset < sectionScroll.position.maxScrollExtent) {
+            return (
+              controller: sectionScroll,
+              step: 10 * (1 - bottomDist / innerEdge),
+            );
+          }
+        }
+      }
+    }
     const edge = 32.0;
-    if (at.dy < edge && _listScroll.offset > 0) return -12 * (1 - at.dy / edge);
+    if (at.dy < edge && _listScroll.offset > 0) {
+      return (controller: _listScroll, step: -12 * (1 - at.dy / edge));
+    }
     final bottom = list.size.height - at.dy;
     if (bottom < edge &&
         _listScroll.offset < _listScroll.position.maxScrollExtent) {
-      return 12 * (1 - bottom / edge);
+      return (controller: _listScroll, step: 12 * (1 - bottom / edge));
     }
-    return 0;
+    return null;
   }
 
   void _updateAutoScroll(Offset? position) {
-    if (_scrollStep(position) == 0) {
+    if (_scrollStep(position) == null) {
       _stopAutoScroll();
       return;
     }
     _autoScroll ??= Timer.periodic(const Duration(milliseconds: 16), (_) {
       if (!mounted) return _stopAutoScroll();
-      final step = _scrollStep(_dragPosition ?? _projectDragPosition);
-      if (step == 0) return _stopAutoScroll();
-      final scroll = _listScroll.position;
-      _listScroll.jumpTo(
-        (scroll.pixels + step).clamp(0.0, scroll.maxScrollExtent),
+      final move = _scrollStep(_dragPosition ?? _projectDragPosition);
+      if (move == null) return _stopAutoScroll();
+      final scroll = move.controller.position;
+      move.controller.jumpTo(
+        (scroll.pixels + move.step).clamp(0.0, scroll.maxScrollExtent),
       );
       if (_projectDragPosition case final at?) {
         _moveProjectDrag(at, _projectDragProjects);
@@ -3082,12 +4167,11 @@ class _SidebarState extends State<Sidebar>
 
   /// Several projects in the sidebar: their groups fold.
   bool get _projectsShown {
-    var count = _workspace.sidebarProjectsHere.length;
-    if (widget.linkedDesktop case final link? when _allHosts) {
-      for (final host in link.hosts) {
-        count += link.stateOf(host.id)?.projects.length ?? 0;
-        if (count > 1) return true;
-      }
+    var count = _filteredDesktop == null
+        ? _workspace.sidebarProjectsHere.length
+        : 0;
+    for (final (_, state) in _linkedStates()) {
+      count += state.projects.length;
     }
     return count > 1;
   }
@@ -3106,39 +4190,34 @@ class _SidebarState extends State<Sidebar>
 
   /// The archived toggle, when there are archived agents, an update's
   /// button, and the settings' gear.
-  Widget _buildFooter({bool linked = false}) {
+  Widget _buildFooter() {
     final updates = widget.updates;
     final onUpdate = widget.onUpdate;
-    if (updates == null || onUpdate == null) {
-      return _buildFooterRow(null, linked: linked);
-    }
+    if (updates == null || onUpdate == null) return _buildFooterRow(null);
     return ListenableBuilder(
       listenable: updates,
       builder: (context, _) => _buildFooterRow(
         updates.pending
             ? _UpdateButton(updates: updates, onTap: onUpdate)
             : null,
-        linked: linked,
       ),
     );
   }
 
-  Widget _buildFooterRow(Widget? update, {required bool linked}) {
+  Widget _buildFooterRow(Widget? update) {
+    // This computer's archived agents and setup checklist are not of a
+    // linked computer's list.
+    final linked = _filteredDesktop != null;
     final count = linked ? 0 : _archivedCount;
     final setup = linked ? null : widget.setup;
     final settings = widget.onOpenSettings;
     if (count == 0 && settings == null && update == null && setup == null) {
       return const SizedBox.shrink();
     }
-    // No line over it: the list fades out above it instead. Its buttons'
-    // middle where the row under the conversation's card has its own.
+    // No line over it: the list fades out above it instead. Equal outer
+    // inset on all sides, matching [Islands.gap].
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        6,
-        6,
-        6,
-        (Islands.belowHeight - _footerRowHeight) / 2,
-      ),
+      padding: const EdgeInsets.all(Islands.gap),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3150,33 +4229,107 @@ class _SidebarState extends State<Sidebar>
   /// The footer's buttons' row: the archived toggle's height.
   static const _footerRowHeight = 26.0;
 
+  BorderRadius _footerRowRadius(BuildContext context) =>
+      BorderRadius.circular(Islands.on(context) ? Islands.rowRadius : 4);
+
   Widget _buildFooterButtons(
     int count,
     VoidCallback? settings,
     Widget? update,
   ) {
-    // As high with the archived toggle as without: the buttons where the
-    // conversation's branch is beside it.
+    if (count == 0 && update == null && settings != null) {
+      return SizedBox(
+        height: _footerRowHeight,
+        child: _buildSettingsRow(settings),
+      );
+    }
+    final settingsButton = settings == null
+        ? null
+        : SidebarIconButton(
+            icon: Codicons.settingsGear,
+            tooltip: context.l10n.settingsTitle,
+            command: openSettingsCommandId,
+            borderRadius: _footerRowRadius(context),
+            onTap: settings,
+          );
     return SizedBox(
       height: _footerRowHeight,
       child: Row(
         children: [
-          Expanded(
-            child: count == 0
-                ? const SizedBox.shrink()
-                : _buildArchivedToggle(count),
-          ),
-          if (update != null) ...[const SizedBox(width: 4), update],
-          if (settings != null) ...[
-            const SizedBox(width: 4),
-            SidebarIconButton(
-              icon: Codicons.settingsGear,
-              tooltip: context.l10n.settingsTitle,
-              command: openSettingsCommandId,
-              onTap: settings,
-            ),
+          if (count > 0) ...[
+            Expanded(child: _buildArchivedToggle(count)),
+            if (update != null) ...[const SizedBox(width: 4), update],
+            if (settingsButton != null) ...[
+              const SizedBox(width: 4),
+              settingsButton,
+            ],
+          ] else ...[
+            ?update,
+            if (update != null && settingsButton != null) ...[
+              const Spacer(),
+              const SizedBox(width: 4),
+            ],
+            ?settingsButton,
           ],
         ],
+      ),
+    );
+  }
+
+  /// Full-width settings button shown when nothing else shares the footer
+  /// row, styled to match [_buildArchivedLabel].
+  Widget _buildSettingsRow(VoidCallback onTap) {
+    final label = context.l10n.settingsTitle;
+    return IdeHover(
+      message: ChatKeys.titleWithKey(
+        label,
+        openSettingsCommandId,
+        ChatKeys.chatLayout,
+      ),
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        label: label,
+        excludeSemantics: true,
+        onTap: onTap,
+        child: HoverBuilder(
+          cursor: SystemMouseCursors.click,
+          builder: (context, hovered) {
+            final fg = ThemeSurfaceStyle.current != null && hovered
+                ? AppColors.textPrimary
+                : AppColors.textMuted;
+            final radius = _footerRowRadius(context);
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.row,
+                hovered: hovered,
+                height: _footerRowHeight,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                borderRadius: radius,
+                fallbackDecoration: BoxDecoration(
+                  color: hovered ? AppColors.hover : Colors.transparent,
+                  borderRadius: radius,
+                ),
+                child: Row(
+                  children: [
+                    Icon(Codicons.settingsGear, size: 13, color: fg),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: fg, fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -3244,27 +4397,30 @@ class _SidebarState extends State<Sidebar>
   }
 
   Widget _buildArchivedLabel(int count, bool active) {
-    return Container(
+    final fg = ThemeSurfaceStyle.current != null && active
+        ? AppColors.textPrimary
+        : AppColors.textMuted;
+    final radius = _footerRowRadius(context);
+    return OpticalControlSurface(
+      tier: OpticalControlTier.row,
+      hovered: active,
       height: _footerRowHeight,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
+      borderRadius: radius,
+      fallbackDecoration: BoxDecoration(
         color: active ? AppColors.hover : Colors.transparent,
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: radius,
       ),
       child: Row(
         children: [
-          Icon(
-            Icons.inventory_2_outlined,
-            size: 13,
-            color: AppColors.textMuted,
-          ),
+          Icon(Icons.inventory_2_outlined, size: 13, color: fg),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               _showArchived
                   ? context.l10n.sidebarHideArchived
                   : context.l10n.sidebarArchivedCount(count),
-              style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+              style: TextStyle(color: fg, fontSize: 12),
             ),
           ),
         ],
@@ -3289,45 +4445,64 @@ class _SidebarState extends State<Sidebar>
   }
 }
 
-class _SelectionSlideDelegate extends FlowDelegate {
-  _SelectionSlideDelegate({required this.offsetOf, required super.repaint});
+/// Iconify `ci:chat` (Coolicons, 24x24).
+const _newChatIconSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="currentColor" stroke-linecap="round" '
+    'stroke-linejoin="round" stroke-width="2" '
+    'd="m5.6 19.92l1.524-1.219l.01-.008c.318-.255.479-.383.658-.474'
+    'q.241-.123.508-.178C8.499 18 8.706 18 9.122 18h8.681'
+    'c1.118 0 1.678 0 2.105-.218a2 2 0 0 0 .874-.874'
+    'C21 16.48 21 15.92 21 14.804V7.197c0-1.118 0-1.678-.218-2.105'
+    'a2 2 0 0 0-.875-.874C19.48 4 18.92 4 17.8 4H6.2'
+    'c-1.12 0-1.68 0-2.108.218a2 2 0 0 0-.874.874'
+    'C3 5.52 3 6.08 3 7.2v11.471c0 1.066 0 1.599.218 1.872'
+    'a1 1 0 0 0 .783.377c.35 0 .766-.334 1.599-1"/></svg>';
 
-  final double Function() offsetOf;
-
-  @override
-  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
-      BoxConstraints.tightFor(width: constraints.maxWidth);
-
-  @override
-  void paintChildren(FlowPaintingContext context) {
-    context.paintChild(
-      0,
-      transform: Matrix4.translationValues(0, offsetOf(), 0),
-    );
-  }
-
-  @override
-  bool shouldRepaint(_SelectionSlideDelegate oldDelegate) =>
-      oldDelegate.offsetOf != offsetOf;
-}
-
-class _NewAgentButton extends StatelessWidget {
+class _NewAgentButton extends StatefulWidget {
   const _NewAgentButton({required this.onTap});
 
+  /// Null while there is nowhere to make one.
   final VoidCallback? onTap;
+
+  static const _hoverShadows = [
+    BoxShadow(color: Color(0x7A000000), blurRadius: 5, offset: Offset(0, 2)),
+    BoxShadow(
+      color: Color(0x73000000),
+      blurRadius: 14,
+      spreadRadius: -4,
+      offset: Offset(0, 6),
+    ),
+  ];
+
+  @override
+  State<_NewAgentButton> createState() => _NewAgentButtonState();
+}
+
+class _NewAgentButtonState extends State<_NewAgentButton> {
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
-    // The agent sessions window's New Session button, as a little card on
-    // the window's base (the islands' color and outline), hovered as rows
-    // on a card are (the text's color faintly over it): a theme's widget
-    // or toolbar colors are of no part of the window, and can all but
-    // vanish or stand out of place. Its hover with the keys of New Agent,
-    // which does the same (a folder first, without one).
-    final enabled = onTap != null;
+    // 4-stop vertical gradient border with a top-only outer hairline backing
+    // the top highlight — leaves the sides and bottom completely untouched.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final enabled = widget.onTap != null;
     final foreground = enabled ? AppColors.text : AppColors.textFaint;
-    final card = AppColors.code;
-    final hover = Color.alphaBlend(AppColors.bubbleHover, card);
+    final rail = AppColors.background;
+    final baseCard = ThicknessBorderDecoration.controlSurface(
+      background: rail,
+      isDark: isDark,
+    );
+    final hoverCard = ThicknessBorderDecoration.controlSurface(
+      background: rail,
+      isDark: isDark,
+      hovered: true,
+    );
+    final style = ThemeSurfaceStyle.current;
+    final hc = themeColors.highContrast;
+
+    const radius = Islands.controlRadius;
     return IdeHover(
       message: ChatKeys.titleWithKey(
         context.l10n.sidebarNewAgent,
@@ -3337,31 +4512,76 @@ class _NewAgentButton extends StatelessWidget {
       excludeFromSemantics: true,
       child: HoverBuilder(
         cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        builder: (context, hovered) => GestureDetector(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            height: 30,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: BoxDecoration(
-              color: enabled && hovered ? hover : card,
-              borderRadius: BorderRadius.circular(Islands.controlRadius),
-              border: Border.all(color: Islands.border),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.add_rounded, size: 16, color: foreground),
-                SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    context.l10n.sidebarNewAgent,
-                    style: TextStyle(color: foreground, fontSize: 12.5),
-                  ),
+        builder: (context, over) {
+          final hovered = over && enabled;
+          final surface = hovered ? hoverCard : baseCard;
+          final content = Row(
+            children: [
+              SvgPicture.string(
+                _newChatIconSvg,
+                width: 16,
+                height: 16,
+                colorFilter: ColorFilter.mode(foreground, BlendMode.srcIn),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  context.l10n.sidebarNewAgent,
+                  style: TextStyle(color: foreground, fontSize: 12.5),
                 ),
-              ],
+              ),
+            ],
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
+            onTapUp: (_) => setState(() => _pressed = false),
+            onTapCancel: () => setState(() => _pressed = false),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              transform: Matrix4.translationValues(0, _pressed ? 0.5 : 0, 0),
+              child: style != null
+                  ? OpticalHoverRim(
+                      scale: SpecularScale.compact,
+                      borderRadius: BorderRadius.circular(radius),
+                      enabled: !hc,
+                      showStaticRim: true,
+                      staticRimTopColor: const Color(0x1EFFFFFF),
+                      staticRimBottomColor: const Color(0x0BFFFFFF),
+                      showInnerTopHighlight: true,
+                      outsetShadows: hc
+                          ? null
+                          : (hovered ? _NewAgentButton._hoverShadows : null),
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      backgroundDuration: const Duration(milliseconds: 120),
+                      backgroundGradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: hovered
+                            ? [
+                                style.glassButtonHoverTop,
+                                style.glassButtonHoverBottom,
+                              ]
+                            : [style.glassButtonTop, style.glassButtonBottom],
+                      ),
+                      child: content,
+                    )
+                  : Container(
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      decoration: ThicknessBorderDecoration.fromSurface(
+                        color: surface,
+                        borderRadius: radius,
+                        isDark: isDark,
+                        emphasized: hovered,
+                      ),
+                      child: content,
+                    ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -3465,13 +4685,9 @@ class _NavRow extends StatelessWidget {
 
 class _GroupHeader extends StatelessWidget {
   const _GroupHeader({
-    required this.label,
-    required this.count,
+    required this.group,
     required this.collapsed,
     required this.onToggle,
-    this.project,
-    this.projectPath,
-    this.showFullTitleOnHover = false,
     this.host,
     this.statuses = const {},
     this.light = false,
@@ -3487,14 +4703,8 @@ class _GroupHeader extends StatelessWidget {
     this.added = const [],
   });
 
-  final String label;
-  final int count;
-  final Project? project;
-  final String? projectPath;
-  final bool showFullTitleOnHover;
+  final _Group group;
   final bool collapsed;
-
-  bool get _isProject => project != null || projectPath != null;
 
   /// The remote project's host, where the heading does not say how it is
   /// (All): its dot after the name while it is not connected, the name
@@ -3503,7 +4713,7 @@ class _GroupHeader extends StatelessWidget {
 
   /// Folded, how many of its agents are at work, waiting on the user, or
   /// finished unseen (see [_SidebarState._groupStatuses]).
-  final Map<ThreadStatus, int> statuses;
+  final Map<ThreadIndicator, int> statuses;
 
   /// The characters of its name the speed search matches.
   final List<int>? speedMatch;
@@ -3572,6 +4782,8 @@ class _GroupHeader extends StatelessWidget {
   }
 
   Widget _build(BuildContext context, SidebarMenuState? menu) {
+    final project = group.project;
+    final interactive = group.isProject || group.folder;
     final header = HoverBuilder(
       cursor: onToggle == null ? MouseCursor.defer : SystemMouseCursors.click,
       builder: (context, hovered) {
@@ -3582,12 +4794,16 @@ class _GroupHeader extends StatelessWidget {
           onSecondaryTapUp: menu == null
               ? null
               : (details) => menu.open(details.globalPosition),
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: (active || dragged || located) && interactive,
+            selected: (located || (menu?.isOpen ?? false)) && interactive,
+            enabled: interactive,
             height: 26,
             margin: const EdgeInsets.only(top: 6),
             padding: EdgeInsets.only(left: light ? 6 : 4, right: 2),
-            decoration: BoxDecoration(
-              color: (active || dragged || located) && _isProject
+            fallbackDecoration: BoxDecoration(
+              color: (active || dragged || located) && interactive
                   ? AppColors.hover
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(5),
@@ -3621,9 +4837,9 @@ class _GroupHeader extends StatelessWidget {
                               opacity: host.down ? 0.55 : 1,
                               child: child,
                             ),
-                            child: _label(),
+                            child: _label(project),
                           ),
-                          null => _label(),
+                          null => _label(project),
                         },
                       ),
                       if (host case final host?)
@@ -3658,11 +4874,14 @@ class _GroupHeader extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (collapsed && !light && count > 0)
+                if (collapsed &&
+                    !light &&
+                    group.summaryThreads.length + group.linkedSessions.length >
+                        0)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
                     child: Text(
-                      '$count',
+                      '${group.summaryThreads.length + group.linkedSessions.length}',
                       style: TextStyle(
                         color: AppColors.textFaint,
                         fontSize: 11,
@@ -3680,7 +4899,7 @@ class _GroupHeader extends StatelessWidget {
                   _newDragged(
                     SidebarIconButton(
                       icon: Icons.add_rounded,
-                      tooltip: context.l10n.sidebarNewAgentIn(label),
+                      tooltip: context.l10n.sidebarNewAgentIn(group.label),
                       size: 20,
                       onTap: onCreate,
                     ),
@@ -3694,26 +4913,29 @@ class _GroupHeader extends StatelessWidget {
     return header;
   }
 
-  /// Folded, what its agents are doing, as their rows would say: a spinner
-  /// while any is at work, and the dot of the one that most needs
-  /// attention (waiting on a question, else finished unseen). How many of
-  /// each over them.
+  /// One activity mark and the most urgent attention dot. The hover
+  /// includes separate counts for agents and background commands.
   Widget? _hiddenStatus(BuildContext context) {
     if (!collapsed || statuses.isEmpty) return null;
     final l10n = context.l10n;
     final told = [
-      for (final (status, label) in [
-        (ThreadStatus.running, l10n.sidebarRunning),
-        (ThreadStatus.needsInput, l10n.sidebarNeedsInput),
-        (ThreadStatus.unread, l10n.sidebarUnread),
+      for (final indicator in [
+        ThreadIndicator.running,
+        ThreadIndicator.command,
+        ThreadIndicator.needsInput,
+        ThreadIndicator.unread,
       ])
-        if (statuses[status] case final count?) '$label $count',
+        if (statuses[indicator] case final count?)
+          '${indicator.label(l10n)} $count',
     ].join(' · ');
-    final dot = statuses.containsKey(ThreadStatus.needsInput)
-        ? ThreadStatus.needsInput
-        : statuses.containsKey(ThreadStatus.unread)
-        ? ThreadStatus.unread
-        : null;
+    final activity = const [
+      ThreadIndicator.running,
+      ThreadIndicator.command,
+    ].where(statuses.containsKey).firstOrNull;
+    final dot = const [
+      ThreadIndicator.needsInput,
+      ThreadIndicator.unread,
+    ].where(statuses.containsKey).firstOrNull;
     return _RowHover(
       content: (context) => Text(told),
       child: Semantics(
@@ -3721,40 +4943,38 @@ class _GroupHeader extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (statuses.containsKey(ThreadStatus.running))
-              const StatusIndicator(ThreadStatus.running),
-            if (dot != null) ...[
-              if (statuses.containsKey(ThreadStatus.running))
-                const SizedBox(width: 5),
-              StatusIndicator(dot),
-            ],
+            if (activity != null) StatusIndicator.from(activity),
+            if (activity != null && dot != null) const SizedBox(width: 5),
+            if (dot != null) StatusIndicator.from(dot),
           ],
         ),
       ),
     );
   }
 
-  Widget _label() {
-    final project = this.project;
+  Widget _label(Project? project) {
+    final directory = group.isProject || group.folder;
     final label = Text.rich(
-      ideSpeedSpan(this.label, speedMatch ?? const []),
+      ideSpeedSpan(group.label, speedMatch ?? const []),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        color: _isProject ? AppColors.text : AppColors.textMuted,
-        fontSize: _isProject ? 12.5 : 11.5,
+        color: directory ? AppColors.text : AppColors.textMuted,
+        fontSize: directory ? 12.5 : 11.5,
         fontWeight: FontWeight.w500,
       ),
     );
-    final title = showFullTitleOnHover ? this.label : null;
     if (project == null) {
-      final path = projectPath;
-      return path == null
-          ? label
-          : _RowHover(
-              content: (context) => Text([?title, path].join('\n')),
-              child: label,
-            );
+      final path = group.folderPath ?? group.linkedProject?.info.path;
+      if (path == null) return label;
+      return _RowHover(
+        content: (context) => Text(path),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          widthFactor: 1,
+          child: label,
+        ),
+      );
     }
     if (folders case final folders?) {
       // A workspace: how many folders after its name, which they are over
@@ -3763,7 +4983,6 @@ class _GroupHeader extends StatelessWidget {
       return _RowHover(
         content: (context) => Text(
           [
-            ?title,
             context.l10n.workspaceHover(
               folders.map(RemoteLocation.nameOf).join(', '),
             ),
@@ -3799,11 +5018,7 @@ class _GroupHeader extends StatelessWidget {
       final color = AppColors.textFaint;
       return _RowHover(
         content: (context) => Text(
-          [
-            ?title,
-            project.path,
-            for (final folder in added) '+ $folder',
-          ].join('\n'),
+          [project.path, for (final folder in added) '+ $folder'].join('\n'),
         ),
         child: Align(
           alignment: Alignment.centerLeft,
@@ -3853,7 +5068,6 @@ class _GroupHeader extends StatelessWidget {
         return _RowHover(
           content: (context) => Text(
             [
-              ?title,
               project.root,
               context.l10n.remoteProjectTooltip(
                 RemoteLocation.reachedBy(host),
@@ -4109,22 +5323,54 @@ class _PinZone extends StatelessWidget {
   final bool active;
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: height,
-    margin: const EdgeInsets.only(top: 2),
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      color: active ? AppColors.hover : Colors.transparent,
-      border: Border.all(
-        color: active ? themeColors['focusBorder'] : AppColors.partBorder,
+  Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(5);
+    if (style != null) {
+      return OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: active,
+        selected: active,
+        enableHoverRim: false,
+        height: height,
+        margin: const EdgeInsets.only(top: 2),
+        alignment: Alignment.center,
+        borderRadius: radius,
+        child: Container(
+          alignment: Alignment.center,
+          decoration: active
+              ? null
+              : BoxDecoration(
+                  border: ThemeSurfaceStyle.subtleOutlineBorder(
+                    context,
+                    fallback: AppColors.partBorder,
+                  ),
+                  borderRadius: radius,
+                ),
+          child: Text(
+            context.l10n.sidebarDropToPin,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+          ),
+        ),
+      );
+    }
+    return Container(
+      height: height,
+      margin: const EdgeInsets.only(top: 2),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: active ? AppColors.hover : Colors.transparent,
+        border: Border.all(
+          color: active ? themeColors['focusBorder'] : AppColors.partBorder,
+        ),
+        borderRadius: radius,
       ),
-      borderRadius: BorderRadius.circular(5),
-    ),
-    child: Text(
-      context.l10n.sidebarDropToPin,
-      style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
-    ),
-  );
+      child: Text(
+        context.l10n.sidebarDropToPin,
+        style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+      ),
+    );
+  }
 }
 
 /// Something in the list a drag finds by [slot]: where it is built is
@@ -4168,40 +5414,20 @@ class _SlotState extends State<_Slot> {
   Widget build(BuildContext context) => widget.child;
 }
 
-class _CollapseGroupsButton extends StatelessWidget {
-  const _CollapseGroupsButton({required this.expand, required this.onTap});
-
-  final bool expand;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(right: 2),
-    child: SidebarIconButton(
-      icon: expand ? SvgIcons.expandAll : SvgIcons.collapseAll,
-      tooltip: expand
-          ? context.l10n.sidebarExpandAll
-          : context.l10n.sidebarCollapseAll,
-      size: 20,
-      onTap: onTap,
-    ),
-  );
-}
-
 /// Under a project's most recent agents, or a conversation's most recent
 /// [aside]s: the rest, or fewer again.
 class _MoreRow extends StatelessWidget {
   const _MoreRow({
-    super.key,
-    required this.count,
+    required this.label,
     required this.onTap,
+    required this.height,
     this.aside = false,
   });
 
-  /// How many more it shows, 0 to show fewer again.
-  final int count;
-  final bool aside;
+  final String label;
   final VoidCallback onTap;
+  final double height;
+  final bool aside;
 
   @override
   Widget build(BuildContext context) => HoverBuilder(
@@ -4209,14 +5435,18 @@ class _MoreRow extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
-        height: _moreRowHeight,
-        padding: EdgeInsets.only(left: aside ? 28 + _asideIndent : 28),
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.ghost,
+        scale: SpecularScale.compact,
+        hovered: hovered,
+        height: height,
+        padding: EdgeInsets.only(
+          left: aside ? 28 + _asideIndent : 28,
+          right: ThemeSurfaceStyle.current != null ? 8 : 0,
+        ),
         alignment: Alignment.centerLeft,
         child: Text(
-          count > 0
-              ? context.l10n.sidebarShowMore(count)
-              : context.l10n.sidebarShowLess,
+          label,
           style: TextStyle(
             color: hovered ? AppColors.textMuted : AppColors.textFaint,
             fontSize: 11.5,
@@ -4230,9 +5460,14 @@ class _MoreRow extends StatelessWidget {
 class _ThreadRow extends StatelessWidget {
   const _ThreadRow({
     required this.thread,
-    required this.status,
+    required this.indicator,
     required this.model,
     required this.height,
+    this.tags = const [],
+    this.allTags = const [],
+    required this.hasTag,
+    required this.onToggleTagAll,
+    required this.onOpenTagPicker,
     this.stashes = const [],
     this.onOpenStash,
     this.pulls = const [],
@@ -4244,34 +5479,60 @@ class _ThreadRow extends StatelessWidget {
     required this.drag,
     required this.showProject,
     required this.showTime,
-    required this.showAgentIcon,
     this.projectIcon,
+    this.projectIconSize = 14.0,
     required this.renaming,
     required this.onTap,
     required this.onRename,
     required this.onRenamed,
+    required this.canSummarizeTitle,
+    this.onSummarizeTitle,
+    this.onRegenerateTitle,
+    this.summarizingTitle = false,
     required this.onPin,
     required this.onArchive,
     required this.onFork,
     required this.onDelete,
+    this.asideLine,
     this.onDetach,
     this.asides,
     required this.menuTargets,
-    required this.onContextMenu,
     required this.onPinAll,
     required this.onArchiveAll,
     required this.onDeleteAll,
     required this.dragThreads,
   });
 
+  static const _baseLeftPadding = 8.0;
+  static const _leadingSlotWidth = 14.0;
+  static const _leadingSlotGap = 6.0;
+  static const _leadingTotal = _leadingSlotWidth + _leadingSlotGap;
+
   final AgentThread thread;
 
-  /// What it needs, its folded asides' too (see [_SidebarState._statusOf]).
-  final ThreadStatus status;
+  /// The most urgent mark among this thread and its folded asides.
+  final ThreadIndicator indicator;
 
   /// The model it runs on, as its hover shows it; none when unknown.
   final String? Function() model;
   final double height;
+
+  /// Tags attached to this conversation, rendered after the loading/status
+  /// slot and before the title.
+  final List<ThreadTag> tags;
+
+  /// All tag definitions available in the workspace (offered in the context
+  /// menu).
+  final List<ThreadTag> allTags;
+  final bool Function(AgentThread thread, String tagId) hasTag;
+  final void Function(List<AgentThread> threads, String tagId, bool applied)
+  onToggleTagAll;
+  final void Function(
+    List<AgentThread> targets,
+    Rect anchor, {
+    required bool closeOnCreate,
+  })
+  onOpenTagPicker;
 
   /// The stashes it carries out: a tag on it, opened by [onOpenStash].
   final List<SidebarStash> stashes;
@@ -4294,22 +5555,38 @@ class _ThreadRow extends StatelessWidget {
   /// shows it either way).
   final bool showTime;
 
-  final bool showAgentIcon;
-
   /// Before the project's name, when it shows and has an icon.
   final Widget? projectIcon;
+  final double projectIconSize;
   final bool renaming;
   final VoidCallback onTap;
   final VoidCallback onRename;
 
   /// The new title, or null when renaming was cancelled.
   final ValueChanged<String?> onRenamed;
+
+  /// Whether a new title can be summarized for [thread] right now, without
+  /// opening a closed session.
+  final bool Function() canSummarizeTitle;
+
+  /// A new title summing the conversation up, for the rename field's button.
+  final Future<String?> Function()? onSummarizeTitle;
+
+  /// Regenerates the title in place from the menu.
+  final VoidCallback? onRegenerateTitle;
+
+  /// Whether a title is being regenerated from the menu.
+  final bool summarizingTitle;
   final VoidCallback onPin;
   final VoidCallback onArchive;
 
   /// Copies the conversation into a new agent, shown.
   final VoidCallback onFork;
   final VoidCallback onDelete;
+
+  /// Non-null for a nested child conversation row; drives both indentation
+  /// and the tree structure line drawn beside it.
+  final SidebarAsideLine? asideLine;
 
   /// Given, it is a conversation asked beside another (`/btw`), listed
   /// under that one: makes it one of its own. Not pinned, nor dragged.
@@ -4320,13 +5597,66 @@ class _ThreadRow extends StatelessWidget {
   /// tag at its end says how many and unfolds them too.
   final ({int count, bool folded, VoidCallback onToggle})? asides;
   final List<AgentThread> Function() menuTargets;
-  final VoidCallback onContextMenu;
   final void Function(List<AgentThread>, bool) onPinAll;
   final void Function(List<AgentThread>, bool) onArchiveAll;
   final ValueChanged<List<AgentThread>> onDeleteAll;
   final List<AgentThread> Function() dragThreads;
 
-  List<SidebarMenuItem> _items(AppLocalizations l10n) {
+  Rect _anchorOf(BuildContext context) {
+    final box = context.findRenderObject();
+    if (box is RenderBox && box.attached && box.hasSize) {
+      return box.localToGlobal(Offset.zero) & box.size;
+    }
+    return Rect.zero;
+  }
+
+  List<SidebarMenuItem> _tagMenuItems(
+    BuildContext context,
+    AppLocalizations l10n,
+    List<AgentThread> targets,
+  ) {
+    if (allTags.isEmpty) {
+      return [
+        SidebarMenuItem(
+          l10n.sidebarAddTag,
+          icon: Icons.label_outline_rounded,
+          onSelected: () =>
+              onOpenTagPicker(targets, _anchorOf(context), closeOnCreate: true),
+        ),
+      ];
+    }
+    return [
+      const SidebarMenuItem.divider(),
+      SidebarMenuItem.custom(
+        builder: (menuContext, close) => ThreadTagMenuSection(
+          tags: allTags,
+          isSelected: (tag) => targets.every((t) => hasTag(t, tag.id)),
+          isPartial: (tag) =>
+              targets.length > 1 &&
+              targets.any((t) => hasTag(t, tag.id)) &&
+              !targets.every((t) => hasTag(t, tag.id)),
+          onToggle: (tag) {
+            final allHave = targets.every((t) => hasTag(t, tag.id));
+            close();
+            onToggleTagAll(targets, tag.id, !allHave);
+          },
+          onCreate: () {
+            final anchor = _anchorOf(context);
+            close();
+            onOpenTagPicker(targets, anchor, closeOnCreate: true);
+          },
+          onEdit: () {
+            final anchor = _anchorOf(context);
+            close();
+            onOpenTagPicker(targets, anchor, closeOnCreate: false);
+          },
+        ),
+      ),
+      const SidebarMenuItem.divider(),
+    ];
+  }
+
+  List<SidebarMenuItem> _items(BuildContext context, AppLocalizations l10n) {
     final targets = menuTargets();
     final pinned = targets.every((thread) => thread.pinned);
     final archived = targets.every((thread) => thread.archived);
@@ -4349,6 +5679,7 @@ class _ThreadRow extends StatelessWidget {
           icon: Icons.inventory_2_outlined,
           onSelected: () => onArchiveAll(targets, !archived),
         ),
+        ..._tagMenuItems(context, l10n, targets),
         SidebarMenuItem(
           l10n.sidebarDeleteCount(count),
           icon: Icons.delete_outline_rounded,
@@ -4377,6 +5708,19 @@ class _ThreadRow extends StatelessWidget {
         icon: Icons.edit_outlined,
         onSelected: onRename,
       ),
+      if (onRegenerateTitle case final regenerate? when canSummarizeTitle())
+        SidebarMenuItem(
+          summarizingTitle
+              ? l10n.chatTitleSummarizing
+              : l10n.chatTitleSummarize,
+          icon: summarizingTitle ? null : Codicons.sparkle,
+          leading: summarizingTitle
+              ? IdeSpinning(
+                  Icon(Codicons.loading, size: 14, color: AppColors.textMuted),
+                )
+              : null,
+          onSelected: summarizingTitle ? () {} : regenerate,
+        ),
       if (!thread.archived && onDetach == null)
         SidebarMenuItem(
           pinned ? l10n.sidebarUnpin : l10n.sidebarPin,
@@ -4388,6 +5732,7 @@ class _ThreadRow extends StatelessWidget {
         icon: Icons.inventory_2_outlined,
         onSelected: onArchive,
       ),
+      ..._tagMenuItems(context, l10n, [thread]),
       if (onDetach case final detach?)
         SidebarMenuItem(
           l10n.sidebarDetachAside,
@@ -4401,9 +5746,9 @@ class _ThreadRow extends StatelessWidget {
           icon: Codicons.repoForked,
           onSelected: onFork,
         ),
-      // Its CLI finds the conversation by it (none before the first
-      // message): in a mixed chat, the agent's in use.
-      if (thread.nativeId case final id?)
+      // Claude Code finds the conversation by it (none before the first
+      // message).
+      if (thread.id case final id?)
         SidebarMenuItem(
           l10n.sidebarCopySessionId,
           icon: Icons.content_copy_rounded,
@@ -4421,118 +5766,133 @@ class _ThreadRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isAside = asideLine != null;
     final row = SidebarMenu(
-      items: () => _items(context.l10n),
+      width: allTags.isEmpty ? 184 : 216,
+      items: () => _items(context, context.l10n),
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
-      builder: (context, menu) => IdeListRow(
-        height: height,
-        selected: selected,
-        paintSelection: paintSelection,
-        focusedItem: focusedItem,
-        focused: focused,
-        keepSelectionActive: true,
-        onTap: renaming ? null : onTap,
-        onDoubleTap: renaming ? null : onRename,
-        onContextMenu: (position) {
-          onContextMenu();
-          menu.open(position);
-        },
-        builder: (context, hovered) {
-          final active = hovered || menu.isOpen;
-          const logoSize = 14.0;
-          final foreground = selected
-              ? IdeListColors.activeSelectionForeground
-              : hovered
-              ? IdeListColors.hoverForeground
-              : IdeListColors.foreground;
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              Padding(
-                // An aside under the one it was asked beside.
-                padding: EdgeInsets.only(
-                  left: onDetach == null ? 8 : 8 + _asideIndent,
-                  right: 4,
-                ),
-                // Too narrow, what is beside the title gives way (its hover
-                // tells it), before the title is cut to nothing.
-                child: GiveWayRow(
-                  children: [
-                    GiveWay(
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: SizedBox(
-                          width: 14,
-                          child: Center(
-                            child: switch (asides) {
-                              final asides? when active => _AsidesArrow(
-                                folded: asides.folded,
-                                tooltip: asides.folded
-                                    ? context.l10n.sidebarUnfoldAsides(
-                                        asides.count,
-                                      )
-                                    : context.l10n.sidebarFoldAsides,
-                                onTap: asides.onToggle,
-                              ),
-                              _ => StatusIndicator(status),
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (showAgentIcon)
+      builder: (context, menu) {
+        Widget built = IdeListRow(
+          height: height,
+          selected: selected,
+          paintSelection: paintSelection,
+          focusedItem: focusedItem,
+          focused: focused,
+          keepSelectionActive: true,
+          highlighted: menu.isOpen,
+          onTap: renaming ? null : onTap,
+          onDoubleTap: renaming ? null : onRename,
+          onContextMenu: menu.open,
+          builder: (context, hovered) {
+            final active = hovered || menu.isOpen;
+            final foreground = selected
+                ? IdeListColors.activeSelectionForeground
+                : active
+                ? IdeListColors.hoverForeground
+                : IdeListColors.foreground;
+            final onSolidSelection =
+                selected &&
+                !themeColors.dark &&
+                foreground.computeLuminance() > 0.5;
+            final showLeading = !isAside || indicator != ThreadIndicator.idle;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                Padding(
+                  // Parent titles start at inset + 8 + 20 = 32; nested child
+                  // rows start after the tree connector at 32 + _asideIndent.
+                  padding: EdgeInsets.only(
+                    left: isAside
+                        ? _baseLeftPadding + _leadingTotal + _asideIndent
+                        : _baseLeftPadding,
+                    right: 4,
+                  ),
+                  // Too narrow, what is beside the title gives way (its hover
+                  // tells it), before the title is cut to nothing.
+                  child: GiveWayRow(
+                    children: [
                       GiveWay(
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: Tooltip(
-                            message: thread.kernel.label,
-                            child: switch (thread.kernel.id) {
-                              'codex' => SvgPicture.asset(
-                                'assets/provider_logos/codex.svg',
-                                width: logoSize,
-                                height: logoSize,
-                              ),
-                              'claude-code' => const BrandLogo(
-                                'claudecode',
-                                size: logoSize,
-                                color: AppColors.claude,
-                              ),
-                              _ => Icon(
-                                thread.kernel.icon,
-                                size: logoSize,
-                                color: foreground,
-                              ),
-                            },
+                        showLeading
+                            ? Padding(
+                                padding: const EdgeInsets.only(
+                                  right: _leadingSlotGap,
+                                ),
+                                child: SizedBox(
+                                  width: _leadingSlotWidth,
+                                  child: Center(
+                                    child: switch (asides) {
+                                      final asides? when active => _AsidesArrow(
+                                        folded: asides.folded,
+                                        tooltip: asides.folded
+                                            ? context.l10n.sidebarUnfoldAsides(
+                                                asides.count,
+                                              )
+                                            : context.l10n.sidebarFoldAsides,
+                                        onTap: asides.onToggle,
+                                      ),
+                                      _ => StatusIndicator.from(indicator),
+                                    },
+                                  ),
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      if (!renaming && tags.isNotEmpty)
+                        GiveWay(
+                          priority: 5,
+                          compact: ThreadTagStrip(
+                            tags: tags,
+                            compact: true,
+                            onSolidSelection: onSolidSelection,
+                          ),
+                          ThreadTagStrip(
+                            tags: tags,
+                            onSolidSelection: onSolidSelection,
                           ),
                         ),
-                        priority: 0,
-                      ),
-                    GiveWay.fill(
-                      minWidth: renaming ? 0 : _titleMinWidth,
-                      renaming
-                          ? InlineRenameField(
-                              initial: thread.localizedTitle(context.l10n),
-                              onDone: onRenamed,
-                            )
-                          // What the row has no room for, over the title
-                          // (not the buttons that come and go beside it).
-                          : _RowHover(
-                              content: (context) => _buildHover(context.l10n),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: _buildTitle(context.l10n, foreground),
+                      GiveWay.fill(
+                        minWidth: renaming ? 0 : _titleMinWidth,
+                        renaming
+                            ? InlineRenameField(
+                                initial: thread.localizedTitle(context.l10n),
+                                onSummarize: canSummarizeTitle()
+                                    ? onSummarizeTitle
+                                    : null,
+                                onDone: onRenamed,
+                              )
+                            // What the row has no room for, over the title
+                            // (not the buttons that come and go beside it).
+                            : _RowHover(
+                                content: (context) => _buildHover(context.l10n),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: _buildTitle(
+                                    context.l10n,
+                                    foreground,
+                                    hovered: hovered,
+                                  ),
+                                ),
                               ),
-                            ),
-                    ),
-                    if (!renaming)
-                      ..._buildTrailing(active, context.l10n, foreground),
-                  ],
+                      ),
+                      if (!renaming)
+                        ..._buildTrailing(active, context.l10n, foreground),
+                    ],
+                  ),
                 ),
-              ),
-            ],
-          );
-        },
-      ),
+              ],
+            );
+          },
+        );
+        return CustomPaint(
+          foregroundPainter: asideLine == null
+              ? null
+              : SidebarAsideTreeLinePainter(
+                  line: asideLine!,
+                  color: _asideTreeLineColor(),
+                ),
+          child: built,
+        );
+      },
     );
     // Dragged out onto the conversations, it shows beside them.
     return ChatDragSource(
@@ -4543,16 +5903,18 @@ class _ThreadRow extends StatelessWidget {
     );
   }
 
+  static Color _asideTreeLineColor() {
+    final active = themeColors['tree.indentGuidesStroke'];
+    if (themeColors.highContrast) return active;
+    final inactive = themeColors['tree.inactiveIndentGuidesStroke'];
+    return Color.lerp(inactive, active, 0.5)!;
+  }
+
   /// What the row has no room for: the whole title, where the agent works,
   /// what it is doing and when it last did.
   Widget _buildHover(AppLocalizations l10n) {
     final diff = thread.diff;
-    final status = switch (thread.shownStatus) {
-      ThreadStatus.needsInput => l10n.sidebarNeedsInput,
-      ThreadStatus.running => l10n.sidebarRunning,
-      ThreadStatus.unread => l10n.sidebarUnread,
-      ThreadStatus.idle => null,
-    };
+    final status = indicator.label(l10n);
     final faint = TextStyle(color: AppColors.textMuted, fontSize: 12);
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 360),
@@ -4564,8 +5926,20 @@ class _ThreadRow extends StatelessWidget {
             thread.localizedTitle(l10n),
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
-          const SizedBox(height: 2),
-          Text(thread.kernel.label, style: faint),
+          if (tags.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final tag in tags)
+                  ThreadTagChip(tag: tag, maxLabelWidth: 160),
+              ],
+            ),
+            const SizedBox(height: 4),
+          ] else
+            const SizedBox(height: 2),
           Text(thread.project.path, style: faint),
           if (model() case final model?)
             Text(
@@ -4601,46 +5975,70 @@ class _ThreadRow extends StatelessWidget {
     );
   }
 
-  Widget _buildTitle(AppLocalizations l10n, Color foreground) {
+  Widget _buildTitle(
+    AppLocalizations l10n,
+    Color foreground, {
+    required bool hovered,
+  }) {
+    final title = thread.localizedTitle(l10n);
     final status = thread.status;
-    return Text.rich(
+    // Hover actions change the available width. Keep the line metrics
+    // stable when truncation changes which fallback fonts remain visible.
+    const strutStyle = StrutStyle(
+      fontSize: 12.5,
+      height: 1.4,
+      forceStrutHeight: true,
+    );
+    final style = TextStyle(
+      color: foreground,
+      fontSize: 12.5,
+      fontWeight: status == ThreadStatus.unread
+          ? FontWeight.w600
+          : FontWeight.normal,
+    );
+    if (!showProject) {
+      return HoverScrollText(
+        title,
+        style: style,
+        strutStyle: strutStyle,
+        hovered: hovered,
+        initialPause: Duration.zero,
+      );
+    }
+    final icon = projectIcon;
+    return HoverScrollText.rich(
       TextSpan(
         children: [
-          TextSpan(text: thread.localizedTitle(l10n)),
-          if (showProject) ...[
-            const TextSpan(text: '  '),
-            if (projectIcon case final icon?) ...[
-              WidgetSpan(alignment: PlaceholderAlignment.middle, child: icon),
-              const TextSpan(text: ' '),
-            ],
-            TextSpan(
-              text: thread.project.name,
-              style: TextStyle(
-                color: selected ? foreground : AppColors.textFaint,
-                fontSize: 11.5,
-                fontWeight: FontWeight.normal,
-              ),
-            ),
+          TextSpan(text: title),
+          const TextSpan(text: '  '),
+          if (icon != null) ...[
+            WidgetSpan(alignment: PlaceholderAlignment.middle, child: icon),
+            const TextSpan(text: ' '),
           ],
+          TextSpan(
+            text: thread.project.name,
+            style: TextStyle(
+              color: selected ? foreground : AppColors.textFaint,
+              fontSize: 11.5,
+              fontWeight: FontWeight.normal,
+            ),
+          ),
         ],
       ),
-      maxLines: 1,
-      softWrap: false,
-      overflow: TextOverflow.ellipsis,
-      // Hover actions change the available width. Keep the line metrics
-      // stable when truncation changes which fallback fonts remain visible.
-      strutStyle: const StrutStyle(
-        fontSize: 12.5,
-        height: 1.4,
-        forceStrutHeight: true,
-      ),
-      style: TextStyle(
-        color: foreground,
-        fontSize: 12.5,
-        fontWeight: status == ThreadStatus.unread
-            ? FontWeight.w600
-            : FontWeight.normal,
-      ),
+      text:
+          '$title\u0000${thread.project.name}\u0000${icon != null ? projectIconSize : 0}',
+      placeholderDimensions: icon == null
+          ? null
+          : [
+              PlaceholderDimensions(
+                size: Size.square(projectIconSize),
+                alignment: PlaceholderAlignment.middle,
+              ),
+            ],
+      style: style,
+      strutStyle: strutStyle,
+      hovered: hovered,
+      initialPause: Duration.zero,
     );
   }
 
@@ -4658,6 +6056,21 @@ class _ThreadRow extends StatelessWidget {
     Widget gap(Widget child) =>
         Padding(padding: const EdgeInsets.only(left: 6), child: child);
     return [
+      if (summarizingTitle)
+        GiveWay(
+          gap(
+            IdeHover(
+              message: l10n.chatTitleSummarizing,
+              child: IdeSpinning(
+                Icon(
+                  Codicons.loading,
+                  size: 12,
+                  color: selected ? foreground : AppColors.textMuted,
+                ),
+              ),
+            ),
+          ),
+        ),
       // The last to give way: what is not listed under it.
       if (asides case (:final count, folded: true, :final onToggle))
         GiveWay(
@@ -4778,7 +6191,16 @@ class _ThreadRow extends StatelessWidget {
                 textAlign: TextAlign.right,
                 maxLines: 1,
                 // A step under the title's, selected or not.
-                style: TextStyle(color: AppColors.textFaint, fontSize: 11),
+                style: TextStyle(
+                  color: selected
+                      ? ThemeSurfaceStyle.current?.selectedTimeColor ??
+                            foreground.withValues(alpha: foreground.a * 0.72)
+                      : AppColors.textFaint,
+                  fontSize: 11,
+                  fontWeight: selected && ThemeSurfaceStyle.current != null
+                      ? FontWeight.w500
+                      : null,
+                ),
               ),
             ),
           ),
@@ -4786,6 +6208,74 @@ class _ThreadRow extends StatelessWidget {
       const GiveWay(SizedBox(width: 2)),
     ];
   }
+}
+
+/// Tree connector line drawn on a nested child conversation row under its
+/// parent: a vertical trunk aligned under the start of the parent's title
+/// with a rounded branch (`├─` for middle children, `╰─` for the last visible
+/// child).
+@visibleForTesting
+class SidebarAsideTreeLinePainter extends CustomPainter {
+  const SidebarAsideTreeLinePainter({required this.line, required this.color});
+
+  final SidebarAsideLine line;
+  final Color color;
+
+  /// Parent titles start at `IdeListColors.inset (4) + 8 + 14 + 6 = 32.0`.
+  /// Placing the trunk at 36.5 aligns it cleanly under the parent's leading
+  /// glyph on a crisp 1px grid.
+  static const double trunkX = 36.5;
+
+  /// Ends 3.5px before the child row's content at `x = 48.0`.
+  static const double branchEndX = 44.5;
+
+  /// Radius of the curved elbow joining trunk and horizontal arm.
+  static const double cornerRadius = 4.5;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final midY = (size.height / 2).floorToDouble() + 0.5;
+    final r = math.min(cornerRadius, math.min(midY, branchEndX - trunkX));
+    final path = Path();
+    if (line == SidebarAsideLine.through) {
+      path
+        ..moveTo(trunkX, 0)
+        ..lineTo(trunkX, size.height);
+    } else if (line == SidebarAsideLine.middle) {
+      path
+        ..moveTo(trunkX, 0)
+        ..lineTo(trunkX, size.height)
+        ..moveTo(trunkX, midY - r)
+        ..arcToPoint(
+          Offset(trunkX + r, midY),
+          radius: Radius.circular(r),
+          clockwise: false,
+        )
+        ..lineTo(branchEndX, midY);
+    } else {
+      path
+        ..moveTo(trunkX, 0)
+        ..lineTo(trunkX, midY - r)
+        ..arcToPoint(
+          Offset(trunkX + r, midY),
+          radius: Radius.circular(r),
+          clockwise: false,
+        )
+        ..lineTo(branchEndX, midY);
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..strokeCap = StrokeCap.butt,
+    );
+  }
+
+  @override
+  bool shouldRepaint(SidebarAsideTreeLinePainter oldDelegate) =>
+      oldDelegate.line != line || oldDelegate.color != color;
 }
 
 /// A stash a conversation carries out, as its row shows it.
@@ -5000,10 +6490,16 @@ class _TagPill extends StatelessWidget {
   );
 }
 
-/// What an agent needs: a spinner while it runs, an amber dot when it
-/// waits on a question, a blue dot when it finished unseen.
+/// The leading mark in a conversation row or a folded project header.
 class StatusIndicator extends StatelessWidget {
   const StatusIndicator(this.status, {super.key});
+
+  static Widget from(ThreadIndicator indicator) {
+    if (indicator == ThreadIndicator.command) {
+      return Icon(Codicons.terminal, size: 12, color: AppColors.textMuted);
+    }
+    return StatusIndicator(indicator.status);
+  }
 
   /// As the agent sessions list shows an agent waiting on the user.
   static Color get needsInputColor => themeColors['list.warningForeground'];
@@ -5045,9 +6541,12 @@ class SidebarIconButton extends StatelessWidget {
     required this.tooltip,
     required this.onTap,
     this.size = 24,
+    this.iconSize,
+    this.color,
     this.command,
     this.keyContext = ChatKeys.chatLayout,
     this.spinning = false,
+    this.borderRadius,
   });
 
   final IconData icon;
@@ -5055,10 +6554,20 @@ class SidebarIconButton extends StatelessWidget {
   /// Its icon turning: what it started still goes on.
   final bool spinning;
 
+  /// Optional hover surface corner radius; defaults to `BorderRadius.circular(5)`.
+  final BorderRadius? borderRadius;
+
   /// What it does: its label, and its hover's text.
   final String tooltip;
   final VoidCallback onTap;
   final double size;
+
+  /// Explicit glyph size; defaults to `size * 0.65`.
+  final double? iconSize;
+
+  /// Explicit resting/hover glyph color; defaults to [AppColors.textMuted] /
+  /// [AppColors.text].
+  final Color? color;
 
   /// The command it runs, if a keybinding can run it too: its hover adds
   /// the key, as the keybindings have it now (`Hide sidebar (⌘B)`).
@@ -5070,14 +6579,31 @@ class SidebarIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final resolvedTooltip = switch (command) {
+      final command? => ChatKeys.titleWithKey(tooltip, command, keyContext),
+      null => tooltip,
+    };
+    // When given an explicit resting color (e.g. title-bar layout toggles),
+    // render IdeActionButton directly so Workspace and Fast IDE share the
+    // exact same button widget, render tree, and pixel placement.
+    if (color != null && !spinning && SvgIcons.assetOf(icon) == null) {
+      return Semantics(
+        label: tooltip,
+        child: IdeActionButton(
+          icon: icon,
+          tooltip: resolvedTooltip,
+          size: size,
+          iconSize: iconSize ?? size * 0.65,
+          color: color,
+          onPressed: onTap,
+        ),
+      );
+    }
     // The workbench hover, as the IDE's action buttons have, titled as
     // upstream's action bar items are (actionViewItems.ts `getTooltip`,
     // `titleAndKb`); the label without the key.
     return IdeHover(
-      message: switch (command) {
-        final command? => ChatKeys.titleWithKey(tooltip, command, keyContext),
-        null => tooltip,
-      },
+      message: resolvedTooltip,
       excludeFromSemantics: true,
       child: Semantics(
         button: true,
@@ -5085,20 +6611,31 @@ class SidebarIconButton extends StatelessWidget {
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.ghost,
+              hovered: hovered,
               width: size,
               height: size,
-              decoration: BoxDecoration(
+              alignment: Alignment.center,
+              borderRadius: borderRadius ?? BorderRadius.circular(5),
+              fallbackDecoration: BoxDecoration(
                 color: hovered
                     ? themeColors['toolbar.hoverBackground']
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(5),
+                borderRadius: borderRadius ?? BorderRadius.circular(5),
               ),
               child: switch (AppIcon(
                 icon,
-                size: size * 0.65,
-                color: hovered ? AppColors.text : AppColors.textMuted,
+                size: iconSize ?? size * 0.65,
+                color:
+                    color ??
+                    (hovered
+                        ? (ThemeSurfaceStyle.current != null
+                              ? AppColors.textPrimary
+                              : AppColors.text)
+                        : AppColors.textMuted),
               )) {
                 final icon when spinning => IdeSpinning(icon),
                 final icon => icon,
@@ -5141,12 +6678,16 @@ class _UpdateButton extends StatelessWidget {
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.primary,
+              hovered: hovered,
               height: 22,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               alignment: Alignment.center,
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(11),
+              fallbackDecoration: BoxDecoration(
                 color: hovered
                     ? IdeButtonColors.hoverBackground
                     : IdeButtonColors.background,
@@ -5181,60 +6722,27 @@ class _ConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // As upstream's dialog: a widget's colors, bordered in high contrast.
     final colors = themeColors;
-    return Dialog(
-      backgroundColor: AppColors.surface,
-      shadowColor: colors['widget.shadow'],
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: switch (colors.get('contrastBorder')) {
-          final border? => BorderSide(color: border),
-          null => BorderSide.none,
-        },
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 14, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                message,
-                style: TextStyle(
-                  color: colors['editorWidget.foreground'],
-                  fontSize: 13,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  _DialogButton(
-                    label: context.l10n.commonCancel,
-                    onTap: () => Navigator.pop(context, false),
-                  ),
-                  const SizedBox(width: 8),
-                  _DialogButton(
-                    label: action,
-                    destructive: true,
-                    onTap: () => Navigator.pop(context, true),
-                  ),
-                ],
-              ),
-            ],
-          ),
+    return IdeModal(
+      maxWidth: 380,
+      title: title,
+      actions: [
+        _DialogButton(
+          label: context.l10n.commonCancel,
+          onTap: () => Navigator.pop(context, false),
+        ),
+        _DialogButton(
+          label: action,
+          destructive: true,
+          onTap: () => Navigator.pop(context, true),
+        ),
+      ],
+      child: Text(
+        message,
+        style: TextStyle(
+          color: colors['editorWidget.foreground'],
+          fontSize: 13,
+          height: 1.5,
         ),
       ),
     );
@@ -5256,15 +6764,21 @@ class _DialogButton extends StatelessWidget {
   Widget build(BuildContext context) {
     // The dialog's buttons: the action primary, as upstream's.
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: destructive
+              ? OpticalControlTier.destructive
+              : OpticalControlTier.glass,
+          hovered: hovered,
           height: 28,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           alignment: Alignment.center,
-          decoration: BoxDecoration(
+          fallbackDecoration: BoxDecoration(
             color:
                 colors[switch ((destructive, hovered)) {
                   (true, true) => 'button.hoverBackground',
@@ -5283,11 +6797,17 @@ class _DialogButton extends StatelessWidget {
           child: Text(
             label,
             style: TextStyle(
-              color:
-                  colors[destructive
-                      ? 'button.foreground'
-                      : 'button.secondaryForeground'],
+              color: style != null
+                  ? (destructive
+                        ? const Color(0xFFFFFFFF)
+                        : hovered
+                        ? AppColors.textPrimary
+                        : colors['button.secondaryForeground'])
+                  : colors[destructive
+                        ? 'button.foreground'
+                        : 'button.secondaryForeground'],
               fontSize: 12.5,
+              fontWeight: style != null && destructive ? FontWeight.w500 : null,
             ),
           ),
         ),
@@ -5299,6 +6819,9 @@ class _DialogButton extends StatelessWidget {
 /// A project's icon in its header (its folder, when it has none): a click
 /// opens the icon picker, or closes it.
 class _HeaderIcon extends StatelessWidget {
+  static const extent = 24.0;
+  static const iconSize = 22.0;
+
   const _HeaderIcon({
     required this.project,
     required this.workspace,
@@ -5318,12 +6841,16 @@ class _HeaderIcon extends StatelessWidget {
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
-            width: 24,
-            height: 24,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
+            width: extent,
+            height: extent,
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
               color: hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
@@ -5333,7 +6860,7 @@ class _HeaderIcon extends StatelessWidget {
               child: ProjectIconView(
                 icon: workspace.iconOf(project),
                 library: workspace.icons,
-                size: 22,
+                size: iconSize,
                 color: AppColors.textMuted,
                 fallback: workspace.workspaceOf(project) != null
                     ? Codicons.folderLibrary

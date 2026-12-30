@@ -36,10 +36,11 @@ class _FunctionCall {
 /// function call's block is open wait for it to close.
 class ResponsesResponseTranslator {
   ResponsesResponseTranslator(Object? originalRequest)
-    : _toolNames = buildReverseToolNameMap(JsonValue.of(originalRequest));
+    : _reverseToolNames = buildReverseToolNameMap(
+        JsonValue.of(originalRequest),
+      );
 
-  /// The request's tools' names, by the short ones the upstream was given.
-  final Map<String, String> _toolNames;
+  final Map<String, String> _reverseToolNames;
 
   bool hasEmittedToolUse = false;
   bool _completed = false;
@@ -489,7 +490,7 @@ class ResponsesResponseTranslator {
     return output;
   }
 
-  String _toolUseName(String name) => _toolNames[name] ?? name;
+  String _toolUseName(String name) => _reverseToolNames[name] ?? name;
 
   // --- Blocks ---------------------------------------------------------------------
 

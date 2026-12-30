@@ -344,7 +344,7 @@ void main() {
 
   testWidgets(
     'UserMessageBubble, UserMessagePreview, UserMessageViewer, ChatHistoryView '
-    'and minimap handle 20,000 raw lines fast',
+    'minimap and plainUserMessagePreview handle 20,000 raw lines fast',
     (tester) async {
       tester.view.physicalSize = const Size(1200, 900);
       tester.view.devicePixelRatio = 1;
@@ -353,6 +353,12 @@ void main() {
       final huge = _make20kLines();
 
       final sw = Stopwatch()..start();
+      final preview = plainUserMessagePreview(huge);
+      expect(preview, isNotNull);
+      expect(preview, startsWith('line 1:'));
+      expect(sw.elapsedMilliseconds, lessThan(500));
+
+      sw.reset();
       expect(composerHasPolishWords(huge), isTrue);
       expect(sw.elapsedMilliseconds, lessThan(100));
 

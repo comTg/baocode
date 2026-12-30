@@ -1,12 +1,17 @@
 import 'dart:convert';
 
+import 'package:path/path.dart' as p;
+
 import '../../models/launch_environment.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
-import '../qoder/qoder_edition.dart';
 
 export 'package:bao_remote/claude.dart'
-    show ClaudeFolderGone, ClaudeNoModel, ClaudeUnavailable;
+    show
+        ClaudeFolderGone,
+        ClaudeNoModel,
+        ClaudePluginMissing,
+        ClaudeUnavailable;
 
 /// Claude Code's side of the adapter (the Adaptee): the messages of
 /// `claude -p --input-format stream-json --output-format stream-json`, one
@@ -50,9 +55,11 @@ class ClaudeLaunch {
   const ClaudeLaunch({
     required this.cwd,
     this.resume,
+    this.sessionId,
     this.model,
     this.permissionMode,
     this.effort,
+    this.fast,
     this.thinking,
     this.autocompact,
     this.autoModeDuringPlan,
@@ -60,24 +67,26 @@ class ClaudeLaunch {
     this.persist = true,
     this.env,
     this.builtinCore = false,
-    this.agy = false,
-    this.qoder,
-    this.grok = false,
+    this.pluginId,
     this.settingsPath,
     this.promptPath,
+    this.mcpConfigPath,
     this.directories = const [],
     this.skillsDirectory,
+    this.extraSkillsDirectories = const [],
     this.folderInstructions = true,
     this.readable = const [],
     this.instructions,
     this.ownPrompt = false,
     this.approvesAll = false,
+    this.noQuestions = false,
     this.models = const [],
     this.additionalModels = const [],
     this.sdkServers = const [],
     this.tools,
     this.userServers = false,
     this.allowed = const [],
+    this.disallowedTools = const [],
     this.switches = ExtensionSwitches.none,
   });
 
@@ -108,6 +117,9 @@ class ClaudeLaunch {
   /// say), as the flag settings allow them.
   final List<String> allowed;
 
+  /// Tools denied and hidden from the model via `permissions.deny`.
+  final List<String> disallowedTools;
+
   /// Folders it works in besides [cwd] (a multi-folder workspace's): each
   /// an `--add-dir`, their `CLAUDE.md` read as [cwd]'s is.
   final List<String> directories;
@@ -115,6 +127,20 @@ class ClaudeLaunch {
   /// A temporary directory holding projected local user skills on a remote
   /// host: given as `--add-dir` without affecting [folderInstructions].
   final String? skillsDirectory;
+
+  /// Additional skill root directories (e.g. BaoCode's managed
+  /// `bundled-skills` root), passed as deduplicated `--add-dir` flags
+  /// alongside [skillsDirectory] without affecting [folderInstructions].
+  final List<String> extraSkillsDirectories;
+
+  List<String> get _skillAddDirs {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final dir in [?skillsDirectory, ...extraSkillsDirectories]) {
+      if (dir.isNotEmpty && seen.add(p.normalize(dir))) out.add(dir);
+    }
+    return out;
+  }
 
   /// Whether the `CLAUDE.md` of [directories] is read; not for those it
   /// only reaches into (a bot's, the user's projects).
@@ -133,8 +159,17 @@ class ClaudeLaunch {
   /// questions are answered automatically without desktop prompts).
   final bool approvesAll;
 
+  /// Whether interactive questions and plan prompts are strictly disabled
+  /// (`canAsk: false` on built-in core; immediate non-blocking deny with
+  /// proceed-with-defaults guidance if invoked).
+  final bool noQuestions;
+
   /// The session id to continue.
   final String? resume;
+
+  /// Pre-allocated session UUID for a brand-new conversation (`--session-id`),
+  /// ignored when [resume] is set.
+  final String? sessionId;
   final String? model;
 
   /// The models it may be switched to (`set_model`) without Claude Code
@@ -147,6 +182,10 @@ class ClaudeLaunch {
 
   final String? permissionMode;
   final String? effort;
+
+  /// Initial fast-mode selection forwarded to plugin transports (`'fast'` or
+  /// `'standard'`); null when unset.
+  final String? fast;
 
   /// Whether the model thinks, as Claude Code's `alwaysThinkingEnabled`
   /// setting: false turns it off; null leaves the user's own.
@@ -186,17 +225,10 @@ class ClaudeLaunch {
   /// the session's model or one its roles pick (ModelProviders.builtinCoreOnly).
   final bool builtinCore;
 
-  /// Whether it runs on Google's Antigravity CLI (`agy`, over ACP), the
-  /// session's model one of its: [model] its id, [effort] its thinking
-  /// level, [env] none.
-  final bool agy;
-
-  /// The local Qoder CLI edition, when it runs the session over ACP.
-  final QoderEdition? qoder;
-
-  /// Whether it runs on the local Grok Build CLI over ACP: [model] its id,
-  /// [effort] its reasoning level, [env] none.
-  final bool grok;
+  /// Agent plugin id to run via `PluginClaudeTransport` (locally or on a
+  /// remote host) when the picked model belongs to an enabled plugin
+  /// (`@plugin:<pluginId>/<modelId>`).
+  final String? pluginId;
 
   /// A file the flag settings ([settings]) are written to, given in their
   /// place: so that a key in them is in no command line.
@@ -216,6 +248,10 @@ class ClaudeLaunch {
   /// system starts a process with.
   final String? promptPath;
 
+  /// Optional `--mcp-config` JSON file overriding local stdio MCP servers with
+  /// `HostMcpHub` loopback endpoints alongside SDK and remote HTTP servers.
+  final String? mcpConfigPath;
+
   /// What it is told as its system prompt ([ownPrompt]), or after Claude
   /// Code's own.
   String get systemPrompt => ownPrompt
@@ -232,22 +268,30 @@ class ClaudeLaunch {
   /// This launch with [systemPrompt] in the file at [path].
   ClaudeLaunch withPromptFile(String path) => copyWith(promptPath: path);
 
+  /// This launch with its `--mcp-config` JSON in the file at [path].
+  ClaudeLaunch withMcpConfigFile(String path) => copyWith(mcpConfigPath: path);
+
   /// This launch in [cwd], or with [env], or with [skillsDirectory], or its
   /// flag settings in the file at [settingsPath], or its prompt in the file at
-  /// [promptPath], or with [instructions].
+  /// [promptPath], or with [mcpConfigPath], or with [instructions].
   ClaudeLaunch copyWith({
     String? cwd,
+    String? sessionId,
     Map<String, String>? env,
     String? skillsDirectory,
+    List<String>? extraSkillsDirectories,
     String? settingsPath,
     String? promptPath,
+    String? mcpConfigPath,
     String? instructions,
   }) => ClaudeLaunch(
     cwd: cwd ?? this.cwd,
     resume: resume,
+    sessionId: sessionId ?? this.sessionId,
     model: model,
     permissionMode: permissionMode,
     effort: effort,
+    fast: fast,
     thinking: thinking,
     autocompact: autocompact,
     autoModeDuringPlan: autoModeDuringPlan,
@@ -255,24 +299,27 @@ class ClaudeLaunch {
     persist: persist,
     env: env ?? this.env,
     builtinCore: builtinCore,
-    agy: agy,
-    qoder: qoder,
-    grok: grok,
+    pluginId: pluginId,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
+    mcpConfigPath: mcpConfigPath ?? this.mcpConfigPath,
     directories: directories,
     skillsDirectory: skillsDirectory ?? this.skillsDirectory,
+    extraSkillsDirectories:
+        extraSkillsDirectories ?? this.extraSkillsDirectories,
     folderInstructions: folderInstructions,
     readable: readable,
     instructions: instructions ?? this.instructions,
     ownPrompt: ownPrompt,
     approvesAll: approvesAll,
+    noQuestions: noQuestions,
     models: models,
     additionalModels: additionalModels,
     sdkServers: sdkServers,
     tools: tools,
     userServers: userServers,
     allowed: allowed,
+    disallowedTools: disallowedTools,
     switches: switches,
   );
 
@@ -325,7 +372,7 @@ class ClaudeLaunch {
     bool whole = false,
   }) {
     final allow = [for (final folder in readable) readRule(folder), ...allowed];
-    final deny = switches.denyRules;
+    final deny = [...switches.denyRules, ...disallowedTools];
     final overrides = switches.skillOverrides;
     return {
       if (whole || allow.isNotEmpty || deny.isNotEmpty)
@@ -399,9 +446,15 @@ class ClaudeLaunch {
       '--autocompact',
       '${tokens > maxAutocompact ? maxAutocompact : tokens}',
     ],
-    if (resume case final id?) ...['--resume', id],
+    if (resume case final id?) ...[
+      '--resume',
+      id,
+    ] else if (sessionId case final id? when id.isNotEmpty) ...[
+      '--session-id',
+      id,
+    ],
     for (final directory in directories) ...['--add-dir', directory],
-    if (skillsDirectory case final dir?) ...['--add-dir', dir],
+    for (final dir in _skillAddDirs) ...['--add-dir', dir],
     if (!withSettings)
       ...const <String>[]
     else if (settingsPath case final path?) ...[
@@ -417,7 +470,15 @@ class ClaudeLaunch {
       tools.join(','),
       if (!userServers) '--strict-mcp-config',
     ],
-    if (sdkServers.isNotEmpty) ...[
+    if (mcpConfigPath case final path?) ...[
+      if (tools == null || userServers) '--strict-mcp-config',
+      '--mcp-config',
+      path,
+      if (sdkServers.isNotEmpty) ...[
+        '--allowedTools',
+        sdkServers.map((name) => 'mcp__$name').join(','),
+      ],
+    ] else if (sdkServers.isNotEmpty) ...[
       '--mcp-config',
       jsonEncode({
         'mcpServers': {
@@ -492,12 +553,31 @@ Writing style:
 - Summarize changes by user-visible behavior and outcome, not a file-by-file inventory of internal helpers or private symbols. Attach file links naturally at the end of a point, and mention internal function names only when the user asks for implementation details.
 </formatting>''';
 
-  /// Lets the host rewind the files a turn changed, and has the CLI say
-  /// when it is at work and when idle (`session_state_changed`).
+  /// Enables todo/task tools on third-party and newer models unless the user
+  /// explicitly overrides it.
+  static const todoToolsVariable = 'CLAUDE_CODE_ENABLE_TODO_TOOLS';
+
+  /// Lets the host rewind the files a turn changed, has the CLI say
+  /// when it is at work and when idle (`session_state_changed`), and enables
+  /// todo/task tools by default (leaving `CLAUDE_CODE_ENABLE_TASKS` unset so
+  /// both modern Task tools and explicit legacy TodoWrite opt-ins work).
   static const environment = {
     'CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING': '1',
     'CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS': '1',
+    todoToolsVariable: '1',
   };
+
+  /// Returns [environment] while preserving an explicit non-empty
+  /// `CLAUDE_CODE_ENABLE_TODO_TOOLS` override from [userEnvironment].
+  static Map<String, String> environmentFor([
+    Map<String, String> userEnvironment = const {},
+  ]) {
+    final override = userEnvironment[todoToolsVariable];
+    if (override != null && override.isNotEmpty) {
+      return {...environment, todoToolsVariable: override};
+    }
+    return environment;
+  }
 }
 
 /// Starts Claude Code; throws [ClaudeUnavailable] when it cannot.

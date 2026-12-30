@@ -19,34 +19,6 @@ class ComposerDraft extends ChangeNotifier {
 
   bool get saved => content != null;
 
-  // History editors remember their normalized starting content (including
-  // image tags and legacy image numbers) even when the composer is rebuilt.
-  ({String content, List<ImageAttachment> images})? _editBaseline;
-
-  List<ImageAttachment> get originalEditImages =>
-      _editBaseline?.images ?? const [];
-
-  void rememberEditBaseline(String content, List<ImageAttachment> images) {
-    _editBaseline ??= (content: content, images: List.unmodifiable(images));
-  }
-
-  bool get hasEditChanges {
-    if (!saved) return false;
-    final baseline = _editBaseline;
-    if (baseline == null || content != baseline.content) return true;
-    final original = baseline.images;
-    if (images.length != original.length) return true;
-    for (var i = 0; i < images.length; i++) {
-      final a = images[i];
-      final b = original[i];
-      if (a.number != b.number || a.mediaType != b.mediaType) return true;
-      if (!identical(a.picture, b.picture) && !listEquals(a.bytes, b.bytes)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /// Told of each [save], e.g. to keep the draft between runs.
   VoidCallback? onSaved;
 

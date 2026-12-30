@@ -37,7 +37,6 @@ import '../chat/composer/composer_picker.dart';
 import '../chat/composer/composer_surface.dart';
 import '../chat/composer/file_drop.dart';
 import '../chat/composer/kernel_option_text.dart';
-import '../chat/composer/qoder_factor_label.dart';
 import '../chat/composer/suggestion_menu.dart';
 import '../chat/side_panel/file_open.dart' show FileOpenRequest;
 import '../chat/floating/floating_registry.dart';
@@ -63,7 +62,6 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
-import '../workspace/chat_branch_bar.dart' show ChatBranchLabel;
 import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
@@ -79,10 +77,6 @@ class DesktopConversationView extends StatelessWidget {
     super.key,
     required this.link,
     required this.host,
-    this.sidebarToggle,
-    this.sidebarAtRight = false,
-    this.titleBarInset = Islands.inset,
-    this.titleBarEnd = 8,
     this.sidePanelToggle,
     this.onOpenInPanel,
     this.onOpenTask,
@@ -90,10 +84,6 @@ class DesktopConversationView extends StatelessWidget {
 
   final DesktopLink link;
   final LinkedDesktop host;
-  final Widget? sidebarToggle;
-  final bool sidebarAtRight;
-  final double titleBarInset;
-  final double titleBarEnd;
 
   /// At the end of the conversation's card's top row: the side panel's
   /// button, where its project's files can be browsed.
@@ -123,30 +113,6 @@ class DesktopConversationView extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!WindowControls.drawsHeader)
-          TitleBarDoubleClick(
-            windowStart: titleBarInset >= AppMetrics.trafficLightsWidth
-                ? titleBarInset
-                : 0,
-            child: SizedBox(
-              height: AppMetrics.titleBarHeight,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: titleBarInset,
-                  right: titleBarEnd,
-                ),
-                child: Row(
-                  children: [
-                    if (sidebarToggle case final toggle? when !sidebarAtRight)
-                      TitleBarControls(child: toggle),
-                    const Spacer(),
-                    if (sidebarToggle case final toggle? when sidebarAtRight)
-                      TitleBarControls(child: toggle),
-                  ],
-                ),
-              ),
-            ),
-          ),
         Expanded(
           child: Island(
             color: AppColors.conversationSurface,
@@ -268,7 +234,7 @@ class DesktopConversationView extends StatelessWidget {
                     alignment: AlignmentDirectional.centerStart,
                     child: IdeHover(
                       message: branch,
-                      child: ChatBranchLabel(label: branch),
+                      child: _BranchLabel(branch),
                     ),
                   ),
                 ),
@@ -1160,10 +1126,6 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final options = choice.options.map(convert).toList();
     final selected = options.where((o) => o.id == choice.selected).firstOrNull;
     final isModel = kind == KernelChoiceKind.model;
-    final factors = {
-      if (isModel)
-        for (final option in choice.options) option.id: ?option.qoderFactor,
-    };
     // Keep the menu's overlay under its own node in the accessibility tree.
     return Semantics(
       key: ValueKey(kind),
@@ -1178,19 +1140,6 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
             ? '$title · ${selected.label}'
             : null,
         describes: !isModel,
-        rowAccessory: factors.isEmpty
-            ? null
-            : (option) => switch (factors[option.id]) {
-                final factor? => QoderFactorLabel(factor),
-                _ => null,
-              },
-        onOpened: !isModel
-            ? null
-            : () => unawaited(
-                widget.link
-                    .refreshQoderModels(widget.session)
-                    .catchError((_) {}),
-              ),
         emphasized: kind == KernelChoiceKind.mode,
         title: kind == KernelChoiceKind.permission ? title : null,
         menuWidth: kind == KernelChoiceKind.permission ? 290 : 248,
@@ -1342,14 +1291,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final setGoal = current.canRun('goal')
         ? (String condition) => current.runCommand('goal', condition: condition)
         : null;
-    final history = PlanStartScope(
-      session: current,
+    final history = PlanStartScope.linked(
+      linked: current,
       child: ChatHistoryView(
         key: _historyKey,
         feed: current,
         underTitle: true,
         maxContentWidth: width,
         minimap: ChatMinimap.enabled.value,
+        markable: false,
         messageEditor: controls ? _messageEditor : null,
         onSetGoal: setGoal,
         onOpenAgent: _openAgent,
@@ -1543,12 +1493,11 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                       canStopTask: (task) => task.stoppable,
                       canOpenTask: (task) => task.kind == KernelTaskKind.command
                           ? widget.onOpenTask != null
-                          : SubagentFeed.agentOf(current, task) != null,
+                          : current.agentOf(task) != null,
                       onOpenTask: (task) {
                         if (task.kind == KernelTaskKind.command) {
                           widget.onOpenTask?.call(task.id);
-                        } else if (SubagentFeed.agentOf(current, task)
-                            case final found?) {
+                        } else if (current.agentOf(task) case final found?) {
                           _openAgent(found.agent, path: found.path);
                         }
                       },
@@ -1807,6 +1756,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                   underTitle: true,
                   maxContentWidth: width,
                   minimap: ChatMinimap.enabled.value,
+                  markable: false,
                   onOpenAgent: _openAgent,
                   onFindClosed: layer.back.requestFocus,
                 ),
@@ -1814,6 +1764,38 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
             ],
           ),
       ],
+    );
+  }
+}
+
+/// The host's branch, at the foot of the conversation: only shown, as the
+/// branch bar shows one that cannot be switched.
+class _BranchLabel extends StatelessWidget {
+  const _BranchLabel(this.branch);
+
+  final String branch;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = AppColors.textFaint;
+    return Container(
+      height: 22,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Codicons.gitBranch, size: 13, color: color),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              branch,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: color, fontSize: 12),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1863,6 +1845,29 @@ class _LinkedDraft extends ComposerController {
   List<ImageAttachment> _images = const [];
 
   int get lastImageNumber => _lastNumber;
+
+  /// [tags] put in as one step of Undo's, at [at] or in place of the
+  /// selection, as the composer does. The trailing space keeps an inline
+  /// widget from ending the line.
+  void insertTags(Iterable<ComposerEmbed> tags, {int? at}) {
+    if (tags.isEmpty) return;
+    final selection = this.selection;
+    final start = (at ?? (selection.isValid ? selection.start : length)).clamp(
+      0,
+      length,
+    );
+    final end = at == null && selection.isValid ? selection.end : start;
+    final content = StringBuffer();
+    if (start > 0 && text[start - 1].trim().isNotEmpty) content.write(' ');
+    for (final tag in tags) {
+      content
+        ..write(tag.atom)
+        ..write(' ');
+    }
+    breakUndo();
+    replace(start, end, content.toString());
+    breakUndo();
+  }
 
   void restore(LinkedDraft saved) {
     _pool = {for (final image in saved.images) image.number!: image};

@@ -451,6 +451,7 @@ class UsageStats {
     this.limitsState = LimitsState.idle,
     this.limitsOffBy,
     this.cache,
+    this.account,
   });
 
   final double? costUsd;
@@ -462,11 +463,22 @@ class UsageStats {
 
   /// Null until a request to the model is known.
   final PromptCache? cache;
+
+  /// Masked account identifier (e.g. `al***th@gmail.com`) whose plan usage
+  /// is shown, when known.
+  final String? account;
 }
 
 /// What the agent is busy with while nothing of it shows: waiting on its
-/// model, or compacting the conversation.
-enum KernelActivityKind { waiting, compacting }
+/// model, compacting the conversation, retrying a failed request, running a
+/// foreground tool or subagent, or stalled without progress.
+enum KernelActivityKind {
+  waiting,
+  compacting,
+  retrying,
+  runningTool,
+  waitingSubagent,
+}
 
 class KernelActivity {
   const KernelActivity(this.kind, this.since);
@@ -516,9 +528,9 @@ class KernelHealth {
     this.message,
     this.detail,
     this.missingFolder,
+    this.missingPlugin,
     this.noModel = false,
     this.noModelNote,
-    this.canSend = true,
   });
 
   static const idle = KernelHealth(KernelHealthStatus.idle);
@@ -536,6 +548,10 @@ class KernelHealth {
   /// said in the user's language rather than [message].
   final String? missingFolder;
 
+  /// The name of the plugin its model is of, when that is not installed yet:
+  /// said in the user's language too.
+  final String? missingPlugin;
+
   /// Whether what it lacks is a model to run on (BaoCode's own core with
   /// no upstream turned on): offered setting one up rather than a retry.
   final bool noModel;
@@ -543,9 +559,6 @@ class KernelHealth {
   /// With [noModel]: said in place of the usual offer, for the user (the
   /// welcome demo's: that it is one).
   final String? noModelNote;
-
-  /// Whether the composer can submit while the runtime is in this state.
-  final bool canSend;
 }
 
 /// A task the kernel runs beside the conversation: a background command, a
@@ -562,6 +575,7 @@ class KernelTask {
     this.stoppable = true,
     this.summary,
     this.outputFile,
+    this.model,
   });
 
   final String id;
@@ -584,6 +598,10 @@ class KernelTask {
   /// The command's output on the project's host, reported by the CLI.
   final String? outputFile;
 
+  /// The model a subagent task runs on, as the CLI answered it (a bare
+  /// id); null where not known.
+  final String? model;
+
   KernelTask copyWith({
     CommandStatus? status,
     String? summary,
@@ -591,6 +609,7 @@ class KernelTask {
     bool? stoppable,
     String? description,
     String? outputFile,
+    String? model,
   }) => KernelTask(
     id: id,
     description: description ?? this.description,
@@ -602,6 +621,7 @@ class KernelTask {
     stoppable: stoppable ?? this.stoppable,
     summary: summary ?? this.summary,
     outputFile: outputFile ?? this.outputFile,
+    model: model ?? this.model,
   );
 }
 

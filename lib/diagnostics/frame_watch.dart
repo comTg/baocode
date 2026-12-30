@@ -6,7 +6,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../base/quiet_view.dart';
-import '../platform/app_platform.dart';
 import '../platform/event_log.dart';
 import 'hang_watch.dart';
 import 'jank_sample.dart';
@@ -48,11 +47,9 @@ class FrameWatch with WidgetsBindingObserver {
     if (_current != null) return;
     final watch = _current = FrameWatch._(slow.inMicroseconds);
     final binding = WidgetsBinding.instance;
-    if (AppPlatform.isWindows) {
-      binding.addObserver(watch);
-      watch._syncPresentActive();
-      QuietView.onCompositeFrame = watch._sceneSubmitted;
-    }
+    binding.addObserver(watch);
+    watch._syncPresentActive();
+    QuietView.onCompositeFrame = watch._sceneSubmitted;
     // The dispatcher's frame callbacks are the scheduler's once it asks
     // for a frame: wrapped from the first.
     binding.addPersistentFrameCallback(watch._drawn);
@@ -213,7 +210,7 @@ class FrameWatch with WidgetsBindingObserver {
   }
 
   void _timings(List<FrameTiming> timings) {
-    if (_presentViews.isNotEmpty && timings.isNotEmpty) {
+    if (timings.isNotEmpty) {
       _presentTimer?.cancel();
       _presentTimer = null;
       final recovered = _present.onFrameTiming(_clock.elapsedMicroseconds);

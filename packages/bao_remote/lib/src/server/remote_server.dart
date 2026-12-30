@@ -2,10 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_agent/bao_agent.dart' show AgentPaths, isSafeId, randomId;
 import 'package:path/path.dart' as p;
 
-import '../acp/agy_release.dart';
-import '../acp/agy_transport_core.dart';
 import '../claude/claude_environment.dart';
 import '../claude/claude_sessions.dart';
 import '../claude/claude_settings_file.dart';
@@ -19,17 +18,21 @@ import '../platform/app_paths.dart';
 import '../platform/machine_platform.dart';
 import '../protocol.dart';
 import '../rpc/resumable_channel.dart';
+import '../rpc/rpc_error.dart';
 import '../rpc/rpc_peer.dart';
 import '../search/local_search.dart';
-import 'server_agy.dart';
 import 'server_lsp.dart';
 import 'server_claude.dart';
 import 'server_cli.dart';
+import 'server_mux.dart';
+import 'server_plugins.dart';
 import 'server_pty.dart';
 import 'server_review.dart';
 import 'server_skills.dart';
 import 'server_streams.dart';
 import 'server_tcp.dart';
+import 'server_tools.dart';
+import 'remote_lsp_registry.dart';
 import '../platform/process_tree.dart';
 import '../platform/windows_executable.dart';
 
@@ -48,12 +51,21 @@ class RemoteServer {
   RemoteServer(
     this.peer, {
     required this.dataDir,
-    String? agyRoot,
     this.version = '',
     String? cliExecutable,
+    String? sessionId,
+    this.lspUnlinkedTimeout = defaultLspUnlinkedTimeout,
+    int? muxPort,
+    String? muxToken,
     void Function(String message)? log,
-  }) : agyRoot = agyRoot ?? p.join(dataDir, 'antigravity'),
-       _log = log ?? ((_) {}) {
+  }) : _log = log ?? ((_) {}),
+       _sessionId = sessionId ?? 'direct-$pid-${randomId(6)}' {
+    _lspRegistry = RemoteLspRegistry(
+      file: File(p.join(dataDir, 'lsp-processes.json')),
+      sessionId: _sessionId,
+      log: _log,
+    );
+    unawaited(_lspRegistry.reapDeadOrphans());
     _streams = ServerStreams(peer);
     _cli = ServerCli(
       peer,
@@ -79,13 +91,25 @@ class RemoteServer {
       managed: ManagedClaude(p.join(dataDir, 'claude')),
       platform: ClaudeRelease.platformOf(currentPlatform()),
     );
-    _agy = ServerAgy(
+    _plugins = ServerPlugins(
       peer,
       _streams,
-      managed: ManagedAgy(this.agyRoot),
+      dataDir: dataDir,
       platform: currentPlatform(),
     );
+    _tools = ServerTools(peer, dataDir: dataDir);
     _register();
+    if (muxPort != null) {
+      _tcp.setMuxMode(true);
+      final mux = _mux = ServerMux(
+        pty: _pty,
+        tcp: _tcp,
+        attachProcess: attachProcessMux,
+        token: muxToken,
+        log: _log,
+      );
+      _muxReady = mux.start(requestedPort: muxPort).then<void>((_) {});
+    }
     unawaited(peer.done.then((_) => shutdown()));
   }
 
@@ -94,35 +118,82 @@ class RemoteServer {
   /// Where the server keeps its state: `~/.baocode-server/data`.
   final String dataDir;
 
-  /// Where `ManagedAgy` keeps its binaries and `--gemini-dir` home.
-  final String agyRoot;
+  /// How long language server processes stay alive while the SSH client is
+  /// unlinked before the daemon hibernates them (terminals and agents keep the
+  /// full 3-hour [ServerSession.defaultGrace]).
+  static const defaultLspUnlinkedTimeout = Duration(seconds: 90);
 
   /// The build of the server, said in [RemoteHello.version].
   final String version;
+  final Duration lspUnlinkedTimeout;
+  final String _sessionId;
   final void Function(String message) _log;
+  late final RemoteLspRegistry _lspRegistry;
   late final ServerStreams _streams;
   late final ServerCli _cli;
   late final ServerPty _pty;
   late final ServerTcp _tcp;
+  ServerMux? _mux;
+  Future<void>? _muxReady;
   late final ServerLsp _lsp;
   late final ServerClaude _claude;
-  late final ServerAgy _agy;
+  late final ServerPlugins _plugins;
+  late final ServerTools _tools;
   late final ServerSkills _skills = ServerSkills();
   final Map<String, LocalFiles> _files = {};
   final Map<int, _ServerProcess> _processes = {};
   ResumableChannel? _channel;
+  StreamSubscription<bool>? _linkSub;
+  Timer? _lspUnlinkedTimer;
   int _nextProcess = 0;
   Future<void>? _shutdown;
 
   /// Binds the underlying [ResumableChannel] so watch streams coalesce while
-  /// unlinked and TCP / process outputs apply backpressure before hitting
-  /// [ResumableChannel.maxUnlinked].
+  /// unlinked, TCP / process outputs apply backpressure before hitting
+  /// [ResumableChannel.maxUnlinked], and unlinked sessions hibernate heavy
+  /// language servers after [lspUnlinkedTimeout].
   void attachChannel(ResumableChannel channel) {
     _channel?.removeDrainListener(_resumeProcesses);
+    unawaited(_linkSub?.cancel());
+    _lspUnlinkedTimer?.cancel();
+    _lspUnlinkedTimer = null;
     _channel = channel;
     channel.addDrainListener(_resumeProcesses);
     _streams.attachChannel(channel);
     _tcp.attachChannel(channel);
+    _onLinkChanged(channel.linked);
+    _linkSub = channel.linkChanges.listen(_onLinkChanged);
+  }
+
+  void _onLinkChanged(bool up) {
+    if (_shutdown != null) return;
+    unawaited(_lspRegistry.setLinked(up));
+    if (up) {
+      _lspUnlinkedTimer?.cancel();
+      _lspUnlinkedTimer = null;
+      return;
+    }
+    if (_lspUnlinkedTimer != null) return;
+    _lspUnlinkedTimer = Timer(lspUnlinkedTimeout, () {
+      _lspUnlinkedTimer = null;
+      if (_shutdown != null || (_channel?.linked ?? false)) return;
+      unawaited(_hibernateUnlinkedLspProcesses());
+    });
+  }
+
+  Future<void> _hibernateUnlinkedLspProcesses() async {
+    final lspProcesses = [
+      for (final process in _processes.values)
+        if (process.role == 'lsp') process,
+    ];
+    if (lspProcesses.isEmpty) return;
+    _log(
+      'hibernating ${lspProcesses.length} LSP process(es) after '
+      '${lspUnlinkedTimeout.inSeconds}s unlinked',
+    );
+    await Future.wait([
+      for (final process in lspProcesses) process.stop(reason: 'idle_unlinked'),
+    ]);
   }
 
   void _resumeProcesses() {
@@ -133,7 +204,10 @@ class RemoteServer {
 
   void _register() {
     final handlers = peer.handlers;
-    handlers[RemoteProtocol.initialize] = (_, _) => hello().toJson();
+    handlers[RemoteProtocol.initialize] = (_, _) async {
+      await muxReady;
+      return hello().toJson();
+    };
     handlers[RemoteProtocol.shutdown] = (_, _) async {
       // Answered first, then gone.
       Timer.run(() => unawaited(shutdown()));
@@ -144,8 +218,21 @@ class RemoteServer {
     handlers[RemoteProtocol.fsList] = (params, _) async {
       final args = paramsOf(params);
       final files = await _filesOf(args).list(args['path'] as String);
+      // Without `links: true`, stay a 3-tuple: shipped clients match that
+      // length exactly and drop anything longer. Old servers ignore `links`.
+      final links = args['links'] == true;
       return [
-        for (final file in files) [file.path, file.name, file.isDirectory],
+        for (final file in files)
+          [
+            file.path,
+            file.name,
+            file.isDirectory,
+            if (links) ...[
+              file.isSymbolicLink,
+              file.linkTarget,
+              file.linkBroken,
+            ],
+          ],
       ];
     };
     handlers[RemoteProtocol.fsRead] = (params, _) {
@@ -153,12 +240,37 @@ class RemoteServer {
       return _filesOf(args)
           .read(args['path'] as String, force: args['force'] == true);
     };
+    handlers[RemoteProtocol.fsReadEncoded] = (params, _) async {
+      final args = paramsOf(params);
+      final decoded = await _filesOf(args).readEncoded(
+        args['path'] as String,
+        force: args['force'] == true,
+        encoding: args['encoding'] as String?,
+        defaultEncoding: args['defaultEncoding'] as String? ?? 'utf8',
+        autoGuess: args['autoGuess'] != false,
+      );
+      return {
+        'text': decoded.text,
+        'encoding': decoded.encoding,
+        'guessed': decoded.guessed,
+      };
+    };
     handlers[RemoteProtocol.fsWrite] = (params, _) async {
       final args = paramsOf(params);
       await _filesOf(args).write(
         args['path'] as String,
         args['text'] as String,
         expectedText: args['expectedText'] as String?,
+      );
+      return null;
+    };
+    handlers[RemoteProtocol.fsWriteEncoded] = (params, _) async {
+      final args = paramsOf(params);
+      await _filesOf(args).writeEncoded(
+        args['path'] as String,
+        args['text'] as String,
+        expectedText: args['expectedText'] as String?,
+        encoding: args['encoding'] as String?,
       );
       return null;
     };
@@ -236,7 +348,7 @@ class RemoteServer {
       return _streams.open(
         watchRecursively(
           path,
-          skip: (dir) => excluded.contains(p.basename(dir)),
+          skip: (dir) => _skipWatchDirectory(dir, excluded),
           onLimit: _log,
         ).map((event) => [event.path, event.change.index]),
         coalesce: TreeWatchCoalescer(),
@@ -315,15 +427,36 @@ class RemoteServer {
     // Processes.
     handlers[RemoteProtocol.processStart] = (params, _) async {
       final args = paramsOf(params);
+      final role = args['role'] as String?;
+      final serverId = args['serverId'] as String?;
+      final cwd = args['cwd'] as String?;
       final environment = await _environment(args);
+      final executable = _executable(args, environment);
+      if (role == 'lsp' && cwd != null) {
+        await _lspRegistry.reapConflicting(
+          serverId: serverId ?? p.basename(executable),
+          cwd: cwd,
+        );
+      }
       final process = await Process.start(
-        _executable(args, environment),
+        executable,
         (args['arguments'] as List? ?? const []).cast<String>(),
-        workingDirectory: args['cwd'] as String?,
+        workingDirectory: cwd,
         environment: environment,
         includeParentEnvironment: args['login'] != true,
       );
-      return _track(process);
+      trackManagedChildProcess(process.pid);
+      if (role == 'lsp' && cwd != null) {
+        unawaited(
+          _lspRegistry.register(
+            processPid: process.pid,
+            serverId: serverId ?? p.basename(executable),
+            cwd: cwd,
+            executable: executable,
+          ),
+        );
+      }
+      return _track(process, role: role);
     };
     handlers[RemoteProtocol.processRun] = (params, call) async {
       final args = paramsOf(params);
@@ -335,7 +468,16 @@ class RemoteServer {
         environment: environment,
         includeParentEnvironment: args['login'] != true,
       );
-      unawaited(call.cancelled.then((_) => process.kill()));
+      trackManagedChildProcess(process.pid);
+      unawaited(
+        call.cancelled.then(
+          (_) => stopProcessTree(
+            process.pid,
+            exited: process.exitCode.then<void>((_) {}),
+            useIsolate: false,
+          ),
+        ),
+      );
       final stdout = process.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
           .join();
@@ -390,19 +532,6 @@ class RemoteServer {
           ),
         );
       }
-      if (args['core'] == 'agy') {
-        return _track(
-          await _agy.startAgy(
-            cwd: cwd,
-            arguments: (args['arguments'] as List).cast<String>(),
-            settings: (args['settings'] as Map?)?.cast<String, Object?>(),
-            cleared: (args['cleared'] as List? ?? const []).cast<String>(),
-            environment:
-                (args['environment'] as Map?)?.cast<String, String>() ??
-                const {},
-          ),
-        );
-      }
       final cli = await _claude.locate();
       if (!Directory(cwd).existsSync()) {
         throw IdeFileNotFoundException(cwd);
@@ -439,6 +568,7 @@ class RemoteServer {
           environment: environment,
           includeParentEnvironment: false,
         );
+        trackManagedChildProcess(process.pid);
       } on Object {
         if (settings != null) await ClaudeSettingsFile.delete(settings);
         rethrow;
@@ -468,27 +598,26 @@ class RemoteServer {
         );
         return page.toJson();
       }
-      if (args['outline'] == true) return ClaudeSessions.outline(path);
       return ClaudeSessions.read(path);
     };
     handlers[RemoteProtocol.claudeGoal] = (params, _) =>
         _sessions.goal(paramsOf(params)['id'] as String);
     handlers[RemoteProtocol.claudeDelete] = (params, _) async {
       final id = paramsOf(params)['id'] as String;
-      if (RegExp(r'^[0-9a-zA-Z][0-9a-zA-Z_-]*$').hasMatch(id)) {
-        try {
-          final configDir = await ClaudeEnvironment.configDir();
-          await AgyTransportCore.forget(
-            id,
-            configDir,
-            runtime: _agy.defaultRuntime,
-          );
-        } on Object {
-          // The conversation goes all the same.
+      var linked = const <String, List<String>>{};
+      try {
+        final found = await _sessions.linkedPluginSessions(id);
+        if (found.isNotEmpty) {
+          linked = {
+            for (final MapEntry(:key, :value) in found.entries)
+              key: value.toList(),
+          };
         }
+      } on Object {
+        // The conversation goes all the same; `_sessions.delete` still checks id.
       }
       await _sessions.delete(id);
-      return null;
+      return linked.isEmpty ? null : {'linkedPlugins': linked};
     };
     handlers[RemoteProtocol.claudeFork] = (params, _) {
       final args = paramsOf(params);
@@ -507,6 +636,85 @@ class RemoteServer {
     };
     handlers[RemoteProtocol.claudeStageSkills] = (params, _) =>
         _skills.stage(paramsOf(params));
+    handlers[RemoteProtocol.claudeReadRaw] = (params, _) async {
+      final args = paramsOf(params);
+      final (cwd, sessionId) = _requireSessionTarget(args);
+      final path = await _claudeSessionFile(cwd, sessionId);
+      final file = File(path);
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      return {'file': path, 'text': utf8.decode(bytes, allowMalformed: true)};
+    };
+    handlers[RemoteProtocol.claudeAppend] = (params, _) async {
+      final args = paramsOf(params);
+      final (cwd, sessionId) = _requireSessionTarget(args);
+      final rawLines = args['lines'];
+      if (rawLines is! List || rawLines.any((item) => item is! String)) {
+        throw const RemoteException(
+          'lines must be a list of strings',
+          code: RpcError.invalidParams,
+        );
+      }
+      final lines = rawLines.cast<String>();
+      final replace = args['replace'] == true;
+      final path = await _claudeSessionFile(cwd, sessionId);
+      if (lines.isEmpty && !replace) return {'file': path};
+      final buffer = StringBuffer();
+      for (final line in lines) {
+        buffer.write(line);
+        if (!line.endsWith('\n')) buffer.write('\n');
+      }
+      final payload = buffer.toString();
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      if (replace) {
+        final temp = File('$path.$pid.${randomId(6)}.tmp');
+        try {
+          await temp.writeAsString(payload, flush: true);
+          if (Platform.isWindows && await file.exists()) await file.delete();
+          await temp.rename(path);
+        } on Object {
+          try {
+            if (await temp.exists()) await temp.delete();
+          } on FileSystemException {
+            // Best-effort cleanup.
+          }
+          rethrow;
+        }
+      } else {
+        await file.writeAsString(payload, mode: FileMode.append, flush: true);
+      }
+      return {'file': path};
+    };
+  }
+
+  static (String, String) _requireSessionTarget(Map<String, Object?> args) {
+    final cwd = args['cwd'];
+    final sessionId = args['sessionId'];
+    if (cwd is! String || cwd.isEmpty) {
+      throw const RemoteException(
+        'cwd is required',
+        code: RpcError.invalidParams,
+      );
+    }
+    if (sessionId is! String || !isSafeId(sessionId)) {
+      throw const RemoteException(
+        'Invalid sessionId',
+        code: RpcError.invalidParams,
+      );
+    }
+    return (cwd, sessionId);
+  }
+
+  Future<String> _claudeSessionFile(String cwd, String sessionId) async {
+    final env = await ClaudeEnvironment.of();
+    final paths = AgentPaths.from({
+      ...env,
+      ...ClaudeEnvironment.stateDirectory(env),
+    });
+    final direct = paths.sessionFile(cwd, sessionId);
+    if (await File(direct).exists()) return direct;
+    return paths.findSession(sessionId) ?? direct;
   }
 
   ClaudeSessions get _sessions =>
@@ -515,6 +723,35 @@ class RemoteServer {
   LocalFiles _filesOf(Map<String, Object?> args) {
     final root = args['root'] as String;
     return _files[root] ??= LocalFiles(root);
+  }
+
+  /// Whether a directory should be skipped during recursive tree watching:
+  /// explicit [excluded] names, CMake build directories, and Rust/Maven
+  /// build-output `target/` directories (avoiding inotify exhaustion and build
+  /// I/O storms without hiding unrelated source folders named `target`).
+  static bool _skipWatchDirectory(String dir, Set<String> excluded) {
+    final name = p.basename(dir);
+    if (excluded.contains(name)) return true;
+    final lower = name.toLowerCase();
+    if (lower.startsWith('cmake-build-')) return true;
+    if (lower == 'target') {
+      bool exists(String path) =>
+          FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
+      if (exists(p.join(dir, 'CACHEDIR.TAG')) ||
+          exists(p.join(dir, '.rustc_info.json')) ||
+          exists(p.join(dir, 'debug')) ||
+          exists(p.join(dir, 'release')) ||
+          exists(p.join(dir, 'classes'))) {
+        return true;
+      }
+      final parent = p.dirname(dir);
+      if (exists(p.join(parent, 'Cargo.toml')) ||
+          exists(p.join(parent, 'pom.xml')) ||
+          exists(p.join(parent, 'build.sbt'))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// A process's environment: the login shell's under [args]' own when it
@@ -539,16 +776,48 @@ class RemoteServer {
     });
   }
 
-  Map<String, Object?> _track(Process process) {
+  Map<String, Object?> _track(Process process, {String? role}) {
     final id = ++_nextProcess;
     _processes[id] = _ServerProcess(
       peer,
       id,
       process,
-      () => _processes.remove(id),
+      () {
+        _processes.remove(id);
+        if (role == 'lsp') unawaited(_lspRegistry.unregister(process.pid));
+      },
+      role: role,
       channel: () => _channel,
     );
     return {'id': id, 'pid': process.pid};
+  }
+
+  /// Bound loopback port of the optional binary mux server (`--mux-port`).
+  int? get muxPort => _mux?.port;
+
+  /// Bearer token required for the optional binary mux server.
+  String? get muxToken => _mux?.token;
+
+  /// Completes once the optional binary mux server is bound and listening.
+  Future<void> get muxReady => _muxReady ?? Future.value();
+
+  /// Attaches a raw binary mux stream to active process [id], bypassing
+  /// Base64 JSON-RPC output notifications. Returns null if [id] is not running.
+  ProcMuxAttachment? attachProcessMux(
+    int id, {
+    required void Function(int fd, List<int> data) onOutput,
+    required void Function(int code) onExit,
+    void Function()? onDetach,
+  }) {
+    final process = _processes[id];
+    if (process == null) return null;
+    final previousDetach = process._muxOnDetach;
+    process._muxOnOutput = onOutput;
+    process._muxOnExit = onExit;
+    process._muxOnDetach = onDetach;
+    previousDetach?.call();
+    process.maybeResume();
+    return ProcMuxAttachment._(process, onOutput: onOutput, onExit: onExit);
   }
 
   RemoteHello hello() => RemoteHello(
@@ -558,6 +827,9 @@ class RemoteServer {
     pid: pid,
     home: AppPaths.home(Platform.environment),
     dataDir: dataDir,
+    muxPort: _mux?.port,
+    muxToken: _mux?.token,
+    forksUnderWay: true,
   );
 
   /// This machine, as mason names it.
@@ -566,18 +838,25 @@ class RemoteServer {
   /// Ends every process the server started (politely, then killed),
   /// closes its streams and listeners: once, however often asked.
   Future<void> shutdown() => _shutdown ??= () async {
+    _lspUnlinkedTimer?.cancel();
+    _lspUnlinkedTimer = null;
+    unawaited(_linkSub?.cancel());
+    _linkSub = null;
     _channel?.removeDrainListener(_resumeProcesses);
     _channel = null;
     await Future.wait([
+      if (_mux case final mux?) mux.close(),
       for (final process in [..._processes.values]) process.stop(),
       _pty.stopAll(),
       _streams.closeAll(),
       _tcp.closeAll(),
       _lsp.cancelAll(),
-      _agy.stopAll(),
+      _plugins.dispose(),
+      _tools.dispose(),
       _cli.close(),
       _skills.dispose(),
     ]);
+    await _lspRegistry.clearSession();
     peer.close();
   }();
 }
@@ -590,6 +869,7 @@ class _ServerProcess {
     this.id,
     this._process,
     this._gone, {
+    this.role,
     required ResumableChannel? Function() channel,
   }) : _getChannel = channel {
     _process.stdin.done.then<void>((_) {}, onError: (Object _) {});
@@ -601,7 +881,6 @@ class _ServerProcess {
     final err = _errSub.asFuture<void>().catchError((Object _) {});
     unawaited(() async {
       final code = await _process.exitCode;
-      _ended = true;
       // Its last output first (unless already paused under extreme unlinked
       // backpressure, in which case let the short timeout bound waiting).
       if (_paused && (_getChannel()?.linked ?? true)) maybeResume();
@@ -609,7 +888,21 @@ class _ServerProcess {
           .timeout(const Duration(seconds: 2), onTimeout: () => const []);
       _gone();
       _exited.complete();
-      _peer.notify(RemoteProtocol.processExit, {'id': id, 'code': code});
+      final onExit = _muxOnExit;
+      final onDetach = _muxOnDetach;
+      _muxOnOutput = null;
+      _muxOnExit = null;
+      _muxOnDetach = null;
+      if (onExit != null) {
+        onExit(code);
+      } else {
+        onDetach?.call();
+      }
+      _peer.notify(RemoteProtocol.processExit, {
+        'id': id,
+        'code': code,
+        if (_stopReason != null) 'reason': _stopReason,
+      });
     }());
   }
 
@@ -624,6 +917,7 @@ class _ServerProcess {
 
   final RpcPeer _peer;
   final int id;
+  final String? role;
   final Process _process;
   final void Function() _gone;
   final ResumableChannel? Function() _getChannel;
@@ -632,10 +926,16 @@ class _ServerProcess {
   late final StreamSubscription<List<int>> _errSub;
   bool _stdinClosed = false;
   bool _paused = false;
-  bool _ended = false;
-  Future<void>? _ending;
+  String? _stopReason;
+  void Function(int fd, List<int> data)? _muxOnOutput;
+  void Function(int code)? _muxOnExit;
+  void Function()? _muxOnDetach;
 
   void _send(int fd, List<int> data) {
+    if (_muxOnOutput case final onOutput?) {
+      onOutput(fd, data);
+      return;
+    }
     _peer.notify(RemoteProtocol.processOutput, {
       'id': id,
       'fd': fd,
@@ -687,28 +987,59 @@ class _ServerProcess {
     }
   }
 
-  /// With what it started: Claude Code's tools and MCP servers, a language
-  /// server's helpers.
   void kill({bool force = false}) {
+    // Snapshot and signal descendants before closing stdin so EOF-triggered
+    // self-exit cannot race against child discovery.
+    killProcessTree(
+      _process.pid,
+      force ? ProcessSignal.sigkill : ProcessSignal.sigterm,
+    );
     unawaited(closeStdin());
-    if (_ended) return;
-    if (force) {
-      unawaited(killProcessTree(_process.pid, force: true));
-    } else {
-      _ending ??= endProcess(_process);
-    }
   }
 
-  Future<void> stop({Duration timeout = const Duration(seconds: 2)}) async {
+  Future<void> stop({
+    Duration timeout = const Duration(seconds: 2),
+    String? reason,
+  }) async {
     if (_exited.isCompleted) return;
-    kill();
-    try {
-      await _exited.future.timeout(timeout);
-      // What it left running is seen to as well.
-      await _ending?.timeout(timeout, onTimeout: () {});
-    } on TimeoutException {
-      kill(force: true);
-      await _exited.future.timeout(timeout, onTimeout: () {});
+    if (reason != null) _stopReason ??= reason;
+    await stopProcessTree(
+      _process.pid,
+      exited: _exited.future,
+      timeout: timeout,
+      useIsolate: false,
+      onSignaled: () => unawaited(closeStdin()),
+    );
+  }
+}
+
+/// Active raw binary mux attachment to a running process in [RemoteServer].
+class ProcMuxAttachment {
+  ProcMuxAttachment._(
+    this._process, {
+    required this._onOutput,
+    required this._onExit,
+  });
+
+  final _ServerProcess _process;
+  final void Function(int fd, List<int> data) _onOutput;
+  final void Function(int code) _onExit;
+  bool _detached = false;
+
+  void write(List<int> data) => _process.write(data);
+  Future<void> closeStdin() => _process.closeStdin();
+  void kill({bool force = false}) => _process.kill(force: force);
+
+  /// Detaches this mux stream without killing the underlying process.
+  void detach() {
+    if (_detached) return;
+    _detached = true;
+    if (identical(_process._muxOnOutput, _onOutput)) {
+      _process._muxOnOutput = null;
+    }
+    if (identical(_process._muxOnExit, _onExit)) {
+      _process._muxOnExit = null;
+      _process._muxOnDetach = null;
     }
   }
 }

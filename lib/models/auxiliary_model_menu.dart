@@ -3,7 +3,20 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import '../ide/ide_menu.dart';
+import '../kernel/agent_kernel.dart' show KernelCapability;
+import '../kernel/plugins/kernel_plugin_manager.dart'
+    show
+        InstalledPluginRecord,
+        KernelPluginManager,
+        parsePluginModelRef,
+        pluginDefaultModelId,
+        pluginModelRef;
 import '../l10n/l10n.dart';
+import 'model_display_name.dart'
+    show
+        resolveModelDisplayName,
+        resolveModelOptionLabels,
+        resolvedProviderModelLabel;
 import 'model_provider.dart';
 import 'model_providers.dart';
 
@@ -34,21 +47,89 @@ List<IdeMenuEntry> auxiliaryModelEntries(
       onSelected: () => onPick(builtinProviderId),
     ),
   for (final provider in providers.enabled)
-    // ACP launches a whole agent, not a single inference request.
-    if (!provider.protocol.isAcp)
-      IdeMenuAction(
-        provider.name,
-        checked: parseModelRef(current)?.provider == provider.id,
-        submenu: [
-          for (final model in provider.enabledModels)
-            IdeMenuAction(
-              provider.labelOf(model),
-              checked: current == modelRef(provider.id, model.id),
-              onSelected: () => onPick(modelRef(provider.id, model.id)),
-            ),
-        ],
-      ),
+    IdeMenuAction(
+      provider.name,
+      checked: parseModelRef(current)?.provider == provider.id,
+      submenu: [
+        for (final model in provider.enabledModels)
+          IdeMenuAction(
+            resolvedProviderModelLabel(provider, model),
+            checked: current == modelRef(provider.id, model.id),
+            onSelected: () => onPick(modelRef(provider.id, model.id)),
+          ),
+      ],
+    ),
+  if (KernelPluginManager.current case final plugins?)
+    for (final plugin in plugins.enabledPlugins)
+      if (plugin.manifest.capabilities.contains(KernelCapability.auxiliary))
+        _pluginAuxiliaryEntry(
+          plugins,
+          plugin,
+          current: current,
+          onPick: onPick,
+        ),
 ];
+
+IdeMenuAction _pluginAuxiliaryEntry(
+  KernelPluginManager plugins,
+  InstalledPluginRecord plugin, {
+  required String? current,
+  required ValueChanged<String?> onPick,
+}) {
+  final cached = plugins.cachedModelsOf(plugin.id);
+  final selected = parsePluginModelRef(current)?.pluginId == plugin.id;
+  if (cached.isEmpty) {
+    final ref = pluginModelRef(plugin.id);
+    return IdeMenuAction(
+      plugin.manifest.label,
+      checked: current == ref,
+      onSelected: () => onPick(ref),
+    );
+  }
+  final pluginLabels = resolveModelOptionLabels([
+    for (final model in cached)
+      (
+        id: pluginModelRef(plugin.id, model.id),
+        rawId: model.id,
+        label: model.label,
+      ),
+  ]);
+  return IdeMenuAction(
+    plugin.manifest.label,
+    checked: selected,
+    submenu: [
+      for (final model in cached)
+        IdeMenuAction(
+          pluginLabels[pluginModelRef(plugin.id, model.id)] ??
+              resolveModelDisplayName(
+                pluginModelRef(plugin.id, model.id),
+                model.label,
+              ),
+          checked: current == pluginModelRef(plugin.id, model.id),
+          onSelected: () => onPick(pluginModelRef(plugin.id, model.id)),
+        ),
+    ],
+  );
+}
+
+String? _pluginModelName(String ref) {
+  final parsed = parsePluginModelRef(ref);
+  if (parsed == null) return null;
+  final plugins = KernelPluginManager.current;
+  final plugin = plugins?.findByKernelId(parsed.pluginId);
+  final pluginLabel = plugin?.manifest.label ?? parsed.pluginId;
+  if (parsed.modelId == pluginDefaultModelId) return pluginLabel;
+  final cached = plugins?.cachedModelsOf(plugin?.id ?? parsed.pluginId);
+  final modelLabel = cached
+      ?.where((m) => m.id == parsed.modelId)
+      .map((m) => m.label)
+      .firstOrNull;
+  final displayLabel = resolveModelDisplayName(
+    ref,
+    modelLabel ?? parsed.modelId,
+  );
+  return '$pluginLabel · $displayLabel';
+}
 
 /// [ModelProviders.actionsModel] by name, as its menu shows it; null while
 /// none is picked.
@@ -62,8 +143,8 @@ String? actionsModelName(AppLocalizations l10n, ModelProviders providers) {
     builtinProviderId => l10n.aiModelAuxiliary,
     _ => switch (providers.resolve(value)) {
       (final provider, final model) =>
-        '${provider.name} · ${provider.labelOf(model)}',
-      null => value,
+        '${provider.name} · ${resolvedProviderModelLabel(provider, model)}',
+      null => _pluginModelName(value) ?? value,
     },
   };
 }

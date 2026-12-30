@@ -61,9 +61,7 @@ Future<LanguageConfiguration?> languageConfigurationForPath(
     firstLine: firstLine,
   );
   if (registration != null) {
-    return languageConfigurationOf(
-      await assets.loadRegistered(registration.id),
-    );
+    return languageConfigurationOf(await assets.loadRegistered(registration.id));
   }
   final textMate = await TextMateLanguageResources.tryLoad(
     assets.bundle ?? rootBundle,
@@ -156,17 +154,10 @@ class TextMateLanguageResources {
     if (_byPath.containsKey(configPath)) {
       config = _byPath[configPath];
     } else {
-      try {
-        final raw = vs_json.parse(await _readTextMateAsset(bundle, configPath));
-        config = raw is Map
-            ? languageConfigurationFromMonaco(raw.cast<String, Object?>())
-            : null;
-      } on Object {
-        // A missing optional comment configuration must not disable highlighting.
-        _byPath[configPath] = null;
-        _commentsByLanguage[languageId] = null;
-        return null;
-      }
+      final raw = vs_json.parse(await _readTextMateAsset(bundle, configPath));
+      config = raw is Map
+          ? languageConfigurationFromMonaco(raw.cast<String, Object?>())
+          : null;
       _byPath[configPath] = config;
     }
     _commentsByLanguage[languageId] = config == null
@@ -198,7 +189,9 @@ class TextMateLanguageResources {
         if (!_commentsByLanguage.containsKey(id)) id,
     };
     if (missing.isEmpty) return;
-    await Future.wait([for (final id in missing) configurationForLanguage(id)]);
+    await Future.wait([
+      for (final id in missing) configurationForLanguage(id),
+    ]);
   }
 
   /// Synchronously returns the cached comments configuration of [languageId]

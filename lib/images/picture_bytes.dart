@@ -30,7 +30,7 @@ class PictureBytes {
   Uint8List? get inMemory => _held ?? _used?.target;
 
   /// Them, read at once where they are not in memory; empty when their file
-  /// is gone. [load] reads off the UI thread.
+  /// is gone or cannot be read. [load] reads off the UI thread.
   Uint8List get now => inMemory ?? _use(_file!.readNow());
 
   /// [now], read off the UI thread.
@@ -41,10 +41,15 @@ class PictureBytes {
     return inMemory ?? _use(read);
   }
 
+  /// Whether there were some and they can no longer be read: not to be sent
+  /// anywhere as an empty picture.
+  bool get isGone => length > 0 && now.isEmpty;
+
+  /// Nothing is kept of a failed read: the next asks again.
   Uint8List _use(Uint8List? read) {
-    final bytes = read ?? Uint8List(0);
-    _used = WeakReference(bytes);
-    return bytes;
+    if (read == null) return Uint8List(0);
+    _used = WeakReference(read);
+    return read;
   }
 
   /// Their size in pixels, as their header says (see [imagePixelSize]).
@@ -83,4 +88,8 @@ abstract interface class PictureStore {
   /// Moves [picture] to a file, in a while; one too small to matter, or
   /// moved already, is left as it is.
   void keep(PictureBytes picture);
+
+  /// Deletes this run's files, the app going: pictures no longer in memory
+  /// are gone after it, and none goes to a file from then on.
+  Future<void> clear();
 }

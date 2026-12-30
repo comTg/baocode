@@ -14,6 +14,7 @@ import '../../../theme/codicons.dart';
 import '../../../theme/workbench_theme.dart';
 import '../../../workspace/islands.dart';
 import '../../../workspace/window_controls.dart';
+import '../../editor_preview.dart';
 import '../../file_service.dart';
 import '../../git/ide_timeline_view.dart';
 import '../../host_paths.dart';
@@ -73,7 +74,11 @@ class ExplorerViewPart extends StatelessWidget {
     final terminalView = services.get<TerminalViewService>();
     final caret = services.get<EditorService>().caret;
     final local = workspace.files is! IdeHostFiles;
-    final activePath = workspace.active?.path;
+    final activePath =
+        workspace.active?.isLocal == true ||
+            workspace.active?.virtualDocument != null
+        ? null
+        : workspace.active?.path;
     final timelinePath = IdeTimelineView.pathOf(explorer.timeline, activePath);
     // The folder's actions are the explorer's commands: their keybindings
     // in their tooltips (upstream's `MenuEntryActionViewItem.getTooltip`).
@@ -146,8 +151,7 @@ class ExplorerViewPart extends StatelessWidget {
                             context.l10n.cmdRefreshExplorer,
                             'workbench.files.action.refreshFilesExplorer',
                           ),
-                          onPressed: () =>
-                              unawaited(explorer.controller.refresh()),
+                          onPressed: explorer.controller.refresh,
                         ),
                         IdePaneAction(
                           icon: Codicons.collapseAll,
@@ -184,8 +188,11 @@ class ExplorerViewPart extends StatelessWidget {
                                 services.get<EditorService>().open(
                                   path,
                                   focusEditor: focusEditor,
+                                  preview: EditorPreview.on.value,
                                 ),
                               ),
+                              onPin: (path) =>
+                                  services.get<EditorService>().pinPath(path),
                               onMoved: workspace.moved,
                               onDeleted: workspace.deleted,
                               unsavedIn: (path) => workspace

@@ -263,14 +263,10 @@ class AnthropicClient implements ModelClient {
     final resolvedKey = await _resolveApiKey(cancel);
     final client = _client();
     HttpClientRequest? http;
-    var finished = false;
-    unawaited(
-      cancel.whenCancelled.then((_) {
-        if (finished) return;
-        http?.abort(Cancelled(cancel.reason));
-        client.close(force: true);
-      }),
-    );
+    final aborted = cancel.whenCancelled.then((_) {
+      http?.abort(const Cancelled());
+      client.close(force: true);
+    });
     try {
       final endpoint = config.endpoint('/v1/messages');
       final uri = config.firstParty
@@ -329,26 +325,21 @@ class AnthropicClient implements ModelClient {
         );
       } on Object catch (error) {
         if (cancel.isCancelled) throw Cancelled(cancel.reason);
-        if (error is SocketException ||
-            error is HttpException ||
-            error is TlsException ||
-            error is OSError) {
+        if (_isRetryableTransportError(error)) {
           throw ApiError(
             'Could not reach ${uri.host}: $error',
             retryable: true,
           );
         }
-        // Retrying an invalid local header or body can never fix it. Don't
-        // echo a potentially sensitive header value from the exception.
         throw ApiError(
-          'Invalid request for ${uri.host} (${error.runtimeType})',
+          'Invalid request for ${uri.host}: $error',
           type: 'invalid_request_error',
+          retryable: false,
         );
       }
       final requestId = response.headers.value('request-id');
       if (response.statusCode != 200) {
-        final body = await cancel.guard(_readBody(response));
-        cancel.check();
+        final body = await _readBody(response);
         throw _error(response.statusCode, body, response.headers, requestId);
       }
       final events = _watchProgressEvents(
@@ -361,7 +352,6 @@ class AnthropicClient implements ModelClient {
       );
       try {
         await for (final json in events) {
-          cancel.check();
           final type = json['type'];
           if (type == 'error') {
             final error = json['error'];
@@ -399,7 +389,7 @@ class AnthropicClient implements ModelClient {
       if (cancel.isCancelled) throw Cancelled(cancel.reason);
       throw const ApiError('The answer ended early', retryable: true);
     } finally {
-      finished = true;
+      unawaited(aborted);
       client.close(force: true);
     }
   }
@@ -456,15 +446,7 @@ class AnthropicClient implements ModelClient {
     }
 
     bool isMeaningfulProgress(Object? type, Map<String, Object?> json) {
-      if (type == 'content_block_start') {
-        final block = json['content_block'];
-        if (block is! Map) return false;
-        if (block['type'] == 'text' || block['type'] == 'thinking') {
-          final value = block['text'] ?? block['thinking'];
-          return value is String && value.isNotEmpty;
-        }
-        return block['type'] is String;
-      }
+      if (type == 'message_start') return false;
       if (type == 'content_block_delta') {
         final delta = json['delta'];
         if (delta is Map) {
@@ -477,17 +459,7 @@ class AnthropicClient implements ModelClient {
         }
         return false;
       }
-      if (type == 'message_delta') {
-        if (json['delta'] case {'stop_reason': final String reason}) {
-          return reason.isNotEmpty;
-        }
-        return false;
-      }
-      return const {
-        'content_block_stop',
-        'message_stop',
-        'error',
-      }.contains(type);
+      return true;
     }
 
     controller = StreamController<Map<String, Object?>>(
@@ -512,11 +484,7 @@ class AnthropicClient implements ModelClient {
           },
           onError: (Object error, StackTrace stack) {
             stopTimer();
-            if (!controller.isClosed) {
-              controller
-                ..addError(error, stack)
-                ..close();
-            }
+            if (!controller.isClosed) controller.addError(error, stack);
           },
           onDone: () {
             stopTimer();
@@ -558,6 +526,13 @@ class AnthropicClient implements ModelClient {
     return out;
   }
 
+  static bool _isRetryableTransportError(Object error) =>
+      error is SocketException ||
+      error is HttpException ||
+      error is HandshakeException ||
+      error is TlsException ||
+      error is OSError;
+
   static bool _retryableType(String type) =>
       type == 'overloaded_error' ||
       type == 'api_error' ||
@@ -593,7 +568,6 @@ class AnthropicClient implements ModelClient {
     } on FormatException {
       // Not JSON: the text as it came (a gateway's page, say).
     }
-    if (status == 504) type = 'timeout_error';
     if (message.isEmpty) message = 'HTTP $status';
     if (message.length > 2000) message = '${message.substring(0, 2000)}…';
     final retryAfter = switch (int.tryParse(

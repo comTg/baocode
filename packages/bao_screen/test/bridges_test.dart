@@ -416,8 +416,10 @@ void main() {
       await viewer.initialize();
 
       final yieldStates = <bool>[];
+      final permEvents = <ScreenPermissions>[];
       final pipEvents = <BaoScreenPipEvent>[];
       final yieldSub = host.localInputYielding.listen(yieldStates.add);
+      final permSub = host.permissionsChanged.listen(permEvents.add);
       final pipSub = viewer.pipEvents.listen(pipEvents.add);
 
       const codec = StandardMethodCodec();
@@ -430,11 +432,19 @@ void main() {
       }
 
       await emitControl('onLocalInputYield', {'active': true});
+      await emitControl('onPermissionsChanged', {
+        'screen': true,
+        'input': true,
+        'platform': 'macos',
+      });
       await emitControl('onPipEvent', {'viewerId': 7, 'state': 'started'});
       await emitControl('onLocalInputYield', {'active': false});
       await Future<void>.delayed(Duration.zero);
 
       expect(yieldStates, [true, false]);
+      expect(permEvents, const [
+        ScreenPermissions(screen: true, input: true, platform: 'macos'),
+      ]);
       expect(pipEvents, const [
         BaoScreenPipEvent(viewerId: 7, state: BaoScreenPipState.started),
       ]);
@@ -457,9 +467,55 @@ void main() {
       );
 
       await yieldSub.cancel();
+      await permSub.cancel();
       await pipSub.cancel();
       await host.dispose();
       await viewer.dispose();
+    });
+
+    test('routes onDecodeEvent needIdr notifications per viewer', () async {
+      var nextViewerId = 20;
+      messenger.setMockMethodCallHandler(controlChannel, (call) async {
+        if (call.method == 'createViewer') {
+          final id = nextViewerId++;
+          return {'viewerId': id, 'textureId': id + 100};
+        }
+        return null;
+      });
+
+      final viewerA = BaoScreenViewer();
+      final viewerB = BaoScreenViewer();
+      await viewerA.initialize(); // viewerId 20
+      await viewerB.initialize(); // viewerId 21
+
+      var needIdrA = 0;
+      var needIdrB = 0;
+      final subA = viewerA.needIdrEvents.listen((_) => needIdrA++);
+      final subB = viewerB.needIdrEvents.listen((_) => needIdrB++);
+
+      const codec = StandardMethodCodec();
+      Future<void> emitDecodeEvent(Map<String, Object?> args) {
+        return messenger.handlePlatformMessage(
+          BaoScreenChannels.control,
+          codec.encodeMethodCall(MethodCall('onDecodeEvent', args)),
+          (_) {},
+        );
+      }
+
+      await emitDecodeEvent({'viewerId': 20, 'type': 'needIdr'});
+      await emitDecodeEvent({'viewerId': 21, 'type': 'needIdr'});
+      // Broadcast without viewerId reaches both viewers; unknown type ignored.
+      await emitDecodeEvent({'type': 'needIdr'});
+      await emitDecodeEvent({'viewerId': 20, 'type': 'other'});
+      await Future<void>.delayed(Duration.zero);
+
+      expect(needIdrA, 2);
+      expect(needIdrB, 2);
+
+      await subA.cancel();
+      await subB.cancel();
+      await viewerA.dispose();
+      await viewerB.dispose();
     });
   });
 }

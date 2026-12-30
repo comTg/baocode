@@ -183,6 +183,9 @@ class EditorLanguageSession extends ChangeNotifier
         languageId: _languageId,
       );
     }
+    _lastDocDiagnostics = languages.diagnosticsFor(path);
+    _lastCodeActionsSupported = supports(LanguageRequest.codeActions);
+    _lastSemanticSupported = supports(LanguageRequest.semanticTokens);
     _scheduleSemanticTokens(delay: Duration.zero);
   }
 
@@ -237,7 +240,19 @@ class EditorLanguageSession extends ChangeNotifier
   DocumentSnapshot get _snapshot => document.model.snapshot;
   int get _caret => controller.value.selection.extentOffset;
 
-  bool supports(LanguageRequest request) => languages.supports(path, request);
+  bool supports(LanguageRequest request) {
+    if (document.readOnly &&
+        const {
+          LanguageRequest.completion,
+          LanguageRequest.rename,
+          LanguageRequest.format,
+          LanguageRequest.rangeFormat,
+          LanguageRequest.codeActions,
+        }.contains(request)) {
+      return false;
+    }
+    return languages.supports(path, request);
+  }
 
   @override
   bool get isDisposed => _disposed;
@@ -254,6 +269,7 @@ class EditorLanguageSession extends ChangeNotifier
 
   @override
   void runCommand(LspCommand command, {String? serverId}) {
+    if (_disposed || document.readOnly) return;
     switch (command.command) {
       case 'editor.action.triggerParameterHints':
         triggerSignatureHelp();
@@ -324,10 +340,33 @@ class EditorLanguageSession extends ChangeNotifier
     }
   }
 
+  List<LspDiagnostic> _lastDocDiagnostics = const [];
+  bool _lastCodeActionsSupported = false;
+  bool _lastSemanticSupported = false;
+  int? _semanticFetchedVersion;
+
   void _languagesChanged() {
     if (_disposed) return;
-    if (_semantic == null) _scheduleSemanticTokens();
-    _scheduleLightbulb();
+    final semanticSupported = supports(LanguageRequest.semanticTokens);
+    if (semanticSupported &&
+        (!_lastSemanticSupported ||
+            (_semantic == null && _semanticFetchedVersion != _version))) {
+      _scheduleSemanticTokens();
+    }
+    _lastSemanticSupported = semanticSupported;
+
+    final codeActionsSupported = supports(LanguageRequest.codeActions);
+    final docDiagnostics = languages.diagnosticsFor(path);
+    final diagnosticsChanged = !_sameDiagnostics(
+      docDiagnostics,
+      _lastDocDiagnostics,
+    );
+    if (codeActionsSupported != _lastCodeActionsSupported ||
+        diagnosticsChanged) {
+      _lastCodeActionsSupported = codeActionsSupported;
+      _lastDocDiagnostics = docDiagnostics;
+      _scheduleLightbulb();
+    }
     notifyListeners();
   }
 
@@ -436,13 +475,16 @@ class EditorLanguageSession extends ChangeNotifier
     if (_disposed || !supports(LanguageRequest.semanticTokens)) return;
     final request = ++_semanticRequest;
     final snapshot = _snapshot;
+    final requestedVersion = _version;
     List<LspSemanticToken>? tokens;
     try {
       tokens = await languages.semanticTokens(path);
     } catch (error) {
       return;
     }
-    if (_disposed || request != _semanticRequest || tokens == null) return;
+    if (_disposed || request != _semanticRequest) return;
+    _semanticFetchedVersion = requestedVersion;
+    if (tokens == null) return;
     // Tokens for an older text still apply to the lines it did not change.
     _semanticSource = (snapshot, tokens);
     await _styleSemanticTokens();
@@ -1067,7 +1109,7 @@ class EditorLanguageSession extends ChangeNotifier
 
   /// F2: asks where to rename, then shows the input.
   Future<void> startRename() async {
-    if (_disposed) return;
+    if (_disposed || document.readOnly) return;
     final at = _caret;
     if (!supports(LanguageRequest.rename)) {
       showMessage(l10n.langCantRename, offset: at);
@@ -1116,6 +1158,7 @@ class EditorLanguageSession extends ChangeNotifier
 
   /// Enter in the rename input.
   Future<void> acceptRename() async {
+    if (_disposed || document.readOnly) return;
     final state = _rename;
     if (state == null) return;
     final newName = state.text.text;
@@ -1163,17 +1206,18 @@ class EditorLanguageSession extends ChangeNotifier
   /// Whether Format Document (Format Selection with [selection]) can run:
   /// the language server formats, else the IDE does ([BuiltinFormatting]).
   bool canFormat({bool selection = false}) =>
-      supports(
-        selection ? LanguageRequest.rangeFormat : LanguageRequest.format,
-      ) ||
-      BuiltinFormatting.supports(_languageId);
+      !document.readOnly &&
+      (supports(
+            selection ? LanguageRequest.rangeFormat : LanguageRequest.format,
+          ) ||
+          BuiltinFormatting.supports(_languageId));
 
   /// Format Document, or Format Selection with [selection] (the caret's
   /// line when nothing is selected), as one undo step keeping the cursors;
   /// by the IDE itself where no language server formats it. Returns whether
   /// the document changed.
   Future<bool> format({bool selection = false}) async {
-    if (_disposed) return false;
+    if (_disposed || document.readOnly) return false;
     final request = selection
         ? LanguageRequest.rangeFormat
         : LanguageRequest.format;
@@ -1321,7 +1365,7 @@ class EditorLanguageSession extends ChangeNotifier
   /// those of kind [only] and its subkinds for Refactor... (`refactor`) and
   /// Source Action... (`source`).
   Future<void> showCodeActions({String? only}) async {
-    if (_disposed) return;
+    if (_disposed || document.readOnly) return;
     final at = _caret;
     final none = switch (only) {
       'refactor' => l10n.langNoRefactorings,
@@ -1369,7 +1413,7 @@ class EditorLanguageSession extends ChangeNotifier
   /// Applies [action]: resolves it when it came without an edit, applies the
   /// edit, then runs its command.
   Future<void> applyCodeAction(IdeCodeAction action) async {
-    if (action.isDisabled) return;
+    if (_disposed || document.readOnly || action.isDisabled) return;
     _codeActionMenu = null;
     changed();
     onFocusEditor();

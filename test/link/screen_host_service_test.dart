@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_link/v3.dart';
 import 'package:bao_screen/bao_screen.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/screen_host_service.dart';
@@ -46,8 +47,12 @@ class _FakeBaoScreenHost extends BaoScreenHost {
       StreamController<EncodedVideoFrame>.broadcast();
   final StreamController<bool> localInputYieldController =
       StreamController<bool>.broadcast();
+  final StreamController<ScreenPermissions> permissionsController =
+      StreamController<ScreenPermissions>.broadcast();
 
+  final List<({bool screen, bool input})> requestedPermissions = [];
   final List<Map<String, Object?>> startCalls = [];
+  ScreenCaptureResult? startCaptureResultOverride;
   final List<Map<String, Object?>> updateCalls = [];
   int stopCalls = 0;
   final List<Uint8List> injectedInputs = [];
@@ -152,13 +157,20 @@ class _FakeBaoScreenHost extends BaoScreenHost {
   Stream<bool> get localInputYielding => localInputYieldController.stream;
 
   @override
+  Stream<ScreenPermissions> get permissionsChanged =>
+      permissionsController.stream;
+
+  @override
   Future<ScreenPermissions> checkPermissions() async => permissions;
 
   @override
   Future<ScreenPermissions> requestPermissions({
     bool screen = true,
     bool input = false,
-  }) async => permissions;
+  }) async {
+    requestedPermissions.add((screen: screen, input: input));
+    return permissions;
+  }
 
   @override
   Future<bool> openPermissionSettings(ScreenPermissionKind kind) async {
@@ -184,6 +196,9 @@ class _FakeBaoScreenHost extends BaoScreenHost {
       'fps': fps,
       'bitrateKbps': bitrateKbps,
     });
+    if (startCaptureResultOverride case final override?) {
+      return override;
+    }
     return ScreenCaptureResult(ok: true, width: maxWidth, height: maxHeight);
   }
 
@@ -231,6 +246,7 @@ class _FakeBaoScreenHost extends BaoScreenHost {
   Future<void> dispose() async {
     await framesController.close();
     await localInputYieldController.close();
+    await permissionsController.close();
   }
 }
 
@@ -989,6 +1005,38 @@ void main() {
     },
   );
 
+  test(
+    'maps native startCapture no_displays_found error to noDisplay',
+    () async {
+      final host = _FakeBaoScreenHost()
+        ..startCaptureResultOverride = const ScreenCaptureResult(
+          ok: false,
+          error: 'no_displays_found',
+        );
+      final service = ScreenHostService(host: host)..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await host.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      await expectLater(
+        client.openChannel(LinkMethods.screenStream, {'mode': 'preview'}),
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'noDisplay'),
+        ),
+      );
+    },
+  );
+
   test('auto-enables virtual display when headless and disables after session ends', () async {
     final host = _FakeBaoScreenHost()
       ..displays = const []
@@ -1199,4 +1247,576 @@ void main() {
       (displayId: 1, width: 2560, height: 1440),
     ]);
   });
+
+  test('prompts missing Accessibility once on control session and upgrades '
+      'live when OS grants permission', () async {
+    final host = _FakeBaoScreenHost(
+      permissions: const ScreenPermissions(
+        screen: true,
+        input: false,
+        platform: 'macos',
+      ),
+    );
+    final service = ScreenHostService(host: host)
+      ..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'control',
+    });
+    expect(channel.handshake['canControl'], isFalse);
+    expect(service.activeBanner.value?.controlling, isFalse);
+
+    final statuses = <StatusJsonPacket>[];
+    final sub = channel.incoming.listen((bytes) {
+      final packet = ScreenProtocol.decode(bytes);
+      if (packet is StatusJsonPacket) statuses.add(packet);
+    });
+    addTearDown(sub.cancel);
+    await pumpEventQueue();
+
+    // Missing input permission triggered a one-time OS prompt automatically.
+    expect(host.requestedPermissions, [(screen: false, input: true)]);
+    expect(statuses.last.status.canControl, isFalse);
+
+    // Native plugin pushes permission grant -> active session upgrades live
+    // without reconnecting.
+    const granted = ScreenPermissions(
+      screen: true,
+      input: true,
+      platform: 'macos',
+    );
+    host.permissions = granted;
+    host.permissionsController.add(granted);
+    await pumpEventQueue();
+
+    expect(service.permissions, granted);
+    expect(service.capability().canControl, isTrue);
+    expect(service.activeBanner.value?.controlling, isTrue);
+    expect(statuses.last.status.canControl, isTrue);
+
+    const textEvent = UnicodeTextEvent(text: 'ok');
+    await channel.sendRaw(
+      ScreenProtocol.encode(const InputEventPacket(event: textEvent)),
+    );
+    await pumpEventQueue();
+    expect(host.injectedInputs, [textEvent.toNativePayload()]);
+  });
+
+  test('ensurePermissions skips requesting on unsupported platforms', () async {
+    final host = _FakeBaoScreenHost(permissions: ScreenPermissions.unsupported);
+    final service = ScreenHostService(host: host)
+      ..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final result = await service.ensurePermissions(screen: true, input: true);
+
+    expect(result, ScreenPermissions.unsupported);
+    expect(host.requestedPermissions, isEmpty);
+  });
+
+  test('rechecks input permission on incoming input without replaying stale '
+      'down events', () async {
+    final host = _FakeBaoScreenHost(
+      permissions: const ScreenPermissions(
+        screen: true,
+        input: false,
+        platform: 'macos',
+      ),
+    );
+    final service = ScreenHostService(host: host)
+      ..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'preview',
+    });
+    final sub = channel.incoming.listen((_) {}, onError: (Object _) {});
+    addTearDown(sub.cancel);
+
+    // User grants Accessibility in System Settings, then sends a stateful down
+    // event before any push event arrives. Permission state refreshes, while
+    // the stale down event is not replayed asynchronously (avoiding stuck
+    // buttons/keys if the matching up was dropped).
+    host.permissions = const ScreenPermissions(
+      screen: true,
+      input: true,
+      platform: 'macos',
+    );
+    const click = PointerButtonEvent(
+      displayId: 1,
+      button: ScreenPointerButton.left,
+      down: true,
+      x: 0.4,
+      y: 0.6,
+    );
+    await channel.sendRaw(
+      ScreenProtocol.encode(const InputEventPacket(event: click)),
+    );
+    await pumpEventQueue();
+
+    expect(service.permissions?.input, isTrue);
+    expect(host.injectedInputs, isEmpty);
+
+    // Subsequent input events after permission refresh are injected normally.
+    const keyDown = KeyCodeEvent(hidUsage: 0x04, down: true);
+    await channel.sendRaw(
+      ScreenProtocol.encode(const InputEventPacket(event: keyDown)),
+    );
+    await pumpEventQueue();
+
+    expect(host.injectedInputs, [keyDown.toNativePayload()]);
+  });
+
+  test(
+    'applies video stream priority hook below control/interactive',
+    () async {
+      final fakeHost = _FakeBaoScreenHost();
+      int? appliedPriority;
+      final service = ScreenHostService(
+        host: fakeHost,
+        onApplyStreamPriority: (channel, priority) {
+          appliedPriority = priority;
+        },
+      )..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      addTearDown(channel.close);
+      await pumpEventQueue();
+
+      expect(appliedPriority, ScreenStreamPriority.video);
+      expect(appliedPriority!, lessThan(ScreenStreamPriority.interactive));
+      expect(appliedPriority!, lessThan(ScreenStreamPriority.control));
+    },
+  );
+
+  test(
+    'closed-loop FrameAck drops excess P-frames, steps down without IDR, and '
+    'honors gated needIdr at lowered bitrate',
+    () async {
+      var nowMs = 0;
+      final fakeHost = _FakeBaoScreenHost();
+      final service = ScreenHostService(
+        host: fakeHost,
+        maxInFlightFrames: 2,
+        idrSafeInFlight: 1,
+        idrCooldown: const Duration(milliseconds: 1500),
+        rateClockMs: () => nowMs,
+      )..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair(
+        path: const LinkPath(LinkPathKind.direct),
+      );
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'control',
+      });
+      final received = <ScreenPacket>[];
+      final sub = channel.incoming.listen(
+        (bytes) => received.add(ScreenProtocol.decode(bytes)),
+      );
+      addTearDown(sub.cancel);
+      await pumpEventQueue();
+
+      final initialBitrate = fakeHost.startCalls.single['bitrateKbps']! as int;
+
+      // Frame 1 (IDR) arrives and is ACKed at 30ms RTT -> enables closed-loop.
+      fakeHost.framesController.add(_frame(idr: true, tsMs: 1));
+      await pumpEventQueue();
+      nowMs = 30;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 1, clientTsMs: 30),
+        ),
+      );
+      await pumpEventQueue();
+
+      // Frames 2 and 3 fill maxInFlightFrames=2 while sendRaw returns <1ms.
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 2));
+      await pumpEventQueue();
+      nowMs = 40;
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 3));
+      await pumpEventQueue();
+
+      // Frame 4 exceeds hard cap and must be dropped on the host.
+      nowMs = 50;
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 4));
+      await pumpEventQueue();
+
+      final videosBeforeAck = received.whereType<VideoFramePacket>().toList();
+      expect(videosBeforeAck.map((v) => v.seq), [1, 2, 3]);
+
+      // Delayed ACK for frame 2 (250ms RTT) triggers step-down with NO IDR.
+      nowMs = 280;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 2, clientTsMs: 280),
+        ),
+      );
+      await pumpEventQueue();
+
+      // Explicit recovery-only StreamConfigJson(forceIdr: true) while congested
+      // stays deferred and does NOT trigger an immediate IDR spike.
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const StreamConfigPacket(config: ScreenStreamConfig(forceIdr: true)),
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(fakeHost.updateCalls, isNotEmpty);
+      final congestionUpdate = fakeHost.updateCalls.last;
+      expect(congestionUpdate['forceIdr'], isFalse);
+      final loweredBitrate = congestionUpdate['bitrateKbps']! as int;
+      expect(loweredBitrate, lessThan(initialBitrate));
+
+      // Drain frame 3 right after congestion (inFlightFrames drops to 0, still
+      // inside 1.5s post-congestion cooldown -> recovery IDR stays deferred).
+      nowMs = 300;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 3, clientTsMs: 300),
+        ),
+      );
+      await pumpEventQueue();
+      expect(
+        fakeHost.updateCalls.where((call) => call['forceIdr'] == true),
+        isEmpty,
+      );
+
+      // Still suppressed at +520ms post-congestion.
+      nowMs = 800;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 3, clientTsMs: 800),
+        ),
+      );
+      await pumpEventQueue();
+      expect(
+        fakeHost.updateCalls.where((call) => call['forceIdr'] == true),
+        isEmpty,
+      );
+
+      // Once 1.5s cooldown elapses after congestion and inFlightFrames <= 1,
+      // the pending needIdr emits exactly once at the lowered bitrate.
+      nowMs = 1800;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 3, clientTsMs: 1800),
+        ),
+      );
+      await pumpEventQueue();
+
+      final idrCalls = fakeHost.updateCalls
+          .where((call) => call['forceIdr'] == true)
+          .toList();
+      expect(idrCalls, hasLength(1));
+      expect(idrCalls.single['bitrateKbps'], loweredBitrate);
+
+      // Recovery-only StreamConfigJson(forceIdr: true) during 1.5s cooldown
+      // must NOT emit another IDR or restore peak bitrate.
+      nowMs = 2200;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const StreamConfigPacket(config: ScreenStreamConfig(forceIdr: true)),
+        ),
+      );
+      await pumpEventQueue();
+      expect(
+        fakeHost.updateCalls.where((call) => call['forceIdr'] == true),
+        hasLength(1),
+      );
+
+      // After 1.5s cooldown expires, StreamConfigJson(forceIdr: true) emits a
+      // single IDR still using the lowered bitrate.
+      nowMs = 3400;
+      await channel.sendRaw(
+        ScreenProtocol.encode(
+          const StreamConfigPacket(config: ScreenStreamConfig(forceIdr: true)),
+        ),
+      );
+      await pumpEventQueue();
+      final finalIdrCalls = fakeHost.updateCalls
+          .where((call) => call['forceIdr'] == true)
+          .toList();
+      expect(finalIdrCalls, hasLength(2));
+      expect(finalIdrCalls.last['bitrateKbps'], loweredBitrate);
+    },
+  );
+
+  test(
+    'legacy client without FrameAck continues streaming without window drops',
+    () async {
+      final fakeHost = _FakeBaoScreenHost();
+      final service = ScreenHostService(host: fakeHost, maxInFlightFrames: 2)
+        ..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'Old Phone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      final received = <ScreenPacket>[];
+      final sub = channel.incoming.listen(
+        (bytes) => received.add(ScreenProtocol.decode(bytes)),
+      );
+      addTearDown(sub.cancel);
+      await pumpEventQueue();
+
+      // Send 5 frames without ever sending FrameAck -> all 5 arrive cleanly.
+      for (var i = 1; i <= 5; i++) {
+        fakeHost.framesController.add(_frame(idr: i == 1, tsMs: i * 10));
+        await pumpEventQueue();
+      }
+      expect(received.whereType<VideoFramePacket>(), hasLength(5));
+      expect(fakeHost.updateCalls, isEmpty);
+    },
+  );
+
+  test('v2 handleChannel closes inputChannel when session is cancelled after onOpenInputChannel', () async {
+    final fakeHost = _FakeBaoScreenHost();
+    final inputReady = Completer<LinkChannel>();
+    final openedInput = Completer<LinkChannel>();
+    final service = ScreenHostService(
+      host: fakeHost,
+      onOpenInputChannel: (peer, videoChannel) => inputReady.future,
+    )..setAllowView(true);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    // Open a real secondary LinkChannel to return as the dedicated inputChannel.
+    client.onChannel = (method, params, channel) async => {'ok': true};
+    final serverInput = await server.openChannel('screenInput', const {});
+    openedInput.complete(serverInput);
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final openFut = client.openChannel(LinkMethods.screenStream, {
+      'mode': 'control',
+    });
+    await pumpEventQueue();
+    expect(fakeHost.startCalls, hasLength(1));
+
+    // Cancel while onOpenInputChannel is still pending, then resolve it.
+    service.setAllowView(false);
+    inputReady.complete(await openedInput.future);
+
+    await expectLater(
+      openFut,
+      throwsA(
+        isA<LinkRemoteException>().having((e) => e.code, 'code', 'cancelled'),
+      ),
+    );
+    await pumpEventQueue();
+    expect(serverInput.isClosed, isTrue);
+  });
+
+  test('v3 handleV3StreamPair does not append error JSON after ok handshake reply was written', () async {
+    final fakeHost = _FakeBaoScreenHost();
+    late final ScreenHostService service;
+    service = ScreenHostService(host: fakeHost)..setAllowView(true);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (clientCtrlRaw, serverCtrlInner) = MemoryV3RawStream.pair();
+    final (clientMediaRaw, serverMediaRaw) = MemoryV3RawStream.pair();
+    final serverCtrlWrapped = _InterceptWriteV3RawStream(
+      serverCtrlInner,
+      afterWrite: (_) {
+        // Simulate disabling viewing right after the ok JSON reply is sent.
+        service.setAllowView(false);
+      },
+    );
+
+    final clientChunks = <Uint8List>[];
+    final sub = clientCtrlRaw.bytes.listen(
+      clientChunks.add,
+      onError: (Object _) {},
+    );
+    addTearDown(sub.cancel);
+
+    await clientCtrlRaw.write(
+      Uint8List.fromList(utf8.encode(jsonEncode({'mode': 'preview'}))),
+    );
+
+    await service.handleV3StreamPair(
+      peerId: 'peer-post-write-cancel',
+      deviceName: 'iPhone',
+      controlStream: V3BufferedRawStream(serverCtrlWrapped),
+      mediaStream: V3BufferedRawStream(serverMediaRaw),
+    );
+    await pumpEventQueue();
+
+    // Client must have received only the ok handshake JSON, never a trailing
+    // `{"error": ...}` frame after ok.
+    expect(clientChunks, hasLength(1));
+    final first = jsonDecode(utf8.decode(clientChunks.single)) as Map;
+    expect(first['ok'], isTrue);
+    expect(first.containsKey('error'), isFalse);
+    expect(clientCtrlRaw.isClosed, isTrue);
+    expect(clientMediaRaw.isClosed, isTrue);
+  });
+
+  test('v3 handleV3StreamPair reassembles split handshake JSON and preserves coalesced packet', () async {
+    final fakeHost = _FakeBaoScreenHost();
+    final service = ScreenHostService(host: fakeHost)
+      ..setAllowView(true)
+      ..setAllowControl(true);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (clientCtrlRaw, serverCtrlRaw) = MemoryV3RawStream.pair();
+    final (clientMediaRaw, serverMediaRaw) = MemoryV3RawStream.pair();
+    final clientCtrlBuf = V3BufferedRawStream(clientCtrlRaw);
+    addTearDown(() {
+      clientCtrlBuf.reset();
+      clientMediaRaw.reset();
+    });
+
+    final pairFuture = service.handleV3StreamPair(
+      peerId: 'peer-split-handshake',
+      deviceName: 'iPhone',
+      controlStream: V3BufferedRawStream(serverCtrlRaw),
+      mediaStream: V3BufferedRawStream(serverMediaRaw),
+    );
+
+    // Write handshake JSON split across two chunks, with a binary InputEvent
+    // coalesced directly after the closing `}` of the second chunk.
+    final part1 = utf8.encode('{"mode":"con');
+    final part2 = utf8.encode('trol","display":"active"}');
+    final coalescedInput = const ShortcutEvent(shortcut: ScreenShortcut.copy)
+        .toWirePacket();
+
+    await clientCtrlBuf.write(Uint8List.fromList(part1));
+    await pumpEventQueue();
+    await clientCtrlBuf.write(
+      Uint8List.fromList([...part2, ...coalescedInput]),
+    );
+
+    await pairFuture;
+    final replyBytes = await clientCtrlBuf.readNextChunk(
+      timeout: const Duration(seconds: 2),
+    );
+    expect(replyBytes, isNotNull);
+    final reply = jsonDecode(utf8.decode(replyBytes!)) as Map;
+    expect(reply['ok'], isTrue);
+    expect(reply['mode'], 'control');
+    expect(reply['canControl'], isTrue);
+
+    // Coalesced InputEventPacket after the JSON handshake was NOT lost.
+    await pumpEventQueue();
+    expect(fakeHost.injectedInputs, hasLength(1));
+    expect(
+      ScreenInputEvent.fromNativePayload(fakeHost.injectedInputs.single),
+      const ShortcutEvent(shortcut: ScreenShortcut.copy),
+    );
+  });
+}
+
+class _InterceptWriteV3RawStream implements V3RawStream {
+  _InterceptWriteV3RawStream(this._inner, {required this.afterWrite});
+
+  final V3RawStream _inner;
+  final void Function(Uint8List bytes) afterWrite;
+
+  @override
+  bool get isEarlyData => _inner.isEarlyData;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  void setPriority(int priority) => _inner.setPriority(priority);
+
+  @override
+  Future<void> write(Uint8List bytes) async {
+    await _inner.write(bytes);
+    afterWrite(bytes);
+  }
+
+  @override
+  Stream<Uint8List> get bytes => _inner.bytes;
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  void reset() => _inner.reset();
 }

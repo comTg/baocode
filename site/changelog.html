@@ -36,6 +36,46 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v3.0.0">
+    <h2 class="plain"><a href="#v3.0.0">3.0.0</a></h2>
+    <p>Before you update</p>
+    <ul>
+    <li>This version moves to upstream BaoCode's code. Your settings and conversations are kept, but an older version cannot read all of what this one writes. To be able to go back, quit BaoCode and copy its data folder first (<code>%APPDATA%\baocode</code> on Windows).</li>
+    <li>Scheduled tasks have to be set up again.</li>
+    <li>Codex and Antigravity now run as plugins. Codex conversations from before are no longer listed; their files are still in <code>~/.codex</code>.</li>
+    </ul>
+    <p>New</p>
+    <ul>
+    <li>Orchestrator mode: several agents share one job, each one's progress in the side panel, where you can pause them, resume them or change their models.</li>
+    <li>Codex, Antigravity, Qoder and Grok run as built-in plugins. Codex and Antigravity can have several accounts, and move on to the next as one runs out.</li>
+    <li>Voice input: hold Space in the message box and speak. It is recognized on your computer.</li>
+    <li>Notifications can go to ntfy, ServerChan, Bark, Gotify or an address of your own.</li>
+    <li>Give conversations colored or text tags, drag one into the message box to refer to it, or have its title written again.</li>
+    <li>Go back to an earlier message with its text in the message box, without sending it again.</li>
+    <li>Press Esc twice to stop the reply under way.</li>
+    <li>The editor opens and saves GBK and other encodings, follows a log file to its end, and lists to-do comments in a panel.</li>
+    <li>A new dark theme, Obsidian Indigo (beta). Auto can use a light and a dark theme of your choice.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>When you stop a sub-conversation, the conversation that started it is told it was stopped, not that it is done.</li>
+    <li>Earlier Qoder and Grok conversations go on with their plugins.</li>
+    <li>Conversations you have opened no longer keep all their screenshots in memory.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>A paired computer can no longer read keys, credentials or BaoCode's own data files.</li>
+    <li>Programs started on their own from a terminal or an agent are no longer ended with the terminal, the conversation or BaoCode.</li>
+    <li>The model and approvals an agent picks for a conversation it starts no longer become the default for your new ones.</li>
+    <li>A Stash note another app has just changed is no longer written over with its old text.</li>
+    </ul>
+    <p>Removed</p>
+    <ul>
+    <li>The AI review before a commit.</li>
+    <li>Qoder CN.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.23.0">
     <h2 class="plain"><a href="#v2.23.0">2.23.0</a></h2>
     <p>New</p>
@@ -512,6 +552,215 @@
     <li>Open Device Connections on the host to copy an invitation, then paste it into Connect to a computer on the other desktop. Compare the security codes and confirm on both computers.</li>
     <li>Switch to a paired computer from the sidebar to open an existing conversation, send a follow-up, and allow a tool request once or deny it.</li>
     <li>The session reconnects automatically after a network interruption. Any approval that is still pending can be handled after reconnecting.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.20">
+    <h2 class="plain"><a href="#v2.0.20">2.0.20</a></h2>
+    <p>This release adds on-device long-press Space voice input, the built-in cross-plugin CLI scheduler baocode-schedule, a built-in Todo Tree panel with comment highlights, conversation color and text tags, drag-to-composer session references, unified Agent/Ask/Plan/Orchestrator mode persistence, Protocol v3 link and background tray hosting, native multi-field plugin forms and consented model proxying, per-model maxOutputTokens, per-host remote Claude Code model visibility, plus Codex v0.3.0 and Antigravity v0.1.7 plugin updates. It also bounds streaming memory usage, prevents orphan process tree leaks across all platforms, and fixes Codex account switching, Orchestrator, SSH, draft image, Stash, Markdown, and search issues.</p>
+    <p>New</p>
+    <ul>
+    <li>Voice input &amp; scheduler: add on-device voice input with automatic language detection and long-press Space dictation; ship the built-in cross-plugin CLI scheduler baocode-schedule with persistent delayed, scheduled, and recurring tasks that survive restarts.</li>
+    <li>Workspace &amp; sidebar: add a built-in Todo Tree sidebar panel with editor comment tag highlights; support color and text tags on conversations with a popover picker; drag sidebar conversations into the composer as inline session references; unify per-session persistence for Agent, Ask, Plan, and Orchestrator modes across restarts and switches, remembering Orchestrator for new chats.</li>
+    <li>Link v3 &amp; background hosting: introduce Protocol v3 multi-stream linking with dual-ALPN negotiation, incremental sync, content-addressed chunk transfers, remote host brokering, and pairing authorization; add system tray close-to-background hosting with OS sleep/wake hooks; hide or show remote Claude Code models per SSH host or from the model picker.</li>
+    <li>Plugins &amp; models: add native multi-field dialog forms via host.promptForm and user-consented host.modelProxy with per-provider approval and plugin-scoped usage attribution; support custom per-model maxOutputTokens; release Codex plugin v0.3.0 and Antigravity plugin v0.1.7 with security, stability, and parity updates.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Memory &amp; responsiveness: serialize usage trace writes through a bounded queue with 64 KiB chunked gzip streaming, atomic temp files, and tighter body budgets; release large proxy request payloads before streaming and skip cross-isolate copies when tracing is off, fixing Windows high-memory spikes and crashes during long concurrent streams; cache context usage summaries to cut rebuild jank.</li>
+    <li>Screen, link &amp; transport: route dual-stream remote screen over a dedicated media stream with closed-loop frame-rate pacing and bounded decode queues; add HTTP proxy passthrough, ping handling, wake refresh, and v3 online status, path, and RTT reporting; decouple remote transport abstractions and harden offline bundles.</li>
+    <li>Quota &amp; search ergonomics: unify the popover quota bar to used percentage; rank Files first for non-empty searches and keep the side panel file tree open from search results and conversation file links.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Processes, accounts &amp; proxy: prevent orphan process tree leaks across platforms with PID/PGID reuse guards and clean Windows PTY startup teardown; fix Codex live account switching with automatic quota failover and sync collaboration mode on the first turn after resume; map Responses context_length_exceeded errors to 400 and auto-compact once; resolve suffix-less explicit effort, preserve plugin upstream groups, ASCII-escape usage scope headers, guard proxy-only headers, and fail fast on local request errors.</li>
+    <li>Orchestrator &amp; plugins: release coordinator and working-directory scope when exiting idle orchestration; preserve session context when switching models with a reason; prioritize auth failures over quota with one alert per stall and ignore stale retry notices; allow panning wide Orchestrator graphs to all nodes with intact off-screen hit-testing; block pre-initialize RPC races and duplicate action progress bars; skip trailing live status items when detecting closing Bot replies; match truncated Antigravity background command arguments; defer Claude Code onboarding and isolate managed skills inside app data storage.</li>
+    <li>Link, SSH &amp; everyday editing: bridge paired phone permissions and screen toggles with immediate persisted unpair revocation, bounded pre-session media streams, upload limits, and legacy event push; trigger full remote re-bootstrap when the server binary is missing on resume; preserve queued images when restoring drafts after restart; keep Stash notes and attachments when a merge fails; show source when opening Markdown diffs or agent changes.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.19">
+    <h2 class="plain"><a href="#v2.0.19">2.0.19</a></h2>
+    <p>This release adds queued prompt holding, minimap message review marks, tab drag-to-split, optional project folder trees, unified model display names, Codex native integration, per-server Claude Code update channels, swarm deadlock recovery, and Winc project launch, while cutting typing and usage-flush overhead, tightening Orchestrator and plugin reliability, and fixing SSH, Markdown, and desktop UI edge cases.</p>
+    <p>New</p>
+    <ul>
+    <li>Chat &amp; prompt control: hold queued prompts without auto-sending, mark user messages for review from the minimap peek, filter archived sub-conversations with fold controls, press double-Esc to stop a running turn, open selected links from the selection menu, and simplify reply suggestions.</li>
+    <li>Workspace &amp; sidebar: drag pane tabs out to split, open explorer files in preview tabs with symlink markers, toggle an optional folder tree for local projects, drop folders onto the sidebar to import projects, choose project icons from project images, isolate terminal and side-panel visibility per session, and open projects in Winc.</li>
+    <li>Models, Codex &amp; swarms: unify model display names with auto-shortening and editing, add a session Fast toggle for Magpie Messages, restore Codex native history, plans, workers, MCP toggle, and remote install, support per-server Claude Code CLI update channels and manual checks, detect deadlocked swarms with one-click resume, show channel, model, and masked account info on image steps, and prefer direct server downloads on SSH hosts with upload fallback.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Responsiveness &amp; rendering: skip command evaluation and history scans on every keystroke, move periodic usage flushing off the UI thread, stream live rolling speed during thinking, speed up the Windows sidebar, render and round-trip line breaks in Markdown tables, prevent inline math clipping in tables, and add Monarch syntax highlighting fallback plus PHP highlighting without opening tags.</li>
+    <li>Platform &amp; plugin polish: add Linux CJK font fallback, match VS Code search sorting, refine elapsed duration and usage column spacing, hide plain code copy backgrounds until hover, cap plugin host memory growth, and detect Helium browser native messaging hosts on Linux.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Orchestrator, notifications &amp; usage: prevent broadcast wake storms on done or stopped workers, wake coordinators on worker errors, detect coordinator quota or auth failures without watchdog noise, keep sidebar running indicators active while workers run, suppress subagent notification spam until the main turn settles, and align Orchestrator usage attribution and Bot completion waits.</li>
+    <li>Plugins, kernels &amp; proxies: isolate plugin turn results by turn, restart idle kernels when MCP tools change, prevent cold-start enabled-plugin cache poisoning, map output token limits for OpenAI Responses proxies, hold unsent queued prompts on Claude Code startup or turn errors, and fix Windows account-save errors and Linux fallback secret storage.</li>
+    <li>Remote, SSH &amp; phone link: self-heal SSH askpass, stop redial spins and listener leaks, keep SSH password prompts working across multi-window closes, preserve local files on interrupted SSH downloads, retry failed Claude Code version probes, resolve remote terminal file links on the host OS, support resumable file transfers, and keep quiet phone links open.</li>
+    <li>Editor, screen &amp; desktop UI: auto-reset stale macOS Accessibility entries, fall back to software H.264 decoding, focus editors cleanly on tab or side-panel clicks, dismiss model pickers on thread switch, keep unsent history edits and sidebar selection intact, support Windows backslash paths in @ mentions, keep the Linux titlebar draggable behind dialogs, and clean up LSP process trees on shutdown.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.18">
+    <h2 class="plain"><a href="#v2.0.18">2.0.18</a></h2>
+    <p>This release introduces the event-sourced cross-agent Orchestrator mode with a compact in-chat Swarm dock, eliminates UI freezes on huge pastes and oversized drafts, accelerates cold-start storage replay and LSP lifecycles, refines the sidebar, chat folding, Git commit panel, and usage cards, and fixes end-to-end proxy propagation, custom reasoning model auxiliary queries, Markdown/IME editing, and Windows display-wake rendering.</p>
+    <p>New</p>
+    <ul>
+    <li>Event-sourced cross-agent Orchestrator: adds direct Orchestrator mode in the mode picker with an append-only message board, @mention wakeups, file-ownership guards, worktree isolation and merging, per-member or team pause/resume, live model switching, and a compact composer-top dock featuring Overview, Board Feed, and an interactive optical-glass topology Graph with run replay.</li>
+    <li>Sidebar &amp; priority popover upgrades: adds instant hover scrolling for long thread titles, tree connector lines for child threads, a full-width icon-and-label Settings footer button with matched padding and corner radius when shown alone, and a refined priority popover with glass project filter pills, autofocused search, and hover-scrolling last user message previews.</li>
+    <li>Chat, Git &amp; terminal refinements: collapses streaming thinking blocks by default, introduces clean plain-text step rows and aligned peer message rows with expand-to-full-time display, folds Swarm, board, and intra-turn peer message steps into unified runs and turn summaries, adds inline discard on Git commit rows, folds overflowing subagent tabs in the context growth card, enables raw usage details by default, and adds a refresh action with spin feedback to background task terminal previews.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Storage, usage &amp; LSP performance: splits the binary session index, shards usage costs, and batches cold-start replay for faster startup; consolidates workspace LSP lifecycles with reconnect reaping and skips uninstalled rustup proxy shims on PATH.</li>
+    <li>Markdown &amp; long-file editing: upgrades Markdown parsing to 7.4.0 to eliminate quadratic link and regex stalls, wraps long files without shaping every line upfront, and unifies file reference tags with tighter inline-code chips.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Large pastes &amp; oversized draft freezes: offloads huge pastes to PasteStore immediately across paste, quote, and IME paths, decodes drafts.json off the UI thread with automatic legacy draft healing on startup, and eliminates O(N^2) scans and unclamped layouts across composer paste parsing, bubbles, minimap, and Markdown editor windowing.</li>
+    <li>End-to-end proxy propagation &amp; plugins: pushes live proxy updates to running local and remote plugins, syncs runner process.env while clearing stale startup proxy variables, recycles idle Antigravity, Codex, and ACP sessions on proxy changes, passes proxy settings to plugin installer CLI commands, remote MCP bridges, and the extension gallery, and preserves inline file edit diffs with aligned two-column account quota grids.</li>
+    <li>Network reliability, built-in core &amp; kernels: detects truncated streams, tightens HTTP keep-alive and MCP timeouts, simplifies slow-response indicators with localized notices without premature turn-kill watchdogs, raises auxiliary quickQuery token floors for custom reasoning models, passes real bypassPermissions to local Codex plugins with clean sub-turn teardown, and fixes Antigravity queued prompt steering after background tasks and planner flush resets on session switch.</li>
+    <li>Navigation persistence, editing &amp; platform fixes: preserves in-flight update and install progress across view switches, fixes startup SVG crashes and Markdown IME transform drift on editor movement, works around math \operatorname before \left rendering, fixes Windows QuietView presentation stalls, display-wake recovery, console popups, and hidden focus guards, and enables system DNS resolution on Android.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.17">
+    <h2 class="plain"><a href="#v2.0.17">2.0.17</a></h2>
+    <p>This release promotes the Obsidian Indigo theme to Beta with major optical rendering and Metal performance improvements, adds automatic account failover, on-demand credential isolation, and resumable CLI downloads to Antigravity, brings /skill and /goal support to Codex, moves Copy as Image to a standalone reply button, and fixes issues across the built-in core, MCP image fallback, resumed Swarm restore, editor comments, and Windows subprocess hangs.</p>
+    <p>New</p>
+    <ul>
+    <li>Obsidian Indigo (Beta) theme: promotes Obsidian Indigo to Beta with refined dark palette and text hierarchy, unified hover and selection states, optical hairline rims, frosted cards, tabs, composer, and Stash floating surfaces, plus stabilized theme switching.</li>
+    <li>Antigravity automatic account failover: automatically fails over to another available account on quota or authentication errors without interrupting the active session.</li>
+    <li>Codex /skill and /goal support: adds /skill discovery and invocation along with /goal autonomous mode to the bundled Codex plugin.</li>
+    <li>Standalone Copy as Image button: splits Copy as Image into its own button beside Copy in the reply footer, with double-tap protection and copied feedback.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Optical rendering &amp; GPU performance: caches low-frequency ambient glows and card gradients in a bounded atlas and eliminates redundant offscreen layers, stencil buffers, and idle frame wakeups, cutting macOS Metal VRAM and hover GPU overhead.</li>
+    <li>Light theme &amp; inline code styling: lifts light-theme list selection highlights with softer unfocused borders, introduces theme-adaptive inline code hues and compact chips while keeping copied text space-free, and widens the quota popover with improved spacing.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity auth, downloads &amp; session reliability: enables isolated file credentials on demand so single-account terminal logins work out of the box with sync and recovery; adds HTTP Range resumption, retries, system CLI reuse, and card-scoped CLI errors; hardens session hydration, rewind queues, cancel/start races, and context usage alignment; and captures MCP image results with disk-backed image fallbacks.</li>
+    <li>Codex plugin &amp; model catalog: allows remote and bypassed MCP approvals on Codex 0.179+, retries failed or empty model list fetches with backoff while persisting full per-account catalog snapshots, and prevents account/read timeouts from blocking quota refreshes.</li>
+    <li>Built-in core, Swarm &amp; kernel transports: stops active turns directly on the built-in core without a redundant confirmation dialog while sparing running background subagents and approvals; indexes plugin sync markers on the first page and narrows resumed Swarm replay bounds; and switches kernel host, ACP, and Antigravity stream scanning to linear time.</li>
+    <li>Markdown, editor &amp; Windows: paints multi-line Markdown block chrome in a single sliver to eliminate sub-pixel seams and tolerates unclosed angle brackets on spaced local image/link paths; loads TextMate language configs with embedded comment support for Vue SFCs; and fixes UI-thread CreateProcessW hangs on Windows in StashForge and background subprocesses.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.16">
+    <h2 class="plain"><a href="#v2.0.16">2.0.16</a></h2>
+    <p>This release adds multi-account management and balancing for Antigravity and Codex, upgrades the official Codex plugin to API v2 with context window selection and per-model Fast mode, adds Gemini API Key and custom gateway auth to Antigravity, introduces repository rescanning in IDE Source Control, and delivers reliability fixes across plugins, Windows, macOS screen capture, and chat streaming.</p>
+    <p>New</p>
+    <ul>
+    <li>Multi-account management: adds multi-account support and load balancing for Antigravity and Codex, with a multi-account section in Plugins, a quick account and strategy picker in the composer, and pooled quota bars on the Usage page and chat quota bar.</li>
+    <li>Official Codex plugin upgrade: upgrades the bundled Codex plugin to API v2 with native streaming, approvals, structured questions, MCP status/reconnect/OAuth controls, subagent cards, background terminals, account quota status, and managed CLI installation, plus context window selection and per-model Fast mode toggles.</li>
+    <li>Antigravity API Key &amp; custom gateway: adds Gemini API Key and optional custom gateway URL authentication modes to the Antigravity plugin, filtering available models against the gateway without disturbing saved Google OAuth accounts.</li>
+    <li>Source Control repository rescan: lets you rescan project repositories directly from IDE Source Control without reopening the workspace, keeping the selected repository when still available.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity &amp; skills: folds xhigh thinking-level variants into their parent models, supports disable-model-invocation skills and slash commands, fixes slash command expansion, naming, and legacy remote fallback, and discovers skills when a plugin path points directly to SKILL.md.</li>
+    <li>Plugins &amp; Windows compatibility: resolves Windows executables via PATHEXT and unwraps .cmd shims, preserves concurrent Codex stream blocks, awaits bundled plugin sync before spawning plugin processes, and rebuilds the bundled kernel host with Bun 1.4.2.</li>
+    <li>macOS screen capture: wakes sleeping displays before starting ScreenCaptureKit capture, and hardens stream lifecycle handling, recovery, and wake throttling.</li>
+    <li>UI &amp; rendering: keeps unfocused step timers at 30 Hz and streamed chat updates at 66 ms, and avoids flashing the empty-state rescan button before Source Control finishes its initial load.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.15">
+    <h2 class="plain"><a href="#v2.0.15">2.0.15</a></h2>
+    <p>This release introduces the multi-kernel agent plugin system with signed hot updates (shipping Antigravity and Codex as official plugins), redesigns the dual-pane model picker alongside the Plugins, Skills, and Stash views, adds zero-permission multi-profile browser routing, and includes reliability and UI fixes across Codex, Antigravity, Claude Code, and chat rendering.</p>
+    <p>New</p>
+    <ul>
+    <li>Agent plugins &amp; hot updates: introduces the multi-kernel agent plugin system with Antigravity and Codex as official bundled plugins, bridging MCP servers, skills, rules, and usage tracking across plugins, with signed background hot updates and a refreshed Plugins manager.</li>
+    <li>Remote plugin execution: runs non-Claude Code plugins locally over an internal remote MCP bridge when working on SSH hosts.</li>
+    <li>Model picker: reworks the model picker into a fixed-height dual-pane layout with top search, clickable source rails, drag-to-reorder source tabs, and cleaner model labels.</li>
+    <li>Workspace views: redesigns the Skills and Stash views and adds a unified search header spanning both panes across Customize, Stash, and Plugins while keeping consistent list widths.</li>
+    <li>Browser multi-profile routing: identifies Chrome profiles without extra permissions and routes browser tool calls across multiple browser profiles and tabs in parallel.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Chat responsiveness: caches model options, plugin icons, and brand icon lookups, and throttles idle step timers to reduce unnecessary rebuilds.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity &amp; Codex: stops redirecting HOME on macOS and prevents unwanted browser popups while polling Antigravity quota; translates Persistent mode for ChatGPT requests, drops redundant persistent instructions, and supports ultra effort in Codex.</li>
+    <li>Plugins &amp; MCP: notifies active sessions when a plugin is intentionally stopped, and exposes enabled user MCP tools in the built-in agent core.</li>
+    <li>Claude Code &amp; chat: syncs the model cache with ~/.claude/settings.json and detects OS environment overrides, keeps long replies sharp when copied as images, and saves only active composer images.</li>
+    <li>Browser &amp; UI: hardens multi-profile probing, deduplication, and fallback switching; preserves existing alpha on translucent theme tokens; and stabilizes search field geometry, chat width, and picker/stash styling.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.14">
+    <h2 class="plain"><a href="#v2.0.14">2.0.14</a></h2>
+    <p>This release fixes the blank/erroring browser sign-in page introduced in Antigravity CLI 1.5.32+, adds the Obsidian Indigo theme and optical surfaces, switches Stash and Customize to persistent split-pane views with floating Quick Open, introduces complete Vietnamese localization, brings Antigravity ACP quota and Claude Plan reset times into view, and includes a wide round of chat, editor, Windows, and SSH fixes.</p>
+    <p>New</p>
+    <ul>
+    <li>Themes &amp; optical surfaces: adds the Obsidian Indigo (Alpha) dark theme with an optical surface backdrop and seamless island tabs, supports custom preferred light and dark themes in Auto mode, and introduces theme customization overlays.</li>
+    <li>Stash &amp; Customize: switches Stash and Customize to persistent two-pane split layouts on wide windows, and upgrades the floating Stash panel with a resizable grouped sidebar, keyboard-driven Quick Open, smoother animations, and a polished attachments strip.</li>
+    <li>Chat &amp; mobile: adds a Compact Context button to the context panel, supports copying replies as rendered Markdown images from the copy button context menu, makes message word wrap global and persistent with scroll anchoring, opens the MCP servers panel with /mcp, and exposes desktop prompt polishing to mobile.</li>
+    <li>Antigravity &amp; usage: displays Antigravity ACP quota in the desktop composer bar and phone model picker, shows the masked Antigravity account beside the Plan usage header, automatically detects local Antigravity account switches and syncs the settings cache, and shows the next reset time for Claude Plan on the usage page.</li>
+    <li>Editor, explorer &amp; browser tools: adds live tail (tail -f) for read-only log tabs, TOML syntax support, an Add to Chat action in the explorer context menu, smooth scrolling with a pulse highlight when jumping to file link lines, and disk-backed browser screenshots returning file metadata.</li>
+    <li>Localization &amp; macOS: adds complete Vietnamese localization and groups agent notifications in macOS Notification Center.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Workspace &amp; terminal UI: unifies modal dialogs with animated surface transitions, aligns the macOS chat title bar with the IDE (centering the Command Center), redesigns the remote SSH host dialog into a two-pane modal with ~/.ssh/config summary and inline editing, hides YAML front matter and HTML comments in Markdown preview, adds sub-line smooth scrolling to the integrated terminal, and polishes search debounce, sidebar scrolling, and settings row hover states.</li>
+    <li>Models, built-in agent &amp; upstreams: raises the built-in agent's default max output tokens to 64k, updates the bundled Codex CLI version to 0.177.3, and lists Bbchat API among featured upstreams.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity ACP sign-in: works around the Antigravity CLI 1.5.32+ regression where the embedded onboarding page defaults to /connect-websocket (not served by the local onboarding server) by appending useWebSocket=false to the local ACP onboarding URL. macOS and Linux rewrite the URL transparently via a temporary browser-launcher shim during sign-in; Windows reads the ACP sign-in log, verifies /connect-websocket is absent, and opens the patched URL in the foreground.</li>
+    <li>Antigravity runtime &amp; SSH: falls back to jetski-standalone-oauth-token during SSH file token sync, keeps Plan mode per-session and exits automatically on /swarm, forwards Plan-mode workspace edits to permission checks with failed and denied states, accounts for background subagents, commands, and swarm workers in the stall watchdog, records swarm and subagent token usage, and prevents SSH session deletion from silently failing.</li>
+    <li>Windows: fixes rawKeyData startup races, Win scancode normalization, and synthesized Meta key-down events; prevents re-entrant main window restore and missed resyncs on SwapChain resize; persists virtual display disable state across reboots; and preserves the desktop shortcut across updates.</li>
+    <li>Chat, Claude Code &amp; MCP: restores MCP tool discovery behind Streamable HTTP gateways, guards ~/.claude/settings.json overrides while enforcing the chosen context window, stops misclassifying HTTP 403 organization-disabled Claude subscriptions as signed out, leaves Magpie bridge sessions out of the Claude session list, surfaces refusal and context-window-exceeded stop reasons in the built-in agent, parses nested square brackets in reply suggestion tokens, and refreshes stale image caches to keep copied images in sync.</li>
+    <li>Editor, Git &amp; terminal: shows why Git refused to read a repository with an in-place mark-as-safe action, centers in-page search matches vertically when navigating, opens Java library definitions as read-only source, moves encoding and language mode actions into the side-panel right-click menu, and respects task.stoppable with a hover tooltip for non-stoppable tasks.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.13">
+    <h2 class="plain"><a href="#v2.0.13">2.0.13</a></h2>
+    <p>This release introduces a docked live plan bar above the composer, unified dock panel geometry with per-conversation fold memory, always-accept file changes, SSH CLI project reopening, and a round of Windows, editor, Git, and chat reliability fixes.</p>
+    <p>New</p>
+    <ul>
+    <li>Live plan &amp; todo cards: docks the agent's live plan over the composer as a compact progress bar with a spinning ring, step completion animations, and distinct skipped/failed states; renders the latest todo in the chat stream as an expanded card and earlier ones as compact milestones.</li>
+    <li>Composer dock &amp; session memory: unifies status bars (32px capsules) and interactive panels (44px rounded cards) above the composer, and preserves each conversation's panel expand/collapse state and interaction drafts in memory when switching chats.</li>
+    <li>File changes &amp; CLI: adds a right-click menu and an always-accept setting for file changes, and supports reopening saved SSH projects from the CLI.</li>
+    <li>Antigravity SSH: shows a masked account-switch divider with logo on SSH account switches and syncs ~/.gemini OAuth file tokens for SSH sessions.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Chat &amp; Upstreams: restyles the kernel switch notice as a compact monochrome inline pill, folds background task continuation turns into a single reply, and lists SubAPIs among featured upstreams.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Windows &amp; Editor: clears stale Win32 modifier state and IME composing glitches, snaps editor and chat line heights and scroll offsets to device pixels, preserves explicit line-ending changes when saving files, and normalizes line endings in LSP text edits.</li>
+    <li>Chat, Sidebar &amp; Stability: fixes duplicate usage row keys that could grey out the window on theme switch, keeps projects in the sidebar after deleting their last conversation, copies raw inner markdown from quote blocks, allows inline markdown images from OS temp directories, preserves [1m] Claude Code models and context, and prevents a spin loop when loading earlier BaoLink messages.</li>
+    <li>Git &amp; Remote SSH: disables Git auto-fetch by default to avoid unexpected auth prompts, skips non-repository workspace folders when picking a Git repo, and scopes Claude SSH login hints while triggering remote Antigravity sign-in appropriately.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.12">
+    <h2 class="plain"><a href="#v2.0.12">2.0.12</a></h2>
+    <p>This release adds VS Code-compatible multi-encoding file support, local file drop tabs in SSH windows, per-host core selection for <code>~/.ssh/config</code> hosts, Antigravity <code>/usage</code> model quota display, configurable chat send shortcuts, and a suite of SSH, Antigravity, Windows, and proxy reliability fixes.</p>
+    <p>New</p>
+    <ul>
+    <li>IDE &amp; Files: adds VS Code-compatible multi-encoding file support (detect, reopen, and save with different encodings), and opens dropped local files as local tabs inside SSH windows.</li>
+    <li>Remote SSH: lets you pick the Claude core (Automatic, Built-in, or Claude Code CLI) per host for entries from <code>~/.ssh/config</code> in Settings -&gt; SSH Servers.</li>
+    <li>Antigravity ACP: displays <code>/usage</code> model quota in the context panel and settings, persists the account/model cache across restarts, and adds manual refresh.</li>
+    <li>Chat &amp; Sidebar: adds a send shortcut setting (supporting Cmd+Enter on macOS) and ranks the sidebar attention popover across running, pinned, and recent chats.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Prompt enhancement: keeps enhanced prompts concise, removes length rejections, and clarifies message language handling.</li>
+    <li>Antigravity &amp; Upstreams: prefers auxiliary model titles over Antigravity automatic titles, and lists NovAPI among featured upstreams.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Remote SSH: defers connecting unselected SSH hosts at startup, fixes auth ordering, startup 2FA races, redial password caching, doomed OTP redials, and SOCKS5 socket errors, isolates SSH Claude Code model selection and CLI discovery, and restores the Windows SSH PowerShell probe.</li>
+    <li>Antigravity &amp; Windows: stops Windows console flashes by disabling <code>agy</code> auto-update checks, strips leading slashes from Windows drive paths in ACP and plan opens, resolves isolated <code>gemini-dir</code> tokens for models and <code>/usage</code> on headless Linux, and locates the Windows browser bridge port file via <code>LocalAppData</code> instead of <code>TEMP</code>.</li>
+    <li>Chat &amp; Proxy: isolates streamed block IDs and assigns unique reply IDs when upstreams repeat message IDs, and restores copy/fork buttons and turn stats on unprompted follow-up replies.</li>
     </ul>
   </section>
 

@@ -66,9 +66,6 @@ Future<HttpClientResponse> sendHttpRequest(
       if (!result.isCompleted) {
         result.complete(value);
       } else if (value is HttpClientRequest) {
-        // The pool supplied a connection after we had already given up.
-        // No caller will close this request or listen to its response.
-        value.done.ignore();
         value.abort(makeCancelError());
       } else if (value is HttpClientResponse) {
         unawaited(drainHttpResponse(value));
@@ -80,22 +77,15 @@ Future<HttpClientResponse> sendHttpRequest(
   final request = await race(client.openUrl(method, url));
   activeRequest = request;
   if (cancelled) {
-    request.done.ignore();
     request.abort(makeCancelError());
     throw makeCancelError();
   }
-  try {
-    onRequest?.call(request);
-    prepare?.call(request);
-    if (body != null) request.add(body);
-    // Let go of: an answer's first word may be minutes away.
+  onRequest?.call(request);
+  prepare?.call(request);
+  if (body != null) {
+    request.add(body);
+    // Drop strong reference before awaiting upstream TTFB headers.
     body = null;
-  } on Object {
-    // A rejected header/body never reaches close(). Free the connection in
-    // the shared pool and observe the abort error on the request's future.
-    request.done.ignore();
-    request.abort();
-    rethrow;
   }
   return race(
     request.close(),
@@ -121,15 +111,102 @@ Stream<List<int>> watchHttpResponseStream(
   Future<void>? cancel,
   Object Function()? cancelError,
   String? label,
-}) => watchProgressStream<List<int>>(
-  source,
-  idleTimeout: idleTimeout,
-  totalTimeout: totalTimeout,
-  isProgress: (chunk) => chunk.isNotEmpty,
-  cancel: cancel,
-  cancelError: cancelError,
-  label: label,
-);
+}) {
+  StreamSubscription<List<int>>? subscription;
+  Timer? idleTimer;
+  Timer? totalTimer;
+  late final StreamController<List<int>> controller;
+
+  void stopTimers() {
+    idleTimer?.cancel();
+    idleTimer = null;
+    totalTimer?.cancel();
+    totalTimer = null;
+  }
+
+  void abortWith(Object error) {
+    stopTimers();
+    final sub = subscription;
+    subscription = null;
+    if (sub != null) unawaited(sub.cancel().catchError((_) {}));
+    if (!controller.isClosed) {
+      controller
+        ..addError(error)
+        ..close();
+    }
+  }
+
+  void armIdle() {
+    idleTimer?.cancel();
+    idleTimer = Timer(idleTimeout, () {
+      abortWith(
+        TimeoutException(
+          label == null
+              ? 'Stream stalled: no data received within ${idleTimeout.inSeconds}s'
+              : '$label stalled: no data received within ${idleTimeout.inSeconds}s',
+          idleTimeout,
+        ),
+      );
+    });
+  }
+
+  controller = StreamController<List<int>>(
+    onListen: () {
+      armIdle();
+      if (totalTimeout != null) {
+        totalTimer = Timer(totalTimeout, () {
+          abortWith(
+            TimeoutException(
+              label == null
+                  ? 'Stream exceeded total timeout of ${totalTimeout.inSeconds}s'
+                  : '$label exceeded total timeout of ${totalTimeout.inSeconds}s',
+              totalTimeout,
+            ),
+          );
+        });
+      }
+      if (cancel != null) {
+        unawaited(
+          cancel.then((_) {
+            abortWith(
+              cancelError?.call() ?? const HttpException('Stream cancelled'),
+            );
+          }),
+        );
+      }
+      subscription = source.listen(
+        (chunk) {
+          if (chunk.isNotEmpty) armIdle();
+          if (!controller.isClosed) controller.add(chunk);
+        },
+        onError: (Object error, StackTrace stack) {
+          stopTimers();
+          if (!controller.isClosed) controller.addError(error, stack);
+        },
+        onDone: () {
+          stopTimers();
+          if (!controller.isClosed) controller.close();
+        },
+        cancelOnError: true,
+      );
+    },
+    onPause: () {
+      idleTimer?.cancel();
+      subscription?.pause();
+    },
+    onResume: () {
+      if (subscription != null && !controller.isClosed) armIdle();
+      subscription?.resume();
+    },
+    onCancel: () {
+      stopTimers();
+      final sub = subscription;
+      subscription = null;
+      return sub?.cancel();
+    },
+  );
+  return controller.stream;
+}
 
 /// Wraps [source] with a progress-based idle timeout that ONLY resets its
 /// timer when [isProgress] returns true for an item (so SSE comments, `ping`
@@ -233,11 +310,7 @@ Stream<T> watchProgressStream<T>(
         },
         onError: (Object error, StackTrace stack) {
           stopTimers();
-          if (!controller.isClosed) {
-            controller
-              ..addError(error, stack)
-              ..close();
-          }
+          if (!controller.isClosed) controller.addError(error, stack);
         },
         onDone: () {
           stopTimers();

@@ -5,9 +5,10 @@ import 'dart:io';
 import '../platform/process_tree.dart';
 import 'acp_connection.dart';
 
-/// An `agy acp` process, its stdio as an [AcpTransport].
+/// An ACP process, its stdio as an [AcpTransport].
 class AcpProcessTransport implements AcpTransport {
   AcpProcessTransport(this._process, {void Function(int code)? onExit}) {
+    trackManagedChildProcess(_process.pid);
     _process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -87,11 +88,15 @@ class AcpProcessTransport implements AcpTransport {
 
   @override
   void close() {
-    if (_code != null) return;
-    if (_closing) return;
+    if (_code != null || _closing) return;
     _closing = true;
     unawaited(
-      endProcess(_process, patience: Platform.isWindows ? Duration.zero : null),
+      stopProcessTree(
+        _process.pid,
+        exited: _process.exitCode.then<void>((_) {}),
+        timeout: const Duration(seconds: 2),
+        onSignaled: () => unawaited(_process.stdin.close().catchError((_) {})),
+      ),
     );
   }
 }

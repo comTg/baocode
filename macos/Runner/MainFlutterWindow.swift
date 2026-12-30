@@ -191,11 +191,15 @@ class BaoWindow: NSWindow {
       return container.isFlipped ? point.y : container.bounds.height - point.y
     }
     if trafficLightsHome == nil {
-      if trafficLightsDrop == 0 { return }
       trafficLightsHome = (container.frame.height, fromTop(close.frame.midY))
     }
     guard let home = trafficLightsHome else { return }
-    let center = home.center + trafficLightsDrop
+    // Align the traffic lights' vertical center with Flutter's title bar
+    // middle (`nativeTitleBarHeight / 2 + drop == titleBarHeight * zoom / 2`)
+    // instead of shifting downward from AppKit's own center, which sits lower
+    // on newer macOS SDKs.
+    let center = 14.0 + trafficLightsDrop
+    if abs(center - home.center) < 0.25 && trafficLightsDrop == 0 { return }
     var bar = container.frame
     bar.size.height = max(home.barHeight, center * 2)
     bar.origin.y = frame.height - bar.size.height
@@ -441,6 +445,12 @@ class BaoWindow: NSWindow {
       let pasteboard = NSPasteboard.general
       result(pasteboard.canReadObject(
         forClasses: [NSString.self, NSURL.self, NSImage.self], options: nil))
+    case "pasteboardState":
+      let pasteboard = NSPasteboard.general
+      result([
+        "changeCount": pasteboard.changeCount,
+        "isEmpty": (pasteboard.types ?? []).isEmpty,
+      ])
     case "hasPasteboardText":
       // The text fields' Paste (the engine's Clipboard.hasStrings, see
       // lib/platform/app_binding.dart): the types alone. Reading the text
@@ -823,6 +833,9 @@ class MainFlutterWindow: BaoWindow {
     // The channel build's login window (see lib/channel/account/).
     loginWindow = LoginWindowChannel(messenger: messenger)
 
+    // On-device voice input microphone capture (see lib/voice/).
+    voiceAudio = VoiceAudioChannel(messenger: messenger)
+
     // Paths the system asks the app to open (see AppDelegate.swift).
     OpenRequests.shared.attach(to: messenger)
 
@@ -866,9 +879,17 @@ class MainFlutterWindow: BaoWindow {
       // under a dark one). Kept for the next start.
       let dark = call.arguments as? Bool ?? true
       UserDefaults.standard.set(dark, forKey: Self.darkAppearanceKey)
+      let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
       for window in NSApp.windows where window is FlutterHostWindow {
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        if let panel = window as? StashPanel {
+          panel.applyAppearance(dark: dark)
+        } else {
+          window.appearance = appearance
+          window.contentView?.appearance = appearance
+          window.invalidateShadow()
+        }
       }
+      StashPanel.current?.applyAppearance(dark: dark)
       result(nil)
     case "setWindowBlur":
       // Settings → Appearance: the system's blur under every window, or
@@ -878,6 +899,7 @@ class MainFlutterWindow: BaoWindow {
       for case let window as BaoWindow in NSApp.windows {
         window.setBlurred(blurred)
       }
+      StashPanel.current?.setBlurred(blurred)
       result(nil)
     case "setFileMenuTitles":
       fileMenu?.setTitles(call.arguments as? [String: String] ?? [:])
@@ -897,6 +919,7 @@ class MainFlutterWindow: BaoWindow {
 
   private var attention: Attention?
   private var loginWindow: LoginWindowChannel?
+  private var voiceAudio: VoiceAudioChannel?
 
   /// Kept out of sight while the nib shows it at launch, until the app
   /// has finished launching (see awakeFromNib).

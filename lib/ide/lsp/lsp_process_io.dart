@@ -1,7 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show endProcess, killProcessTree;
+import 'package:bao_remote/local.dart'
+    show
+        IsolateProcess,
+        WatchChange,
+        WindowsChildJob,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess,
+        watchRecursively;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -9,28 +18,37 @@ import '../../kernel/claude_code/claude_environment.dart';
 import '../../platform/data_dir.dart';
 import '../../platform/child_process_registry.dart';
 import 'lsp_process.dart';
+import 'lsp_workspace_resolver.dart';
 
 /// A language server as a child process.
 class _IoLspProcess implements LspProcess {
   _IoLspProcess(this._process) {
     LspProcesses._live.add(this);
+    if (_process is! IsolateProcess) {
+      _childJob = WindowsChildJob.attach(_process.pid);
+      if (_childJob == null) {
+        trackManagedChildProcess(_process.pid);
+      }
+    }
     // Writes to a server that died fail here, not as uncaught errors.
     _process.stdin.done.then<void>((_) {}, onError: (Object _) {});
     unawaited(LspProcesses.registry.add(_process.pid));
     unawaited(
       _process.exitCode.then((_) {
-        _ended = true;
         LspProcesses._live.remove(this);
+        final job = _childJob;
+        _childJob = null;
+        job?.close();
         unawaited(LspProcesses.registry.remove(_process.pid));
       }),
     );
   }
 
   final Process _process;
+  WindowsChildJob? _childJob;
   bool _stopRequested = false;
   bool _stdinClosed = false;
-  bool _ended = false;
-  Future<void>? _ending;
+  Future<void>? _closeStdinFuture;
 
   @override
   int get pid => _process.pid;
@@ -54,9 +72,12 @@ class _IoLspProcess implements LspProcess {
   }
 
   @override
-  Future<void> closeStdin() async {
-    if (_stdinClosed) return;
+  Future<void> closeStdin() {
     _stdinClosed = true;
+    return _closeStdinFuture ??= _doCloseStdin();
+  }
+
+  Future<void> _doCloseStdin() async {
     try {
       await _process.stdin.close();
     } on Object {
@@ -67,25 +88,40 @@ class _IoLspProcess implements LspProcess {
   @override
   void kill({bool force = false}) {
     _stopRequested = true;
-    unawaited(closeStdin());
-    if (_ended) return;
-    // With what it started: npm's `.cmd` on Windows runs node under it, and
-    // servers start helpers of their own.
-    if (force || Platform.isWindows) {
-      unawaited(killProcessTree(_process.pid, force: force));
-    } else {
-      _ending ??= endProcess(_process);
-    }
+    final childJob = _childJob;
+    _childJob = null;
+    // Signal the process tree before closing stdin so EOF-triggered self-exit
+    // cannot race ahead of descendant discovery or SIGTERM delivery.
+    unawaited(
+      stopProcessTree(
+        _process.pid,
+        exited: _process.exitCode.then<void>((_) {}),
+        timeout: const Duration(milliseconds: 1500),
+        force: force,
+        childJob: childJob,
+        terminateJob: isolateProcessJobTerminator(_process),
+        onSignaled: () => unawaited(closeStdin()),
+      ).whenComplete(() {
+        childJob?.close();
+        unawaited(closeStdin());
+      }),
+    );
   }
 
   Future<void> _stop(Duration timeout) async {
-    kill();
-    try {
-      await _process.exitCode.timeout(timeout);
-    } on TimeoutException {
-      kill(force: true);
-      await _process.exitCode.timeout(timeout, onTimeout: () => 0);
-    }
+    _stopRequested = true;
+    final childJob = _childJob;
+    _childJob = null;
+    await stopProcessTree(
+      _process.pid,
+      exited: _process.exitCode.then<void>((_) {}),
+      timeout: timeout,
+      childJob: childJob,
+      terminateJob: isolateProcessJobTerminator(_process),
+      onSignaled: () => unawaited(closeStdin()),
+    );
+    childJob?.close();
+    await closeStdin();
   }
 }
 
@@ -112,7 +148,7 @@ abstract final class LspProcesses {
     };
     final executable = launch.executable;
     try {
-      final process = await Process.start(
+      final process = await IsolateProcess.start(
         executable,
         launch.arguments,
         workingDirectory: launch.workingDirectory,
@@ -149,6 +185,21 @@ abstract final class LspProcesses {
 
   static Stream<LspFileEvent> watch(String root) {
     if (!FileSystemEntity.isWatchSupported) return const Stream.empty();
+    if (Platform.isLinux) {
+      // Linux watches one directory per inotify descriptor: skip build
+      // artifacts, caches and dependency trees before attaching watches.
+      return watchRecursively(
+        root,
+        skip: (dir) =>
+            shouldSkipWatchDirectory(dir, paths: p.context, existsSync: exists),
+      ).map(
+        (event) => LspFileEvent(event.path, switch (event.change) {
+          WatchChange.created => LspFileChangeType.created,
+          WatchChange.modified => LspFileChangeType.changed,
+          WatchChange.deleted => LspFileChangeType.deleted,
+        }),
+      );
+    }
     return Directory(root)
         .watch(recursive: true)
         .expand(
@@ -169,6 +220,7 @@ abstract final class LspProcesses {
             ],
           },
         )
+        .where((event) => !isLspWatchExcluded(event.path, paths: p.context))
         .handleError((Object _) {});
   }
 
@@ -183,6 +235,22 @@ abstract final class LspProcesses {
       ];
     } on FileSystemException {
       return const [];
+    }
+  }
+
+  static String? readFile(String path, {int maxBytes = 65536}) {
+    try {
+      final file = File(path);
+      if (!file.existsSync()) return null;
+      final raf = file.openSync();
+      try {
+        final bytes = raf.readSync(maxBytes);
+        return utf8.decode(bytes, allowMalformed: true);
+      } finally {
+        raf.closeSync();
+      }
+    } on FileSystemException {
+      return null;
     }
   }
 

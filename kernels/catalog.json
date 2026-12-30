@@ -1,0 +1,195 @@
+[
+  {
+    "id": "codex",
+    "name": "@baocode/kernel-codex",
+    "label": "Codex",
+    "description": {
+      "en": "OpenAI Codex CLI with native app-server streaming, plans, approvals, subagents, MCP, custom API gateway and account quotas",
+      "zh": "基于原生 app-server 的 OpenAI Codex CLI，支持流式对话、计划、审批、子代理、MCP、自定义网关与账号额度",
+      "vi": "OpenAI Codex CLI qua app-server gốc với kế hoạch, phê duyệt, tác nhân phụ, MCP, cổng API tùy chỉnh và hạn mức tài khoản"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:codex",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "codex",
+      "installCommand": "npm install -g @openai/codex",
+      "homepage": "https://github.com/openai/codex",
+      "loginHint": {
+        "en": "Run `codex login` in a terminal.",
+        "zh": "在终端中运行 `codex login` 登录。",
+        "vi": "Chạy `codex login` trong terminal để đăng nhập."
+      }
+    },
+    "tier": "1",
+    "protocol": "codex-app-server",
+    "capabilities": [
+      "model",
+      "mode",
+      "permission",
+      "effort",
+      "contextSize",
+      "fast",
+      "commands",
+      "startPlans",
+      "suggestFiles",
+      "context",
+      "usage",
+      "backgroundTasks",
+      "queue",
+      "watchEdits",
+      "rewind",
+      "fork",
+      "rename",
+      "images",
+      "loadHistory",
+      "catalog",
+      "mcp",
+      "mcpServers",
+      "subagents",
+      "swarm",
+      "quota",
+      "accounts",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel"
+    ],
+    "version": "0.3.1",
+    "protocolMode": "events"
+  },
+  {
+    "id": "antigravity",
+    "name": "@baocode/kernel-antigravity",
+    "version": "0.1.8",
+    "label": "Antigravity",
+    "description": {
+      "en": "Google's official Antigravity CLI coding agent over ACP with managed updates, quota tracking, swarm, and remote support",
+      "zh": "Google 官方 Antigravity CLI 编程助手（基于 ACP），支持自动更新、用量查询、协作与远程主机运行",
+      "vi": "Trợ lý lập trình Google Antigravity CLI chính thức qua ACP với cập nhật tự động, theo dõi hạn mức, cộng tác và hỗ trợ máy chủ từ xa"
+    },
+    "icon": {
+      "image": "./icon.png"
+    },
+    "source": "bundled:antigravity",
+    "bundled": true,
+    "supportsRemote": true,
+    "tier": "1",
+    "protocol": "acp",
+    "protocolMode": "claude-stream",
+    "legacyKernelIds": [
+      "antigravity-acp"
+    ],
+    "capabilities": [
+      "model",
+      "mode",
+      "permission",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "backgroundTasks",
+      "queue",
+      "watchEdits",
+      "images",
+      "mcp",
+      "startPlans",
+      "swarm",
+      "subagents",
+      "quota",
+      "accounts",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel",
+      "claudeStream"
+    ]
+  },
+  {
+    "id": "qoder",
+    "name": "@baocode/kernel-qoder",
+    "label": "Qoder",
+    "description": {
+      "en": "Qoder CLI over ACP, with its models, permission modes and Credits",
+      "zh": "通过 ACP 运行 Qoder CLI，支持它的模型、权限模式和 Credits 余额",
+      "vi": "Qoder CLI qua ACP, với mô hình, chế độ quyền và Credits"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:qoder",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "qoder",
+      "installCommand": "npm install -g @qoder-ai/qodercli",
+      "homepage": "https://docs.qoder.com/cli/acp",
+      "loginHint": {
+        "en": "Run `qoder` in a terminal and sign in with /login.",
+        "zh": "在终端运行 `qoder`，用 /login 登录。",
+        "vi": "Chạy `qoder` trong terminal và đăng nhập bằng /login."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "usage",
+      "quota",
+      "images",
+      "watchEdits",
+      "mcpServers",
+      "catalog"
+    ],
+    "version": "0.1.0",
+    "protocolMode": "events"
+  },
+  {
+    "id": "grok",
+    "name": "@baocode/kernel-grok",
+    "label": "Grok Build",
+    "description": {
+      "en": "xAI's Grok Build CLI over ACP, with its models and reasoning effort",
+      "zh": "通过 ACP 运行 xAI 的 Grok Build CLI，支持它的模型和推理强度",
+      "vi": "Grok Build CLI của xAI qua ACP, với mô hình và mức suy luận"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:grok",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "grok",
+      "homepage": "https://x.ai",
+      "loginHint": {
+        "en": "Run `grok login` in a terminal.",
+        "zh": "在终端运行 `grok login`。",
+        "vi": "Chạy `grok login` trong terminal."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "images",
+      "watchEdits",
+      "mcpServers",
+      "catalog"
+    ],
+    "version": "0.1.0",
+    "protocolMode": "events"
+  }
+]

@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../settings/user_settings.dart';
+import '../todo_tree/todo_tag.dart';
 
 class ConfigurationService extends ChangeNotifier {
   ConfigurationService({required this._settings});
@@ -18,6 +19,7 @@ class ConfigurationService extends ChangeNotifier {
 
   /// The settings toggled here not written to settings.json yet.
   final Map<String, bool> _set = {};
+  List<String>? _todoTags;
 
   /// [key] as a flag; [fallback] where it is not one.
   bool flag(String key, bool fallback) =>
@@ -43,6 +45,7 @@ class ConfigurationService extends ChangeNotifier {
   /// settings.json read again: what it says now, written here or not.
   void reloaded() {
     _set.clear();
+    _todoTags = null;
     notifyListeners();
   }
 
@@ -54,4 +57,44 @@ class ConfigurationService extends ChangeNotifier {
   bool get gitBlame => flag('git.blame.editorDecoration.enabled', true);
   set gitBlame(bool value) =>
       setFlag('git.blame.editorDecoration.enabled', value);
+
+  /// Default file character encoding (`files.encoding`).
+  String get fileEncoding => switch (settings?['files.encoding']) {
+    final String value when value.trim().isNotEmpty => value.trim(),
+    _ => 'utf8',
+  };
+
+  /// Whether to auto-guess legacy file encodings (`files.autoGuessEncoding`).
+  bool get autoGuessEncoding => flag('files.autoGuessEncoding', true);
+  set autoGuessEncoding(bool value) =>
+      setFlag('files.autoGuessEncoding', value);
+
+  /// Comment tags scanned by Todo Tree and highlighted in editors (`todoTree.tags`).
+  List<String> get todoTags {
+    if (_todoTags case final cached?) return cached;
+    return switch (settings?['todoTree.tags']) {
+      final List<Object?> raw => normalizeTodoTags([
+        for (final entry in raw)
+          if (entry is String) entry,
+      ]),
+      _ => defaultTodoTags,
+    };
+  }
+
+  set todoTags(List<String> value) {
+    final normalized = normalizeTodoTags(value);
+    _todoTags = normalized;
+    notifyListeners();
+    final isDefault = listEquals(normalized, defaultTodoTags);
+    unawaited(
+      settings
+          ?.update('todoTree.tags', isDefault ? null : normalized)
+          .catchError((Object error) {
+            debugPrint('todoTree.tags not kept: $error');
+          }),
+    );
+  }
+
+  /// Resets `todoTree.tags` back to [defaultTodoTags].
+  void resetTodoTags() => todoTags = defaultTodoTags;
 }

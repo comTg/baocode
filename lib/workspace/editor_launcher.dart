@@ -26,6 +26,7 @@ enum Editor {
   ),
   cursor('Cursor', 'cursor', macApp: 'Cursor', icon: Codicons.cursor),
   zed('Zed', 'zed', macApp: 'Zed', icon: Codicons.zap),
+  winc('Winc', 'winc', macApp: 'Winc', icon: Codicons.code),
   xcode('Xcode', null, macApp: 'Xcode', icon: Codicons.tools, macOSOnly: true),
   folder(
     'Finder',
@@ -106,4 +107,9 @@ Future<bool> openInEditor(Editor editor, String path) async =>
     !editor.builtIn && await platform.openPath(path, editor: editor);
 
 /// Opens a link or file in its default app (the browser, for a URL).
-Future<bool> openExternal(String target) => platform.openPath(target);
+Future<bool> openExternal(String target) =>
+    (debugOpenExternal ?? platform.openPath)(target);
+
+/// A test's own [openExternal], to see what would be opened.
+@visibleForTesting
+Future<bool> Function(String target)? debugOpenExternal;

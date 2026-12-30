@@ -149,6 +149,7 @@ void main() {
       final item = _Item()..on = true;
       expect((await pump(tester, item)).value, isTrue);
       await tester.ensureVisible(find.text(_label));
+      await tester.pumpAndSettle();
       await tester.tap(find.text(_label));
       await tester.pumpAndSettle();
       expect(item.on, isFalse);
@@ -159,6 +160,7 @@ void main() {
       final item = _Item()..failure = 'Access is denied.';
       await pump(tester, item);
       await tester.ensureVisible(find.text(_label));
+      await tester.pumpAndSettle();
       await tester.tap(find.text(_label));
       await tester.pumpAndSettle();
       expect(find.text('Access is denied.'), findsOneWidget);

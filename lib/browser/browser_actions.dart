@@ -82,8 +82,9 @@ final _actionTools = [
       'required': ['tabId'],
     },
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tabId = input['tabId'] as int;
+      final tab = await BrowserTools._tabOf(input);
+      final browser = tab.browser;
+      final tabId = tab.tabId;
       final scope = input['scope'] == 'page' ? 'page' : 'viewport';
       final page = await _bao(browser, tabId, "overview('$scope')") as Map;
       final elements = (page['elements'] as List).cast<Map>();
@@ -119,8 +120,9 @@ final _actionTools = [
     },
     files: savedBrowserScreenshots,
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tabId = input['tabId'] as int;
+      final tab = await BrowserTools._tabOf(input);
+      final browser = tab.browser;
+      final tabId = tab.tabId;
       if (input['marks'] == true) {
         final elements = (await _bao(
           browser,
@@ -342,9 +344,9 @@ Future<Object> _acting(
   String? cwd,
 }) async {
   if (steps.isEmpty) throw const BrowserError('No step to do.');
-  final browser = BrowserTools._browser();
-  final tabId = input['tabId'] as int;
-  final tab = BrowserTab(browser, tabId);
+  final tab = await BrowserTools._tabOf(input);
+  final browser = tab.browser;
+  final tabId = tab.tabId;
   final since = DateTime.now();
   final before = await _stateOf(browser, tabId);
   final many = steps.length > 1;

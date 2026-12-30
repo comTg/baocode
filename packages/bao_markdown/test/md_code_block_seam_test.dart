@@ -456,4 +456,62 @@ void main() {
     frame = await _capture(tester, boundaryKey, pixelRatio: 1.0);
     expect(hasCodeBg(frame.bytes, frame.width, frame.height), isTrue);
   });
+
+  testWidgets('multi-line reveal pulse paints seamlessly without seams', (
+    tester,
+  ) async {
+    const pulseColor = Color(0x403B82F6);
+    final buffer = StringBuffer();
+    for (var i = 0; i < 12; i++) {
+      buffer.writeln('');
+    }
+    final controller = MarkdownController(text: buffer.toString());
+    final editorKey = GlobalKey<MarkdownEditorState>();
+    addTearDown(controller.dispose);
+
+    final boundaryKey = GlobalKey();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Align(
+          alignment: Alignment.topLeft,
+          child: RepaintBoundary(
+            key: boundaryKey,
+            child: ColoredBox(
+              color: _whiteBg,
+              child: SizedBox(
+                width: 400,
+                height: 360,
+                child: MarkdownEditor(
+                  key: editorKey,
+                  controller: controller,
+                  style: _style().copyWith(codeBackground: pulseColor),
+                  padding: const EdgeInsets.all(16),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    editorKey.currentState!.revealRange(2, 8, pulse: true);
+    // Advance into the peak of the breathing pulse (t = 1/3 -> cos(pi) = -1 -> intensity = 1).
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    final expectedPulse = Color.alphaBlend(pulseColor, _whiteBg);
+    final frame = await _capture(tester, boundaryKey, pixelRatio: 1.5);
+    expect(
+      _scanColumnUniformity(
+        frame.bytes,
+        frame.width,
+        frame.height,
+        x: (frame.width * 0.75).round(),
+        expected: expectedPulse,
+      ),
+      isEmpty,
+      reason: 'Reveal pulse had horizontal seams',
+    );
+  });
 }

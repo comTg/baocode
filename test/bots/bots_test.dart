@@ -1214,6 +1214,67 @@ void main() {
       expect(bots.recentEvents(bot).last, endsWith('-> tell'));
     });
 
+    test('a conversation an agent started is the sidebar\'s, and no bot\'s to '
+        'list or be told of', () async {
+      final assistant = toldOfAll();
+      // The one that did, kept from before; the mock gives every session it
+      // runs one id, so it runs none here.
+      final parent = workspace.startAgent(
+        workspace.projectAt(app),
+        resume: SessionRecord(
+          id: 'lead',
+          title: 'Lead work',
+          updatedAt: now,
+          cwd: app,
+        ),
+      );
+      final child = workspace.startAgent(workspace.projectAt(app));
+      child.session.send(const ComposerMessage(text: 'build it'));
+      for (
+        var i = 0;
+        i < 300 && (!child.session.isStreaming || child.id == null);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      workspace.rename(child, 'Child work');
+      workspace.attachChild(child, parent);
+      workspace.notifyListeners();
+      expect(workspace.parentOf(child), same(parent));
+      expect(workspace.listsInSidebar(child), isTrue);
+      child.session.stop();
+      for (var i = 0; i < 300 && child.session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      workspace.notifyListeners();
+      now = now.add(const Duration(minutes: 2));
+      bots.deliver();
+      expect(bots.recentEvents(assistant), isEmpty);
+      final listed = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 6,
+        'method': 'tools/call',
+        'params': {'name': 'session_list', 'arguments': <String, Object?>{}},
+      }, ClaudeSdkCall(cwd: assistant.folder));
+      final text =
+          (((listed['result'] as Map)['content'] as List).single as Map)['text']
+              as String;
+      expect(text, contains('Lead work'));
+      expect(text, isNot(contains('Child work')));
+      // Nor one for the bot's own tools to act on.
+      final archived = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 7,
+        'method': 'tools/call',
+        'params': {
+          'name': 'bot_archive_chat',
+          'arguments': {'chat': child.id},
+        },
+      }, ClaudeSdkCall(cwd: assistant.folder));
+      expect((archived['result'] as Map)['isError'], isTrue);
+      expect(child.archived, isFalse);
+    });
+
     test('only a bot let be is told of the agents; another, not even of '
         'those it started or wrote to', () async {
       final assistant = toldOfAll();
@@ -1225,7 +1286,11 @@ void main() {
       Future<AgentThread> run() async {
         final agent = workspace.startAgent(workspace.projectAt(app));
         agent.session.send(const ComposerMessage(text: 'build it'));
-        for (var i = 0; i < 300 && !agent.session.isStreaming; i++) {
+        for (
+          var i = 0;
+          i < 300 && (!agent.session.isStreaming || agent.id == null);
+          i++
+        ) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         workspace.notifyListeners();
@@ -1257,6 +1322,7 @@ void main() {
       expect(notes(mia), isEmpty);
       expect(notes(assistant).last, contains('done: "${second.title}"'));
       await pumpEventQueue();
+      expect(second.id, isNotNull);
       expect(store.preferences['watching'], {
         mia.id: [second.id],
       });
@@ -2112,7 +2178,45 @@ a note
     });
   });
 
-  group('Bot replies', () {
+  group('Bot summary', () {
+    test('single-pass summary matches individual getters across mixed chat '
+        'and group items', () async {
+      final workspace = Workspace.mock();
+      final bots = Bots(workspace: workspace, folders: MemoryBotFolders());
+      await bots.start();
+      addTearDown(bots.dispose);
+      final bot = bots.save(name: 'Mina', identity: '', abilities: {});
+      final thread = bots.threadFor(bot);
+      final session = thread.session;
+
+      session.send(const ComposerMessage(text: 'hi direct'), fromUser: true);
+      for (var i = 0; i < 100 && session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final s1 = bots.summary(bot);
+      expect(s1.thread, thread);
+      expect(s1.model, bots.modelOf(bot));
+      expect(s1.typing, bots.typing(bot));
+      expect(s1.unread, bots.unread(bot));
+      expect(s1.lastLine, bots.lastLine(bot));
+      expect(s1.chattedAt, bots.chattedAt(bot));
+
+      bots.seen(bot);
+      session.send(
+        ComposerMessage(text: botEventMessage('[group g1] group ping')),
+        fromUser: true,
+      );
+      for (var i = 0; i < 100 && session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final s2 = bots.summary(bot);
+      expect(s2.unread, bots.unread(bot));
+      expect(s2.lastLine, bots.lastLine(bot));
+      expect(s2.chattedAt, bots.chattedAt(bot));
+      expect(s2.typing, bots.typing(bot));
+      expect(s2.unread, 0);
+    });
+
     test('closing <bot_say> while streaming notifies Bots immediately despite '
         'trailing LiveStatusItem', () async {
       final transport = _StreamingBotTransport();
@@ -2146,7 +2250,7 @@ a note
       await Future<void>.delayed(Duration.zero);
       expect(session.isStreaming, isTrue);
       expect(session.itemAt(session.itemCount - 1), isA<LiveStatusItem>());
-      expect(bots.unread(bot), 0);
+      expect(bots.summary(bot).unread, 0);
 
       var notified = 0;
       bots.addListener(() => notified++);
@@ -2158,6 +2262,9 @@ a note
       expect(session.isStreaming, isTrue);
       expect(session.itemAt(session.itemCount - 1), isA<LiveStatusItem>());
       expect(notified, greaterThan(0));
+      final s = bots.summary(bot);
+      expect(s.lastLine, 'Hello world');
+      expect(s.unread, 1);
       expect(bots.lastLine(bot), 'Hello world');
       expect(bots.unread(bot), 1);
 
@@ -2168,8 +2275,8 @@ a note
 
       expect(session.isStreaming, isTrue);
       expect(notified, greaterThan(0));
-      expect(bots.lastLine(bot), 'Second note');
-      expect(bots.unread(bot), 2);
+      expect(bots.summary(bot).lastLine, 'Second note');
+      expect(bots.summary(bot).unread, 2);
 
       transport.finishTurn();
       await Future<void>.delayed(Duration.zero);

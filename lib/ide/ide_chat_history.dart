@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import '../base/smooth_scroll.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/thread_status_mark.dart';
 import '../workspace/workspace.dart';
@@ -58,9 +59,9 @@ List<IdeMenuAction> ideAgentMenuActions(
     ],
     if (canFork)
       IdeMenuAction(l10n.sidebarFork, onSelected: () => onFork(thread)),
-    // Its CLI finds the conversation by it (none before the first
-    // message): in a mixed chat, the agent's in use.
-    if (thread.nativeId case final id?)
+    // Claude Code finds the conversation by it (none before the first
+    // message).
+    if (thread.id case final id?)
       IdeMenuAction(
         l10n.sidebarCopySessionId,
         onSelected: () => unawaited(Clipboard.setData(ClipboardData(text: id))),
@@ -575,10 +576,10 @@ class _HistoryRowState extends State<_HistoryRow> {
         ),
         ThreadStatusBuilder(
           thread,
-          (context, status) => switch (status) {
-            ThreadStatus.needsInput || ThreadStatus.unread => Padding(
+          (context, indicator) => switch (indicator) {
+            ThreadIndicator.needsInput || ThreadIndicator.unread => Padding(
               padding: const EdgeInsetsDirectional.only(start: 6),
-              child: ThreadStatusMark(status),
+              child: ThreadStatusMark.indicator(indicator),
             ),
             _ => const SizedBox.shrink(),
           },
@@ -626,9 +627,14 @@ class _HistoryRowState extends State<_HistoryRow> {
         onSecondaryTapUp: (details) => widget.onMenu(details.globalPosition),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: _hover,
+            selected: selected,
+            showLeftSelectionArc: selected,
             padding: const EdgeInsets.only(left: 8, right: 4),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(4),
+            fallbackDecoration: BoxDecoration(
               color: background,
               borderRadius: BorderRadius.circular(4),
               border: switch (selected

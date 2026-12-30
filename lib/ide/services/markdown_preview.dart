@@ -85,8 +85,8 @@ class MarkdownPreviewService extends ChangeNotifier
   IdeMarkdownPreviewState? previewOf(IdeDocument doc) =>
       GlobalObjectKey<IdeMarkdownPreviewState>(doc).currentState;
 
-  /// Shows the file at [path] as its source, where what changed in it shows,
-  /// until the user has its preview again.
+  /// Shows [path] as its markdown source instead of its preview (e.g. when
+  /// opening an agent's diff). The user can still switch back to preview.
   void showSource(String path) {
     if (!isMarkdownPath(path)) return;
     if (!_sources.add(path)) {
@@ -101,10 +101,6 @@ class MarkdownPreviewService extends ChangeNotifier
     storage.changed();
     notifyListeners();
   }
-
-  /// Whether the project's files are this machine's (not a remote
-  /// host's).
-  bool get _local => _ws.files is! IdeHostFiles;
 
   /// Shows the active markdown document's preview, or its source: in
   /// either, where the other's caret was (or about where it was scrolled
@@ -147,12 +143,16 @@ class MarkdownPreviewService extends ChangeNotifier
 
   /// Opens the file a markdown preview's link goes to: at its line for
   /// `#L12`, at its heading for a markdown file's `#anchor`.
-  Future<void> openLinked(String path, String? fragment) async {
+  Future<void> openLinked(
+    String path,
+    String? fragment, {
+    bool local = false,
+  }) async {
     final line = switch (RegExp(r'^L(\d+)').firstMatch(fragment ?? '')) {
       final match? => int.parse(match[1]!),
       null => null,
     };
-    await host.openFile(path, line: line, focusEditor: true);
+    await host.openFile(path, line: line, focusEditor: true, local: local);
     if (host.context == null || line != null || fragment == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (host.context != null) preview?.revealAnchor(fragment);
@@ -162,7 +162,8 @@ class MarkdownPreviewService extends ChangeNotifier
   /// [doc]'s preview.
   Widget build(IdeDocument doc) {
     final workspace = _ws;
-    final files = workspace.files;
+    final files = workspace.filesFor(doc);
+    final isLocal = workspace.isLocalDocument(doc);
     return IdeMarkdownPreview(
       key: GlobalObjectKey<IdeMarkdownPreviewState>(doc),
       path: doc.path,
@@ -173,7 +174,7 @@ class MarkdownPreviewService extends ChangeNotifier
         _ => readFileBytes,
       },
       // A remote project's paths are its host's.
-      pathContext: _local ? p.context : hostPathsFor(doc.path),
+      pathContext: isLocal ? p.context : hostPathsFor(doc.path),
       // Where it was.
       initialLine: workspace.viewStateOf(doc).previewLine,
       onLeave: (line) {
@@ -185,31 +186,33 @@ class MarkdownPreviewService extends ChangeNotifier
       },
       onEdited: () => workspace.notifyDocumentChanged(doc),
       // Pasted in while it shows, so while the window does.
-      onPaste: doc.readOnly ? null : () => _paste()!.paste(doc.path),
-      onOpenFile: (path, fragment) => unawaited(openLinked(path, fragment)),
+      onPaste: doc.readOnly ? null : () => _paste(doc)!.paste(doc.path),
+      onOpenFile: (path, fragment) =>
+          unawaited(openLinked(path, fragment, local: doc.isLocal)),
       onOpenExternal: (uri) => unawaited(openExternal(uri.toString())),
-      onReveal: _local && WindowControls.canRevealInFileManager
+      onReveal: isLocal && WindowControls.canRevealInFileManager
           ? (path) => unawaited(WindowControls.revealInFileManager(path))
           : null,
     );
   }
 
   /// Pastes and drops of files into the project's markdown documents.
-  MarkdownPaste? _paste() {
+  MarkdownPaste? _paste(IdeDocument doc) {
     final context = host.context;
     if (context == null) return null;
     final l10n = context.l10n;
     final workspace = _ws;
+    final isLocal = workspace.isLocalDocument(doc);
     return MarkdownPaste(
-      files: workspace.files,
+      files: workspace.filesFor(doc),
       l10n: l10n,
-      root: workspace.hasFolder ? workspace.root : null,
+      root: doc.isLocal ? null : (workspace.hasFolder ? workspace.root : null),
       // A remote project's paths are its host's; the clipboard's files
       // are this machine's, uploaded there.
-      context: _local
+      context: isLocal
           ? p.context
           : hostPathsFor(workspace.hasFolder ? workspace.root : ''),
-      remote: !_local,
+      remote: !isLocal,
       clipboard: _clipboard(),
       confirmLarge: (name, size) async {
         final context = host.context;
@@ -237,7 +240,7 @@ class MarkdownPreviewService extends ChangeNotifier
     IdeDocument doc,
     EditorSurfaceController editor,
   ) async {
-    final paste = _paste();
+    final paste = _paste(doc);
     if (!isMarkdownPath(doc.path) || doc.readOnly || paste == null) {
       return false;
     }
@@ -282,13 +285,9 @@ class MarkdownPreviewService extends ChangeNotifier
   Future<void> dropOn(Offset position, List<ComposerFile> files) async {
     final workspace = _ws;
     final doc = workspace.active;
-    final paste = _paste();
-    if (doc == null ||
-        !isMarkdownPath(doc.path) ||
-        doc.readOnly ||
-        paste == null) {
-      return;
-    }
+    if (doc == null || !isMarkdownPath(doc.path) || doc.readOnly) return;
+    final paste = _paste(doc);
+    if (paste == null) return;
     final outcome = await paste.drop(doc.path, files);
     if (host.context == null || outcome is! MarkdownPasteLinks) return;
     if (!identical(workspace.active, doc)) {

@@ -214,7 +214,11 @@ class PushWatcher {
       if (thread.archived ||
           botThreads.contains(thread) ||
           !listed.contains(thread.project) ||
-          !workspace.listsInSidebar(thread)) {
+          // A sub-conversation is not listed, but it asks the user, and they
+          // may write to it.
+          !(workspace.listsInSidebar(thread) ||
+              workspace.isDelegatedChildThread(thread) &&
+                  !workspace.isOrchestratorWorkerThread(thread))) {
         continue;
       }
       final id = WorkspaceBridge.idOf(thread);
@@ -236,8 +240,11 @@ class PushWatcher {
           !(status == ThreadStatus.idle && was == ThreadStatus.running)) {
         continue;
       }
-      // Done, for the agent that handed it the work: that one tells of it.
-      if (!asking && SessionTools.reportsBack(thread)) continue;
+      // Done for another agent, which tells of it; its prompts for the user
+      // are pushed all the same.
+      if (!asking && SessionTools.leftToAgent(workspace, thread)) {
+        continue;
+      }
       final title = thread.localizedTitle(l10n);
       events.add(
         _AgentEvent(

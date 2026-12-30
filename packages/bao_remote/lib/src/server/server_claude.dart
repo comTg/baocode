@@ -7,6 +7,7 @@ import '../claude/claude_runtime.dart';
 import '../claude/claude_settings_file.dart';
 import '../claude/claude_unavailable.dart';
 import '../claude/cli_locator.dart';
+import '../platform/process_tree.dart';
 import '../protocol.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_server.dart' show paramsOf;
@@ -26,7 +27,10 @@ class ServerClaude {
          managed: managed,
          platform: platform,
          named: _named,
+         requireChannelWithUserCli: true,
        ) {
+    peer.handlers[RemoteProtocol.claudeUpdate] = (params, _) =>
+        _update(paramsOf(params));
     peer.handlers[RemoteProtocol.claudeInstall] = (_, _) => _install();
     peer.handlers[RemoteProtocol.claudeUpload] = (params, _) =>
         _upload(paramsOf(params));
@@ -101,6 +105,7 @@ class ServerClaude {
         environment: env,
         includeParentEnvironment: false,
       );
+      trackManagedChildProcess(process.pid);
     } on Object {
       if (file != null) await ClaudeSettingsFile.delete(file);
       rethrow;
@@ -116,14 +121,13 @@ class ServerClaude {
   /// it, and sends it where the host cannot download it.
   Future<ClaudeCli> locate() => _runtime.locate();
 
-  /// Where the `claude` of the build installed here is, for the terminals'
-  /// PATH: only when it is the one run, the user having none of their own.
+  /// Resolve the same CLI as a chat, without installing it or checking for
+  /// updates just because a terminal was opened.
   Future<String?> commandDirectory() async {
+    if (managed.installed == null) return null;
     try {
-      final environment = await ClaudeEnvironment.of();
-      if (_named(environment) != null) return null;
-      if (CliLocator.installed(environment).isNotEmpty) return null;
-      return managed.command();
+      final cli = await _runtime.locate(checkUpdates: false);
+      return _runtime.isInstalled(cli) ? managed.command() : null;
     } on Object {
       return null;
     }
@@ -170,6 +174,35 @@ class ServerClaude {
       return uid?.group(1) == '0';
     } on FileSystemException {
       return false;
+    }
+  }
+
+  Future<String> _activeVersion() async {
+    final cli = await _runtime.locate(checkUpdates: false);
+    final version = await _runtime.versionOf(cli);
+    if (version == null) {
+      throw const ClaudeUnavailable(
+        'Could not read the Claude Code CLI version',
+      );
+    }
+    return version;
+  }
+
+  // A settings read only probes the current CLI. An explicit check may update it.
+  Future<Map<String, Object?>> _update(Map<String, Object?> args) async {
+    if (_named(await ClaudeEnvironment.of()) != null) return {};
+    try {
+      var active = await _activeVersion();
+      if (args['check'] == true) {
+        await _runtime.checkUpdate(
+          latest: args['latest'] as bool?,
+          activeVersion: active,
+        );
+        active = await _activeVersion();
+      }
+      return {'latest': _runtime.useLatest, 'version': active};
+    } on ClaudeNotInstalled {
+      return {};
     }
   }
 

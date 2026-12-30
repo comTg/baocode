@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:bao_proto/bao_proto.dart' show computeSasInput;
 import 'package:pinenacl/digests.dart';
 import 'package:pinenacl/ed25519.dart' show SigningKey;
 import 'package:pinenacl/tweetnacl.dart';
@@ -122,4 +123,30 @@ List<String> safetyCode(Uint8List desktopKey, Uint8List phoneKey) {
           .toString()
           .padLeft(3, '0'),
   ];
+}
+
+/// Canonical symmetric 6-digit pairing safety code (`[XXX, XXX]`) for v3/#1130
+/// peer-to-peer pairing (`docs/protocol-v3.md` section 8.1.7).
+///
+/// Delegates input construction directly to `bao_proto`'s [computeSasInput]
+/// (`utf8("baocode-sas-v3") || pk_low || pk_high || nonce_low || nonce_high`),
+/// enforcing 32-byte Ed25519 public keys and 16-byte nonces. Matches
+/// `computeSasCodeV3(...).split('-')` identically.
+List<String> safetyCodeV3(
+  Uint8List keyA,
+  Uint8List keyB,
+  Uint8List nonceA,
+  Uint8List nonceB,
+) {
+  final digest = Hash.sha256(
+    computeSasInput(
+      pubKeyA: keyA,
+      pubKeyB: keyB,
+      nonceA: nonceA,
+      nonceB: nonceB,
+    ),
+  );
+  final first = ((digest[0] << 16) | (digest[1] << 8) | digest[2]) % 1000;
+  final second = ((digest[3] << 16) | (digest[4] << 8) | digest[5]) % 1000;
+  return [first.toString().padLeft(3, '0'), second.toString().padLeft(3, '0')];
 }

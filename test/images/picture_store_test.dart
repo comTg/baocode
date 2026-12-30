@@ -152,6 +152,39 @@ void main() {
     expect(picture.now, isEmpty);
   });
 
+  test('a read that failed is tried again, not kept empty', () async {
+    final store = folder();
+    final picture = PictureBytes(_bytes(12));
+    store.keep(picture);
+    await store.settled;
+    final file = files().single;
+    final moved = file.renameSync('${file.path}.moved');
+    expect(await _collectUntil(() => picture.inMemory == null), isTrue);
+    expect(picture.now, isEmpty);
+    expect(picture.isGone, isTrue);
+    expect(await picture.load(), isEmpty);
+
+    moved.renameSync(file.path);
+    expect(picture.now, _bytes(12));
+    expect(picture.isGone, isFalse);
+    expect(PictureBytes(Uint8List(0)).isGone, isFalse);
+  });
+
+  test('the run quitting deletes its files, and moves no more', () async {
+    final store = folder();
+    final picture = PictureBytes(_bytes(13));
+    store.keep(picture);
+    await store.settled;
+    await store.clear();
+    expect(temp.listSync(recursive: true), isEmpty);
+
+    final late = PictureBytes(_bytes(14));
+    store.keep(late);
+    await store.settled;
+    expect(late.file, isNull);
+    expect(late.now, _bytes(14));
+  });
+
   test('stays in memory where there can be no folder', () async {
     final file = File(p.join(temp.path, 'file'))..writeAsStringSync('');
     final store = PictureFolder(file.path);
@@ -210,5 +243,26 @@ void main() {
     expect(identical(numbered.picture, sent.picture), isTrue);
     expect(PictureImage(numbered.picture), PictureImage(sent.picture));
     expect(PictureImage(shot.picture), isNot(PictureImage(sent.picture)));
+  });
+
+  test("a subagent's pictures are kept too", () async {
+    final store = folder();
+    PictureStore.current = store;
+    addTearDown(() => PictureStore.current = null);
+    final shot = ImageAttachment(bytes: _bytes(15), mediaType: 'image/png');
+    Transcript().apply(
+      ItemUpserted(
+        1,
+        'a',
+        AgentItem(
+          description: 'look around',
+          children: [
+            ToolCallItem(kind: ToolKind.read, target: 'a.png', images: [shot]),
+          ],
+        ),
+      ),
+    );
+    await store.settled;
+    expect(shot.picture.file, isNotNull);
   });
 }

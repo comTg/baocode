@@ -34,6 +34,7 @@ void main() {
     WidgetTester tester,
     List<KernelOption> options, {
     bool footer = true,
+    bool alwaysShowGroups = false,
     KernelOption? selected,
     List<ModelSettingChoice> Function(KernelOption option)? settingsOf,
   }) async {
@@ -57,6 +58,7 @@ void main() {
                 selected: selected ?? options.first,
                 focusNode: focus,
                 searchPlaceholder: 'Search models',
+                alwaysShowGroups: alwaysShowGroups,
                 settingsOf: settingsOf,
                 footers: [
                   if (footer)
@@ -88,6 +90,15 @@ void main() {
     ]);
     await open(tester, 'Default');
     expect(find.text('Claude Code'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // With alwaysShowGroups, a lone custom upstream still displays its heading.
+    await pump(tester, [
+      _option('@gw/gpt-5', 'GPT-5', _gateway),
+    ], alwaysShowGroups: true);
+    await open(tester, 'GPT-5');
+    expect(find.text('Gateway'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
 
@@ -822,78 +833,4 @@ void main() {
       expect(find.text('Opus'), findsNothing);
     },
   );
-
-  testWidgets('searched as another conversation shows: closed all the same, '
-      'the input put away not given the focus', (tester) async {
-    final focus = FocusNode();
-    addTearDown(focus.dispose);
-    final options = [
-      for (var i = 0; i < ComposerPicker.searchFrom; i++)
-        _option('m$i', 'Model $i', _builtin),
-    ];
-
-    Future<void> pump({Object? scope, bool shown = true}) => tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: Scaffold(
-          body: Offstage(
-            offstage: !shown,
-            child: TickerMode(
-              enabled: shown,
-              child: Align(
-                alignment: Alignment.bottomLeft,
-                child: Focus(
-                  focusNode: focus,
-                  child: ComposerPicker(
-                    resetScope: scope,
-                    options: options,
-                    selected: options.first,
-                    focusNode: focus,
-                    searchPlaceholder: 'Search models',
-                    settingsOf: (option) => [
-                      ModelSettingChoice(
-                        kind: KernelChoiceKind.effort,
-                        options: [option],
-                        selected: option,
-                        onSelected: (_) {},
-                      ),
-                    ],
-                    onSelected: (_) {},
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    Future<void> search() async {
-      await open(tester, 'Model 0');
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pump();
-      await tester.tap(find.text('Search models'), warnIfMissed: false);
-      await tester.pump();
-      await tester.enterText(find.byType(EditableText), 'model 3');
-      await tester.pump();
-      expect(find.text('Model 4'), findsNothing);
-    }
-
-    await pump(scope: 'one');
-    await search();
-    await pump(scope: 'two');
-    await tester.pump();
-    expect(find.byType(EditableText), findsNothing);
-    expect(FloatingRegistry.isPopoverOpen, isFalse);
-
-    // Opened again: all of them, nothing searched.
-    await search();
-    await pump(scope: 'two', shown: false);
-    await tester.pumpAndSettle();
-    expect(find.byType(EditableText), findsNothing);
-    expect(focus.hasPrimaryFocus, isFalse);
-    await pump(scope: 'two');
-    await open(tester, 'Model 0');
-    expect(find.text('Model 4'), findsOneWidget);
-  });
 }

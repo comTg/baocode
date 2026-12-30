@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../kernel/claude_code/claude_environment.dart';
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../models/model_providers.dart';
+import '../platform/data_dir.dart';
 import 'usage_ledger.dart';
 import 'usage_prices.dart';
 import 'usage_query.dart';
@@ -67,26 +68,42 @@ abstract final class UsageTools {
     );
   }
 
-  /// Writes the skill (UsageSkill) into Claude Code's skills on this
-  /// machine: where there is none, or BaoCode's is not the same.
-  static Future<void> _installSkill() async {
+  /// Writes the skill (UsageSkill) into BaoCode's managed skills directory
+  /// (`<DataDirectory>/bundled-skills/.claude/skills/baocode-usage/SKILL.md`),
+  /// or into `<configDir>/skills/baocode-usage/SKILL.md` when [configDir] is
+  /// supplied explicitly.
+  @visibleForTesting
+  static Future<void> installSkill({String? configDir}) async {
     try {
-      final path = p.join(
-        await ClaudeEnvironment.configDir(),
-        'skills',
-        UsageSkill.name,
-        'SKILL.md',
-      );
+      final path = configDir != null
+          ? p.join(configDir, 'skills', UsageSkill.name, 'SKILL.md')
+          : p.join(
+              DataDirectory.current.bundledSkillsDir,
+              '.claude',
+              'skills',
+              UsageSkill.name,
+              'SKILL.md',
+            );
       final file = File(path);
       final existing = await file.exists() ? await file.readAsString() : null;
       final text = UsageSkill.text();
-      if (!UsageSkill.stale(existing, text)) return;
-      await file.parent.create(recursive: true);
-      await file.writeAsString(text);
+      if (UsageSkill.stale(existing, text)) {
+        await file.parent.create(recursive: true);
+        await file.writeAsString(text);
+      }
+      if (configDir == null) {
+        await removeLegacyManagedSkill(
+          legacyConfigDir: await ClaudeEnvironment.configDir(),
+          name: UsageSkill.name,
+          marker: UsageSkill.marker,
+        );
+      }
     } on Object catch (error) {
       debugPrint('The usage skill was not written: $error');
     }
   }
+
+  static Future<void> _installSkill() => installSkill();
 
   static const _reportDescription =
       "Reports the model calls BaoCode kept for the user's conversations, "
@@ -116,6 +133,12 @@ abstract final class UsageTools {
         'description':
             'How many of the latest calls to list (default 10, '
             'at most 50).',
+      },
+      'includeAuxiliary': {
+        'type': 'boolean',
+        'description':
+            'Whether to include auxiliary side calls (default follows '
+            'Settings → Usage, off by default).',
       },
     },
   };
@@ -346,6 +369,7 @@ abstract final class UsageTools {
     'cacheRead': t.cacheRead,
     'cacheWrite': t.cacheWrite,
     'output': t.output,
+    if (t.unclassified > 0) 'unclassified': t.unclassified,
     if (t.reasoning > 0) 'reasoning': t.reasoning,
     if (t.cacheHitRate case final rate?)
       'cacheHitRate': double.parse(rate.toStringAsFixed(4)),
@@ -376,6 +400,7 @@ abstract final class UsageTools {
       'cacheRead': call.cacheRead,
       'cacheWrite': call.cacheWrite,
       'output': call.output,
+      if (call.reasoning > 0) 'reasoning': call.reasoning,
       'serviceTier': ?call.serviceTier,
       'geo': ?call.geo,
       if (call.serverTools.isNotEmpty) 'serverTools': call.serverTools,
@@ -383,7 +408,9 @@ abstract final class UsageTools {
       'durationMs': call.duration.inMilliseconds,
       if (call.speed case final speed?)
         'outputTokensPerSecond': double.parse(speed.toStringAsFixed(1)),
-      if (price != null) ...{
+      if (call.costUsd case final usd? when usd > 0)
+        'cost': {'USD': double.parse(usd.toStringAsFixed(6))}
+      else if (price != null) ...{
         'cost': {
           price.currency: double.parse(price.cost(call).toStringAsFixed(6)),
         },
@@ -432,10 +459,10 @@ abstract final class UsageTools {
     if (!all && session == null) {
       return {'error': 'No conversation to report: give its id, or "all".'};
     }
-    final calls = all
+    final rawCalls = all
         ? await ledger.range(from: at.subtract(Duration(days: days)))
         : await ledger.ofSession(session!);
-    if (calls.isEmpty) {
+    if (rawCalls.isEmpty) {
       return {
         'scope': all ? 'all, last $days days' : 'conversation $session',
         'calls': 0,
@@ -444,6 +471,11 @@ abstract final class UsageTools {
             'from the sessions started since.',
       };
     }
+    final includeAuxiliary = input['includeAuxiliary'] == true;
+    final calls = includeAuxiliary ? rawCalls : ledger.shown(rawCalls);
+    final auxiliaryCalls = rawCalls
+        .where((c) => c.requestClass == UsageClass.auxiliary)
+        .length;
     final summary = UsageSummary.of(
       calls,
       const UsageFilter(),
@@ -460,6 +492,7 @@ abstract final class UsageTools {
       'from': summary.totals.first?.toIso8601String(),
       'until': summary.totals.last?.toIso8601String(),
       'totals': _totals(summary.totals),
+      if (auxiliaryCalls > 0) 'auxiliaryCalls': auxiliaryCalls,
       'byModel': [
         for (final group in UsageSummary.ranked(summary.byModel))
           {
@@ -472,7 +505,18 @@ abstract final class UsageTools {
         'byAgent': [
           for (final group in UsageSummary.ranked(summary.byAgent))
             {
-              'agent': group.key.isEmpty ? 'main' : group.label ?? group.key,
+              'agent': group.key.isEmpty
+                  ? 'main'
+                  : UsageCall.isWorkerKey(group.key)
+                  ? (group.label ??
+                        () {
+                          final raw = group.key.substring(
+                            UsageCall.workerKeyPrefix.length,
+                          );
+                          return raw.length > 8 ? raw.substring(0, 8) : raw;
+                        }())
+                  : (group.label ?? group.key),
+              if (UsageCall.isWorkerKey(group.key)) 'kind': 'worker',
               'task': ?group.detail,
               ..._totals(group.totals),
             },
@@ -653,6 +697,7 @@ abstract final class UsageTools {
           String,
           ({
             String upstream,
+            String? providerName,
             String model,
             int calls,
             Set<String> tiers,
@@ -665,6 +710,7 @@ abstract final class UsageTools {
       final seen = used[key];
       used[key] = (
         upstream: call.provider,
+        providerName: call.providerName ?? seen?.providerName,
         model: call.model,
         calls: (seen?.calls ?? 0) + 1,
         tiers: {...?seen?.tiers, ?call.serviceTier},
@@ -672,7 +718,7 @@ abstract final class UsageTools {
         tools: {...?seen?.tools, ...call.serverTools.keys},
       );
     }
-    Map<String, Object?> upstreamOf(String id) {
+    Map<String, Object?> upstreamOf(String id, String? providerName) {
       // Claude Code's own: Anthropic's, its prices known here.
       if (id == ClaudePrices.upstream) {
         return {
@@ -684,7 +730,7 @@ abstract final class UsageTools {
       final upstream = upstreams?.provider(id);
       return {
         'upstream': id,
-        'upstreamName': ?upstream?.name,
+        'upstreamName': ?(upstream?.name ?? providerName),
         'baseUrl': ?upstream?.baseUrl,
       };
     }
@@ -715,7 +761,7 @@ abstract final class UsageTools {
         for (final entry in used.values)
           {
             'model': entry.model,
-            ...upstreamOf(entry.upstream),
+            ...upstreamOf(entry.upstream, entry.providerName),
             'calls': entry.calls,
             if (entry.tiers.isNotEmpty) 'serviceTiersSeen': [...entry.tiers],
             if (entry.geos.isNotEmpty) 'geosSeen': [...entry.geos],

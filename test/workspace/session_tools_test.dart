@@ -3,27 +3,31 @@ import 'dart:io';
 
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/panels/activity_strip.dart';
 import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
-import 'package:baocode/kernel/qoder/qoder_edition.dart';
-import 'package:baocode/models/model_provider.dart';
-import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/kernel/kernel_types.dart' show KernelOption;
+import 'package:baocode/orchestrator/orchestrator_host.dart';
+import 'package:baocode/orchestrator/orchestrator_runtime.dart';
+import 'package:baocode/orchestrator/orchestrator_tools.dart';
+import 'package:baocode/usage/usage_ledger.dart';
+import 'package:baocode/workspace/orchestrator_session_bridge.dart';
 import 'package:baocode/workspace/session_links_host.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
   final launches = <ClaudeLaunch>[];
-  late ModelProviders providers;
+  final sessions = <_OwnSession>[];
   late KernelDescriptor kernel;
+  final written = <Map<String, Object?>>[];
   kernel = KernelDescriptor(
     id: 'claude-code',
     label: 'Claude Code',
@@ -32,13 +36,15 @@ void main() {
     create: (context) => ClaudeCodeKernel(
       kernel,
       context,
-      providers: providers,
       start: (launch) async {
         launches.add(launch);
-        return _OwnSession(
+        final transport = _OwnSession(
           await MockClaudeCodeTransport.start(launch),
           launch.resume ?? 'session-${launches.length}',
+          written: written,
         );
+        sessions.add(transport);
+        return transport;
       },
     ),
   );
@@ -48,8 +54,8 @@ void main() {
 
   setUp(() {
     launches.clear();
-    providers = ModelProviders.memory();
-    addTearDown(providers.dispose);
+    sessions.clear();
+    written.clear();
     on = true;
     SessionToolsSetting.current = () => on;
     // As Git spells it (macOS's temp folder is a link).
@@ -307,6 +313,56 @@ void main() {
     );
   });
 
+  test('one the user stopped reports back as stopped, not done', () async {
+    final boss = await lead();
+    final tests = started(
+      await call('session_new', {
+        'text': 'long running task',
+        'title': 'Tests',
+      }, from: boss.id),
+    );
+    await until(
+      () => tests.session.sessionId != null && tests.session.isStreaming,
+    );
+    written.clear();
+    await settle(tests);
+    await until(() => fromAgents(boss).isNotEmpty);
+    final (from, report) = fromAgents(boss).single;
+    expect(from, 'Tests');
+    expect(report, startsWith('Stopped before it was done.'));
+    await until(() => '$written'.contains('Do not count its work as finished'));
+    await settle(boss);
+    expect(
+      await call('session_wait', {
+        'session': SessionTools.idOf(tests),
+        'seconds': 10,
+      }, from: boss.id),
+      startsWith(
+        '${SessionTools.idOf(tests)} ("Tests") was stopped before it was done.',
+      ),
+    );
+  });
+
+  test('one written to does not count the one that wrote to it as handed '
+      'work', () async {
+    final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(links.dispose);
+    final boss = await lead();
+    final tests = workspace.startAgent(workspace.projectAt(app));
+    workspace.rename(tests, 'Tests');
+    tests.session.send(const ComposerMessage(text: 'run the tests'));
+    await settle(tests);
+    await call('session_send', {
+      'session': SessionTools.idOf(tests),
+      'text': 'and lint (quick)',
+    }, from: boss.id);
+    await until(() => fromAgents(tests).isNotEmpty);
+    // Not listed under it: known by the writing alone.
+    expect(workspace.parentOf(tests), isNull);
+    expect(SessionTools.handedFrom(tests.session, workspace), isEmpty);
+    expect(links.handedFrom(tests.session).value, isEmpty);
+  });
+
   test('one waiting on the user says what for; not written to then; '
       'stopped by the lead, not reported', () async {
     final boss = await lead(permission: 'default');
@@ -353,108 +409,6 @@ void main() {
     await until(() => !tests.session.isStreaming);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(fromAgents(boss), hasLength(1));
-  });
-
-  test('a Claude lead can list and start Qoder, not switch a running '
-      'conversation across CLIs', () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    const flash = '@qoder/dfmodel';
-    await providers.save(
-      const ModelProvider(
-        id: 'qoder',
-        name: 'Qoder',
-        protocol: ProviderProtocol.qoder,
-        models: [
-          ProviderModel(id: 'dfmodel', label: 'DeepSeek-Flash'),
-          ProviderModel(id: 'auto', enabled: false),
-        ],
-      ),
-    );
-    final boss = await lead(permission: 'bypassPermissions');
-    expect(
-      boss.session.models!.options.map((o) => o.id),
-      isNot(contains(flash)),
-    );
-    final count = workspace.threads.length;
-    final listed = await call('session_models', {}, from: boss.id);
-    expect(listed, contains('$flash | DeepSeek-Flash'));
-    expect(listed, isNot(contains('@qoder/auto')));
-    expect(workspace.threads, hasLength(count));
-    expect(launches, hasLength(1));
-
-    // Qoder is local only, even when a local lead names a remote project.
-    const remote = 'ssh://host/project';
-    await workspace.openFolder(remote);
-    final before = workspace.threads.length;
-    expect(
-      await call('session_models', {'project': remote}, from: boss.id),
-      allOf(contains('sonnet'), isNot(contains(flash))),
-    );
-    expect(
-      await call('session_new', {
-        'project': remote,
-        'text': 'not delivered',
-        'model': flash,
-      }, from: boss.id),
-      contains('No model "$flash"'),
-    );
-    expect(workspace.threads, hasLength(before));
-
-    final answer = await call('session_new', {
-      'text': 'check the code (quick)',
-      'model': flash,
-    }, from: boss.id);
-    expect(answer, startsWith('Started: '));
-    final worker = started(answer);
-    expect(worker.session.selected(KernelChoiceKind.model), flash);
-    await until(() => fromAgents(boss).isNotEmpty);
-    expect(fromAgents(boss).single.$2, _quickReply);
-    final launch = launches.firstWhere((l) => l.qoder == QoderEdition.global);
-    expect(launch.model, 'dfmodel');
-    expect(launch.permissionMode, 'default');
-    expect(
-      await call('session_send', {
-        'session': SessionTools.idOf(worker),
-        'text': 'switch back',
-        'model': 'sonnet',
-      }, from: boss.id),
-      contains('No model "sonnet"'),
-    );
-    expect(worker.session.selected(KernelChoiceKind.model), flash);
-    await settle(boss);
-  });
-
-  test('what an agent starts a conversation on is not what the user\'s next '
-      'one starts with', () async {
-    final boss = await lead(permission: 'bypassPermissions');
-    // The user's own pick since.
-    final mine = workspace.startAgent(workspace.projectAt(app));
-    workspace.rename(mine, 'Mine');
-    final permissions = mine.session.permissions!;
-    permissions.onSelected(
-      permissions.options.firstWhere((option) => option.id == 'default'),
-    );
-    Map<String, String> next() =>
-        workspace.newAgentSetup(workspace.projectAt(app)).settings;
-    expect(next()['permission'], 'default');
-    final model = next()['model'];
-    final other = mine.session.models!.options.lastWhere((o) => o.id != model);
-
-    await call('session_new', {
-      'text': 'lint',
-      'title': 'Lint',
-      'model': other.id,
-    }, from: boss.id);
-    final started = workspace.threads.firstWhere((t) => t.title == 'Lint');
-    await settle(started);
-    expect(
-      started.session.selected(KernelChoiceKind.permission),
-      'bypassPermissions',
-    );
-    expect(started.session.selected(KernelChoiceKind.model), other.id);
-    expect(next()['permission'], 'default');
-    expect(next()['model'], model);
   });
 
   test('a model picked by its id, another refused with those there are; '
@@ -551,111 +505,6 @@ void main() {
     expect(fromAgents(boss), isEmpty);
   });
 
-  test('one the user stopped reports back as stopped, not done; its strip '
-      'says so, and not of the archived', () async {
-    final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
-    addTearDown(links.dispose);
-    final boss = await lead();
-    final tests = started(
-      await call('session_new', {
-        'text': 'long running task',
-        'title': 'Tests',
-      }, from: boss.id),
-    );
-    final docs = started(
-      await call('session_new', {
-        'text': 'the docs (quick)',
-        'title': 'Docs',
-      }, from: boss.id),
-    );
-    final handed = links.handedFrom(boss.session);
-    Map<String, HandedStatus> standing() => {
-      for (final one in handed.value) one.title: one.status,
-    };
-    await until(() => fromAgents(boss).isNotEmpty);
-    expect(standing(), {'Docs': HandedStatus.done});
-    await settle(boss);
-
-    await settle(tests);
-    await until(() => fromAgents(boss).length == 2);
-    final (from, report) = fromAgents(boss).last;
-    expect(from, 'Tests');
-    expect(report, startsWith('Stopped before it was done.'));
-    expect(standing(), {
-      'Docs': HandedStatus.done,
-      'Tests': HandedStatus.stopped,
-    });
-    await settle(boss);
-    expect(
-      await call('session_wait', {
-        'session': SessionTools.idOf(tests),
-        'seconds': 10,
-      }, from: boss.id),
-      startsWith(
-        '${SessionTools.idOf(tests)} ("Tests") was stopped before it was done.',
-      ),
-    );
-
-    workspace.setArchived(docs, true);
-    expect(standing().keys, ['Tests']);
-
-    // Set to it again, and done.
-    await call('session_send', {
-      'session': SessionTools.idOf(tests),
-      'text': 'go on (quick)',
-    }, from: boss.id);
-    await until(() => standing()['Tests'] == HandedStatus.done);
-  });
-
-  testWidgets('one is stopped from the strip, one at nothing let be', (
-    tester,
-  ) async {
-    await tester.pumpWidget(const SizedBox());
-    final context = tester.element(find.byType(SizedBox));
-    await tester.runAsync(() async {
-      final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
-      final boss = await lead();
-      final tests = started(
-        await call('session_new', {
-          'text': 'long running task',
-          'title': 'Tests',
-        }, from: boss.id),
-      );
-      await until(
-        () => tests.session.sessionId != null && tests.session.isStreaming,
-      );
-      final id = SessionTools.idOf(tests);
-      expect(links.statusOf(id), HandedStatus.running);
-      if (context.mounted) await links.stop(context, id);
-      await until(() => !tests.session.isStreaming);
-      expect(links.statusOf(id), HandedStatus.stopped);
-
-      // Its lead takes the report up; it is not stopped once more.
-      await until(() => fromAgents(boss).isNotEmpty);
-      final ended = tests.session.lastTurnEndSeq;
-      if (context.mounted) await links.stop(context, id);
-      expect(tests.session.lastTurnEndSeq, ended);
-      await settle(boss);
-      links.dispose();
-    });
-  });
-
-  test('one written to does not count the one that wrote to it as handed '
-      'work, till it hands it some', () async {
-    final boss = await lead();
-    final tests = workspace.startAgent(workspace.projectAt(app));
-    workspace.rename(tests, 'Tests');
-    tests.session.send(const ComposerMessage(text: 'run the tests'));
-    await settle(tests);
-    await call('session_send', {
-      'session': SessionTools.idOf(tests),
-      'text': 'and lint (quick)',
-    }, from: boss.id);
-    await until(() => fromAgents(tests).isNotEmpty);
-    expect(workspace.parentOf(tests), isNull);
-    expect(SessionTools.handedFrom(tests.session, workspace), isEmpty);
-  });
-
   test('session_rename updates another conversation without waking or interrupting it', () async {
     final boss = await lead();
     final worker = started(
@@ -727,71 +576,1888 @@ void main() {
     );
   });
 
+  test('session_new nests child under caller (same or cross-project, one level '
+      'deep) and persists once its id arrives', () async {
+    final otherRoot = Directory.systemTemp
+        .createTempSync('session-tools-other')
+        .resolveSymbolicLinksSync();
+    addTearDown(() => Directory(otherRoot).deleteSync(recursive: true));
+    final otherDir = p.join(otherRoot, 'other');
+    Directory(otherDir).createSync();
+    await workspace.openFolder(otherDir);
+    final other = workspace.projectAt(otherDir);
+
+    final boss = await lead();
+    final childAnswer = await call('session_new', {
+      'text': 'child task (quick)',
+      'title': 'Child',
+    }, from: boss.id);
+    final child = started(childAnswer);
+    // Nested immediately, even before its session id is assigned.
+    expect(workspace.parentOf(child), same(boss));
+    expect(workspace.asidesOf(boss), contains(same(child)));
+    expect(workspace.asidesAt(boss), isEmpty);
+
+    await until(() => child.id != null);
+    expect(workspace.parentOf(child), same(boss));
+    expect(workspace.asidesByParent[boss], contains(same(child)));
+
+    // Cross-project child also nests under the same parent.
+    final crossAnswer = await call('session_new', {
+      'text': 'cross project task (quick)',
+      'project': 'other',
+      'title': 'Cross',
+    }, from: boss.id);
+    final cross = started(crossAnswer);
+    expect(cross.project, other);
+    expect(workspace.parentOf(cross), same(boss));
+
+    // Child started by a child stays one level deep under the root parent.
+    final grandAnswer = await call('session_new', {
+      'text': 'grandchild task (quick)',
+      'title': 'Grand',
+    }, from: child.id);
+    final grand = started(grandAnswer);
+    expect(workspace.parentOf(grand), same(boss));
+    expect(workspace.asidesOf(boss), [same(child), same(cross), same(grand)]);
+
+    // Detaching promotes it back to a top-level conversation.
+    workspace.detach(cross);
+    expect(workspace.parentOf(cross), isNull);
+    expect(workspace.asidesOf(boss), [same(child), same(grand)]);
+  });
+
+  test('plain non-orchestrator mode keeps default auto-report SessionTools instructions', () async {
+    final init = await ClaudeSdkTools.handle({
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'initialize',
+      'params': const <String, Object?>{},
+    }, ClaudeSdkCall(cwd: app));
+    final instructions = (init['result'] as Map)['instructions'] as String;
+    expect(instructions, contains('report back automatically'));
+    expect(
+      instructions,
+      isNot(contains('BaoCode Orchestrator Mode is active')),
+    );
+  });
+
+  test('session_send accepts optional effort with or without model', () async {
+    final boss = await lead();
+    final worker = started(
+      await call('session_new', {
+        'text': 'a look (quick)',
+        'model': 'sonnet',
+        'effort': 'high',
+      }, from: boss.id),
+    );
+    await until(() => fromAgents(boss).isNotEmpty);
+    await settle(worker);
+    expect(
+      worker.session
+          .modelSettings('sonnet')
+          .firstWhere((s) => s.kind == KernelChoiceKind.effort)
+          .selected
+          ?.id,
+      'high',
+    );
+
+    // Effort only (keeps current model).
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(worker),
+        'text': 'quick check (quick)',
+        'effort': 'low',
+      }, from: boss.id),
+      startsWith('Sent'),
+    );
+    expect(worker.session.selected(KernelChoiceKind.model), 'sonnet');
+    expect(
+      worker.session
+          .modelSettings('sonnet')
+          .firstWhere((s) => s.kind == KernelChoiceKind.effort)
+          .selected
+          ?.id,
+      'low',
+    );
+
+    // Model + effort together.
+    await until(() => fromAgents(boss).length >= 2);
+    await settle(worker);
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(worker),
+        'text': 'deep check (quick)',
+        'model': 'opus',
+        'effort': 'xhigh',
+      }, from: boss.id),
+      startsWith('Sent'),
+    );
+    expect(worker.session.selected(KernelChoiceKind.model), 'opus');
+    expect(
+      worker.session
+          .modelSettings('opus')
+          .firstWhere((s) => s.kind == KernelChoiceKind.effort)
+          .selected
+          ?.id,
+      'xhigh',
+    );
+  });
+
+  /// The user picks [id] of [thread]'s models, or of its model's efforts.
+  void pickModel(AgentThread thread, String id) {
+    final models = thread.session.models!;
+    models.onSelected(models.options.firstWhere((o) => o.id == id));
+  }
+
+  void pickEffort(AgentThread thread, String model, String id) {
+    final effort = thread.session
+        .modelSettings(model)
+        .firstWhere((s) => s.kind == KernelChoiceKind.effort);
+    effort.onSelected(effort.options.firstWhere((o) => o.id == id));
+  }
+
+  String? effortOf(AgentThread thread, String model) => thread.session
+      .modelSettings(model)
+      .firstWhere((s) => s.kind == KernelChoiceKind.effort)
+      .selected
+      ?.id;
+
+  /// A new agent of the user's, sent something: started, its efforts known.
+  Future<AgentThread> newAgent() async {
+    final next = workspace.startAgent(workspace.projectAt(app));
+    next.session.send(const ComposerMessage(text: 'mine (quick)'));
+    await settle(next);
+    return next;
+  }
+
+  test('what an agent starts a conversation on is not what the user\'s next '
+      'one starts with', () async {
+    final boss = await lead(permission: 'bypassPermissions');
+    // The user's own picks since.
+    final mine = await lead(permission: 'default');
+    pickModel(mine, 'opus');
+    pickEffort(mine, 'opus', 'high');
+    expect(workspace.newAgentModel, 'opus');
+
+    final lint = started(
+      await call('session_new', {
+        'text': 'lint (quick)',
+        'title': 'Lint',
+        'model': 'sonnet',
+        'effort': 'low',
+      }, from: boss.id),
+    );
+    await settle(lint);
+    expect(
+      lint.session.selected(KernelChoiceKind.permission),
+      'bypassPermissions',
+    );
+    expect(lint.session.selected(KernelChoiceKind.model), 'sonnet');
+    expect(lint.session.selected(KernelChoiceKind.effort), 'low');
+
+    expect(workspace.newAgentModel, 'opus');
+    final next = await newAgent();
+    expect(next.session.selected(KernelChoiceKind.permission), 'default');
+    expect(next.session.selected(KernelChoiceKind.model), 'opus');
+    expect(next.session.selected(KernelChoiceKind.effort), 'high');
+    // Nor is the other model's own what the agent gave it: none picked.
+    expect(effortOf(next, 'sonnet'), isNull);
+  });
+
+  test('a model or effort an agent sends work with is not the user\'s, '
+      'whose own picks there still are', () async {
+    final boss = await lead();
+    final mine = await lead(permission: 'default');
+    pickModel(mine, 'opus');
+    pickEffort(mine, 'opus', 'high');
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(mine),
+        'text': 'and the docs (quick)',
+        'model': 'sonnet',
+        'effort': 'low',
+      }, from: boss.id),
+      startsWith('Sent'),
+    );
+    expect(mine.session.selected(KernelChoiceKind.model), 'sonnet');
+    expect(mine.session.selected(KernelChoiceKind.effort), 'low');
+    await until(() => fromAgents(boss).isNotEmpty);
+    await settle(mine);
+    expect(workspace.newAgentModel, 'opus');
+
+    // Effort alone, the same.
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(mine),
+        'text': 'quick check (quick)',
+        'effort': 'medium',
+      }, from: boss.id),
+      startsWith('Sent'),
+    );
+    await settle(mine);
+    final next = await newAgent();
+    expect(next.session.selected(KernelChoiceKind.model), 'opus');
+    expect(next.session.selected(KernelChoiceKind.effort), 'high');
+    // Nor is the other model's own what the agent gave it: none picked.
+    expect(effortOf(next, 'sonnet'), isNull);
+
+    // Picked there by the user's own hand, kept as ever.
+    pickModel(mine, 'haiku');
+    expect(workspace.newAgentModel, 'haiku');
+  });
+
+  test('session_new and session_send forward /goal unwrapped while keeping attribution in notes', () async {
+    final boss = await lead();
+
+    List<Map<String, Object?>> lastUserBlocks(String sessionId) {
+      final msg = written.lastWhere(
+        (m) => m['type'] == 'user' && m['session_id'] == sessionId,
+      );
+      return ((msg['message'] as Map)['content'] as List)
+          .cast<Map<String, Object?>>();
+    }
+
+    // session_new with /goal.
+    final createdAnswer = await call('session_new', {
+      'text': '/goal all unit tests pass (quick)',
+      'title': 'GoalWorker',
+    }, from: boss.id);
+    expect(createdAnswer, contains('Forwarded /goal directly'));
+    final worker = started(createdAnswer);
+    await until(() => worker.session.sessionId != null);
+    final workerId = worker.session.sessionId!;
+    await until(
+      () => written.any(
+        (m) => m['type'] == 'user' && m['session_id'] == workerId,
+      ),
+    );
+    final firstBlocks = lastUserBlocks(workerId);
+    expect(firstBlocks.last['text'], '/goal all unit tests pass (quick)');
+    expect(
+      firstBlocks.any(
+        (b) =>
+            '${b['text']}'.contains('<system-reminder>') &&
+            '${b['text']}'.contains('Lead'),
+      ),
+      isTrue,
+    );
+    await settle(worker);
+
+    // session_send with /goal clear.
+    final sendGoalAnswer = await call('session_send', {
+      'session': SessionTools.idOf(worker),
+      'text': '/goal clear (quick)',
+    }, from: boss.id);
+    expect(sendGoalAnswer, contains('Forwarded /goal directly'));
+    await until(
+      () =>
+          written
+              .where((m) => m['type'] == 'user' && m['session_id'] == workerId)
+              .length >=
+          2,
+    );
+    final secondBlocks = lastUserBlocks(workerId);
+    expect(secondBlocks.last['text'], '/goal clear (quick)');
+    await settle(worker);
+
+    // Non-/goal slash-prefixed text remains wrapped in <agent-message>.
+    final normalAnswer = await call('session_send', {
+      'session': SessionTools.idOf(worker),
+      'text': '/goals list (quick)',
+    }, from: boss.id);
+    expect(normalAnswer, isNot(contains('Forwarded /goal directly')));
+    await until(
+      () =>
+          written
+              .where((m) => m['type'] == 'user' && m['session_id'] == workerId)
+              .length >=
+          3,
+    );
+    final thirdBlocks = lastUserBlocks(workerId);
+    expect(
+      thirdBlocks.last['text'],
+      allOf(
+        startsWith('<agent-message'),
+        endsWith('/goals list (quick)</agent-message>'),
+      ),
+    );
+    await settle(worker);
+
+    // session_new with worktree + /goal keeps /goal as last block and moves worktree note to notes.
+    Future<void> git(List<String> arguments) async {
+      final result = await Process.run('git', arguments, workingDirectory: app);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+    }
+
+    await git(['init', '-q']);
+    await git([
+      '-c',
+      'user.name=t',
+      '-c',
+      'user.email=t@t',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'first',
+    ]);
+    final worktree = '$app-feat-goal';
+    addTearDown(() {
+      if (Directory(worktree).existsSync()) {
+        Directory(worktree).deleteSync(recursive: true);
+      }
+    });
+    final wtAnswer = await call('session_new', {
+      'text': '/goal ship feature (quick)',
+      'worktree': 'feat/goal',
+    }, from: boss.id);
+    expect(wtAnswer, contains('Forwarded /goal directly'));
+    final wtWorker = started(wtAnswer);
+    await until(() => wtWorker.session.sessionId != null);
+    final wtWorkerId = wtWorker.session.sessionId!;
+    await until(
+      () => written.any(
+        (m) => m['type'] == 'user' && m['session_id'] == wtWorkerId,
+      ),
+    );
+    final wtBlocks = lastUserBlocks(wtWorkerId);
+    expect(wtBlocks.last['text'], '/goal ship feature (quick)');
+    expect(
+      wtBlocks.any((b) => '${b['text']}'.contains('Work in $worktree')),
+      isTrue,
+    );
+  });
+
+  test('WorkspaceSessionLinks filters archived children, prioritizes '
+      'waiting/running, and reuses workspace archive and delete', () async {
+    final opened = <AgentThread>[];
+    final deleted = <AgentThread>[];
+    final links = WorkspaceSessionLinks(
+      workspace,
+      onOpen: opened.add,
+      onDelete: deleted.add,
+    );
+    addTearDown(links.dispose);
+
+    final boss = await lead(permission: 'default');
+    final handed = links.handedFrom(boss.session);
+
+    // 1. Done child created first.
+    final doneChild = started(
+      await call('session_new', {
+        'text': 'finish fast (quick)',
+        'title': 'DoneChild',
+      }, from: boss.id),
+    );
+    await until(() => fromAgents(boss).length == 1);
+    await settle(doneChild);
+    await settle(boss);
+
+    // 2. Running child created second: finishes an initial turn so boss sees
+    // it in its feed, then starts a second turn that stays running.
+    final runningChild = started(
+      await call('session_new', {
+        'text': 'first step (quick)',
+        'title': 'RunningChild',
+      }, from: boss.id),
+    );
+    await until(() => fromAgents(boss).length == 2);
+    await settle(runningChild);
+    await settle(boss);
+    await call('session_send', {
+      'session': SessionTools.idOf(runningChild),
+      'text': 'keep working',
+    }, from: boss.id);
+    await until(() => runningChild.status == ThreadStatus.running);
+
+    // 3. Waiting child created third.
+    final waitingChild = started(
+      await call('session_new', {
+        'text': 'need answer (ask)',
+        'title': 'WaitingChild',
+      }, from: boss.id),
+    );
+    await until(() => fromAgents(boss).length == 3);
+    await until(() => waitingChild.status == ThreadStatus.needsInput);
+    await settle(boss);
+
+    // Waiting comes first, then running, then done/failed.
+    await until(() => handed.value.length == 3);
+    expect(handed.value.map((c) => (c.title, c.status)), [
+      ('WaitingChild', HandedStatus.waiting),
+      ('RunningChild', HandedStatus.running),
+      ('DoneChild', HandedStatus.done),
+    ]);
+
+    // Archiving reuses thread.archived and removes it from the strip, while
+    // links in the conversation feed still resolve and open it.
+    final doneId = SessionTools.idOf(doneChild);
+    links.archive(doneId);
+    expect(doneChild.archived, isTrue);
+    expect(handed.value.map((c) => c.title), ['WaitingChild', 'RunningChild']);
+    expect(links.titleOf(doneId), 'DoneChild');
+    links.open(doneId);
+    expect(opened.last, same(doneChild));
+
+    // Unarchiving brings it back in priority order.
+    workspace.setArchived(doneChild, false);
+    expect(handed.value.map((c) => c.title), [
+      'WaitingChild',
+      'RunningChild',
+      'DoneChild',
+    ]);
+
+    // Archiving all active (waiting/running) children hides the strip at once
+    // even if a finished child remains unarchived.
+    final waitingId = SessionTools.idOf(waitingChild);
+    final runningId = SessionTools.idOf(runningChild);
+    links.archiveAll([waitingId, runningId]);
+    expect(handed.value.map((c) => c.title), ['DoneChild']);
+    expect(ActivityStrip.showsHanded(handed.value), isFalse);
+    expect(
+      ActivityStrip.hasContent(const [], const [], handed: handed.value),
+      isFalse,
+    );
+    workspace.setArchivedAll([waitingChild, runningChild], false);
+    expect(ActivityStrip.showsHanded(handed.value), isTrue);
+
+    // Batch archiving archives multiple threads together via workspace.
+    links.archiveAll([doneId, runningId]);
+    expect(doneChild.archived, isTrue);
+    expect(runningChild.archived, isTrue);
+    expect(handed.value.map((c) => c.title), ['WaitingChild']);
+
+    // deleteLater hides the child immediately; undo restores it in priority order.
+    final undoDelete = workspace.deleteLater([waitingChild]);
+    expect(handed.value, isEmpty);
+    undoDelete();
+    expect(handed.value.map((c) => c.title), ['WaitingChild']);
+
+    // Delete delegates to onDelete when supplied, or deletes directly when null.
+    links.delete(waitingId);
+    expect(deleted, [same(waitingChild)]);
+
+    final directLinks = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+    addTearDown(directLinks.dispose);
+    directLinks.delete(waitingId);
+    expect(workspace.threads, isNot(contains(waitingChild)));
+    expect(handed.value, isEmpty);
+
+    await settle(runningChild);
+  });
+
+  test('non-orchestrator session_new background thread auto-releases when idle '
+      'without a UI view, and skips release while viewed or waiting', () async {
+    final previousDelay = SessionTools.backgroundIdleReleaseDelay;
+    SessionTools.backgroundIdleReleaseDelay = const Duration(milliseconds: 50);
+    addTearDown(() {
+      SessionTools.backgroundIdleReleaseDelay = previousDelay;
+    });
+
+    final lead = workspace.startAgent(workspace.projectAt(app));
+    lead.session.attach();
+    addTearDown(lead.session.detach);
+    lead.session.send(const ComposerMessage(text: 'coordinate (quick)'));
+    await Future<void>.delayed(const Duration(milliseconds: 160));
+    final leadId = lead.id!;
+
+    Future<_OwnSession> waitNextSession(int before) async {
+      for (var i = 0; i < 100 && sessions.length <= before; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(sessions.length, greaterThan(before));
+      return sessions.last;
+    }
+
+    // 1. Unviewed background child finishes -> auto-released after idle delay.
+    var beforeSessions = sessions.length;
+    expect(
+      await call('session_new', {'text': 'auto cleanup (quick)'}, from: leadId),
+      startsWith('Started:'),
+    );
+    final autoTransport = await waitNextSession(beforeSessions);
+    await Future<void>.delayed(const Duration(milliseconds: 260));
+    expect(autoTransport.closed, isTrue);
+
+    // 2. Viewed background child finishes -> kept alive while attached.
+    beforeSessions = sessions.length;
+    expect(
+      await call('session_new', {'text': 'keep viewed (quick)'}, from: leadId),
+      startsWith('Started:'),
+    );
+    final viewedThread = workspace.threads.last;
+    viewedThread.session.attach();
+    addTearDown(viewedThread.session.detach);
+    final viewedTransport = await waitNextSession(beforeSessions);
+    await Future<void>.delayed(const Duration(milliseconds: 260));
+    expect(viewedTransport.closed, isFalse);
+
+    // 3. Background child waiting for user interaction -> kept alive.
+    beforeSessions = sessions.length;
+    expect(
+      await call('session_new', {'text': 'ask user (ask)'}, from: leadId),
+      startsWith('Started:'),
+    );
+    final waitingTransport = await waitNextSession(beforeSessions);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(waitingTransport.closed, isFalse);
+  });
+
   test(
-    'session_new nests child under caller (same or cross-project, one level '
-    'deep) and persists once its id arrives',
+    'orchestrator coordinator gets cross-project read-only access to '
+    'external sessions; writes and worker access are strictly blocked',
     () async {
-      final otherRoot = Directory.systemTemp
+      final otherDir = Directory.systemTemp
           .createTempSync('session-tools-other')
           .resolveSymbolicLinksSync();
-      addTearDown(() => Directory(otherRoot).deleteSync(recursive: true));
-      final otherDir = p.join(otherRoot, 'other');
-      Directory(otherDir).createSync();
+      addTearDown(() {
+        if (Directory(otherDir).existsSync()) {
+          Directory(otherDir).deleteSync(recursive: true);
+        }
+      });
       await workspace.openFolder(otherDir);
-      final other = workspace.projectAt(otherDir);
+      final otherProject = workspace.projectAt(otherDir);
 
-      final boss = await lead();
-      final childAnswer = await call('session_new', {
-        'text': 'child task (quick)',
-        'title': 'Child',
-      }, from: boss.id);
-      final child = started(childAnswer);
-      // Nested immediately, even before its session id is assigned.
-      expect(workspace.parentOf(child), same(boss));
-      expect(workspace.asidesOf(boss), contains(same(child)));
-      expect(workspace.asidesAt(boss), isEmpty);
+      // Start coordinator + team worker in main project.
+      final coordThread = workspace.startAgent(workspace.projectAt(app));
+      coordThread.session.send(
+        const ComposerMessage(text: 'coord start (quick)'),
+      );
+      await settle(coordThread);
+      final coordId = coordThread.id!;
 
-      await until(() => child.id != null);
-      expect(workspace.parentOf(child), same(boss));
-      expect(workspace.asidesByParent[boss], contains(same(child)));
+      final workerThread = workspace.startAgent(
+        workspace.projectAt(app),
+        hideFromSidebar: true,
+        parentSessionId: coordId,
+        workerName: 'backend',
+      );
+      workerThread.session.send(
+        const ComposerMessage(text: 'worker start (quick)'),
+      );
+      await settle(workerThread);
+      final workerId = workerThread.id!;
 
-      // Cross-project child also nests under the same parent.
-      final crossAnswer = await call('session_new', {
-        'text': 'cross project task (quick)',
-        'project': 'other',
-        'title': 'Cross',
-      }, from: boss.id);
-      final cross = started(crossAnswer);
-      expect(cross.project, other);
-      expect(workspace.parentOf(cross), same(boss));
+      // Start external sidebar conversation in ANOTHER project.
+      final extThread = workspace.startAgent(otherProject);
+      extThread.session.send(
+        const ComposerMessage(text: 'external task (quick)'),
+      );
+      await settle(extThread);
+      workspace.rename(extThread, 'External Alpha');
+      final extId = extThread.id!;
 
-      // Child started by a child stays one level deep under the root parent.
-      final grandAnswer = await call('session_new', {
-        'text': 'grandchild task (quick)',
-        'title': 'Grand',
-      }, from: child.id);
-      final grand = started(grandAnswer);
-      expect(workspace.parentOf(grand), same(boss));
-      expect(workspace.asidesOf(boss), [same(child), same(cross), same(grand)]);
+      // One that conversation's agent started: the sidebar's, not the
+      // coordinator's to see.
+      final childThread = workspace.startAgent(otherProject);
+      childThread.session.send(
+        const ComposerMessage(text: 'delegated task (quick)'),
+      );
+      await settle(childThread);
+      workspace.rename(childThread, 'Delegated Gamma');
+      workspace.attachChild(childThread, extThread);
+      final childThreadId = childThread.id!;
+      expect(workspace.listsInSidebar(childThread), isTrue);
 
-      // Detaching promotes it back to a top-level conversation.
-      workspace.detach(cross);
-      expect(workspace.parentOf(cross), isNull);
-      expect(workspace.asidesOf(boss), [same(child), same(grand)]);
+      // Start archived external conversation (must remain hidden & unreadable).
+      final archThread = workspace.startAgent(otherProject);
+      archThread.session.send(
+        const ComposerMessage(text: 'archived task (quick)'),
+      );
+      await settle(archThread);
+      workspace.rename(archThread, 'Archived Beta');
+      workspace.setArchived(archThread, true);
+      final archId = archThread.id!;
+
+      // Start a separate orchestration's hidden worker (must remain hidden & unreadable).
+      final otherOrchWorker = workspace.startAgent(
+        otherProject,
+        hideFromSidebar: true,
+        parentSessionId: 'other-coord',
+        workerName: 'secret-worker',
+      );
+      otherOrchWorker.session.send(
+        const ComposerMessage(text: 'secret (quick)'),
+      );
+      await settle(otherOrchWorker);
+      final otherWorkerId = otherOrchWorker.id!;
+
+      // Start a separate orchestration (coordinator + adopted member) — both must remain hidden & unreadable.
+      final otherCoordThread = workspace.startAgent(otherProject);
+      otherCoordThread.session.send(
+        const ComposerMessage(text: 'other coord (quick)'),
+      );
+      await settle(otherCoordThread);
+      workspace.rename(otherCoordThread, 'Other Coord');
+      final otherCoordId = otherCoordThread.id!;
+
+      final otherAdoptedThread = workspace.startAgent(otherProject);
+      otherAdoptedThread.session.send(
+        const ComposerMessage(text: 'other adopted (quick)'),
+      );
+      await settle(otherAdoptedThread);
+      workspace.rename(otherAdoptedThread, 'Other Adopted');
+      final otherAdoptedId = otherAdoptedThread.id!;
+
+      final otherRuntime = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: otherCoordId,
+        cwd: otherDir,
+      );
+      addTearDown(() {
+        otherRuntime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      otherRuntime.enter();
+      await otherRuntime.recordSpawn(
+        name: 'Other-Adopted',
+        sessionId: otherAdoptedId,
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Adopted in other team',
+        adopted: true,
+      );
+
+      // AppFolder (bot) conversation must remain hidden & unreadable.
+      workspace.appFolderRoot = p.join(app, 'bots');
+      final botThread = workspace.startAgent(
+        workspace.projectAt(p.join(app, 'bots', 'mia')),
+      );
+      botThread.session.send(const ComposerMessage(text: 'bot hi (quick)'));
+      await settle(botThread);
+      final botId = botThread.id!;
+
+      final runtime = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: coordId,
+        cwd: app,
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+      await runtime.recordSpawn(
+        name: 'backend',
+        sessionId: workerId,
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Backend task',
+      );
+
+      final prevBridge = SessionTools.orchestratorBridge;
+      SessionTools.orchestratorBridge = RuntimeOrchestratorSessionBridge(
+        workspace: workspace,
+        runtimeResolver: (sid, cwd) {
+          if (sid == coordId || sid == workerId) return runtime;
+          if (sid == otherCoordId || sid == otherAdoptedId) return otherRuntime;
+          if (cwd == app) return runtime;
+          if (cwd == otherDir) return otherRuntime;
+          return null;
+        },
+      );
+      addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+
+      Future<Map<String, Object?>> callRaw(
+        String tool,
+        Map<String, Object?> arguments, {
+        String? from,
+      }) async {
+        final answer = await ClaudeSdkTools.handle({
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': 'tools/call',
+          'params': {'name': tool, 'arguments': arguments},
+        }, ClaudeSdkCall(cwd: app, sessionId: from));
+        return answer['result'] as Map<String, Object?>;
+      }
+
+      String textOf(Map<String, Object?> result) =>
+          ((result['content'] as List).single as Map)['text'] as String;
+
+      // 1. Default session_list stays strictly team-scoped.
+      final teamOnlyList = await call('session_list', {}, from: coordId);
+      expect(teamOnlyList, contains('backend'));
+      expect(teamOnlyList, isNot(contains('External Alpha')));
+      expect(teamOnlyList, isNot(contains('Archived Beta')));
+      expect(teamOnlyList, isNot(contains('secret-worker')));
+
+      // 2. Coordinator session_list(include_external: true) shows external unarchived
+      //    sidebar conversations across projects labeled `| external (read-only)`.
+      final extList = await call('session_list', {
+        'include_external': true,
+      }, from: coordId);
+      final extLines = extList.split('\n');
+      final backendLine = extLines.firstWhere((l) => l.startsWith('backend |'));
+      final externalLine = extLines.firstWhere(
+        (l) => l.contains('External Alpha'),
+      );
+      expect(backendLine, isNot(contains('external (read-only)')));
+      expect(externalLine, endsWith('| external (read-only)'));
+      expect(extList, isNot(contains('Archived Beta')));
+      expect(extList, isNot(contains(otherWorkerId)));
+      expect(extList, isNot(contains('secret-worker')));
+      expect(extList, isNot(contains('Other Coord')));
+      expect(extList, isNot(contains('Other Adopted')));
+      expect(extList, isNot(contains(botId)));
+      expect(extList, isNot(contains('Delegated Gamma')));
+
+      // 3. Coordinator session_read & session_changes succeed on external unarchived conversation.
+      final readRes = await callRaw('session_read', {
+        'session': extId,
+      }, from: coordId);
+      expect(readRes['isError'], isNot(true));
+      expect(textOf(readRes), contains('External Alpha'));
+
+      final changesRes = await callRaw('session_changes', {
+        'session': extId,
+      }, from: coordId);
+      expect(changesRes['isError'], isNot(true));
+      expect(textOf(changesRes), isNotEmpty);
+
+      // 4. Coordinator cannot read archived, appFolder, or any other orchestration's
+      //    hidden worker, adopted member, or coordinator.
+      for (final blockedId in [
+        childThreadId,
+        archId,
+        otherWorkerId,
+        otherCoordId,
+        otherAdoptedId,
+        botId,
+      ]) {
+        final readBlocked = await callRaw('session_read', {
+          'session': blockedId,
+        }, from: coordId);
+        expect(
+          readBlocked['isError'],
+          isTrue,
+          reason: 'must block read of $blockedId',
+        );
+      }
+
+      // 4b. When the other orchestration's adopted session upgraded from a
+      //     synthetic `new-*` ID to a real UUID and then exited, neither the
+      //     real UUID nor the historical synthetic ID blocks external read-only
+      //     inspection by this coordinator.
+      final exitedThread = workspace.startAgent(otherProject);
+      exitedThread.session.send(const ComposerMessage(text: 'exited (quick)'));
+      await settle(exitedThread);
+      workspace.rename(exitedThread, 'Exited Adopted');
+      final exitedRealId = exitedThread.id!;
+      final exitedRuntime = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'other-coord-exited',
+        cwd: otherDir,
+      );
+      addTearDown(() {
+        exitedRuntime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      exitedRuntime.enter();
+      await exitedRuntime.recordSpawn(
+        name: 'Exited-Adopted',
+        sessionId: 'new-exited-synth-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Temporarily adopted',
+        adopted: true,
+      );
+      exitedRuntime.updateMemberSessionId('Exited-Adopted', exitedRealId);
+      await exitedRuntime.flushPendingWrites();
+      exitedRuntime.exit();
+      expect(exitedRuntime.isWorkerSessionId('new-exited-synth-1'), isFalse);
+      expect(exitedRuntime.isWorkerSessionId(exitedRealId), isFalse);
+
+      final extAfterExit = await call('session_list', {
+        'include_external': true,
+      }, from: coordId);
+      expect(extAfterExit, contains('Exited Adopted'));
+      final readAfterExit = await callRaw('session_read', {
+        'session': exitedRealId,
+      }, from: coordId);
+      expect(readAfterExit['isError'], isNot(true));
+
+      // 5. Coordinator write/control tools (including session_wait, prefix, and title lookups)
+      //    are strictly rejected on external conversation.
+      final extPrefix = extId.length >= SessionTools.minShortPrefixLength
+          ? extId.substring(0, SessionTools.minShortPrefixLength)
+          : extId;
+      for (final writeCall in [
+        ('session_send', {'session': extId, 'text': 'hijack'}),
+        ('session_send', {'session': 'External Alpha', 'text': 'hijack title'}),
+        ('session_send', {'session': extPrefix, 'text': 'hijack prefix'}),
+        ('session_wait', {'session': extId, 'seconds': 10}),
+        ('session_stop', {'session': extId}),
+        ('session_rename', {'session': extId, 'title': 'Renamed Externally'}),
+        ('session_rename', {'session': 'External Alpha', 'title': 'By Title'}),
+        ('session_merge', {'session': extId}),
+      ]) {
+        final res = await callRaw(writeCall.$1, writeCall.$2, from: coordId);
+        expect(
+          res['isError'],
+          isTrue,
+          reason: '${writeCall.$1} ${writeCall.$2} must be blocked',
+        );
+      }
+      expect(extThread.title, 'External Alpha');
+
+      // 6. Worker is strictly blocked from listing or reading any external conversation.
+      final workerListExt = await callRaw('session_list', {
+        'include_external': true,
+      }, from: workerId);
+      expect(workerListExt['isError'], isTrue);
+      for (final workerAttempt in [
+        ('session_read', {'session': extId}),
+        ('session_changes', {'session': extId}),
+        ('session_send', {'session': extId, 'text': 'poke'}),
+        ('session_stop', {'session': extId}),
+        ('session_rename', {'session': extId, 'title': 'hack'}),
+        ('session_merge', {'session': extId}),
+      ]) {
+        final res = await callRaw(
+          workerAttempt.$1,
+          workerAttempt.$2,
+          from: workerId,
+        );
+        expect(
+          res['isError'],
+          isTrue,
+          reason:
+              'worker ${workerAttempt.$1} must be blocked on external session',
+        );
+      }
     },
   );
+
+  test('plain-mode session_new infers cross-plugin agent and calls '
+      'selectModelForAgent; session_send supports optional agent', () async {
+    final prevBridge = SessionTools.orchestratorBridge;
+    final bridge = _FakeModelBridge(
+      catalog: const [
+        OrchestratorAgentModels(
+          agentId: 'claude-code',
+          agentLabel: 'Claude Code',
+          models: [
+            OrchestratorModelEntry(
+              id: 'sonnet',
+              label: 'Sonnet 5',
+              efforts: ['low', 'medium', 'high'],
+            ),
+          ],
+        ),
+        OrchestratorAgentModels(
+          agentId: 'codex',
+          agentLabel: 'Codex',
+          source: 'plugin',
+          models: [
+            OrchestratorModelEntry(
+              id: '@plugin:codex/gpt-5.4-codex',
+              label: 'GPT-5.4 Codex',
+              efforts: ['medium', 'high'],
+            ),
+          ],
+        ),
+      ],
+    );
+    SessionTools.orchestratorBridge = bridge;
+    addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+
+    final boss = await lead();
+    // Explicit plugin model ref without agent -> infers codex + strips model id.
+    final child = started(
+      await call('session_new', {
+        'text': 'codex slice (quick)',
+        'model': '@plugin:codex/gpt-5.4-codex',
+        'effort': 'high',
+      }, from: boss.id),
+    );
+    expect(bridge.selections, isNotEmpty);
+    expect(bridge.selections.last.agentId, 'codex');
+    expect(bridge.selections.last.modelId, 'gpt-5.4-codex');
+    expect(bridge.selections.last.effort, 'high');
+
+    // Also infers from bare short model name in catalog.
+    bridge.selections.clear();
+    started(
+      await call('session_new', {
+        'text': 'codex short (quick)',
+        'model': 'gpt-5.4-codex',
+      }, from: boss.id),
+    );
+    expect(bridge.selections.last.agentId, 'codex');
+
+    await until(() => fromAgents(boss).isNotEmpty);
+    await settle(child);
+
+    // Switching to an unsupported native kernel without @plugin options fails clearly.
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(child),
+        'text': 'switch to codex',
+        'agent': 'codex',
+      }, from: boss.id),
+      allOf(
+        contains('Cannot switch live session'),
+        contains('session_new(agent: "codex")'),
+      ),
+    );
+
+    // Sending with matching agent delegates to selectModelForAgent.
+    bridge.selections.clear();
+    expect(
+      await call('session_send', {
+        'session': SessionTools.idOf(child),
+        'text': 'stay on claude (quick)',
+        'agent': 'claude-code',
+        'model': 'sonnet',
+        'effort': 'low',
+      }, from: boss.id),
+      startsWith('Sent'),
+    );
+    expect(bridge.selections.last.agentId, 'claude-code');
+    expect(bridge.selections.last.modelId, 'sonnet');
+    expect(bridge.selections.last.effort, 'low');
+  });
+
+  test('plain-mode files_owned enforces conflict checks, validateFileEdit, '
+      'and auto-releases on done, session_stop, archive, and delete', () async {
+    final prevBridge = SessionTools.orchestratorBridge;
+    final bridge = _FakeModelBridge(
+      ownershipConflict: (cwd, files) =>
+          files.any((f) => f.contains('orch_locked.dart'))
+          ? 'Cannot claim files_owned "lib/orch_locked.dart": overlaps lock '
+                'held by active orchestrator worker "后端".'
+          : null,
+    );
+    SessionTools.orchestratorBridge = bridge;
+    addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+
+    final boss = await lead();
+
+    // Cross-boundary orchestrator lock check blocks plain claim & edit.
+    expect(
+      await call('session_new', {
+        'text': 'conflict with orch',
+        'files_owned': ['lib/orch_locked.dart'],
+      }, from: boss.id),
+      contains('active orchestrator worker "后端"'),
+    );
+    expect(
+      SessionTools.validateFileEdit(
+        sessionId: 'plain-editor',
+        filePath: p.join(app, 'lib/orch_locked.dart'),
+        cwd: app,
+      ),
+      contains('active orchestrator worker "后端"'),
+    );
+
+    // Plain lock acquired on session_new.
+    final workerA = started(
+      await call('session_new', {
+        'text': 'work on api (slow)',
+        'title': 'API',
+        'files_owned': ['lib/api/'],
+      }, from: boss.id),
+    );
+    await until(() => workerA.id != null);
+
+    // Overlapping plain claim is rejected with owner + path.
+    expect(
+      await call('session_new', {
+        'text': 'overlapping work',
+        'files_owned': ['lib/api/routes.dart'],
+      }, from: boss.id),
+      allOf(contains(workerA.id!), contains('lib/api')),
+    );
+
+    // Unified SessionTools.validateFileEdit denies another session, allows owner.
+    expect(
+      SessionTools.validateFileEdit(
+        sessionId: 'other-session',
+        filePath: p.join(app, 'lib/api/routes.dart'),
+        cwd: app,
+      ),
+      allOf(contains('Blocked edit'), contains(workerA.id!)),
+    );
+    expect(
+      SessionTools.validateFileEdit(
+        sessionId: workerA.id!,
+        filePath: p.join(app, 'lib/api/routes.dart'),
+        cwd: app,
+      ),
+      isNull,
+    );
+
+    // session_stop releases lock immediately.
+    await call('session_stop', {'session': workerA.id!}, from: boss.id);
+    expect(SessionTools.fileLocksForTesting.lockOf(workerA), isNull);
+
+    // Lock auto-releases on done transition.
+    final workerB = started(
+      await call('session_new', {
+        'text': 'quick api (quick)',
+        'files_owned': ['lib/api/'],
+      }, from: boss.id),
+    );
+    await until(() => workerB.id != null && !workerB.session.isStreaming);
+    expect(SessionTools.fileLocksForTesting.lockOf(workerB), isNull);
+
+    // Lock auto-releases on archive.
+    final workerC = started(
+      await call('session_new', {
+        'text': 'archive me (slow)',
+        'files_owned': ['lib/ui/'],
+      }, from: boss.id),
+    );
+    await until(() => workerC.id != null);
+    workspace.setArchived(workerC, true);
+    expect(SessionTools.fileLocksForTesting.lockOf(workerC), isNull);
+
+    // Lock auto-releases on delete.
+    final workerD = started(
+      await call('session_new', {
+        'text': 'delete me (slow)',
+        'files_owned': ['lib/store/'],
+      }, from: boss.id),
+    );
+    await until(() => workerD.id != null);
+    workspace.delete(workerD);
+    expect(SessionTools.fileLocksForTesting.lockOf(workerD), isNull);
+  });
+
+  test('session_stop(pause: true) freezes queued messages and session_send '
+      'resumes only paused ones', () async {
+    final boss = await lead();
+    final worker = started(
+      await call('session_new', {
+        'text': 'first slow task (slow)',
+      }, from: boss.id),
+    );
+    await until(() => worker.id != null && worker.session.isStreaming);
+
+    // Manually held prompt must stay held after session_send resumes pause.
+    worker.session.send(const ComposerMessage(text: 'manual todo'));
+    worker.session.send(const ComposerMessage(text: 'auto queued'));
+    await until(() => worker.session.queued.length == 2);
+    final manualId = worker.session.queued.first.$1;
+    final heldManual = await worker.session.setQueuedHeld(manualId, held: true);
+    expect(heldManual, isNotNull);
+
+    final pauseReply = await call('session_stop', {
+      'session': worker.id!,
+      'pause': true,
+    }, from: boss.id);
+    expect(pauseReply, allOf(contains('Paused'), contains('froze 1 queued')));
+    expect(worker.session.queued.every((e) => e.$2.held), isTrue);
+
+    await until(() => !worker.session.isStreaming);
+    // Allow MockClaudeCodeTransport to deliver the interrupt result before
+    // starting the next turn so the stale error result doesn't abort it.
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    // Nothing auto-drained while paused.
+    expect(worker.session.queued.length, 2);
+    int userWritesContaining(String needle) => written
+        .where(
+          (m) =>
+              m['session_id'] == worker.id &&
+              m['type'] == 'user' &&
+              m.toString().contains(needle),
+        )
+        .length;
+    final autoBefore = userWritesContaining('auto queued');
+    final manualBefore = userWritesContaining('manual todo');
+
+    final sendReply = await call('session_send', {
+      'session': worker.id!,
+      'text': 'resume work (slow)',
+    }, from: boss.id);
+    expect(
+      sendReply,
+      allOf(
+        contains('Sent'),
+        contains('Unfroze 1 previously paused queued message'),
+      ),
+    );
+    // Manual todo remains held and untouched; paused message was re-dispatched.
+    final manualStillHeld = worker.session.queued.any(
+      (e) => e.$1 == manualId && e.$2.held,
+    );
+    expect(manualStillHeld, isTrue);
+    expect(userWritesContaining('manual todo'), manualBefore);
+    await until(() => userWritesContaining('auto queued') > autoBefore);
+    await settle(worker);
+  });
+
+  test('plain-mode rate-limit failure report includes actionable fallback '
+      'model suggestion', () async {
+    final prevBridge = SessionTools.orchestratorBridge;
+    SessionTools.orchestratorBridge = _FakeModelBridge(
+      rateLimitHint: 'codex/gpt-5.4-codex',
+    );
+    addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+
+    final boss = await lead();
+    final worker = started(
+      await call('session_new', {
+        'text': 'trigger quota (rate-limit)',
+      }, from: boss.id),
+    );
+    await until(() => !worker.session.isStreaming);
+    await until(() => fromAgents(boss).isNotEmpty);
+    // Check the sent message delivered to boss's transport includes the hint.
+    final delivered = written
+        .where((m) => m['session_id'] == boss.id)
+        .map((m) => m.toString())
+        .join('\n');
+    expect(
+      delivered,
+      allOf(
+        contains('rate-limit/quota error'),
+        contains('codex/gpt-5.4-codex'),
+        contains('session_models'),
+      ),
+    );
+  });
+
+  test('plain-mode session_new attaches child for UsageLedger, lists it in the '
+      'sidebar, not to other agents; /btw unrolled', () async {
+    final ws = Workspace(kernels: [kernel], projects: [Project('app', app)]);
+    SessionTools.unregister();
+    SessionTools.register(ws);
+    addTearDown(() {
+      SessionTools.unregister();
+      ws.dispose();
+    });
+
+    final boss = ws.startAgent(ws.projectAt(app));
+    boss.session.send(const ComposerMessage(text: 'lead (quick)'));
+    await until(() => boss.id != null && !boss.session.isStreaming);
+
+    final sibling = ws.startAgent(ws.projectAt(app));
+    sibling.session.send(const ComposerMessage(text: 'sibling (quick)'));
+    await until(() => sibling.id != null && !sibling.session.isStreaming);
+
+    final answer = await call('session_new', {
+      'text': 'child task (quick)',
+      'title': 'Delegated Child',
+    }, from: boss.id);
+    final childId = RegExp(r'^Started: (\S+)').firstMatch(answer)![1]!;
+    final child = ws.threads.firstWhere((t) => SessionTools.idOf(t) == childId);
+    await until(() => child.id != null);
+
+    // UsageLedger sees the AI-delegated attachChild (`at == null`) link.
+    expect(UsageLedger.resolveParentSession(child.id!), boss.id);
+    expect(UsageLedger.resolveChildSessions(boss.id!), contains(child.id!));
+
+    // Delegated child stays in the sidebar as a non-orchestrator thread.
+    expect(ws.isOrchestratorWorkerThread(child), isFalse);
+    expect(ws.isDelegatedSubConversation(child), isTrue);
+    expect(ws.listsInSidebar(child), isTrue);
+    expect(ws.orchestratorParentSessionIdOfThread(child), isNull);
+    expect(ws.orchestratorParentSessionIdOf(child.id!), isNull);
+
+    // Caller still sees its own delegated child; unrelated sibling does NOT.
+    expect(
+      await call('session_list', const {}, from: boss.id),
+      contains(child.id!),
+    );
+    expect(
+      await call('session_list', const {}, from: sibling.id),
+      isNot(contains(child.id!)),
+    );
+    expect(
+      await call('session_read', {'session': child.id!}, from: sibling.id),
+      contains('No session'),
+    );
+    // Nor is another's offered to mention, or said to be its to read.
+    List<AgentThread> mentions(AgentThread from) => [
+      for (final group in ws.mentionable(from)) ...group.threads,
+    ];
+    expect(mentions(sibling), isNot(contains(child)));
+    expect(mentions(boss), contains(child));
+    String noted(AgentThread from) => SessionTools.referenceNotes(
+      ws,
+      from,
+      '[Session ${child.id}: Delegated Child]',
+    ).join('\n');
+    expect(noted(sibling), isNot(contains('call `session_read`')));
+    expect(noted(boss), contains('call `session_read`'));
+
+    // User-opened /btw (`at != null`) stays in sidebar and out of UsageLedger roll-up.
+    final btw = ws.startAgent(ws.projectAt(app));
+    btw.session.send(const ComposerMessage(text: 'side question (quick)'));
+    await until(() => btw.id != null && !btw.session.isStreaming);
+    ws.attachSideForTesting(btw, boss, at: 'item-1');
+    expect(ws.isDelegatedSubConversation(btw), isFalse);
+    expect(ws.listsInSidebar(btw), isTrue);
+    expect(UsageLedger.resolveParentSession(btw.id!), isNull);
+    expect(
+      UsageLedger.resolveChildSessions(boss.id!),
+      isNot(contains(btw.id!)),
+    );
+  });
+
+  test(
+    'fail-fast validates unknown agent and @plugin before creating worktree, '
+    'calls selectModelForAgent when only agent is given, and blocks unsupported '
+    'plugin switch in session_send',
+    () async {
+      final prevBridge = SessionTools.orchestratorBridge;
+      final bridge = _FakeModelBridge(
+        catalog: const [
+          OrchestratorAgentModels(
+            agentId: 'claude-code',
+            agentLabel: 'Claude Code',
+            models: [OrchestratorModelEntry(id: 'sonnet', label: 'Sonnet 5')],
+          ),
+          OrchestratorAgentModels(
+            agentId: 'codex',
+            agentLabel: 'Codex',
+            source: 'plugin',
+            models: [
+              OrchestratorModelEntry(
+                id: '@plugin:codex/gpt-5.4-codex',
+                label: 'GPT-5.4 Codex',
+              ),
+            ],
+          ),
+        ],
+      );
+      SessionTools.orchestratorBridge = bridge;
+      addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+
+      final boss = await lead();
+      final badWt = '$app-should-not-exist';
+      expect(
+        await call('session_new', {
+          'text': 'bad agent',
+          'agent': 'nonexistent',
+          'worktree': 'should-not-exist',
+        }, from: boss.id),
+        contains('Unknown or unavailable agent "nonexistent"'),
+      );
+      expect(Directory(badWt).existsSync(), isFalse);
+
+      expect(
+        await call('session_new', {
+          'text': 'bad plugin model',
+          'model': '@plugin:codex/missing-model',
+          'worktree': 'should-not-exist',
+        }, from: boss.id),
+        contains('No model "@plugin:codex/missing-model"'),
+      );
+      expect(Directory(badWt).existsSync(), isFalse);
+
+      // Agent-only spawn still invokes selectModelForAgent.
+      bridge.selections.clear();
+      final agentOnly = started(
+        await call('session_new', {
+          'text': 'codex default (quick)',
+          'agent': 'codex',
+        }, from: boss.id),
+      );
+      expect(bridge.selections.last.agentId, 'codex');
+      expect(bridge.selections.last.modelId, isNull);
+      await settle(agentOnly);
+
+      // session_send rejects @plugin switch without native/plugin support even when running.
+      expect(
+        await call('session_send', {
+          'session': SessionTools.idOf(agentOnly),
+          'text': 'switch plugin',
+          'model': '@plugin:codex/gpt-5.4-codex',
+        }, from: boss.id),
+        allOf(
+          contains('Cannot switch live session'),
+          contains('session_new(agent: "codex", model: "gpt-5.4-codex")'),
+        ),
+      );
+    },
+  );
+
+  test('session_stop keeps write lock while paused or queued; throwing '
+      'rateLimitSuggestionFor does not kill failure report; session_wait '
+      'includes rate-limit hint', () async {
+    final prevBridge = SessionTools.orchestratorBridge;
+    SessionTools.orchestratorBridge = _FakeModelBridge(
+      rateLimitHintThrows: true,
+    );
+    addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+
+    final boss = await lead();
+    final locked = started(
+      await call('session_new', {
+        'text': 'slow locked (slow)',
+        'files_owned': ['lib/lock_keep/'],
+      }, from: boss.id),
+    );
+    await until(() => locked.id != null && locked.session.isStreaming);
+    locked.session.send(const ComposerMessage(text: 'queued next'));
+    await until(() => locked.session.queued.length == 1);
+
+    // pause=true keeps the write lock intact.
+    await call('session_stop', {
+      'session': locked.id!,
+      'pause': true,
+    }, from: boss.id);
+    expect(SessionTools.fileLocksForTesting.lockOf(locked), isNotNull);
+
+    // Explicit stop once all queued are held releases the write lock.
+    await call('session_stop', {'session': locked.id!}, from: boss.id);
+    expect(SessionTools.fileLocksForTesting.lockOf(locked), isNull);
+
+    // Paused thread archived releases its write lock on sync.
+    final pausedClose = started(
+      await call('session_new', {
+        'text': 'slow close (slow)',
+        'files_owned': ['lib/lock_close/'],
+      }, from: boss.id),
+    );
+    await until(
+      () => pausedClose.id != null && pausedClose.session.isStreaming,
+    );
+    pausedClose.session.send(const ComposerMessage(text: 'queued close'));
+    await until(() => pausedClose.session.queued.length == 1);
+    await call('session_stop', {
+      'session': pausedClose.id!,
+      'pause': true,
+    }, from: boss.id);
+    expect(SessionTools.fileLocksForTesting.lockOf(pausedClose), isNotNull);
+    workspace.setArchived(pausedClose, true);
+    await Future<void>.delayed(Duration.zero);
+    expect(SessionTools.fileLocksForTesting.lockOf(pausedClose), isNull);
+
+    // Throwing rateLimitSuggestionFor still delivers failure report cleanly.
+    final rl = started(
+      await call('session_new', {
+        'text': 'quota hit (rate-limit)',
+      }, from: boss.id),
+    );
+    await until(() => !rl.session.isStreaming);
+    await until(() => fromAgents(boss).isNotEmpty);
+    final waitText = await call('session_wait', {
+      'session': rl.id!,
+    }, from: boss.id);
+    expect(waitText, contains('rate-limit/quota error'));
+  });
+
+  test('plain-mode session_new implicitly activates shared board without '
+      'hijacking sibling chats, keeping sidebar access for coordinator and '
+      'strictly isolating workers', () async {
+    final prevHostBuilder = OrchestratorRuntime.defaultHostBuilder;
+    final prevBridge = SessionTools.orchestratorBridge;
+    OrchestratorRuntimeRegistry.clear();
+    OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) =>
+        WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: sessionId,
+          cwd: cwd,
+        );
+    OrchestratorTools.register(workspace: workspace);
+    addTearDown(() {
+      OrchestratorTools.unregister();
+      OrchestratorRuntimeRegistry.clear();
+      OrchestratorRuntime.defaultHostBuilder = prevHostBuilder;
+      SessionTools.orchestratorBridge = prevBridge;
+    });
+
+    final coord = await lead();
+    final external = workspace.startAgent(workspace.projectAt(app));
+    external.session.send(const ComposerMessage(text: 'external chat (quick)'));
+    await until(() => external.id != null && !external.session.isStreaming);
+
+    final sibling = workspace.startAgent(workspace.projectAt(app));
+    sibling.session.send(const ComposerMessage(text: 'sibling chat (quick)'));
+    await until(() => sibling.id != null && !sibling.session.isStreaming);
+
+    // Before session_new, plain chat has no active board.
+    expect(coord.session.isOrchestratorMode, isFalse);
+    expect(coord.session.orchestratorOrNull?.hasActivity ?? false, isFalse);
+
+    // Calling session_new activates implicit board on coord ONLY.
+    final spawnOut = await call('session_new', {
+      'text': 'implement slice (quick)',
+      'name': '后端',
+      'files_owned': ['lib/backend/'],
+    }, from: coord.id);
+    expect(spawnOut, contains('Started: 后端'));
+    expect(spawnOut, contains('board_post'));
+
+    final rt = coord.session.orchestratorOrNull!;
+    expect(rt.isEnabled, isFalse);
+    expect(rt.isImplicitBoardActive, isTrue);
+    expect(rt.hasActivity, isTrue);
+    expect(coord.session.isOrchestratorMode, isFalse);
+    expect(
+      await rt.boardStore.readSessionMode(coord.id!),
+      isNot(orchestratorModeId),
+    );
+
+    // Sibling plain chat in the same folder is NOT hijacked.
+    expect(OrchestratorRuntimeRegistry.resolveByCwd(app), isNull);
+    expect(OrchestratorRuntimeRegistry.hasActiveInCwd(app), isFalse);
+    expect(
+      SessionTools.orchestratorBridge!.isOrchestratorActiveInCwd(app),
+      isFalse,
+    );
+    expect(
+      sibling.session.orchestratorOrNull?.isImplicitBoardActive ?? false,
+      isFalse,
+    );
+
+    // Implicit coordinator retains visibility of existing sidebar chats.
+    final coordList = await call('session_list', const {}, from: coord.id);
+    expect(coordList, contains('后端'));
+    expect(coordList, contains(external.id!));
+    expect(
+      await call('session_read', {'session': external.id!}, from: coord.id),
+      contains(external.project.name),
+    );
+
+    // Implicit worker is strictly isolated (cannot read external sidebar chat).
+    final workerId = rt.snapshot.memberByNameOrSession('后端')!.sessionId!;
+    final workerList = await call('session_list', const {}, from: workerId);
+    expect(workerList, isNot(contains(external.id!)));
+    expect(
+      await call('session_read', {'session': external.id!}, from: workerId),
+      contains('outside this orchestration'),
+    );
+
+    // Bidirectional write-lock check: plain lock blocks orchestrator spawn.
+    final plainHolder = workspace.startAgent(workspace.projectAt(app));
+    SessionTools.fileLocksForTesting.claim(
+      thread: plainHolder,
+      rootPath: app,
+      filesOwned: ['lib/shared/'],
+      fallbackId: 'plain-holder',
+    );
+    expect(
+      await call('session_new', {
+        'text': 'conflict with plain',
+        'name': '冲突工',
+        'files_owned': ['lib/shared/x.dart'],
+      }, from: coord.id),
+      contains('plain-holder'),
+    );
+    SessionTools.releaseFileLock(plainHolder);
+
+    // Wait for spawned worker to finish cleanly.
+    final workerThread = workspace.threads.firstWhere(
+      (t) => SessionTools.idOf(t) == workerId,
+    );
+    await settle(workerThread);
+  });
+
+  test(
+    'implicit board fail-fast rolls back, cold restore preserves plan mode '
+    'and skips closed boards, external handoff drops team note, sibling '
+    'delegated chats stay isolated, and deleteAll cascades hidden workers',
+    () async {
+      final prevHostBuilder = OrchestratorRuntime.defaultHostBuilder;
+      final prevBridge = SessionTools.orchestratorBridge;
+      OrchestratorRuntimeRegistry.clear();
+      OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) =>
+          WorkspaceOrchestratorHost(
+            workspace: workspace,
+            coordinatorSessionId: sessionId,
+            cwd: cwd,
+          );
+      OrchestratorTools.register(workspace: workspace);
+      addTearDown(() {
+        OrchestratorTools.unregister();
+        OrchestratorRuntimeRegistry.clear();
+        OrchestratorRuntime.defaultHostBuilder = prevHostBuilder;
+        SessionTools.orchestratorBridge = prevBridge;
+      });
+
+      // 1. Real RuntimeOrchestratorSessionBridge fail-fast on unknown agent
+      //    leaves no worktree and no empty implicit board.
+      final coord = await lead();
+      final badWt = '$app-never-wt';
+      expect(
+        await call('session_new', {
+          'text': 'bad agent on real bridge',
+          'agent': 'nonexistent-agent',
+          'worktree': 'never-wt',
+        }, from: coord.id),
+        contains('Unknown or unavailable agent "nonexistent-agent"'),
+      );
+      expect(Directory(badWt).existsSync(), isFalse);
+      expect(
+        coord.session.orchestratorOrNull?.isImplicitBoardActive ?? false,
+        isFalse,
+      );
+
+      // 1b. Bare unknown model name also fails fast before worktree or implicit board.
+      final realBridge = SessionTools.orchestratorBridge!;
+      final fakeWithCatalog = _FakeModelBridge(
+        catalog: const [
+          OrchestratorAgentModels(
+            agentId: 'claude-code',
+            agentLabel: 'Claude Code',
+            models: [
+              OrchestratorModelEntry(
+                id: 'claude-sonnet-4-6',
+                label: 'Claude Sonnet 4.6',
+              ),
+            ],
+          ),
+        ],
+      );
+      expect(
+        () => SessionTools.validateRequestedModelForSpawn(
+          requestedModel: 'no-such-model',
+          catalog: fakeWithCatalog.catalog,
+          availableKernelIds: const ['claude-code'],
+        ),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('No model "no-such-model"'),
+          ),
+        ),
+      );
+      final bareBadWt = '$app-never-wt-bare';
+      final bareHostBuilder = OrchestratorRuntime.defaultHostBuilder;
+      OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) =>
+          _CatalogHost(const [
+            OrchestratorAgentModels(
+              agentId: 'claude-code',
+              agentLabel: 'Claude Code',
+              models: [
+                OrchestratorModelEntry(
+                  id: 'claude-sonnet-4-6',
+                  label: 'Claude Sonnet 4.6',
+                ),
+              ],
+            ),
+          ]);
+      final bareCoord = workspace.startAgent(workspace.projectAt(app));
+      bareCoord.session.send(const ComposerMessage(text: 'bare init (quick)'));
+      await settle(bareCoord);
+      expect(
+        await call('session_new', {
+          'text': 'bad bare model on real bridge',
+          'model': 'no-such-model',
+          'worktree': 'never-wt-bare',
+        }, from: bareCoord.id),
+        contains('No model "no-such-model"'),
+      );
+      expect(Directory(bareBadWt).existsSync(), isFalse);
+      expect(
+        bareCoord.session.orchestratorOrNull?.isImplicitBoardActive ?? false,
+        isFalse,
+      );
+      OrchestratorRuntime.defaultHostBuilder = bareHostBuilder;
+
+      // 2. Implicit board cold restore preserves `plan` mode & never writes
+      //    `.board.mode.json`; closed board never restores as active implicit;
+      //    explicitly exited board stays explicitly exited across restart.
+      final store = OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      );
+      await store.writeImplicitBoard('plan-coord-sid', true);
+      await store.appendRawEvent(
+        'plan-coord-sid',
+        OrchestratorEvent(
+          seq: 1,
+          ts: DateTime.utc(2026, 12, 30, 10),
+          type: OrchestratorEventType.spawn,
+          name: 'worker-a',
+          sessionId: 'worker-a-sid',
+          agent: 'claude-code',
+          model: 'sonnet',
+          brief: 'slice',
+        ),
+      );
+      final restoredPlan = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: store,
+        sessionId: 'plan-coord-sid',
+        cwd: app,
+      );
+      addTearDown(restoredPlan.dispose);
+      await restoredPlan.loadFromDisk('plan-coord-sid');
+      expect(restoredPlan.isEnabled, isFalse);
+      expect(restoredPlan.isImplicitBoardActive, isTrue);
+      expect(restoredPlan.hasActivity, isTrue);
+      expect(await store.readSessionMode('plan-coord-sid'), isNull);
+
+      await store.appendRawEvent(
+        'plan-coord-sid',
+        OrchestratorEvent(
+          seq: 2,
+          ts: DateTime.utc(2026, 12, 30, 10, 5),
+          type: OrchestratorEventType.close,
+          from: orchestratorCoordinatorName,
+          text: '[done] all done',
+        ),
+      );
+      final restoredClosed = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: store,
+        sessionId: 'plan-coord-sid',
+        cwd: app,
+      );
+      addTearDown(restoredClosed.dispose);
+      await restoredClosed.loadFromDisk('plan-coord-sid');
+      expect(restoredClosed.isImplicitBoardActive, isFalse);
+      expect(restoredClosed.isScopeActive, isFalse);
+      expect(restoredClosed.hasActivity, isTrue);
+
+      final exitStore = OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      );
+      await exitStore.writeSessionMode('exited-coord-sid', 'plan');
+      await exitStore.appendRawEvent(
+        'exited-coord-sid',
+        OrchestratorEvent(
+          seq: 1,
+          ts: DateTime.utc(2026, 12, 30, 10),
+          type: OrchestratorEventType.spawn,
+          name: 'worker-x',
+          sessionId: 'worker-x-sid',
+          agent: 'claude-code',
+          model: 'sonnet',
+          brief: 'old slice',
+        ),
+      );
+      final restoredExited = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: exitStore,
+        sessionId: 'exited-coord-sid',
+        cwd: app,
+      );
+      addTearDown(restoredExited.dispose);
+      await restoredExited.loadFromDisk('exited-coord-sid');
+      expect(restoredExited.isExplicitlyExited, isTrue);
+      expect(restoredExited.isImplicitBoardActive, isFalse);
+      expect(
+        await realBridge.prepareSpawn(
+          callerSessionId: 'exited-coord-sid',
+          callerCwd: app,
+          brief: 'must not revive implicit board',
+          activateImplicit: true,
+        ),
+        isNull,
+      );
+
+      // 3. Implicit coordinator sending to existing external sidebar chat does
+      //    NOT inject "in your orchestration team", and referenceNotes allows
+      //    session_read for external refs.
+      final ext = workspace.startAgent(workspace.projectAt(app));
+      ext.session.send(const ComposerMessage(text: 'ext init (quick)'));
+      await until(() => ext.id != null && !ext.session.isStreaming);
+      workspace.rename(ext, 'External Chat');
+
+      final spawnRes = await call('session_new', {
+        'text': 'spawn temp (quick)',
+        'name': 'temp-w',
+      }, from: coord.id);
+      expect(spawnRes, contains('Started: temp-w'));
+      final tempId = coord.session.orchestratorOrNull!.snapshot
+          .memberByNameOrSession('temp-w')!
+          .sessionId!;
+
+      final notes = SessionTools.referenceNotes(
+        workspace,
+        coord,
+        '[Session ${ext.id}: External Chat]',
+      );
+      expect(notes.join('\n'), contains('call `session_read`'));
+
+      final extWritesBefore = written
+          .where((m) => m['session_id'] == ext.id)
+          .length;
+      await call('session_send', {
+        'session': ext.id!,
+        'text': 'ping external (quick)',
+      }, from: coord.id);
+      final extWrites = written
+          .where((m) => m['session_id'] == ext.id)
+          .skip(extWritesBefore)
+          .map((m) => m.toString())
+          .join('\n');
+      expect(extWrites, isNot(contains('in your orchestration team')));
+      await settle(ext);
+
+      // 4. Sibling delegated sub-conversations cannot inspect each other.
+      final d1 = workspace.startAgent(workspace.projectAt(app));
+      d1.session.send(const ComposerMessage(text: 'd1 (quick)'));
+      await settle(d1);
+      final d2 = workspace.startAgent(workspace.projectAt(app));
+      d2.session.send(const ComposerMessage(text: 'd2 (quick)'));
+      await settle(d2);
+      workspace.attachChild(d1, ext);
+      workspace.attachChild(d2, ext);
+      expect(
+        await call('session_read', {'session': d2.id!}, from: d1.id),
+        contains('No session'),
+      );
+
+      // 5. deleteAll / setArchivedAll and single setArchived / delete /
+      //    deleteLater cascade to owned hidden workers.
+      final tempThread = workspace.threads.firstWhere(
+        (t) => t.title == 'temp-w' || SessionTools.idOf(t) == tempId,
+      );
+      expect(workspace.isOrchestratorWorkerThread(tempThread), isTrue);
+      workspace.setArchived(coord, true);
+      expect(tempThread.archived, isTrue);
+      workspace.setArchived(coord, false);
+      expect(tempThread.archived, isFalse);
+      workspace.setArchivedAll([coord], true);
+      expect(tempThread.archived, isTrue);
+      final cancelDelete = workspace.deleteLater([coord]);
+      expect(workspace.threads.contains(coord), isFalse);
+      expect(workspace.threads.contains(tempThread), isFalse);
+      cancelDelete();
+      expect(workspace.threads.contains(tempThread), isTrue);
+      workspace.delete(coord);
+      expect(workspace.threads.contains(tempThread), isFalse);
+    },
+  );
+}
+
+class _CatalogHost extends NoopOrchestratorHostDelegate {
+  _CatalogHost(List<OrchestratorAgentModels> models) : super(models: models);
+}
+
+class _FakeModelBridge extends OrchestratorSessionBridge {
+  _FakeModelBridge({
+    this.catalog = const [],
+    this.ownershipConflict,
+    this.rateLimitHint,
+    this.rateLimitHintThrows = false,
+  });
+
+  final List<OrchestratorAgentModels> catalog;
+  final String? Function(String cwd, List<String> filesOwned)?
+  ownershipConflict;
+  final String? rateLimitHint;
+  final bool rateLimitHintThrows;
+  final List<({String agentId, String? modelId, String? effort})> selections =
+      [];
+
+  @override
+  String? resolveMemberSessionId(String? callerSessionId, String query) => null;
+
+  @override
+  String? displayNameForSession(
+    String? callerSessionId,
+    String targetSessionId,
+  ) => null;
+
+  @override
+  bool isOrchestratorMember(String? sessionId) => false;
+
+  @override
+  bool isOrchestratorCoordinator(String? sessionId) => false;
+
+  @override
+  bool isSameOrchestration(String? sessionA, String? sessionB) => false;
+
+  @override
+  Future<OrchestratorSpawnPlan?> prepareSpawn({
+    required String callerSessionId,
+    required String callerCwd,
+    String? requestedName,
+    String? brief,
+    List<String> filesOwned = const [],
+    String? requestedAgent,
+    String? requestedModel,
+    String? requestedEffort,
+    String? requestedWorktree,
+    bool fork = false,
+    bool activateImplicit = false,
+  }) async => null;
+
+  @override
+  Future<void> onWorkerSpawned({
+    required String callerSessionId,
+    required OrchestratorSpawnPlan plan,
+    required AgentThread thread,
+    String? worktreePath,
+  }) async {}
+
+  @override
+  Future<void> onWorkerMerged({
+    required String callerSessionId,
+    required String targetSessionId,
+    String? branch,
+  }) async {}
+
+  @override
+  List<OrchestratorAgentModels> discoverModels({
+    String? callerSessionId,
+    String? callerCwd,
+  }) => catalog;
+
+  @override
+  KernelOption? resolveModelOption(
+    List<KernelOption> options, {
+    required String agentId,
+    String? modelId,
+    String? sessionKernelId,
+  }) => WorkspaceOrchestratorHost.resolveModelSelection(
+    options,
+    agentId: agentId,
+    modelId: modelId,
+    sessionKernelId: sessionKernelId,
+  );
+
+  @override
+  void selectModelForAgent(
+    ChatSession session,
+    String agentId,
+    String? modelId, {
+    String? effort,
+  }) {
+    selections.add((agentId: agentId, modelId: modelId, effort: effort));
+    super.selectModelForAgent(session, agentId, modelId, effort: effort);
+  }
+
+  @override
+  String? validateOwnershipClaim({
+    required String cwd,
+    required List<String> filesOwned,
+    bool isEditCheck = false,
+  }) => ownershipConflict?.call(cwd, filesOwned);
+
+  @override
+  String? rateLimitSuggestionFor(
+    String errorText, {
+    String? failedAgentId,
+    String? failedModel,
+    String? callerSessionId,
+    String? callerCwd,
+  }) {
+    if (rateLimitHintThrows) throw StateError('catalog boom');
+    return rateLimitHint;
+  }
 }
 
 /// The mock's, each launch under a session id of its own. A message with
 /// "(quick)" in it is answered at once, [_quickReply]; one with "(ask)",
 /// with a question for the user at once: not the mock's long run.
 class _OwnSession implements ClaudeCodeTransport {
-  _OwnSession(this._inner, this._id) {
+  _OwnSession(this._inner, this._id, {this.written}) {
     _inner.messages.listen(_out.add, onDone: _out.close);
   }
 
   final ClaudeCodeTransport _inner;
   final String _id;
+  final List<Map<String, Object?>>? written;
   final _out = StreamController<Map<String, Object?>>.broadcast();
 
   /// A quick turn under way.
@@ -811,12 +2477,15 @@ class _OwnSession implements ClaudeCodeTransport {
 
   @override
   void write(Map<String, Object?> message) {
+    written?.add({...message, 'session_id': _id});
     final text = switch (message) {
       {'type': 'user', 'message': {'content': final List<Object?> content}} =>
         content.whereType<Map<Object?, Object?>>().map((b) => b['text']).join(),
       _ => '',
     };
-    if (text.contains('(quick)') || text.contains('(ask)')) {
+    if (text.contains('(quick)') ||
+        text.contains('(ask)') ||
+        text.contains('(rate-limit)')) {
       final uuid = message['uuid'] as String;
       _running = true;
       _emit({'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-5'});
@@ -826,6 +2495,31 @@ class _OwnSession implements ClaudeCodeTransport {
         'command_uuid': uuid,
         'state': 'started',
       });
+      if (text.contains('(rate-limit)')) {
+        Timer(const Duration(milliseconds: 80), () {
+          if (!_running) return;
+          _running = false;
+          _emit({
+            'type': 'assistant',
+            'error': 'rate_limit',
+            'message': {
+              'id': 'msg_rl${++_count}',
+              'role': 'assistant',
+              'content': [
+                {'type': 'text', 'text': '429 rate limit exceeded'},
+              ],
+            },
+            'parent_tool_use_id': null,
+          });
+          _emit({
+            'type': 'result',
+            'subtype': 'error_during_execution',
+            'is_error': true,
+            'result': '429 rate limit exceeded',
+          });
+        });
+        return;
+      }
       if (text.contains('(ask)')) {
         final id = 'toolu_q${++_count}';
         final input = {
@@ -888,6 +2582,29 @@ class _OwnSession implements ClaudeCodeTransport {
       });
       return;
     }
+    if (message case {
+      'type': 'control_request',
+      'request_id': final String id,
+      'request': {'subtype': 'cancel_async_message'},
+    }) {
+      final msgUuid = (message['request'] as Map)['message_uuid'] as String?;
+      _emit({
+        'type': 'control_response',
+        'response': {
+          'subtype': 'success',
+          'request_id': id,
+          'response': {'cancelled': true},
+        },
+      });
+      if (msgUuid != null) {
+        _emit({
+          'type': 'command_lifecycle',
+          'command_uuid': msgUuid,
+          'state': 'cancelled',
+        });
+      }
+      return;
+    }
     if (message
         case {
           'type': 'control_request',
@@ -914,8 +2631,13 @@ class _OwnSession implements ClaudeCodeTransport {
     'usage': {'input_tokens': 10, 'output_tokens': 10},
   });
 
+  bool closed = false;
+
   @override
-  void close() => _inner.close();
+  void close() {
+    closed = true;
+    _inner.close();
+  }
 
   @override
   Future<void> get exited => _inner.exited;

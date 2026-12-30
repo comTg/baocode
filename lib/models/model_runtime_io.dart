@@ -5,13 +5,10 @@ import 'dart:io';
 import 'package:bao_websearch/bao_websearch.dart';
 import 'package:path/path.dart' as p;
 
-import '../kernel/antigravity/agy_runtime.dart';
-import '../kernel/grok/grok_transport.dart';
-import '../kernel/qoder/qoder_transport.dart';
 import '../network/http_timeout.dart';
 import '../network/network_proxy_io.dart';
-import '../network/tls.dart';
 import '../platform/data_dir.dart';
+import '../network/tls.dart';
 import '../usage/usage_ledger.dart';
 import '../workspace/editor_launcher.dart';
 import 'antigravity/antigravity_accounts_io.dart';
@@ -96,7 +93,14 @@ Future<List<GeneratedImage>> generateImages(
   ProviderModel model,
   ImageRequest request, {
   String? session,
-}) => _images.generate(provider, model, request, session: session);
+  void Function(ProviderAccount account)? onAccount,
+}) => _images.generate(
+  provider,
+  model,
+  request,
+  session: session,
+  onAccount: onAccount,
+);
 
 Future<List<RemoteModel>> listUpstreamModels(
   ModelProvider provider,
@@ -107,27 +111,6 @@ Future<List<RemoteModel>> listUpstreamModels(
   }
   if (provider.protocol == ProviderProtocol.antigravity) {
     return _antigravity.listModels(provider);
-  }
-  if (provider.protocol == ProviderProtocol.agy) {
-    try {
-      return [
-        for (final model in await AgyRuntime.local.models(refresh: true))
-          RemoteModel(
-            model.id,
-            label: model.label,
-            efforts: model.efforts.isEmpty ? null : model.efforts,
-            images: true,
-          ),
-      ];
-    } on AgyUnavailable catch (error) {
-      throw UpstreamException(error.message);
-    }
-  }
-  if (provider.protocol.qoderEdition case final edition?) {
-    return listQoderModels(edition);
-  }
-  if (provider.protocol.isGrok) {
-    return listGrokModels();
   }
   final urls = UpstreamUrls.models(provider);
   if (urls.isEmpty) {
@@ -297,9 +280,6 @@ Future<Map<String, String>> providerLaunchEnvironment(
   ModelProvider provider,
   String model,
 ) async {
-  if (provider.protocol.isAcp) {
-    throw const UpstreamException('ACP agents do not have an HTTP endpoint.');
-  }
   final key = await ModelProviders.current.key(provider.id);
   // Its calls kept (Settings → Usage): through the proxy, which keeps
   // them, whatever it speaks.
@@ -321,9 +301,30 @@ Future<Map<String, String>> providerLaunchEnvironment(
 }
 
 Future<void> stopModelProxy() async {
-  // What was kept of the calls but not yet written.
-  UsageLedger.current.flush();
   _codex.close();
   _antigravity.close();
-  await _proxy.close();
+  try {
+    await _proxy.close();
+  } finally {
+    // What was kept of the calls but not yet written.
+    await UsageLedger.current.flushAsync();
+  }
 }
+
+Future<({String baseUrl, String token})?> issuePluginModelProxyToken(
+  String pluginId, {
+  required String pluginLabel,
+  required Set<String> allowedProviders,
+}) => _proxy.issuePluginToken(
+  pluginId,
+  pluginLabel: pluginLabel,
+  allowedProviders: allowedProviders,
+);
+
+void updatePluginModelProxyProviders(
+  String pluginId,
+  Set<String> allowedProviders,
+) => _proxy.updatePluginProviders(pluginId, allowedProviders);
+
+void revokePluginModelProxyToken(String pluginId) =>
+    _proxy.revokePluginToken(pluginId);

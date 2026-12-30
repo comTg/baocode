@@ -26,6 +26,8 @@ import '../../services/language.dart';
 import '../../services/layout.dart';
 import '../../services/scm_service.dart';
 import '../../services/search_view.dart';
+import '../../services/todo_tree.dart';
+import '../../todo_tree/ide_todo_tree_view.dart';
 import '../contributions.dart';
 import '../options.dart';
 import '../services.dart';
@@ -105,6 +107,7 @@ class SideBarPart extends StatelessWidget {
     final scm = services.get<ScmService>();
     final chat = services.get<ChatService>();
     final search = services.get<SearchViewService>();
+    final todoTree = services.get<TodoTreeService>();
     final debugView = services.get<DebugViewService>();
     return switch (layout.view) {
       IdeSideView.explorer => ExplorerViewPart(options: options),
@@ -131,6 +134,9 @@ class SideBarPart extends StatelessWidget {
         host: workspace,
         session: scm.session,
         notifications: workspace.notifications,
+        onRescanRepositories: workspace.hasFolder
+            ? workspace.rescanRepositories
+            : null,
         islands: WorkbenchStyle.islands,
         ai: options.commitMessage,
         onAsk: chat.canAsk ? chat.ask : null,
@@ -177,16 +183,22 @@ class SideBarPart extends StatelessWidget {
           hunks: scm.hunks,
           changelists: scm.changelists,
           onShowDiff: (files, index) => scm.session.log.showDiff(files, index),
-          onOpenAt: (path, line) {
-            scm.leaveGitLog();
-            return editors.open(
-              path,
-              line: line,
-              center: true,
-              focusEditor: true,
-            );
-          },
         ),
+      ),
+      IdeSideView.todoTree => IdeTodoTreeView(
+        key: todoTree.viewKey,
+        controller: todoTree.controller,
+        root: workspace.root,
+        roots: workspace.roots,
+        onOpen: (path, range, {required focusEditor}) => editors.open(
+          path,
+          range: range,
+          select: true,
+          center: true,
+          focusEditor: focusEditor,
+        ),
+        onUpdateTags: todoTree.setTags,
+        onResetTags: todoTree.resetTags,
       ),
       IdeSideView.debug => switch (debugView.service) {
         final debug? => DebugView(

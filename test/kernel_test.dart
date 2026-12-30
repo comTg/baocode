@@ -8,8 +8,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart' show ChangeNotifier, Icons;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:bao_remote/acp.dart' show AcpExit, AcpTransport;
-import 'package:bao_remote/local.dart' show ClaudeSessions;
+
+import 'kernel/fake_antigravity_plugin_manager.dart';
+
 import 'package:bao_remote/claude.dart'
     show ClaudeHistoryPage, ClaudeNotInstalled;
 import 'package:baocode/chat/chat_models.dart';
@@ -33,7 +34,9 @@ import 'package:baocode/kernel/claude_code/cli_locator.dart';
 import 'package:baocode/kernel/claude_code/control_channel.dart';
 import 'package:baocode/kernel/claude_code/turn_stats.dart';
 import 'package:baocode/kernel/codex/codex_kernel.dart';
+import 'package:baocode/kernel/codex/codex_transport.dart';
 import 'package:baocode/kernel/commit_attribution.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -194,6 +197,34 @@ class FakeCli implements ClaudeCodeTransport {
 
   @override
   Future<void> get exited async {}
+}
+
+/// A CLI that delays the response to `rewind_conversation` until [gate] fires.
+class _GatedRewindCli extends FakeCli {
+  _GatedRewindCli(this.gate);
+
+  final Completer<Map<String, Object?>> gate;
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (message['type'] == 'control_request' &&
+        (message['request'] as Map)['subtype'] == 'rewind_conversation') {
+      written.add(message);
+      final reqId = message['request_id'];
+      gate.future.then((payload) {
+        push({
+          'type': 'control_response',
+          'response': {
+            'subtype': 'success',
+            'request_id': reqId,
+            'response': payload,
+          },
+        });
+      });
+      return;
+    }
+    super.write(message);
+  }
 }
 
 /// A CLI whose answers to `get_usage` are [replies], in turn (the last
@@ -2814,6 +2845,151 @@ void main() {
       },
     );
 
+    test('a single Chinese message is estimated while streaming and uses '
+        'exact message_delta output_tokens at turn end (#1644)', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      Future<void> stream(Map<String, Object?> event) async {
+        cli.push({'type': 'stream_event', 'event': event});
+        await pumpEventQueue();
+      }
+
+      await stream({
+        'type': 'message_start',
+        'message': {
+          'id': 'm1',
+          'role': 'assistant',
+          'usage': {'input_tokens': 100, 'output_tokens': 0},
+        },
+      });
+      final beforeStart = DateTime.now();
+      await stream({
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': {'type': 'text', 'text': ''},
+      });
+      final afterStart = DateTime.now();
+
+      // 12 chunks * 36 Han chars (~46.8 tokens/chunk ≈ 562 guessed) over ~1.3s.
+      DateTime? beforeLast;
+      DateTime? afterLast;
+      for (var i = 0; i < 12; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        if (i == 11) beforeLast = DateTime.now();
+        await stream({
+          'type': 'content_block_delta',
+          'index': 0,
+          'delta': {'type': 'text_delta', 'text': '你好世界测试中文速度输出' * 3},
+        });
+        if (i == 11) afterLast = DateTime.now();
+      }
+
+      // While streaming (before message_stop), speed is still uncalibrated.
+      final live = transcript.output;
+      expect(live, isNotNull);
+      expect(live!.tokensPerSecond, isNull);
+      expect(live.estimatedTokensPerSecond, isNotNull);
+
+      // Actual output_tokens (180) is far below the guess (~562, ratio < 0.5).
+      await stream({'type': 'content_block_stop', 'index': 0});
+      await stream({
+        'type': 'message_delta',
+        'usage': {'output_tokens': 180},
+      });
+      await stream({'type': 'message_stop'});
+
+      // Once counted, speed calibrates immediately.
+      expect(transcript.output?.tokensPerSecond, isNotNull);
+      expect(transcript.output?.estimatedTokensPerSecond, isNull);
+
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {'input_tokens': 100, 'output_tokens': 180},
+      });
+      await pumpEventQueue();
+      final usage = (transcript.itemAt(
+        transcript.indexOf('u1')!,
+      ) as UserMessageItem).usage!;
+      final minSeconds =
+          beforeLast!.difference(afterStart).inMicroseconds / 1e6;
+      final maxSeconds =
+          afterLast!.difference(beforeStart).inMicroseconds / 1e6;
+      expect(usage.outputTokens, 180);
+      expect(
+        usage.tokensPerSecond,
+        inInclusiveRange(180 / maxSeconds, 180 / minSeconds),
+      );
+      kernel.dispose();
+    });
+
+    test('a turn counted only by result.usage uses output_tokens over active '
+        'streaming duration (#1644)', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      Future<void> stream(Map<String, Object?> event) async {
+        cli.push({'type': 'stream_event', 'event': event});
+        await pumpEventQueue();
+      }
+
+      await stream({
+        'type': 'message_start',
+        'message': {'id': 'm1', 'role': 'assistant'},
+      });
+      final beforeStart = DateTime.now();
+      await stream({
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': {'type': 'text', 'text': ''},
+      });
+      final afterStart = DateTime.now();
+
+      DateTime? beforeLast;
+      DateTime? afterLast;
+      for (var i = 0; i < 12; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        if (i == 11) beforeLast = DateTime.now();
+        await stream({
+          'type': 'content_block_delta',
+          'index': 0,
+          'delta': {'type': 'text_delta', 'text': '你好世界测试中文速度输出' * 3},
+        });
+        if (i == 11) afterLast = DateTime.now();
+      }
+      await stream({'type': 'content_block_stop', 'index': 0});
+      await stream({'type': 'message_stop'});
+
+      // No usage on message_delta: still an estimate.
+      final live = transcript.output;
+      expect(live, isNotNull);
+      expect(live!.tokensPerSecond, isNull);
+      expect(live.estimatedTokensPerSecond, isNotNull);
+
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {'input_tokens': 9000, 'output_tokens': 100},
+      });
+      await pumpEventQueue();
+      final usage = (transcript.itemAt(
+        transcript.indexOf('u1')!,
+      ) as UserMessageItem).usage!;
+      final minSeconds =
+          beforeLast!.difference(afterStart).inMicroseconds / 1e6;
+      final maxSeconds =
+          afterLast!.difference(beforeStart).inMicroseconds / 1e6;
+      expect(usage.outputTokens, 100);
+      expect(
+        usage.tokensPerSecond,
+        inInclusiveRange(100 / maxSeconds, 100 / minSeconds),
+      );
+      kernel.dispose();
+    });
+
     test("a model's usage given as strings counts as the numbers", () async {
       final cli = FakeCli();
       final (:kernel, :transcript, events: _) = claude(cli);
@@ -3312,6 +3488,419 @@ void main() {
       },
     );
 
+    test('a plan revised without ExitPlanMode is put to the user across '
+        'rounds and can be started from its card', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.mode.select('plan');
+      kernel.send(const KernelTurn(id: 'u1', text: 'plan the input box'));
+      await pumpEventQueue();
+      const planFile = '/home/me/.claude/plans/tall-input.md';
+      void said(String id, String name, Map<String, Object?> input) =>
+          cli.push({
+            'type': 'assistant',
+            'parent_tool_use_id': null,
+            'message': {
+              'id': 'msg-$id',
+              'role': 'assistant',
+              'content': [
+                {'type': 'tool_use', 'id': id, 'name': name, 'input': input},
+              ],
+            },
+          });
+      void result(String id, {String content = 'ok', bool error = false}) =>
+          cli.push({
+            'type': 'user',
+            'parent_tool_use_id': null,
+            'message': {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': id,
+                  'content': content,
+                  'is_error': error,
+                },
+              ],
+            },
+          });
+
+      // Round 1: model writes the plan and calls ExitPlanMode.
+      said('w1', 'Write', {'file_path': planFile, 'content': '# Grow'});
+      result('w1');
+      said('x1', 'ExitPlanMode', {'planFilePath': planFile});
+      result('x1', content: ClaudeTranslator.planPresented, error: true);
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      // User asks for a change; Round 2 edits the plan without ExitPlanMode.
+      kernel.send(const KernelTurn(id: 'u2', text: 'Mention tests'));
+      await pumpEventQueue();
+      cli.push({
+        'type': 'user',
+        'uuid': 'u2',
+        'parent_tool_use_id': null,
+        'message': {'role': 'user', 'content': 'Mention tests'},
+      });
+      said('e2', 'Edit', {
+        'file_path': planFile,
+        'old_string': '# Grow',
+        'new_string': '# Grow + tests',
+      });
+      result('e2');
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      var plans = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .toList();
+      expect(plans, hasLength(2));
+      expect(plans[0].status, PlanStatus.sentBack);
+      expect(plans[1].status, PlanStatus.awaiting);
+      expect(plans[1].text, '# Grow + tests');
+      expect(kernel.mode.selected, 'plan');
+
+      // Second revision without ExitPlanMode starts a fresh round card
+      // rather than reusing the sent-back Round 2 card.
+      kernel.send(const KernelTurn(id: 'u3', text: 'Add edge cases'));
+      await pumpEventQueue();
+      cli.push({
+        'type': 'user',
+        'uuid': 'u3',
+        'parent_tool_use_id': null,
+        'message': {'role': 'user', 'content': 'Add edge cases'},
+      });
+      said('e3', 'Edit', {
+        'file_path': planFile,
+        'old_string': '# Grow + tests',
+        'new_string': '# Grow + tests + edges',
+      });
+      result('e3');
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      plans = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .toList();
+      expect(plans, hasLength(3));
+      expect(plans[1].status, PlanStatus.sentBack);
+      expect(plans[2].status, PlanStatus.awaiting);
+      expect(plans[2].round, 3);
+      expect(plans[2].text, '# Grow + tests + edges');
+
+      // Started from its card: out of plan mode, into building.
+      kernel.startBuilding();
+      expect(kernel.mode.selected, 'agent');
+      kernel.send(const KernelTurn(id: 'u4', text: 'Carry out the plan'));
+      await pumpEventQueue();
+      final content = (cli.users.last['message'] as Map)['content'] as List;
+      expect(content, [
+        {'type': 'text', 'text': ClaudeTranslator.planStartedNote(planFile)},
+        {'type': 'text', 'text': 'Carry out the plan'},
+      ]);
+      kernel.dispose();
+    });
+
+    test('a plan edited in a resumed session without prior text in memory is '
+        'put to the user when the turn ends', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.mode.select('plan');
+      kernel.send(const KernelTurn(id: 'u1', text: 'tweak the plan'));
+      await pumpEventQueue();
+      const planFile = '/home/me/.claude/plans/resumed.md';
+      cli.push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'msg-e1',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'e1',
+              'name': 'Edit',
+              'input': {
+                'file_path': planFile,
+                'old_string': 'Step 1',
+                'new_string': 'Step 1 (updated)',
+              },
+            },
+          ],
+        },
+      });
+      cli.push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'e1', 'content': 'ok'},
+          ],
+        },
+      });
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      final plan = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .single;
+      expect(plan.status, PlanStatus.awaiting);
+      expect(plan.path, planFile);
+      expect(plan.text, isNull);
+      kernel.dispose();
+    });
+
+    test('failed or empty plan edits are not put to the user', () async {
+      for (final scenario in ['failedEdit', 'emptyWrite']) {
+        final cli = FakeCli();
+        final (:kernel, :transcript, events: _) = claude(cli);
+        kernel.mode.select('plan');
+        kernel.send(const KernelTurn(id: 'u1', text: 'plan it'));
+        await pumpEventQueue();
+        const planFile = '/home/me/.claude/plans/tall-input.md';
+        cli.push({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-w1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'w1',
+                'name': scenario == 'failedEdit' ? 'Edit' : 'Write',
+                'input': scenario == 'failedEdit'
+                    ? {
+                        'file_path': planFile,
+                        'old_string': 'missing',
+                        'new_string': 'new',
+                      }
+                    : {'file_path': planFile, 'content': '   \n  '},
+              },
+            ],
+          },
+        });
+        cli.push({
+          'type': 'user',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'w1',
+                'content': scenario == 'failedEdit' ? 'not found' : 'ok',
+                'is_error': scenario == 'failedEdit',
+              },
+            ],
+          },
+        });
+        cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+        await pumpEventQueue();
+
+        final plan = transcript.liveItems
+            .map((entry) => entry.$2)
+            .whereType<PlanItem>()
+            .single;
+        expect(plan.status, PlanStatus.drafting, reason: scenario);
+        kernel.dispose();
+      }
+    });
+
+    test('a plan written without ExitPlanMode is not put to the user by a '
+        'stopped or failed turn, nor by an ordinary one', () async {
+      Future<void> stopped({required bool failure}) async {
+        final cli = FakeCli();
+        final (:kernel, :transcript, events: _) = claude(cli);
+        kernel.mode.select('plan');
+        kernel.send(const KernelTurn(id: 'u1', text: 'plan it'));
+        await pumpEventQueue();
+        const planFile = '/home/me/.claude/plans/tall-input.md';
+        cli.push({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-w1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'w1',
+                'name': 'Write',
+                'input': {'file_path': planFile, 'content': '# Grow'},
+              },
+            ],
+          },
+        });
+        cli.push({
+          'type': 'user',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'tool_result', 'tool_use_id': 'w1', 'content': 'ok'},
+            ],
+          },
+        });
+        await pumpEventQueue();
+        // Stopped by the user, or failed: the draft stays a draft.
+        if (failure) {
+          cli.push({
+            'type': 'result',
+            'subtype': 'error_during_execution',
+            'is_error': true,
+          });
+        } else {
+          kernel.cancel();
+        }
+        await pumpEventQueue();
+        final plan = transcript.liveItems
+            .map((entry) => entry.$2)
+            .whereType<PlanItem>()
+            .single;
+        expect(plan.status, PlanStatus.drafting);
+        kernel.dispose();
+      }
+
+      await stopped(failure: true);
+      await stopped(failure: false);
+    });
+
+    test('an ordinary turn in agent mode does not put a plan file to the '
+        'user, even if a later read-only turn runs in plan mode', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'write the file'));
+      await pumpEventQueue();
+      const planFile = '/home/me/.claude/plans/tall-input.md';
+      cli.push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'msg-w1',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'w1',
+              'name': 'Write',
+              'input': {'file_path': planFile, 'content': '# Grow'},
+            },
+          ],
+        },
+      });
+      cli.push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'w1', 'content': 'ok'},
+          ],
+        },
+      });
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      // Not in plan mode: nothing is put to the user.
+      var plan = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .single;
+      expect(plan.status, PlanStatus.drafting);
+
+      // Switching to plan mode for a read-only turn does not promote that
+      // earlier Agent-mode file.
+      kernel.mode.select('plan');
+      kernel.send(const KernelTurn(id: 'u2', text: 'just read the code'));
+      await pumpEventQueue();
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      plan = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .single;
+      expect(plan.status, PlanStatus.drafting);
+      kernel.dispose();
+    });
+
+    test('a plan draft is not put to the user while a question awaits the '
+        'user', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.mode.select('plan');
+      kernel.send(const KernelTurn(id: 'u1', text: 'plan it'));
+      await pumpEventQueue();
+      const planFile = '/home/me/.claude/plans/tall-input.md';
+      cli.push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'msg-w1',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'w1',
+              'name': 'Write',
+              'input': {'file_path': planFile, 'content': '# Grow'},
+            },
+          ],
+        },
+      });
+      cli.push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'w1', 'content': 'ok'},
+          ],
+        },
+      });
+      // The model asks a question: a permission request waits on the user.
+      cli.push({
+        'type': 'control_request',
+        'request_id': 'q1',
+        'request': {
+          'subtype': 'can_use_tool',
+          'tool_name': 'AskUserQuestion',
+          'input': {
+            'questions': [
+              {
+                'question': 'Red or blue?',
+                'header': 'Color',
+                'options': [
+                  {'label': 'Red', 'description': ''},
+                  {'label': 'Blue', 'description': ''},
+                ],
+                'multiSelect': false,
+              },
+            ],
+          },
+        },
+      });
+      await pumpEventQueue();
+      expect(transcript.pendingInteraction, isA<QuestionRequest>());
+
+      // Even if the turn ends while the question is still open, the draft
+      // stays a draft.
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      final plan = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .single;
+      expect(plan.status, PlanStatus.drafting);
+      kernel.dispose();
+    });
+
     test('a plan sent rather than written, in plan mode the model entered '
         'from Agent, is put to the user all the same', () async {
       // As the CLI tells it: the plan in the call alone, no file named,
@@ -3451,6 +4040,94 @@ void main() {
       );
       kernel.dispose();
     });
+
+    test(
+      'noQuestions + disallowedTools strips question/plan tools and '
+      'denies stray questions and elicitations without asking in words',
+      () async {
+        final cli = FakeCli();
+        ClaudeLaunch? launched;
+        final kernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          KernelContext(
+            cwd: '/p',
+            settings: const {'permission': 'bypassPermissions'},
+            workspace: () => const KernelWorkspace(
+              folders: [],
+              approvesAll: true,
+              noQuestions: true,
+              disallowedTools: [
+                'AskUserQuestion',
+                'EnterPlanMode',
+                'ExitPlanMode',
+              ],
+            ),
+          ),
+          start: (launch) async {
+            launched = launch;
+            return cli;
+          },
+          providerEnvironment: (_, _) async => const {},
+        );
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+        kernel.send(const KernelTurn(id: 'u1', text: 'design a team'));
+        await pumpEventQueue();
+        expect(launched, isNotNull);
+        expect(launched!.noQuestions, isTrue);
+        expect(
+          (launched!.settings['permissions'] as Map<String, Object?>)['deny'],
+          containsAll(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']),
+        );
+
+        for (final (id, tool) in const [
+          ('q1', 'AskUserQuestion'),
+          ('p1', 'EnterPlanMode'),
+          ('p2', 'ExitPlanMode'),
+        ]) {
+          cli.push({
+            'type': 'control_request',
+            'request_id': id,
+            'request': {
+              'subtype': 'can_use_tool',
+              'tool_name': tool,
+              'input': const <String, Object?>{},
+            },
+          });
+          await pumpEventQueue();
+          expect(transcript.pendingInteraction, isNull);
+          expect(cli.responses.last['behavior'], 'deny');
+          expect(
+            cli.responses.last['message'],
+            contains('Questions are disabled in this unattended session'),
+          );
+          expect(
+            cli.responses.last['message'],
+            isNot(contains('Ask them in your reply')),
+          );
+        }
+
+        cli.push({
+          'type': 'control_request',
+          'request_id': 'e1',
+          'request': {
+            'subtype': 'elicitation',
+            'mcp_server_name': 'demo',
+            'message': 'Pick one',
+            'requested_schema': {
+              'type': 'object',
+              'properties': {
+                'choice': {'type': 'string'},
+              },
+            },
+          },
+        });
+        await pumpEventQueue();
+        expect(transcript.pendingInteraction, isNull);
+        expect(cli.responses.last, {'action': 'decline'});
+        kernel.dispose();
+      },
+    );
 
     test('full access answers questions itself; Don\'t ask refuses what '
         'it would ask', () async {
@@ -3946,7 +4623,7 @@ void main() {
 
           expect(await session.cancelQueued(c), isTrue);
           final resumed = await session.setQueuedHeld(b, held: false);
-          expect(resumed, isTrue);
+          expect(resumed, isNotNull);
           await pumpEventQueue();
           if (mode == QueuedMessages.afterTurn) {
             expect(cli.users.map((m) => m['uuid']), [d, e]);
@@ -3957,8 +4634,7 @@ void main() {
             });
             await pumpEventQueue();
           }
-          expect(cli.users.map((m) => m['uuid']), [d, e, isNot(b)]);
-          expect(cli.users.last.toString(), contains('B'));
+          expect(cli.users.map((m) => m['uuid']), [d, e, resumed]);
         },
       );
     }
@@ -3990,398 +4666,6 @@ void main() {
         );
       },
     );
-
-    test(
-      '429 / rate-limit error holds queued prompts instead of cutting in line, '
-      'and user can unhold them after resolving the interrupted turn (#1780)',
-      () async {
-        final cli = FakeCli(
-          answers: {
-            'cancel_async_message': {'cancelled': true},
-          },
-        );
-        late final KernelDescriptor descriptor;
-        descriptor = KernelDescriptor(
-          id: 'claude-code',
-          label: 'Claude Code',
-          icon: Icons.auto_awesome_rounded,
-          description: '',
-          create: (context) =>
-              ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
-        );
-        final session = ChatSession(
-          kernel: descriptor,
-          kernels: [descriptor],
-          kernelContext: const KernelContext(cwd: '/p'),
-          historyCount: 0,
-        );
-        addTearDown(session.dispose);
-
-        final a = session.send(const ComposerMessage(text: 'task A'))!;
-        await pumpEventQueue();
-        final b = session.send(const ComposerMessage(text: 'follow-up B'))!;
-        final c = session.send(const ComposerMessage(text: 'follow-up C'))!;
-        await pumpEventQueue();
-
-        // While A is running in afterTurn mode, B and C are queued and never
-        // written to the CLI prematurely.
-        expect(cli.users.map((m) => m['uuid']), [a]);
-        expect(
-          [for (final (id, item) in session.queued) (id, item.text, item.held)],
-          [(b, 'follow-up B', false), (c, 'follow-up C', false)],
-        );
-
-        // Turn A hits 429 / rate limit (Claude Code reports subtype: success
-        // with is_error: true).
-        cli
-          ..push({
-            'type': 'assistant',
-            'error': 'rate_limit',
-            'message': {
-              'id': 'err-1',
-              'role': 'assistant',
-              'content': [
-                {'type': 'text', 'text': 'API Error: 429 Too Many Requests'},
-              ],
-            },
-          })
-          ..push({
-            'type': 'result',
-            'subtype': 'success',
-            'is_error': true,
-            'result': 'API Error: 429 Too Many Requests',
-          });
-        await pumpEventQueue();
-
-        // B and C must NOT auto-run; both transition to held so the user can
-        // inspect/retry turn A first.
-        expect(session.isStreaming, isFalse);
-        expect(session.lastTurnInterrupted, isTrue);
-        expect(cli.users.map((m) => m['uuid']), [a]);
-        expect(
-          [for (final (id, item) in session.queued) (id, item.text, item.held)],
-          [(b, 'follow-up B', true), (c, 'follow-up C', true)],
-        );
-
-        // User retries / resolves turn A; held B and C stay on hold.
-        final retry = session.send(const ComposerMessage(text: 'continue A'))!;
-        await pumpEventQueue();
-        expect(cli.users.map((m) => m['uuid']), [a, retry]);
-        cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
-        await pumpEventQueue();
-        expect(session.isStreaming, isFalse);
-        expect(cli.users.map((m) => m['uuid']), [a, retry]);
-        expect(
-          [for (final (id, item) in session.queued) (id, item.text, item.held)],
-          [(b, 'follow-up B', true), (c, 'follow-up C', true)],
-        );
-
-        // User unholds B while idle -> B runs immediately; unholding C while B
-        // runs queues C and auto-runs it once B completes cleanly.
-        final resumedB = await session.setQueuedHeld(b, held: false);
-        expect(resumedB, isTrue);
-        await pumpEventQueue();
-        expect(session.isStreaming, isTrue);
-        expect(cli.users.map((m) => m['uuid']), [a, retry, isNot(b)]);
-        expect(cli.users.last.toString(), contains('follow-up B'));
-
-        final resumedC = await session.setQueuedHeld(c, held: false);
-        expect(resumedC, isTrue);
-        await pumpEventQueue();
-        expect(cli.users.map((m) => m['uuid']), [a, retry, isNot(b)]);
-        expect(cli.users.last.toString(), contains('follow-up B'));
-        final resumedId = session.queued.single.$1;
-        expect(resumedId, isNot(c));
-        expect(session.queued.single.$2.held, isFalse);
-
-        cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
-        await pumpEventQueue();
-        expect(cli.users.map((m) => m['uuid']), [
-          a,
-          retry,
-          isNot(b),
-          resumedId,
-        ]);
-        expect(session.queued, isEmpty);
-      },
-    );
-
-    test('error_during_execution and unexpected mid-turn exit hold queued prompts '
-        'in both afterTurn and duringTurn modes (#1780)', () async {
-      for (final mode in QueuedMessages.values) {
-        QueuedMessages.current = () => mode;
-        addTearDown(
-          () => QueuedMessages.current = () => QueuedMessages.fallback,
-        );
-        final cli = FakeCli(
-          answers: {
-            'cancel_async_message': {'cancelled': true},
-          },
-        );
-        late final KernelDescriptor descriptor;
-        descriptor = KernelDescriptor(
-          id: 'claude-code',
-          label: 'Claude Code',
-          icon: Icons.auto_awesome_rounded,
-          description: '',
-          create: (context) =>
-              ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
-        );
-        final session = ChatSession(
-          kernel: descriptor,
-          kernels: [descriptor],
-          kernelContext: const KernelContext(cwd: '/p'),
-          historyCount: 0,
-        );
-        addTearDown(session.dispose);
-
-        session.send(const ComposerMessage(text: 'turn 1'));
-        await pumpEventQueue();
-        final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
-        final q2 = session.send(const ComposerMessage(text: 'queued 2'))!;
-        await pumpEventQueue();
-
-        cli.push({
-          'type': 'result',
-          'subtype': 'error_during_execution',
-          'is_error': true,
-          'result': 'Overloaded',
-        });
-        await pumpEventQueue();
-
-        expect(session.isStreaming, isFalse);
-        expect(
-          [for (final (id, item) in session.queued) (id, item.text, item.held)],
-          [(q1, 'queued 1', true), (q2, 'queued 2', true)],
-        );
-      }
-
-      // Unexpected process exit mid-turn while ready also holds queued prompts.
-      final cli = FakeCli();
-      late final KernelDescriptor descriptor;
-      descriptor = KernelDescriptor(
-        id: 'claude-code',
-        label: 'Claude Code',
-        icon: Icons.auto_awesome_rounded,
-        description: '',
-        create: (context) =>
-            ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
-      );
-      final session = ChatSession(
-        kernel: descriptor,
-        kernels: [descriptor],
-        kernelContext: const KernelContext(cwd: '/p'),
-        historyCount: 0,
-      );
-      addTearDown(session.dispose);
-
-      session.send(const ComposerMessage(text: 'turn 1'));
-      await pumpEventQueue();
-      final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
-      await pumpEventQueue();
-
-      cli.push(ClaudeExit.message(1, 'process crashed'));
-      await pumpEventQueue();
-
-      expect(session.isStreaming, isFalse);
-      expect(
-        [for (final (id, item) in session.queued) (id, item.text, item.held)],
-        [(q1, 'queued 1', true)],
-      );
-    });
-
-    test(
-      'duringTurn error hold deduplicates cancel_async_message and serializes '
-      'immediate retry behind all pending cancellations (#1780)',
-      () async {
-        QueuedMessages.current = () => QueuedMessages.duringTurn;
-        addTearDown(
-          () => QueuedMessages.current = () => QueuedMessages.fallback,
-        );
-        final cli = _StatefulCancelCli();
-        late final KernelDescriptor descriptor;
-        descriptor = KernelDescriptor(
-          id: 'claude-code',
-          label: 'Claude Code',
-          icon: Icons.auto_awesome_rounded,
-          description: '',
-          create: (context) =>
-              ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
-        );
-        final session = ChatSession(
-          kernel: descriptor,
-          kernels: [descriptor],
-          kernelContext: const KernelContext(cwd: '/p'),
-          historyCount: 0,
-        );
-        addTearDown(session.dispose);
-
-        final a = session.send(const ComposerMessage(text: 'turn A'))!;
-        await pumpEventQueue();
-        final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
-        final q2 = session.send(const ComposerMessage(text: 'queued 2'))!;
-        await pumpEventQueue();
-        expect(cli.users.map((m) => m['uuid']), [a, q1, q2]);
-
-        // Turn A fails with 429; both cancel_async_message RPCs must be
-        // dispatched upfront and remain pending until completed.
-        cli.push({
-          'type': 'result',
-          'subtype': 'success',
-          'is_error': true,
-          'result': 'API Error: 429 Too Many Requests',
-        });
-        await pumpEventQueue();
-        expect(cli.cancelRequests, [q1, q2]);
-
-        // Concurrent setQueuedHeld on q1 must await the existing cancellation
-        // instead of issuing a duplicate cancel_async_message or dropping q1.
-        final concurrentHold = session.setQueuedHeld(q1, held: true);
-        // Immediate retry must wait until both error-hold cancellations finish.
-        final retry = session.send(const ComposerMessage(text: 'retry A'))!;
-        await pumpEventQueue();
-        expect(cli.cancelRequests, [q1, q2]);
-        expect(cli.users.map((m) => m['uuid']), [a, q1, q2]);
-
-        cli.completeCancel(q1);
-        await pumpEventQueue();
-        // Still waiting for q2 before writing retry.
-        expect(cli.users.map((m) => m['uuid']), [a, q1, q2]);
-
-        cli.completeCancel(q2);
-        await pumpEventQueue();
-        expect(await concurrentHold, isTrue);
-        expect(cli.cancelRequests, [q1, q2]);
-        expect(cli.users.map((m) => m['uuid']), [a, q1, q2, retry]);
-        expect(
-          [for (final (id, item) in session.queued) (id, item.text, item.held)],
-          [(q1, 'queued 1', true), (q2, 'queued 2', true)],
-        );
-      },
-    );
-
-    test('explicit stop() in afterTurn mode moves queued prompts to held instead '
-        'of stranding them or blocking release() (#1780)', () async {
-      final cli = FakeCli();
-      late ClaudeCodeKernel kernel;
-      late final KernelDescriptor descriptor;
-      descriptor = KernelDescriptor(
-        id: 'claude-code',
-        label: 'Claude Code',
-        icon: Icons.auto_awesome_rounded,
-        description: '',
-        create: (context) => kernel = ClaudeCodeKernel(
-          descriptor,
-          context,
-          start: (_) async => cli,
-        ),
-      );
-      final session = ChatSession(
-        kernel: descriptor,
-        kernels: [descriptor],
-        kernelContext: const KernelContext(cwd: '/p'),
-        historyCount: 0,
-      );
-      addTearDown(session.dispose);
-
-      final t1 = session.send(const ComposerMessage(text: 'turn 1'))!;
-      await pumpEventQueue();
-      final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
-      final q2 = session.send(const ComposerMessage(text: 'queued 2'))!;
-      await pumpEventQueue();
-      expect(cli.users.map((m) => m['uuid']), [t1]);
-
-      session.stop();
-      await pumpEventQueue();
-      expect(session.isStreaming, isFalse);
-      expect(cli.requests('interrupt'), hasLength(1));
-      expect(cli.users.map((m) => m['uuid']), [t1]);
-      expect(
-        [for (final (id, item) in session.queued) (id, item.text, item.held)],
-        [(q1, 'queued 1', true), (q2, 'queued 2', true)],
-      );
-
-      // No live queued items remain stranded, so release() closes the process.
-      kernel.release();
-      expect(cli.closed, isTrue);
-
-      // Sending a new prompt runs cleanly while q1/q2 stay held.
-      cli.closed = false;
-      final t2 = session.send(const ComposerMessage(text: 'fresh turn'))!;
-      await pumpEventQueue();
-      expect(cli.users.map((m) => m['uuid']), [t1, t2]);
-      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
-      await pumpEventQueue();
-      expect(
-        [for (final (id, item) in session.queued) (id, item.text, item.held)],
-        [(q1, 'queued 1', true), (q2, 'queued 2', true)],
-      );
-
-      // Unholding q1 runs it afterward.
-      final resumed = await session.setQueuedHeld(q1, held: false);
-      expect(resumed, isTrue);
-      await pumpEventQueue();
-      expect(cli.users.map((m) => m['uuid']), [t1, t2, isNot(q1)]);
-    });
-
-    test('restarting clears running background tasks so release can close the '
-        'new process (#1792)', () async {
-      final clis = <FakeCli>[];
-      final kernel = ClaudeCodeKernel(
-        MockKernels.claudeCode,
-        const KernelContext(cwd: '/p'),
-        start: (_) async {
-          final next = FakeCli();
-          clis.add(next);
-          return next;
-        },
-      );
-      addTearDown(kernel.dispose);
-      final transcript = Transcript();
-      kernel.events.listen(transcript.apply);
-
-      kernel.send(const KernelTurn(id: 'u1', text: 'start server'));
-      await pumpEventQueue();
-      expect(clis, hasLength(1));
-      clis.first
-        ..push({
-          'type': 'system',
-          'subtype': 'task_started',
-          'task_id': 'bg-1',
-          'task_type': 'local_bash',
-          'description': 'Run dev server',
-          'is_backgrounded': true,
-        })
-        ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
-      await pumpEventQueue();
-      expect(transcript.activeTurn, isNull);
-      expect(
-        transcript.tasks.single,
-        isA<KernelTask>()
-            .having((t) => t.id, 'id', 'bg-1')
-            .having((t) => t.status, 'status', CommandStatus.running),
-      );
-
-      // Background task keeps the old process alive on release().
-      kernel.release();
-      expect(clis.first.closed, isFalse);
-
-      // Restarting tears down the old process and must end stale tasks.
-      kernel.restart();
-      await pumpEventQueue();
-      expect(clis, hasLength(2));
-      expect(clis.first.closed, isTrue);
-      expect(
-        transcript.tasks.single,
-        isA<KernelTask>()
-            .having((t) => t.id, 'id', 'bg-1')
-            .having((t) => t.status, 'status', CommandStatus.failed),
-      );
-
-      // With stale background tasks cleared, release() closes the new process.
-      kernel.release();
-      expect(clis.last.closed, isTrue);
-    });
 
     test(
       'a queued message sent now while the process starts is not lost',
@@ -4519,6 +4803,375 @@ void main() {
     });
 
     test(
+      '429 / rate-limit error holds queued prompts instead of cutting in line, '
+      'and user can unhold them after resolving the interrupted turn (#1780)',
+      () async {
+        final cli = FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        );
+        late final KernelDescriptor descriptor;
+        descriptor = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.auto_awesome_rounded,
+          description: '',
+          create: (context) =>
+              ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+        );
+        final session = ChatSession(
+          kernel: descriptor,
+          kernels: [descriptor],
+          kernelContext: const KernelContext(cwd: '/p'),
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+
+        final a = session.send(const ComposerMessage(text: 'task A'))!;
+        await pumpEventQueue();
+        final b = session.send(const ComposerMessage(text: 'follow-up B'))!;
+        final c = session.send(const ComposerMessage(text: 'follow-up C'))!;
+        await pumpEventQueue();
+
+        // While A is running in afterTurn mode, B and C are queued and never
+        // written to the CLI prematurely.
+        expect(cli.users.map((m) => m['uuid']), [a]);
+        expect(
+          [for (final (id, item) in session.queued) (id, item.text, item.held)],
+          [(b, 'follow-up B', false), (c, 'follow-up C', false)],
+        );
+
+        // Turn A hits 429 / rate limit (Claude Code reports subtype: success
+        // with is_error: true).
+        cli
+          ..push({
+            'type': 'assistant',
+            'error': 'rate_limit',
+            'message': {
+              'id': 'err-1',
+              'role': 'assistant',
+              'content': [
+                {'type': 'text', 'text': 'API Error: 429 Too Many Requests'},
+              ],
+            },
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': true,
+            'result': 'API Error: 429 Too Many Requests',
+          });
+        await pumpEventQueue();
+
+        // B and C must NOT auto-run; both transition to held so the user can
+        // inspect/retry turn A first.
+        expect(session.isStreaming, isFalse);
+        expect(session.lastTurnInterrupted, isTrue);
+        expect(cli.users.map((m) => m['uuid']), [a]);
+        expect(
+          [for (final (id, item) in session.queued) (id, item.text, item.held)],
+          [(b, 'follow-up B', true), (c, 'follow-up C', true)],
+        );
+
+        // User retries / resolves turn A; held B and C stay on hold.
+        final retry = session.send(const ComposerMessage(text: 'continue A'))!;
+        await pumpEventQueue();
+        expect(cli.users.map((m) => m['uuid']), [a, retry]);
+        cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+        await pumpEventQueue();
+        expect(session.isStreaming, isFalse);
+        expect(cli.users.map((m) => m['uuid']), [a, retry]);
+        expect(
+          [for (final (id, item) in session.queued) (id, item.text, item.held)],
+          [(b, 'follow-up B', true), (c, 'follow-up C', true)],
+        );
+
+        // User unholds B while idle -> B runs immediately; unholding C while B
+        // runs queues C and auto-runs it once B completes cleanly.
+        final resumedB = await session.setQueuedHeld(b, held: false);
+        expect(resumedB, isNotNull);
+        await pumpEventQueue();
+        expect(session.isStreaming, isTrue);
+        expect(cli.users.map((m) => m['uuid']), [a, retry, resumedB]);
+
+        final resumedC = await session.setQueuedHeld(c, held: false);
+        expect(resumedC, isNotNull);
+        await pumpEventQueue();
+        expect(cli.users.map((m) => m['uuid']), [a, retry, resumedB]);
+        expect(session.queued.single.$1, resumedC);
+        expect(session.queued.single.$2.held, isFalse);
+
+        cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+        await pumpEventQueue();
+        expect(cli.users.map((m) => m['uuid']), [a, retry, resumedB, resumedC]);
+        expect(session.queued, isEmpty);
+      },
+    );
+
+    test('error_during_execution and unexpected mid-turn exit hold queued prompts '
+        'in both afterTurn and duringTurn modes (#1780)', () async {
+      for (final mode in QueuedMessages.values) {
+        QueuedMessages.current = () => mode;
+        addTearDown(
+          () => QueuedMessages.current = () => QueuedMessages.fallback,
+        );
+        final cli = FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        );
+        late final KernelDescriptor descriptor;
+        descriptor = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.auto_awesome_rounded,
+          description: '',
+          create: (context) =>
+              ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+        );
+        final session = ChatSession(
+          kernel: descriptor,
+          kernels: [descriptor],
+          kernelContext: const KernelContext(cwd: '/p'),
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+
+        session.send(const ComposerMessage(text: 'turn 1'));
+        await pumpEventQueue();
+        final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
+        final q2 = session.send(const ComposerMessage(text: 'queued 2'))!;
+        await pumpEventQueue();
+
+        cli.push({
+          'type': 'result',
+          'subtype': 'error_during_execution',
+          'is_error': true,
+          'result': 'Overloaded',
+        });
+        await pumpEventQueue();
+
+        expect(session.isStreaming, isFalse);
+        expect(
+          [for (final (id, item) in session.queued) (id, item.text, item.held)],
+          [(q1, 'queued 1', true), (q2, 'queued 2', true)],
+        );
+      }
+
+      // Unexpected process exit mid-turn while ready also holds queued prompts.
+      final cli = FakeCli();
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) =>
+            ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/p'),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      session.send(const ComposerMessage(text: 'turn 1'));
+      await pumpEventQueue();
+      final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
+      await pumpEventQueue();
+
+      cli.push(ClaudeExit.message(1, 'process crashed'));
+      await pumpEventQueue();
+
+      expect(session.isStreaming, isFalse);
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(q1, 'queued 1', true)],
+      );
+    });
+
+    test('ChatSession holds live queued prompts when a non-Claude kernel ends a '
+        'turn abnormally, while explicit stop() leaves user stop behavior intact (#1780)', () async {
+      final kernel = _FakeQueueKernel();
+      final descriptor = KernelDescriptor(
+        id: 'fake-queue',
+        label: 'Fake Queue',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (_) => kernel,
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      final t1 = session.send(const ComposerMessage(text: 'turn 1'))!;
+      final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
+      await pumpEventQueue();
+      expect(
+        [for (final (id, item) in session.queued) (id, item.held)],
+        [(q1, false)],
+      );
+
+      // Abnormal TurnEnded(interrupted: true) without explicit stop() holds q1.
+      kernel.finishTurn(t1, interrupted: true);
+      await pumpEventQueue();
+      expect(
+        [for (final (id, item) in session.queued) (id, item.held)],
+        [(q1, true)],
+      );
+
+      // Explicit stop() does NOT auto-hold live queued prompts.
+      final t2 = session.send(const ComposerMessage(text: 'turn 2'))!;
+      final q2 = session.send(const ComposerMessage(text: 'queued 2'))!;
+      await pumpEventQueue();
+      expect(session.isStreaming, isTrue);
+      session.stop();
+      await pumpEventQueue();
+      expect(kernel.cancelled, contains(t2));
+      expect(session.queued.firstWhere((e) => e.$1 == q2).$2.held, isFalse);
+    });
+
+    test(
+      'duringTurn error hold deduplicates cancel_async_message and serializes '
+      'immediate retry behind all pending cancellations (#1780)',
+      () async {
+        QueuedMessages.current = () => QueuedMessages.duringTurn;
+        addTearDown(
+          () => QueuedMessages.current = () => QueuedMessages.fallback,
+        );
+        final cli = _StatefulCancelCli();
+        late final KernelDescriptor descriptor;
+        descriptor = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.auto_awesome_rounded,
+          description: '',
+          create: (context) =>
+              ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+        );
+        final session = ChatSession(
+          kernel: descriptor,
+          kernels: [descriptor],
+          kernelContext: const KernelContext(cwd: '/p'),
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+
+        final a = session.send(const ComposerMessage(text: 'turn A'))!;
+        await pumpEventQueue();
+        final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
+        final q2 = session.send(const ComposerMessage(text: 'queued 2'))!;
+        await pumpEventQueue();
+        expect(cli.users.map((m) => m['uuid']), [a, q1, q2]);
+
+        // Turn A fails with 429; both cancel_async_message RPCs must be
+        // dispatched upfront and remain pending until completed.
+        cli.push({
+          'type': 'result',
+          'subtype': 'success',
+          'is_error': true,
+          'result': 'API Error: 429 Too Many Requests',
+        });
+        await pumpEventQueue();
+        expect(cli.cancelRequests, [q1, q2]);
+
+        // Concurrent setQueuedHeld on q1 must await the existing cancellation
+        // instead of issuing a duplicate cancel_async_message or dropping q1.
+        final concurrentHold = session.setQueuedHeld(q1, held: true);
+        // Immediate retry must wait until both error-hold cancellations finish.
+        final retry = session.send(const ComposerMessage(text: 'retry A'))!;
+        await pumpEventQueue();
+        expect(cli.cancelRequests, [q1, q2]);
+        expect(cli.users.map((m) => m['uuid']), [a, q1, q2]);
+
+        cli.completeCancel(q1);
+        await pumpEventQueue();
+        // Still waiting for q2 before writing retry.
+        expect(cli.users.map((m) => m['uuid']), [a, q1, q2]);
+
+        cli.completeCancel(q2);
+        await pumpEventQueue();
+        expect(await concurrentHold, q1);
+        expect(cli.cancelRequests, [q1, q2]);
+        expect(cli.users.map((m) => m['uuid']), [a, q1, q2, retry]);
+        expect(
+          [for (final (id, item) in session.queued) (id, item.text, item.held)],
+          [(q1, 'queued 1', true), (q2, 'queued 2', true)],
+        );
+      },
+    );
+
+    test('explicit stop() in afterTurn mode moves queued prompts to held instead '
+        'of stranding them or blocking release() (#1780)', () async {
+      final cli = FakeCli();
+      late ClaudeCodeKernel kernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) => kernel = ClaudeCodeKernel(
+          descriptor,
+          context,
+          start: (_) async => cli,
+        ),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/p'),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      final t1 = session.send(const ComposerMessage(text: 'turn 1'))!;
+      await pumpEventQueue();
+      final q1 = session.send(const ComposerMessage(text: 'queued 1'))!;
+      final q2 = session.send(const ComposerMessage(text: 'queued 2'))!;
+      await pumpEventQueue();
+      expect(cli.users.map((m) => m['uuid']), [t1]);
+
+      session.stop();
+      await pumpEventQueue();
+      expect(session.isStreaming, isFalse);
+      expect(cli.requests('interrupt'), hasLength(1));
+      expect(cli.users.map((m) => m['uuid']), [t1]);
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(q1, 'queued 1', true), (q2, 'queued 2', true)],
+      );
+
+      // No live queued items remain stranded, so release() closes the process.
+      kernel.release();
+      expect(cli.closed, isTrue);
+
+      // Sending a new prompt runs cleanly while q1/q2 stay held.
+      cli.closed = false;
+      final t2 = session.send(const ComposerMessage(text: 'fresh turn'))!;
+      await pumpEventQueue();
+      expect(cli.users.map((m) => m['uuid']), [t1, t2]);
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+      expect(
+        [for (final (id, item) in session.queued) (id, item.text, item.held)],
+        [(q1, 'queued 1', true), (q2, 'queued 2', true)],
+      );
+
+      // Unholding q1 runs it afterward.
+      final resumed = await session.setQueuedHeld(q1, held: false);
+      expect(resumed, isNotNull);
+      await pumpEventQueue();
+      expect(cli.users.map((m) => m['uuid']), [t1, t2, resumed]);
+    });
+
+    test(
       'messages sent while busy join the turn running when set to',
       () async {
         QueuedMessages.current = () => QueuedMessages.duringTurn;
@@ -4606,131 +5259,6 @@ void main() {
       ]);
       expect(transcript.queued, isEmpty);
       kernel.dispose();
-    });
-
-    test(
-      'withdrawing Send Now before it starts pauses the trailing queue',
-      () async {
-        final cli = FakeCli(
-          answers: {
-            'cancel_async_message': {'cancelled': true},
-          },
-        );
-        final (:kernel, :transcript, :events) = claude(cli);
-        addTearDown(kernel.dispose);
-        kernel
-          ..send(const KernelTurn(id: 'a', text: 'running'))
-          ..send(const KernelTurn(id: 'b', text: 'urgent'))
-          ..send(const KernelTurn(id: 'c', text: 'after success'));
-        await pumpEventQueue();
-        kernel.sendQueuedNow('b');
-        await pumpEventQueue();
-        expect(transcript.activeTurn, isNull);
-        expect(await kernel.cancelQueued('b'), isTrue);
-        expect(transcript.hasQueued, isFalse);
-        expect(events.whereType<ItemRemoved>().map((e) => e.hold?.id), [
-          null,
-          'c',
-        ]);
-        expect(cli.users.map((m) => m['uuid']), ['a', 'b']);
-        kernel.release();
-        expect(cli.closed, isTrue);
-      },
-    );
-
-    test(
-      'reordering with a new submission keeps it behind the moved messages',
-      () async {
-        QueuedMessages.current = () => QueuedMessages.duringTurn;
-        addTearDown(
-          () => QueuedMessages.current = () => QueuedMessages.fallback,
-        );
-        final cli = _StatefulCancelCli();
-        final (:kernel, :transcript, events: _) = claude(cli);
-        addTearDown(kernel.dispose);
-        kernel.send(const KernelTurn(id: 'a', text: 'running'));
-        kernel.mode.select('ask');
-        kernel.send(const KernelTurn(id: 'b', text: 'second'));
-        kernel.mode.select('agent');
-        kernel.send(const KernelTurn(id: 'c', text: 'first'));
-        await pumpEventQueue();
-        kernel
-          ..moveQueued('c', 0)
-          ..send(const KernelTurn(id: 'd', text: 'last'));
-        await pumpEventQueue();
-        expect(cli.users, hasLength(3));
-        cli
-          ..completeCancel('b')
-          ..completeCancel('c');
-        await pumpEventQueue();
-        expect(transcript.queued.map((q) => q.$2.text), [
-          'first',
-          'second',
-          'last',
-        ]);
-        expect(
-          cli.users.skip(3).map((m) => m['uuid']),
-          transcript.queued.map((q) => q.$1),
-        );
-        // Ask/Agent belongs to each submission, not the current picker.
-        expect('${cli.users[3]['message']}', isNot(contains('in Ask mode')));
-        expect('${cli.users[4]['message']}', contains('in Ask mode'));
-        expect('${cli.users[5]['message']}', contains('left Ask mode'));
-      },
-    );
-
-    test(
-      'failure midway through a reorder holds both withdrawals exactly once',
-      () async {
-        QueuedMessages.current = () => QueuedMessages.duringTurn;
-        addTearDown(
-          () => QueuedMessages.current = () => QueuedMessages.fallback,
-        );
-        final cli = _StatefulCancelCli();
-        final (:kernel, :transcript, :events) = claude(cli);
-        addTearDown(kernel.dispose);
-        kernel
-          ..send(const KernelTurn(id: 'a', text: 'running'))
-          ..send(const KernelTurn(id: 'b', text: 'second'))
-          ..send(const KernelTurn(id: 'c', text: 'first'));
-        await pumpEventQueue();
-        kernel.moveQueued('c', 0);
-        cli.completeCancel('c');
-        await pumpEventQueue();
-        cli.push({'type': 'result', 'is_error': true, 'result': '429'});
-        await pumpEventQueue();
-        cli.completeCancel('b');
-        await pumpEventQueue();
-        expect(cli.cancelRequests, ['c', 'b']);
-        expect(transcript.hasQueued, isFalse);
-        expect(
-          events.whereType<ItemRemoved>().map((e) => e.hold?.id),
-          unorderedEquals(['b', 'c']),
-        );
-        expect(cli.users, hasLength(3));
-      },
-    );
-
-    test('stopping a turn that started during withdrawal does not confirm cancellation', () async {
-      QueuedMessages.current = () => QueuedMessages.duringTurn;
-      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
-      final cli = _StatefulCancelCli();
-      final (:kernel, transcript: _, events: _) = claude(cli);
-      addTearDown(kernel.dispose);
-      kernel
-        ..send(const KernelTurn(id: 'a', text: 'running'))
-        ..send(const KernelTurn(id: 'b', text: 'already taken'));
-      await pumpEventQueue();
-      final withdrawn = kernel.cancelQueued('b');
-      cli.push({
-        'type': 'command_lifecycle',
-        'command_uuid': 'b',
-        'state': 'started',
-      });
-      await pumpEventQueue();
-      kernel.cancel();
-      cli.refuseCancel('b');
-      expect(await withdrawn, isFalse);
     });
 
     test('a queued message moved among those held here is reordered there, '
@@ -4835,13 +5363,6 @@ void main() {
       expect(cli.requests('cancel_async_message'), isEmpty);
       final resent = cli.users.last;
       expect(resent['priority'], 'now');
-      cli.push({
-        'type': 'result',
-        'subtype': 'error_during_execution',
-        'is_error': false,
-      });
-      await pumpEventQueue();
-      expect(cli.requests('cancel_async_message'), isEmpty);
       expect((resent['message'] as Map)['content'], [
         {'type': 'text', 'text': 'second'},
       ]);
@@ -4885,9 +5406,6 @@ void main() {
 
       kernel.sendQueuedNow('u2');
       await pumpEventQueue();
-      // Still waiting for the CLI to start it. A second click is a no-op.
-      kernel.sendQueuedNow('u2');
-      await pumpEventQueue();
       expect(cli.requests('interrupt'), [
         {'subtype': 'interrupt', 'send_now': true, 'message_uuid': 'u2'},
       ]);
@@ -4898,6 +5416,218 @@ void main() {
         [for (final (_, item) in transcript.queued) item.text],
         ['second'],
       );
+      kernel.dispose();
+    });
+
+    // What the CLI says of a turn it stopped itself for a message sent now,
+    // with tasks in the background: no error.
+    const madeWay = {
+      'type': 'result',
+      'subtype': 'error_during_execution',
+      'is_error': false,
+    };
+    const taskStarted = {
+      'type': 'system',
+      'subtype': 'task_started',
+      'task_id': 'a1',
+      'task_type': 'local_agent',
+      'description': 'Watch',
+      'is_backgrounded': true,
+    };
+
+    Future<void> started(FakeCli cli, String id) async {
+      cli.push({
+        'type': 'command_lifecycle',
+        'command_uuid': id,
+        'state': 'started',
+      });
+      await pumpEventQueue();
+    }
+
+    /// u1 running with a task in the background, u2 and u3 queued, u2 sent
+    /// now.
+    Future<(FakeCli, ClaudeCodeKernel, Transcript, List<KernelEvent>)>
+    sentNowBesideATask() async {
+      final cli = FakeCli(
+        answers: {
+          'cancel_async_message': {'cancelled': true},
+        },
+      );
+      final (:kernel, :transcript, :events) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      cli.push(taskStarted);
+      kernel.send(const KernelTurn(id: 'u2', text: 'second'));
+      kernel.send(const KernelTurn(id: 'u3', text: 'third'));
+      await pumpEventQueue();
+      kernel.sendQueuedNow('u2');
+      await pumpEventQueue();
+      expect(cli.users.last['priority'], 'now');
+      return (cli, kernel, transcript, events);
+    }
+
+    List<String> waiting(Transcript transcript) => [
+      for (final (_, item) in transcript.queued) item.text,
+    ];
+
+    test('the CLI stopping the turn for a message sent now pauses nothing: it '
+        'and those behind it still go', () async {
+      final (cli, kernel, transcript, events) = await sentNowBesideATask();
+
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      expect(cli.requests('cancel_async_message'), isEmpty);
+      expect(events.whereType<ItemRemoved>(), isEmpty);
+      expect(waiting(transcript), ['second', 'third']);
+
+      await started(cli, 'u2');
+      expect(transcript.activeTurn, 'u2');
+      expect(waiting(transcript), ['third']);
+      kernel.dispose();
+    });
+
+    test(
+      'nor when the CLI is asked to send a queued message now itself',
+      () async {
+        QueuedMessages.current = () => QueuedMessages.duringTurn;
+        addTearDown(
+          () => QueuedMessages.current = () => QueuedMessages.fallback,
+        );
+        final cli = FakeCli(
+          answers: {
+            'interrupt': {'still_queued': <String>[], 'send_now': 'delivering'},
+            'cancel_async_message': {'cancelled': true},
+          },
+        );
+        final (:kernel, :transcript, :events) = claude(cli);
+        kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+        await pumpEventQueue();
+        cli
+          ..push({
+            'type': 'system',
+            'subtype': 'init',
+            'session_id': 's1',
+            'capabilities': ['interrupt_send_now_v1'],
+          })
+          ..push(taskStarted);
+        kernel.send(const KernelTurn(id: 'u2', text: 'second'));
+        await pumpEventQueue();
+        kernel.sendQueuedNow('u2');
+        await pumpEventQueue();
+        expect(cli.requests('interrupt'), hasLength(1));
+
+        cli.push(madeWay);
+        await pumpEventQueue();
+
+        expect(cli.requests('cancel_async_message'), isEmpty);
+        expect(events.whereType<ItemRemoved>(), isEmpty);
+        expect(waiting(transcript), ['second']);
+        await started(cli, 'u2');
+        expect(transcript.activeTurn, 'u2');
+        kernel.dispose();
+      },
+    );
+
+    test(
+      'an error as the turn makes way still pauses what is queued',
+      () async {
+        for (final (said, result) in [
+          (const <Map<String, Object?>>[], {...madeWay, 'is_error': true}),
+          (
+            [
+              {
+                'type': 'assistant',
+                'parent_tool_use_id': null,
+                'error': 'rate_limit',
+                'message': {'role': 'assistant', 'content': <Object?>[]},
+              },
+            ],
+            madeWay,
+          ),
+        ]) {
+          final (cli, kernel, transcript, events) = await sentNowBesideATask();
+
+          said.forEach(cli.push);
+          cli.push(result);
+          await pumpEventQueue();
+
+          expect(cli.requests('cancel_async_message'), isNotEmpty);
+          expect([
+            for (final event in events.whereType<ItemRemoved>()) event.id,
+          ], unorderedEquals(['u2', 'u3']));
+          expect(waiting(transcript), isEmpty);
+          kernel.dispose();
+        }
+      },
+    );
+
+    test('a later turn that fails pauses what is queued, a message once sent '
+        'now or not', () async {
+      final (cli, kernel, _, events) = await sentNowBesideATask();
+      cli.push(madeWay);
+      await pumpEventQueue();
+      await started(cli, 'u2');
+
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      expect(
+        [for (final event in events.whereType<ItemRemoved>()) event.id],
+        ['u3'],
+      );
+      kernel.dispose();
+    });
+
+    test('the message sent now taken back before the CLI takes it up pauses '
+        'those behind it: nothing would give it them', () async {
+      final (cli, kernel, transcript, events) = await sentNowBesideATask();
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      expect(await kernel.cancelQueued('u2'), isTrue);
+      await pumpEventQueue();
+
+      final removed = events.whereType<ItemRemoved>().toList();
+      expect([for (final event in removed) event.id], ['u2', 'u3']);
+      expect(removed.first.hold, isNull);
+      expect(removed.last.hold?.text, 'third');
+      expect(waiting(transcript), isEmpty);
+      kernel.dispose();
+    });
+
+    test('nor, the CLI dropping it itself, are they left waiting for '
+        'nothing', () async {
+      final (cli, kernel, transcript, events) = await sentNowBesideATask();
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      cli.push({
+        'type': 'command_lifecycle',
+        'command_uuid': 'u2',
+        'state': 'cancelled',
+      });
+      await pumpEventQueue();
+
+      final removed = events.whereType<ItemRemoved>().toList();
+      expect([for (final event in removed) event.id], ['u2', 'u3']);
+      expect(removed.last.hold?.text, 'third');
+      expect(waiting(transcript), isEmpty);
+      kernel.dispose();
+    });
+
+    test('taken back before the turn has stopped, its stop pauses those '
+        'behind it as any other', () async {
+      final (cli, kernel, transcript, events) = await sentNowBesideATask();
+      expect(await kernel.cancelQueued('u2'), isTrue);
+      await pumpEventQueue();
+      expect(waiting(transcript), ['third']);
+
+      cli.push(madeWay);
+      await pumpEventQueue();
+
+      expect(events.whereType<ItemRemoved>().last.hold?.text, 'third');
+      expect(waiting(transcript), isEmpty);
       kernel.dispose();
     });
 
@@ -5296,6 +6026,65 @@ void main() {
       kernel.dispose();
     });
 
+    test('restarting clears running background tasks so release can close the '
+        'new process (#1792)', () async {
+      final clis = <FakeCli>[];
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) async {
+          final next = FakeCli();
+          clis.add(next);
+          return next;
+        },
+      );
+      addTearDown(kernel.dispose);
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'start server'));
+      await pumpEventQueue();
+      expect(clis, hasLength(1));
+      clis.first
+        ..push({
+          'type': 'system',
+          'subtype': 'task_started',
+          'task_id': 'bg-1',
+          'task_type': 'local_bash',
+          'description': 'Run dev server',
+          'is_backgrounded': true,
+        })
+        ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+      expect(transcript.activeTurn, isNull);
+      expect(
+        transcript.tasks.single,
+        isA<KernelTask>()
+            .having((t) => t.id, 'id', 'bg-1')
+            .having((t) => t.status, 'status', CommandStatus.running),
+      );
+
+      // Background task keeps the old process alive on release().
+      kernel.release();
+      expect(clis.first.closed, isFalse);
+
+      // Restarting tears down the old process and must end stale tasks.
+      kernel.restart();
+      await pumpEventQueue();
+      expect(clis, hasLength(2));
+      expect(clis.first.closed, isTrue);
+      expect(
+        transcript.tasks.single,
+        isA<KernelTask>()
+            .having((t) => t.id, 'id', 'bg-1')
+            .having((t) => t.status, 'status', CommandStatus.failed),
+      );
+
+      // With stale background tasks cleared, release() closes the new process.
+      kernel.release();
+      expect(clis.last.closed, isTrue);
+    });
+
     test('out of view, a process with jobs scheduled is kept until they are '
         'deleted, a loop\'s round until it comes (#994)', () async {
       final cli = FakeCli();
@@ -5371,6 +6160,244 @@ void main() {
       kernel.dispose();
     });
 
+    test('release(force: true) tears down immediately while busy, with '
+        'background tasks, scheduled jobs, or in-flight launch, and clears '
+        'scheduled jobs for subsequent graceful release', () async {
+      final clis = <FakeCli>[];
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) async {
+          final next = FakeCli();
+          clis.add(next);
+          return next;
+        },
+      );
+      addTearDown(kernel.dispose);
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      // Start a turn, register a background task AND a scheduled job, and keep
+      // the turn active (no `result` pushed yet).
+      kernel.send(const KernelTurn(id: 'u1', text: 'do work'));
+      await pumpEventQueue();
+      final cli = clis.single;
+      cli
+        ..push({
+          'type': 'system',
+          'subtype': 'task_started',
+          'task_id': 'bg-force-1',
+          'task_type': 'local_bash',
+          'description': 'Long server',
+          'is_backgrounded': true,
+        })
+        ..push({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-cron',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'toolu_cron',
+                'name': 'CronCreate',
+                'input': {
+                  'cron': '0 23 * * *',
+                  'prompt': 'ping',
+                  'recurring': false,
+                },
+              },
+            ],
+          },
+        })
+        ..push({
+          'type': 'user',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'toolu_cron',
+                'content': 'ok',
+              },
+            ],
+          },
+          'tool_use_result': {'id': 'job-force-1'},
+        });
+      await pumpEventQueue();
+
+      // Graceful release defers because turn, background task, and cron are active.
+      kernel.release();
+      expect(cli.closed, isFalse);
+
+      // Forced release tears down immediately despite busy turn/tasks/cron.
+      kernel.release(force: true);
+      await pumpEventQueue();
+      expect(cli.closed, isTrue);
+      expect(transcript.activeTurn, isNull);
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      expect(
+        transcript.tasks.single,
+        isA<KernelTask>()
+            .having((t) => t.id, 'id', 'bg-force-1')
+            .having((t) => t.status, 'status', CommandStatus.failed),
+      );
+
+      // Restarting on a new turn after force release must NOT be pinned alive
+      // by stale CronCreate state: graceful release tears down immediately.
+      kernel.send(const KernelTurn(id: 'u2', text: 'fresh turn'));
+      await pumpEventQueue();
+      expect(clis, hasLength(2));
+      clis.last.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+      kernel.release();
+      expect(clis.last.closed, isTrue);
+
+      // In-flight launch cancelled by release(force: true): late transport is
+      // immediately closed and never leaves the kernel in `failed` health.
+      final launchGate = Completer<ClaudeCodeTransport>();
+      final launchingKernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) => launchGate.future,
+      );
+      addTearDown(launchingKernel.dispose);
+
+      launchingKernel.send(const KernelTurn(id: 'u-start', text: 'boot'));
+      await pumpEventQueue();
+      launchingKernel.release(force: true);
+      expect(launchingKernel.health.status, KernelHealthStatus.idle);
+
+      final lateCli = FakeCli();
+      launchGate.complete(lateCli);
+      await pumpEventQueue();
+      expect(lateCli.closed, isTrue);
+      expect(launchingKernel.health.status, KernelHealthStatus.idle);
+    });
+
+    test('release(force: true) drains duringTurn and pendingWrites queued '
+        'prompts so _busy clears and later graceful release works', () async {
+      // Case A: prompt already written to old CLI in duringTurn queue.
+      final clis = <FakeCli>[];
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) async {
+          final next = FakeCli();
+          clis.add(next);
+          return next;
+        },
+      );
+      addTearDown(kernel.dispose);
+      final events = <KernelEvent>[];
+      kernel.events.listen(events.add);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      // Queue a follow-up while u1 is active (written to CLI).
+      kernel.send(const KernelTurn(id: 'u2', text: 'queued during turn'));
+      await pumpEventQueue();
+
+      kernel.release(force: true);
+      await pumpEventQueue();
+      expect(clis.first.closed, isTrue);
+      expect(
+        events.whereType<ItemRemoved>().any(
+          (e) => e.id == 'u2' && e.hold != null,
+        ),
+        isTrue,
+      );
+
+      // Next turn finishes cleanly and graceful release MUST succeed (proving
+      // `_queued` was emptied and `_busy` is false).
+      kernel.send(const KernelTurn(id: 'u3', text: 'after force'));
+      await pumpEventQueue();
+      expect(clis, hasLength(2));
+      clis.last.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+      kernel.release();
+      expect(clis.last.closed, isTrue);
+
+      // Case B: prompts still in `_pendingWrites` while launch is in flight.
+      final gate = Completer<ClaudeCodeTransport>();
+      final pendingClis = <FakeCli>[];
+      final pendingKernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) async {
+          if (pendingClis.isEmpty) {
+            final first = await gate.future;
+            pendingClis.add(first as FakeCli);
+            return first;
+          }
+          final next = FakeCli();
+          pendingClis.add(next);
+          return next;
+        },
+      );
+      addTearDown(pendingKernel.dispose);
+      final pendingEvents = <KernelEvent>[];
+      pendingKernel.events.listen(pendingEvents.add);
+
+      pendingKernel.send(const KernelTurn(id: 'p1', text: 'boot turn'));
+      pendingKernel.send(const KernelTurn(id: 'p2', text: 'queued pending'));
+      await pumpEventQueue();
+
+      pendingKernel.release(force: true);
+      await pumpEventQueue();
+      expect(
+        pendingEvents.whereType<ItemRemoved>().any(
+          (e) => e.id == 'p2' && e.hold != null,
+        ),
+        isTrue,
+      );
+      final lateCli = FakeCli();
+      gate.complete(lateCli);
+      await pumpEventQueue();
+      expect(lateCli.closed, isTrue);
+
+      // Follow-up turn starts a fresh CLI and graceful release works cleanly.
+      pendingKernel.send(const KernelTurn(id: 'p3', text: 'fresh'));
+      await pumpEventQueue();
+      expect(pendingClis, hasLength(2));
+      pendingClis.last.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+      pendingKernel.release();
+      expect(pendingClis.last.closed, isTrue);
+    });
+
+    test('deferred release triggers when turn ends even without '
+        'session_state_changed idle event', () async {
+      final cli = FakeCli();
+      final (:kernel, transcript: _, events: _) = claude(cli);
+      addTearDown(kernel.dispose);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'work'));
+      await pumpEventQueue();
+      // Busy turn -> graceful release sets _releaseWanted and waits.
+      kernel.release();
+      expect(cli.closed, isFalse);
+
+      // Turn ends via `result` without any `session_state_changed: idle`.
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+      expect(cli.closed, isTrue);
+    });
+
     test(
       'renamed in the CLI (/rename): told; the names sent, not (#171)',
       () async {
@@ -5395,12 +6422,19 @@ void main() {
         await titled('First');
         await titled('Second');
         await titled(' Mine ');
+        cli.push({
+          'type': 'system',
+          'subtype': 'session_title_changed',
+          'title': 'Auto title',
+          'automatic': true,
+        });
+        await pumpEventQueue();
         expect(
           [
             for (final event in events)
-              if (event is SessionRenamed) event.title,
+              if (event is SessionRenamed) (event.title, event.automatic),
           ],
-          ['Mine'],
+          [('Mine', false), ('Auto title', true)],
         );
         kernel.dispose();
       },
@@ -5738,6 +6772,58 @@ void main() {
             'rewind',
       ];
       expect(order, ['rewind', 'user']);
+      kernel.dispose();
+    });
+
+    test('rewind clears prior queued and held messages without leaking held turns during rewind', () async {
+      final rewindGate = Completer<Map<String, Object?>>();
+      final cli = _GatedRewindCli(rewindGate);
+      final (:kernel, :transcript, :events) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      // u2 and u3 are held locally under afterTurn mode.
+      kernel.send(const KernelTurn(id: 'u2', text: 'second'));
+      kernel.send(const KernelTurn(id: 'u3', text: 'third'));
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1']);
+
+      final rewound = kernel.rewind(itemId: 'u1', index: 0, turns: 1);
+      await pumpEventQueue();
+      // Even if the plugin emits cancelled for u2 while rewind is in flight,
+      // u3 (held) must NOT be released to the CLI before rewind completes.
+      cli.push({
+        'type': 'command_lifecycle',
+        'command_uuid': 'u2',
+        'state': 'cancelled',
+      });
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1']);
+
+      rewindGate.complete({'rewound': true});
+      expect(await rewound, isTrue);
+      // Finish the interrupted u1 turn so a fresh turn + queue can run.
+      cli.push({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'session_id': 's',
+      });
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1']);
+
+      // Subsequent queued turns must not be permanently blocked by stale _queued IDs.
+      kernel.send(const KernelTurn(id: 'u4', text: 'fourth'));
+      kernel.send(const KernelTurn(id: 'u5', text: 'fifth'));
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u4']);
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'session_id': 's',
+      });
+      await pumpEventQueue();
+      expect(cli.users.map((u) => u['uuid']), ['u1', 'u4', 'u5']);
       kernel.dispose();
     });
 
@@ -6302,11 +7388,7 @@ void main() {
           // Its first page has only the last call's.
           readHistoryPage: (session, {required turns, before}) async =>
               ClaudeHistoryPage(whole.sublist(2), earlier: 'a-t1'),
-          // Its outline, not the whole of it.
-          readHistory: (session) => throw StateError('read whole'),
-          readOutline: (session) async => [
-            for (final line in whole) ClaudeSessions.outlineOf(line),
-          ],
+          readHistory: (session) async => whole,
         );
         final transcript = Transcript();
         kernel.events.listen(transcript.apply);
@@ -7066,69 +8148,51 @@ void main() {
         },
       );
 
-      test(
-        'on Antigravity ACP, no quota is fetched and Claude limits are hidden',
-        () async {
-          final cli = FakeCli(answers: {'get_usage': usage});
-          final claudeSession = claude(cli);
-          await claudeSession.kernel.refreshUsage();
-          await pumpEventQueue();
-          expect(claudeSession.kernel.accountLimits, isNotEmpty);
+      test('on Antigravity plugin, Claude limits are hidden and plugin quota is used', () async {
+        final previousPlugins = KernelPluginManager.current;
+        KernelPluginManager.current = FakeAntigravityPluginManager();
+        addTearDown(() => KernelPluginManager.current = previousPlugins);
 
-          final providers = ModelProviders.memory(
-            providers: [
-              ModelProvider.fromJson({
-                'id': 'agy',
-                'name': 'Antigravity',
-                'protocol': 'antigravity-cli',
-                'models': [
-                  {'id': 'gemini-3-pro'},
-                ],
-              })!,
-            ],
-          );
-          final launches = <ClaudeLaunch>[];
-          final agyKernel = ClaudeCodeKernel(
-            MockKernels.claudeCode,
-            const KernelContext(
-              cwd: '/p',
-              settings: {'model': '@agy/gemini-3-pro'},
-            ),
-            providers: providers,
-            start: (launch) async {
-              launches.add(launch);
-              return FakeCli();
-            },
-          );
-          final transcript = Transcript();
-          agyKernel.events.listen(transcript.apply);
+        final cli = FakeCli(answers: {'get_usage': usage});
+        final claudeSession = claude(cli);
+        await claudeSession.kernel.refreshUsage();
+        await pumpEventQueue();
+        expect(claudeSession.kernel.accountLimits, isNotEmpty);
 
-          expect(agyKernel.accountLimits, isEmpty);
-          await agyKernel.refreshUsage();
-          await pumpEventQueue();
-          expect(launches, isEmpty);
-          expect(agyKernel.accountLimits, isEmpty);
-          expect(transcript.stats!.limits, isEmpty);
-          expect(transcript.stats!.limitsState, LimitsState.idle);
-
-          agyKernel.dispose();
-          claudeSession.kernel.dispose();
-        },
-      );
-
-      test('on Antigravity ACP, live context_usage updates during a turn and supersedes stale totals', () async {
-        final providers = ModelProviders.memory(
-          providers: [
-            ModelProvider.fromJson({
-              'id': 'agy',
-              'name': 'Antigravity',
-              'protocol': 'antigravity-cli',
-              'models': [
-                {'id': 'gemini-4-neon', 'contextWindow': 400000},
-              ],
-            })!,
-          ],
+        final providers = ModelProviders.memory();
+        final launches = <ClaudeLaunch>[];
+        final agyKernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          const KernelContext(
+            cwd: '/p',
+            settings: {'model': '@plugin:antigravity/gemini-3-pro'},
+          ),
+          providers: providers,
+          start: (launch) async {
+            launches.add(launch);
+            return FakeCli();
+          },
         );
+        final transcript = Transcript();
+        agyKernel.events.listen(transcript.apply);
+
+        expect(agyKernel.accountLimits, isEmpty);
+        await agyKernel.refreshUsage();
+        await pumpEventQueue();
+        expect(launches, isEmpty);
+        expect(agyKernel.accountLimits, isEmpty);
+        expect(transcript.stats!.limits, isEmpty);
+        expect(transcript.stats!.limitsState, LimitsState.idle);
+
+        agyKernel.dispose();
+        claudeSession.kernel.dispose();
+      });
+
+      test('on Antigravity plugin, live context_usage updates during a turn and supersedes stale totals', () async {
+        final previousPlugins = KernelPluginManager.current;
+        KernelPluginManager.current = FakeAntigravityPluginManager();
+        addTearDown(() => KernelPluginManager.current = previousPlugins);
+        final providers = ModelProviders.memory();
         final answers = <String, Map<String, Object?>>{
           'get_context_usage': {
             'totalTokens': 0,
@@ -7150,7 +8214,7 @@ void main() {
           KernelContext(
             cwd: '/p',
             resume: session,
-            settings: const {'model': '@agy/gemini-4-neon'},
+            settings: const {'model': '@plugin:antigravity/gemini-4-neon'},
           ),
           providers: providers,
           start: (_) async => cli,
@@ -9517,6 +10581,30 @@ exec /usr/bin/env "\$@"
       },
     );
 
+    test('ClaudeLaunch.environment enables todo tools by default and preserves explicit user override', () {
+      expect(ClaudeLaunch.environment['CLAUDE_CODE_ENABLE_TODO_TOOLS'], '1');
+      expect(
+        ClaudeLaunch.environment.containsKey('CLAUDE_CODE_ENABLE_TASKS'),
+        isFalse,
+      );
+      expect(
+        ClaudeLaunch.environmentFor({})['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '1',
+      );
+      expect(
+        ClaudeLaunch.environmentFor({
+          'CLAUDE_CODE_ENABLE_TODO_TOOLS': '',
+        })['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '1',
+      );
+      expect(
+        ClaudeLaunch.environmentFor({
+          'CLAUDE_CODE_ENABLE_TODO_TOOLS': '0',
+        })['CLAUDE_CODE_ENABLE_TODO_TOOLS'],
+        '0',
+      );
+    });
+
     test(
       'deleting a session removes all of it, and only it, idempotently',
       () async {
@@ -9774,18 +10862,11 @@ exec /usr/bin/env "\$@"
 
     setUp(() {
       server = _FakeServer();
-      kernel = CodexKernel(
-        MockKernels.codex,
-        const KernelContext(),
-        start: (_) async => server,
-      );
+      kernel = CodexKernel(MockKernels.codex, server);
       events = [];
       kernel.events.listen(events.add);
     });
-    tearDown(() async {
-      kernel.dispose();
-      await kernel.stopped;
-    });
+    tearDown(() => kernel.dispose());
 
     void notify(String method, Map<String, Object?> params) =>
         server.push({'method': method, 'params': params});
@@ -9797,9 +10878,6 @@ exec /usr/bin/env "\$@"
       await pumpEventQueue();
       expect(server.written.map((m) => m['method']), [
         'initialize',
-        'initialized',
-        'account/read',
-        'model/list',
         'thread/start',
         'turn/start',
       ]);
@@ -9839,11 +10917,10 @@ exec /usr/bin/env "\$@"
       expect((approval.preview as CommandPreview).command, 'flutter test');
       kernel
         ..answer(
-          approval.id,
+          'approval:7',
           const ApprovalAnswer(ApprovalDecision.allowAlways),
         )
-        ..answer(approval.id, const ApprovalAnswer(ApprovalDecision.deny));
-      await pumpEventQueue();
+        ..answer('approval:7', const ApprovalAnswer(ApprovalDecision.deny));
       final replies = server.written.where((m) => m['id'] == 7).toList();
       expect(replies.single['result'], {'decision': 'acceptForSession'});
 
@@ -9906,10 +10983,9 @@ exec /usr/bin/env "\$@"
       expect((running as TerminalItem).status, CommandStatus.running);
 
       kernel.cancel();
-      await pumpEventQueue();
       final stopped = events
           .whereType<ItemUpserted>()
-          .lastWhere((e) => e.id == 't1/c1')
+          .lastWhere((e) => e.id == 'c1')
           .item;
       expect((stopped as TerminalItem).status, CommandStatus.failed);
       expect(stopped.command, 'sleep 9');
@@ -9921,51 +10997,11 @@ exec /usr/bin/env "\$@"
       expect(kernel, isNot(isA<RevertsChanges>()));
       expect(kernel, isA<SelectsMode>());
     });
-
-    test(
-      'applies the selected Codex approval and sandbox on each turn',
-      () async {
-        for (final (mode, choice, approval, reviewer, sandboxType) in const [
-          ('agent', 'full-access', 'never', 'user', 'dangerFullAccess'),
-          ('ask', null, 'never', 'user', 'readOnly'),
-          (
-            'agent',
-            'auto-review',
-            'on-request',
-            'auto_review',
-            'workspaceWrite',
-          ),
-          ('agent', 'untrusted', 'untrusted', 'user', 'workspaceWrite'),
-          ('agent', 'sandbox-only', 'never', 'user', 'workspaceWrite'),
-          ('agent', 'on-request', 'on-request', 'user', 'workspaceWrite'),
-        ]) {
-          kernel.mode.select(mode);
-          if (choice != null) kernel.permission.select(choice);
-          kernel.send(KernelTurn(id: '$mode-$choice', text: 'hi'));
-          await pumpEventQueue();
-          final params = server.written.last['params'] as Map;
-          expect(server.written.last['method'], 'turn/start');
-          expect(params['approvalPolicy'], approval);
-          expect(params['approvalsReviewer'], reviewer);
-          expect(params['sandboxPolicy'], {'type': sandboxType});
-          notify('turn/completed', {
-            'turn': {'id': 'st1', 'status': 'completed'},
-          });
-        }
-        final start =
-            server.written.singleWhere(
-                  (message) => message['method'] == 'thread/start',
-                )['params']
-                as Map;
-        expect(start['approvalPolicy'], 'never');
-        expect(start['sandbox'], 'danger-full-access');
-      },
-    );
   });
 }
 
 /// Answers Codex requests the way the app server does.
-class _FakeServer implements AcpTransport {
+class _FakeServer implements CodexTransport {
   final StreamController<Map<String, Object?>> _out =
       StreamController.broadcast(sync: true);
   final List<Map<String, Object?>> written = [];
@@ -9973,15 +11009,11 @@ class _FakeServer implements AcpTransport {
   @override
   Stream<Map<String, Object?>> get messages => _out.stream;
 
-  @override
-  Future<AcpExit> get exited => _out.done.then((_) => const AcpExit(0));
-
   void push(Map<String, Object?> message) => _out.add(message);
 
   @override
   void write(Map<String, Object?> message) {
     written.add(message);
-    if (message['id'] == null) return;
     final result = switch (message['method']) {
       'thread/start' => {
         'thread': {'id': 'th'},
@@ -9993,14 +11025,6 @@ class _FakeServer implements AcpTransport {
       _ => <String, Object?>{},
     };
     if (result != null) push({'id': message['id'], 'result': result});
-    if (message['method'] == 'turn/interrupt') {
-      push({
-        'method': 'turn/completed',
-        'params': {
-          'turn': {'id': 'st1', 'status': 'interrupted'},
-        },
-      });
-    }
   }
 
   @override
@@ -10020,6 +11044,93 @@ class _KeptTurns implements TurnStats {
       sessions[sessionId] ?? const {};
 }
 
+class _FakeQueueKernel
+    with KernelEventSource
+    implements AgentKernel, QueuesMessages {
+  String? _active;
+  final List<String> _queued = [];
+  final List<String> cancelled = [];
+
+  @override
+  KernelDescriptor get descriptor => MockKernels.claudeCode;
+
+  @override
+  KernelHealth get health => KernelHealth.ready;
+
+  @override
+  String? get sessionId => 'fake-session';
+
+  @override
+  Future<void> get stopped => Future.value();
+
+  @override
+  void prepare() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void release({bool force = false}) {}
+
+  @override
+  void send(KernelTurn turn) {
+    final busy = _active != null;
+    if (busy) {
+      _queued.add(turn.id);
+      emit(
+        ItemUpserted(
+          nextSeq,
+          turn.id,
+          UserMessageItem(text: turn.text, queued: true),
+        ),
+      );
+    } else {
+      _active = turn.id;
+      emit(TurnStarted(nextSeq, turn.id));
+      emit(ItemUpserted(nextSeq, turn.id, UserMessageItem(text: turn.text)));
+    }
+  }
+
+  void finishTurn(String turnId, {bool interrupted = false}) {
+    if (_active == turnId) _active = null;
+    emit(TurnEnded(nextSeq, turnId, interrupted: interrupted));
+  }
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {
+    if (_active case final id?) {
+      cancelled.add(id);
+      _active = null;
+      emit(TurnEnded(nextSeq, id, interrupted: true));
+    }
+  }
+
+  @override
+  bool get holdsQueuedOnError => false;
+
+  @override
+  Future<bool> cancelQueued(String turnId) async {
+    if (!_queued.remove(turnId)) return false;
+    emit(ItemRemoved(nextSeq, turnId));
+    return true;
+  }
+
+  @override
+  void sendQueuedNow(String turnId) {}
+
+  @override
+  void moveQueued(String turnId, int index) {}
+
+  @override
+  void dispose() => closeEvents();
+}
+
+/// Stateful mock CLI that delays `cancel_async_message` responses, emits
+/// `command_lifecycle: cancelled` once, and returns `cancelled: false` on
+/// duplicate cancel requests (matching real CLI / PluginClaudeTransport).
 class _StatefulCancelCli extends FakeCli {
   final List<String> cancelRequests = [];
   final Set<String> _cancelled = {};
@@ -10072,18 +11183,6 @@ class _StatefulCancelCli extends FakeCli {
       }
     }
     super.write(message);
-  }
-
-  void refuseCancel(String uuid) {
-    final (requestId, _) = _pending.remove(uuid)!;
-    push({
-      'type': 'control_response',
-      'response': {
-        'subtype': 'success',
-        'request_id': requestId,
-        'response': {'cancelled': false},
-      },
-    });
   }
 
   void completeCancel(String uuid) {

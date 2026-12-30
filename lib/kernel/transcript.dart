@@ -122,8 +122,6 @@ class Transcript {
   InteractionRequest? get pendingInteraction =>
       _pending.isEmpty ? null : _pending.values.first;
 
-  bool get hasQueued => _queued.isNotEmpty;
-
   /// The messages waiting their turn (see [UserMessageItem.queued]), with
   /// their ids, the next first.
   List<(String, UserMessageItem)> get queued => [
@@ -234,11 +232,8 @@ class Transcript {
         if (!_streaming.remove(id) && item == null) return false;
       case ItemRemoved(:final id):
         if (!_remove(id)) return false;
-      case QueueReordered(:final ids, :final replacements):
-        for (final MapEntry(:key, :value) in replacements.entries) {
-          if (_queued.remove(key) case final item?) _queued[value] = item;
-        }
-        if (!_reorderQueued(ids) && replacements.isEmpty) return false;
+      case QueueReordered(:final ids):
+        if (!_reorderQueued(ids)) return false;
       case HistoryPrepended(:final items):
         if (!_prepend(items)) return false;
       case InteractionRequested(:final request):
@@ -274,24 +269,28 @@ class Transcript {
       case StatsReported(stats: final reported):
         stats = reported;
       // The session's, not the conversation's (see ChatSession.takeRenamed).
-      case KernelInfoChanged() || SessionRenamed() || TurnIdentified():
+      case KernelInfoChanged() || SessionRenamed() || QueuedReplaced():
         return false;
     }
     version++;
     return true;
   }
 
-  /// The pictures of [item] go to files: the conversation is held whole as
-  /// long as the app runs, its screenshots most of it.
+  /// The pictures of [item] (and of a subagent's steps in it) go to files:
+  /// the conversation is held whole as long as the app runs, its screenshots
+  /// most of it.
   static void _keepPictures(ChatItem item) {
     final store = PictureStore.current;
     if (store == null) return;
-    final images = switch (item) {
-      UserMessageItem(:final images) || ToolCallItem(:final images) => images,
-      _ => const <ImageAttachment>[],
-    };
-    for (final image in images) {
-      store.keep(image.picture);
+    switch (item) {
+      case UserMessageItem(:final images) || ToolCallItem(:final images):
+        for (final image in images) {
+          store.keep(image.picture);
+        }
+      case AgentItem(:final children):
+        children.forEach(_keepPictures);
+      default:
+        break;
     }
   }
 

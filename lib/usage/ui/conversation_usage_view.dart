@@ -9,6 +9,8 @@ import '../../ide/ide_button.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_surface_style.dart';
+import '../../workspace/islands.dart' show Islands;
 import '../usage_ledger.dart';
 import '../usage_prices.dart';
 import '../usage_query.dart';
@@ -34,8 +36,9 @@ class ConversationUsageView extends StatefulWidget {
   }) : load = null,
        running = false;
 
-  /// A read-only snapshot of a paired computer's conversation. Its calls
-  /// are already filtered there and are never kept in the local ledger.
+  /// A read-only snapshot of a paired computer's conversation: its calls
+  /// as [load] gets them there, never kept in this computer's ledger. Read
+  /// again as a turn ends ([running]).
   const ConversationUsageView.linked({
     super.key,
     required Future<List<UsageCall>> Function() this.load,
@@ -46,6 +49,8 @@ class ConversationUsageView extends StatefulWidget {
 
   final Future<List<UsageCall>> Function()? load;
   final bool running;
+
+  /// None for a paired computer's.
   final ChatSession? session;
 
   /// In place of [session]'s own (a preview's).
@@ -80,15 +85,17 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
   @override
   void initState() {
     super.initState();
-    if (widget.load == null) {
-      _ledger.addListener(_ledgerChanged);
-      _settingsVersion = _ledger.settingsVersion;
-      _underwayVersion = _ledger.underwayVersion;
-    }
+    if (widget.load == null) _listenTo(_ledger);
     UsagePrices.current.addListener(_repriced);
     widget.session?.addListener(_sessionChanged);
     _sessionId = _idOf(widget);
     unawaited(_load());
+  }
+
+  void _listenTo(UsageLedger ledger) {
+    ledger.addListener(_ledgerChanged);
+    _settingsVersion = ledger.settingsVersion;
+    _underwayVersion = ledger.underwayVersion;
   }
 
   static String? _idOf(ConversationUsageView view) =>
@@ -97,32 +104,29 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
   @override
   void didUpdateWidget(ConversationUsageView old) {
     super.didUpdateWidget(old);
-    final sourceChanged =
-        old.load != widget.load || old.session != widget.session;
-    if (old.ledger != widget.ledger ||
-        (old.load == null) != (widget.load == null)) {
-      if (old.load == null) {
-        (old.ledger ?? UsageLedger.current).removeListener(_ledgerChanged);
-      }
-      if (widget.load == null) {
-        _ledger.addListener(_ledgerChanged);
-        _settingsVersion = _ledger.settingsVersion;
-        _underwayVersion = _ledger.underwayVersion;
-      }
-    }
-    if (sourceChanged) {
+    // Another conversation's: a paired computer's by how it is read.
+    final changed = old.session != widget.session || old.load != widget.load;
+    if (changed) {
       _reload?.cancel();
       old.session?.removeListener(_sessionChanged);
       widget.session?.addListener(_sessionChanged);
       _filter = const UsageFilter();
       _sessionId = _idOf(widget);
       _calls = const [];
-      _all = _summary = null;
+      _all = null;
+      _summary = null;
       _loading = true;
     }
-    if (sourceChanged ||
+    final otherLedger =
         old.ledger != widget.ledger ||
-        (old.running && !widget.running)) {
+        (old.load == null) != (widget.load == null);
+    if (otherLedger) {
+      if (old.load == null) {
+        (old.ledger ?? UsageLedger.current).removeListener(_ledgerChanged);
+      }
+      if (widget.load == null) _listenTo(_ledger);
+    }
+    if (changed || otherLedger || (old.running && !widget.running)) {
       unawaited(_load());
     }
   }
@@ -189,7 +193,7 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
       try {
         calls = await load();
       } on Object {
-        // A disconnected host can be retried without touching local usage.
+        // A paired computer out of reach: to be asked again.
       }
       if (!mounted || request != _request) return;
       setState(() {
@@ -238,7 +242,14 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
   static bool _same(List<UsageCall> a, List<UsageCall> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (a[i].at.millisecondsSinceEpoch != b[i].at.millisecondsSinceEpoch) {
+      final x = a[i];
+      final y = b[i];
+      if (x.at.millisecondsSinceEpoch != y.at.millisecondsSinceEpoch ||
+          x.total != y.total ||
+          x.costUsd != y.costUsd ||
+          x.requestClass != y.requestClass ||
+          x.agentKey != y.agentKey ||
+          x.status != y.status) {
         return false;
       }
     }
@@ -247,6 +258,7 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
 
   void _summarize() {
     final now = DateTime.now();
+    // A paired computer's are shown as it kept them.
     final calls = widget.load == null ? _ledger.shown(_calls) : _calls;
     _all = UsageSummary.of(calls, const UsageFilter(), now: now);
     _summary = UsageSummary.of(calls, _filter, now: now);
@@ -257,10 +269,29 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
     _summarize();
   });
 
-  /// An agent as named: the main one, or a subagent by its kind and its
-  /// id cut short.
+  /// An agent as named: the main one, an orchestrator worker by its member
+  /// name (and optional subagent id), or a subagent by its kind and its id cut
+  /// short.
   String _agentLabel(String agent) {
     if (agent.isEmpty) return context.l10n.ustatMainAgent;
+    if (UsageCall.isWorkerKey(agent)) {
+      final rest = agent.substring(UsageCall.workerKeyPrefix.length);
+      final slash = rest.indexOf('/');
+      final workerId = slash >= 0 ? rest.substring(0, slash) : rest;
+      final subId = slash >= 0 ? rest.substring(slash + 1) : null;
+      final label = _all?.byAgent[agent]?.label;
+      final shortWorker = workerId.length > 6
+          ? workerId.substring(0, 6)
+          : workerId;
+      final workerName = (label != null && label.isNotEmpty)
+          ? label
+          : shortWorker;
+      if (subId != null && subId.isNotEmpty) {
+        final shortSub = subId.length > 6 ? subId.substring(0, 6) : subId;
+        return '$workerName · $shortSub';
+      }
+      return workerName;
+    }
     final type = _all?.byAgent[agent]?.label ?? context.l10n.ustatClassSubagent;
     final short = agent.length > 6 ? agent.substring(0, 6) : agent;
     return '$type · $short';
@@ -282,7 +313,7 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
         UsageIconButton(
           icon: Codicons.refresh,
           tooltip: l10n.ustatRefresh,
-          onPressed: () => unawaited(_load(force: true)),
+          onPressed: () => _load(force: true),
         ),
       ],
       children: [
@@ -374,22 +405,19 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
     ];
   }
 
-  Widget _callsCard(List<UsageCall> calls) {
-    if (widget.load != null) {
-      return UsageCard(
-        title: context.l10n.ustatCallsTitle,
-        subtitle: context.l10n.ustatRecentCallsDetail(calls.length),
-        child: UsageCallsList(calls: calls, showSession: false),
-      );
-    }
-    return _CallsCard(
-      sessionId: _sessionId,
-      calls: calls,
-      filter: _filter,
-      ledger: _ledger,
-      loadedVersion: _loadedVersion,
-    );
-  }
+  Widget _callsCard(List<UsageCall> calls) => widget.load != null
+      ? UsageCard(
+          title: context.l10n.ustatCallsTitle,
+          subtitle: context.l10n.ustatRecentCallsDetail(calls.length),
+          child: UsageCallsList(calls: calls, showSession: false),
+        )
+      : _CallsCard(
+          sessionId: _sessionId,
+          calls: calls,
+          filter: _filter,
+          ledger: _ledger,
+          loadedVersion: _loadedVersion,
+        );
 
   Widget _empty() {
     final l10n = context.l10n;
@@ -434,7 +462,9 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
     final hasCalls = all != null && all.calls.isNotEmpty && summary != null;
     // Its filters stay at the top, what scrolls fading out under them.
     return ColoredBox(
-      color: AppColors.code,
+      color: ThemeSurfaceStyle.current != null && Islands.on(context)
+          ? Colors.transparent
+          : AppColors.code,
       child: SmoothScrolling(
         builder: (context, controller) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -425,7 +425,9 @@ void main() {
     expect(provider().account('a@x')?.plan, 'Google AI Pro');
   });
 
-  test('web search forwards googleSearch for Gemini and searches locally for Claude', () async {
+  test(
+    'web search forwards googleSearch for Gemini and searches locally for Claude',
+    () async {
     google.reply = (path, body) => switch (path) {
       '/v1internal:streamGenerateContent' => (
         200,

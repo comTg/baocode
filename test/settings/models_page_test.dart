@@ -6,7 +6,6 @@ import 'package:baocode/icons/project_icon.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_button.dart';
 import 'package:baocode/ide/ide_back_button.dart';
-import 'package:baocode/ide/ide_spinning.dart';
 import 'package:baocode/models/featured_upstreams.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
@@ -181,7 +180,6 @@ void main() {
     WidgetTester tester, {
     CodexService? codex,
     ModelTester testModel = testModelThroughClaudeCode,
-    ModelLister? listModels,
     Workspace? workspace,
     Future<List<FeaturedUpstream>>? featured,
     MagpieFollow? magpie,
@@ -195,7 +193,7 @@ void main() {
         home: Scaffold(
           body: ModelsSettingsPage(
             providers: providers,
-            listModels: listModels ?? list,
+            listModels: list,
             testModel: testModel,
             codex: codex,
             workspace: workspace,
@@ -478,7 +476,7 @@ void main() {
       find.descendant(of: haiku.first, matching: find.text('Unset')),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('gpt-5-mini').last);
+    await tester.tap(find.text('GPT-5 mini').last);
     await tester.pumpAndSettle();
     expect(providers.provider(id)!.roles.haiku, 'gpt-5-mini');
     expect(
@@ -486,276 +484,6 @@ void main() {
       findsNothing,
     );
   });
-
-  for (final (protocol, name, cli, token, otherProtocol, otherLabel) in [
-    (
-      ProviderProtocol.qoder,
-      'Qoder',
-      'qoder',
-      'QODER_PERSONAL_ACCESS_TOKEN',
-      ProviderProtocol.qoderCn,
-      'Qoder CN ACP',
-    ),
-    (
-      ProviderProtocol.qoderCn,
-      'Qoder CN',
-      'qodercn',
-      'QODERCN_PERSONAL_ACCESS_TOKEN',
-      ProviderProtocol.qoder,
-      'Qoder ACP',
-    ),
-  ]) {
-    testWidgets('$name ACP uses its own catalog, CLI default and model test', (
-      tester,
-    ) async {
-      final fetched = <(ProviderProtocol, String?)>[];
-      final tested = <(ProviderProtocol, String)>[];
-      await pump(
-        tester,
-        listModels: (provider, key) async {
-          fetched.add((provider.protocol, key));
-          return fetched.length == 1
-              ? const [RemoteModel('u1', label: 'Qoder Model')]
-              : const [RemoteModel('auto', label: 'CLI default')];
-        },
-        testModel: (provider, model, {cancel}) async {
-          tested.add((provider.protocol, model.id));
-          return const ClaudeTimedAnswer(
-            '1 2 3',
-            firstText: Duration(milliseconds: 800),
-            lastText: Duration(milliseconds: 2800),
-            outputTokens: 100,
-          );
-        },
-      );
-      await tester.tap(find.text('Add Upstream').last);
-      await tester.pumpAndSettle();
-      final id = providers.providers.single.id;
-      await providers.setKey(id, 'old-http-key');
-      await tester.tap(find.text('Anthropic-compatible'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('$name ACP'));
-      await tester.pumpAndSettle();
-      expect(providers.provider(id)!.protocol, protocol);
-      expect(providers.provider(id)!.name, name);
-      expect(find.textContaining('$cli login'), findsOneWidget);
-      expect(find.textContaining(token), findsOneWidget);
-      for (final label in [
-        'Base URL',
-        'API Key',
-        'Test Connection',
-        'Roles',
-        'Advanced',
-        'Add Model…',
-      ]) {
-        expect(find.text(label), findsNothing);
-      }
-
-      final fetch = find.text('Fetch from Upstream…');
-      await tester.tap(fetch);
-      await tester.pumpAndSettle();
-      expect(fetched, [(protocol, null)]);
-      await tester.tap(find.text('Select All'));
-      await tester.tap(find.text('Apply'));
-      await tester.pumpAndSettle();
-      expect(find.text('Qoder Model'), findsOneWidget);
-
-      await tester.tap(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is IdeActionButton && widget.tooltip == 'More Actions',
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Test'));
-      await tester.pumpAndSettle();
-      expect(tested, [(protocol, 'u1')]);
-      expect(find.text('First token 0.8s · 50 tok/s'), findsOneWidget);
-
-      await tester.tap(fetch);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Use the CLI default'), findsOneWidget);
-      expect(find.text('1 of 1 checked'), findsOneWidget);
-      await tester.tap(find.text('Apply'));
-      await tester.pumpAndSettle();
-      expect(providers.provider(id)!.model('auto')!.enabled, isTrue);
-      expect(providers.provider(id)!.model('u1')!.missing, isFalse);
-
-      final model = modelRef(id, 'u1');
-      await providers.setDefaultModel(model);
-      Future<void> switchEdition() async {
-        await tester.tap(find.text('$name ACP'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(otherLabel));
-        await tester.pumpAndSettle();
-      }
-
-      await switchEdition();
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-      expect(providers.provider(id)!.protocol, protocol);
-      expect(providers.provider(id)!.model('u1'), isNotNull);
-      expect(providers.defaultModel, model);
-
-      await switchEdition();
-      await tester.tap(find.text('Switch Protocol'));
-      await tester.pumpAndSettle();
-      expect(providers.provider(id)!.protocol, otherProtocol);
-      expect(providers.provider(id)!.models, isEmpty);
-      expect(providers.defaultModel, isNull);
-
-      await tester.tap(find.text(otherLabel));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Anthropic-compatible'));
-      await tester.pumpAndSettle();
-      expect(providers.provider(id)!.protocol, ProviderProtocol.anthropic);
-      expect(find.text('API Key'), findsOneWidget);
-    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
-  }
-
-  testWidgets(
-    'Grok Build ACP uses its own catalog, CLI default and model test',
-    (tester) async {
-      final fetched = <(ProviderProtocol, String?)>[];
-      final tested = <(ProviderProtocol, String)>[];
-      await pump(
-        tester,
-        listModels: (provider, key) async {
-          fetched.add((provider.protocol, key));
-          return const [RemoteModel('grok-4', label: 'Grok 4')];
-        },
-        testModel: (provider, model, {cancel}) async {
-          tested.add((provider.protocol, model.id));
-          return const ClaudeTimedAnswer(
-            '1 2 3',
-            firstText: Duration(milliseconds: 800),
-            lastText: Duration(milliseconds: 2800),
-            outputTokens: 100,
-          );
-        },
-      );
-      await tester.tap(find.text('Add Upstream').last);
-      await tester.pumpAndSettle();
-      final id = providers.providers.single.id;
-      await providers.setKey(id, 'old-http-key');
-      await tester.tap(find.text('Anthropic-compatible'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Grok Build ACP'));
-      await tester.pumpAndSettle();
-      expect(providers.provider(id)!.protocol, ProviderProtocol.grok);
-      expect(providers.provider(id)!.name, 'Grok Build');
-      expect(find.textContaining('grok login'), findsOneWidget);
-      expect(
-        find.textContaining(
-          'No models yet. Fetch them from the Grok Build CLI.',
-        ),
-        findsOneWidget,
-      );
-      for (final label in [
-        'Base URL',
-        'API Key',
-        'Test Connection',
-        'Roles',
-        'Advanced',
-        'Add Model…',
-        'Test All',
-      ]) {
-        expect(find.text(label), findsNothing);
-      }
-
-      final fetch = find.text('Fetch from Upstream…');
-      await tester.tap(fetch);
-      await tester.pumpAndSettle();
-      expect(fetched, [(ProviderProtocol.grok, null)]);
-      await tester.tap(find.text('Select All'));
-      await tester.tap(find.text('Apply'));
-      await tester.pumpAndSettle();
-      expect(find.text('Grok 4'), findsOneWidget);
-      expect(find.text('Test All'), findsNothing);
-      expect(find.text('Add Model…'), findsNothing);
-
-      await tester.tap(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is IdeActionButton && widget.tooltip == 'More Actions',
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Test'));
-      await tester.pumpAndSettle();
-      expect(tested, [(ProviderProtocol.grok, 'grok-4')]);
-      expect(find.text('First token 0.8s · 50 tok/s'), findsOneWidget);
-
-      final model = modelRef(id, 'grok-4');
-      await providers.setDefaultModel(model);
-      Future<void> switchProtocol(String from, String to) async {
-        await tester.tap(find.text(from));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text(to));
-        await tester.pumpAndSettle();
-      }
-
-      await switchProtocol('Grok Build ACP', 'Anthropic-compatible');
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-      expect(providers.provider(id)!.protocol, ProviderProtocol.grok);
-      expect(providers.provider(id)!.model('grok-4'), isNotNull);
-      expect(providers.defaultModel, model);
-
-      await switchProtocol('Grok Build ACP', 'Anthropic-compatible');
-      await tester.tap(find.text('Switch Protocol'));
-      await tester.pumpAndSettle();
-      expect(providers.provider(id)!.protocol, ProviderProtocol.anthropic);
-      expect(providers.provider(id)!.models, isEmpty);
-      expect(providers.defaultModel, isNull);
-      expect(find.text('API Key'), findsOneWidget);
-    },
-    variant: TargetPlatformVariant.only(TargetPlatform.linux),
-  );
-
-  testWidgets('Grok Build ACP cannot be selected on mobile', (tester) async {
-    await pump(tester);
-    await tester.tap(find.text('Add Upstream').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Anthropic-compatible'));
-    await tester.pumpAndSettle();
-    expect(find.text('Grok Build ACP'), findsNothing);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
-
-  testWidgets('an existing Grok Build ACP upstream is desktop-only on mobile', (
-    tester,
-  ) async {
-    await providers.save(
-      const ModelProvider(
-        id: 'grok',
-        name: 'Grok Build',
-        protocol: ProviderProtocol.grok,
-      ),
-    );
-    await pump(tester);
-    await tester.tap(find.text('Grok Build'));
-    await tester.pumpAndSettle();
-    expect(
-      find.textContaining(
-        'Grok Build ACP is available only in BaoCode Desktop',
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('API Key'), findsNothing);
-    expect(find.text('Add Model…'), findsNothing);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
-
-  testWidgets('neither Qoder ACP edition can be selected on mobile', (
-    tester,
-  ) async {
-    await pump(tester);
-    await tester.tap(find.text('Add Upstream').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Anthropic-compatible'));
-    await tester.pumpAndSettle();
-    expect(find.text('Qoder ACP'), findsNothing);
-    expect(find.text('Qoder CN ACP'), findsNothing);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('an upstream shows its maker\'s logo until another icon is '
       'picked for it', (tester) async {
@@ -856,7 +584,7 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.enterText(fields.at(5), '64k');
+    await tester.enterText(fields.at(6), '64k');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
     await tester.ensureVisible(find.text('Does not take images'));
@@ -888,7 +616,102 @@ void main() {
     expect(find.text('Manual'), findsOneWidget);
     expect(find.text('Does not take images'), findsOneWidget);
     expect(find.text('128K'), findsOneWidget);
+    expect(find.textContaining('Out '), findsNothing);
   });
+
+  testWidgets(
+    'maxOutputTokens: added, validated, edited, cleared independently',
+    (tester) async {
+      await providers.save(
+        const ModelProvider(
+          id: 'gw',
+          name: 'Gateway',
+          baseUrl: 'https://gw.example.com',
+        ),
+      );
+      await pump(tester);
+      await tester.tap(find.text('Gateway'));
+      await tester.pumpAndSettle();
+
+      Finder fieldOf(String label) => find.descendant(
+        of: find.descendant(
+          of: find.byType(ModelEditDialog),
+          matching: find.bySemanticsLabel(label),
+        ),
+        matching: find.byType(EditableText),
+      );
+
+      // Add with K-unit max output and empty context window.
+      await tester.tap(find.text('Add Model…'));
+      await tester.pumpAndSettle();
+      await tester.enterText(fieldOf('Model ID').first, 'out-model');
+      // Invalid max output rejected independently without affecting context.
+      for (final bad in ['0', '-100', 'abc']) {
+        await tester.enterText(fieldOf('Max Output Tokens').first, bad);
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ModelEditDialog), findsOneWidget);
+        expect(find.text('A number of tokens, e.g. 64K.'), findsOneWidget);
+        expect(find.text('A number of tokens, e.g. 200K.'), findsNothing);
+      }
+      await tester.enterText(fieldOf('Max Output Tokens').first, '64K');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      var model = providers.provider('gw')!.models.single;
+      expect(model.contextWindow, isNull);
+      expect(model.maxOutputTokens, 64000);
+      expect(find.text('Out 64K'), findsOneWidget);
+
+      // Edit: pre-filled as 64K; accept raw integer independently of context.
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IdeActionButton && widget.tooltip == 'More Actions',
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit…'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<EditableText>(fieldOf('Max Output Tokens').first)
+            .controller
+            .text,
+        '64K',
+      );
+      await tester.enterText(fieldOf('Default Context').first, '200K');
+      await tester.enterText(fieldOf('Max Output Tokens').first, '32768');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      model = providers.provider('gw')!.models.single;
+      expect(model.contextWindow, 200000);
+      expect(model.maxOutputTokens, 32768);
+      expect(find.text('200K'), findsOneWidget);
+      expect(find.text('Out 33K'), findsOneWidget);
+
+      // Clear max output back to default without touching contextWindow.
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IdeActionButton && widget.tooltip == 'More Actions',
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit…'));
+      await tester.pumpAndSettle();
+      await tester.enterText(fieldOf('Max Output Tokens').first, '');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      model = providers.provider('gw')!.models.single;
+      expect(model.contextWindow, 200000);
+      expect(model.maxOutputTokens, isNull);
+      expect(find.text('200K'), findsOneWidget);
+      expect(find.textContaining('Out '), findsNothing);
+    },
+  );
 
   testWidgets('a model is tested from its menu, those listed all at once', (
     tester,
@@ -1051,11 +874,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('DeepSeek').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('deepseek-chat').last);
+    await tester.tap(find.text('DeepSeek Chat').last);
     await tester.pumpAndSettle();
     expect(providers.provider('an')!.roles.subagent, '@ds/deepseek-chat');
     expect(providers.provider('an')!.throughProxy, isTrue);
-    expect(find.text('DeepSeek · deepseek-chat'), findsOneWidget);
+    expect(find.text('DeepSeek · DeepSeek Chat'), findsOneWidget);
     expect(find.textContaining('no longer one of'), findsNothing);
 
     // The model gone from its upstream: warned, kept as it was picked.
@@ -1106,17 +929,17 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await pick('Opus Tier', 'DeepSeek', 'deepseek-reasoner');
-    await pick('Sonnet Tier', 'DeepSeek', 'deepseek-chat');
-    await pick('Haiku Tier', 'DeepSeek', 'deepseek-chat');
+    await pick('Opus Tier', 'DeepSeek', 'DeepSeek Reasoner');
+    await pick('Sonnet Tier', 'DeepSeek', 'DeepSeek Chat');
+    await pick('Haiku Tier', 'DeepSeek', 'DeepSeek Chat');
     var roles = providers.provider('an')!.roles;
     expect(
       (roles.opus, roles.sonnet, roles.haiku),
       ('@ds/deepseek-reasoner', '@ds/deepseek-chat', '@ds/deepseek-chat'),
     );
     expect(providers.provider('an')!.throughProxy, isTrue);
-    expect(find.text('DeepSeek · deepseek-reasoner'), findsOneWidget);
-    expect(find.text('DeepSeek · deepseek-chat'), findsNWidgets(2));
+    expect(find.text('DeepSeek · DeepSeek Reasoner'), findsOneWidget);
+    expect(find.text('DeepSeek · DeepSeek Chat'), findsNWidgets(2));
     // The Haiku warning is for one unset.
     expect(
       find.textContaining('Unset, background work runs on the model picked'),
@@ -1130,7 +953,7 @@ void main() {
       find.descendant(of: row('Main Model'), matching: find.text('Unset')),
     );
     await tester.pumpAndSettle();
-    expect(find.text('claude-opus-4-5'), findsWidgets);
+    expect(find.text('Opus 4.5'), findsWidgets);
     expect(find.text('DeepSeek'), findsNothing);
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();
@@ -1466,32 +1289,6 @@ void main() {
     expect(find.text('Add Upstream'), findsWidgets);
   });
 
-  testWidgets('an Antigravity upstream is deleted in the header, no advanced '
-      'or duplicate', (tester) async {
-    await providers.save(
-      const ModelProvider(
-        id: 'agy',
-        name: 'Antigravity',
-        protocol: ProviderProtocol.agy,
-      ),
-    );
-    await pump(tester);
-    await tester.tap(find.text('Antigravity'));
-    await tester.pumpAndSettle();
-    expect(find.text('Advanced'), findsNothing);
-    expect(find.text('Duplicate Upstream'), findsNothing);
-    expect(find.text('Delete Upstream'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('Delete Upstream')).dy,
-      lessThan(tester.getTopLeft(find.text('Connection')).dy),
-    );
-    await tester.tap(find.text('Delete Upstream'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
-    expect(providers.providers, isEmpty);
-  });
-
   testWidgets('an upstream duplicated from the header: its models, settings '
       'and key, opened in its place (#177, #429)', (tester) async {
     await providers.save(
@@ -1752,7 +1549,7 @@ void main() {
       await tester.pump();
       final busy = tester.widget<IdeActionButton>(refresh('a@example.com'));
       expect(busy.onPressed, isNull);
-      expect(busy.iconWidget, isA<IdeSpinning>());
+      expect(busy.spinning, isTrue);
       expect(
         tester.widget<IdeActionButton>(refresh('b@example.com')).onPressed,
         isNotNull,
@@ -1776,8 +1573,8 @@ void main() {
         isNotNull,
       );
       expect(
-        tester.widget<IdeActionButton>(refresh('a@example.com')).iconWidget,
-        isNull,
+        tester.widget<IdeActionButton>(refresh('a@example.com')).spinning,
+        isFalse,
       );
       expect(tester.widget<IdeButton>(refreshAll()).onPressed, isNotNull);
     });

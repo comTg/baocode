@@ -9,6 +9,7 @@ import 'package:flutter/material.dart' hide ColorScheme;
 import '../../chat/chat_keys.dart';
 import '../../chat/chat_width.dart';
 import '../../chat/edit_detail.dart';
+import '../../chat/marked_message_hue.dart';
 import '../../chat/message_times.dart';
 import '../../chat/reply_scroll.dart';
 import '../../chat/user_message_style.dart';
@@ -30,8 +31,10 @@ import '../../platform/event_log.dart' show appEvent;
 import '../../theme/app_theme.dart';
 import '../../theme/code_font.dart';
 import '../../theme/linux_code_fonts.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/window_blur.dart';
-import '../../theme/workbench_theme.dart' show ThemeSettingDefaults;
+import '../../theme/workbench_theme.dart'
+    show AutoColorThemePreferences, ThemeSettingDefaults;
 import '../user_settings.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
@@ -110,6 +113,19 @@ class AppearanceSettingsPage extends StatelessWidget {
     themes.setColorTheme(id).catchError((Object error) {
       debugPrint('$id not applied: $error');
     }),
+  );
+
+  void _selectPreferred(
+    AutoColorThemePreferences auto,
+    String id, {
+    required bool dark,
+  }) => unawaited(
+    (dark
+            ? auto.setPreferredDarkColorTheme(id)
+            : auto.setPreferredLightColorTheme(id))
+        .catchError((Object error) {
+          debugPrint('$id preferred theme not kept: $error');
+        }),
   );
 
   /// The step of [steps] nearest [value]: the slider's position.
@@ -201,6 +217,20 @@ class AppearanceSettingsPage extends StatelessWidget {
       switch (side) {
         ChatMinimapSide.left => context.l10n.minimapSideLeft,
         ChatMinimapSide.right => context.l10n.minimapSideRight,
+      };
+
+  void _selectMarkedHue(MarkedMessageHue hue) {
+    MarkedMessageHue.current.value = hue;
+    _keep(MarkedMessageHue.settingKey, hue.setting);
+  }
+
+  static String _markedHueName(BuildContext context, MarkedMessageHue hue) =>
+      switch (hue) {
+        MarkedMessageHue.split => context.l10n.markedMessageHueSplit,
+        MarkedMessageHue.complementary =>
+          context.l10n.markedMessageHueComplementary,
+        MarkedMessageHue.triadic => context.l10n.markedMessageHueTriadic,
+        MarkedMessageHue.tetradic => context.l10n.markedMessageHueTetradic,
       };
 
   void _selectMinimapGlass(double opacity) {
@@ -403,6 +433,7 @@ class AppearanceSettingsPage extends StatelessWidget {
         ChatMinimap.glass,
         ChatMinimap.elasticity,
         ChatMinimap.side,
+        MarkedMessageHue.current,
         SidebarTimes.shown,
         WindowBlur.enabled,
         for (final role in PixelLoaderRole.values) ...[role.style, role.speed],
@@ -431,6 +462,10 @@ class AppearanceSettingsPage extends StatelessWidget {
           context,
           ChatMinimap.side.value,
         );
+        final markedHueShown = _markedHueName(
+          context,
+          MarkedMessageHue.current.value,
+        );
         final glass = ChatMinimap.glass.value;
         final glassShown = '${(glass * 100).round()}%';
         final elasticityShown = elasticityName(
@@ -447,14 +482,65 @@ class AppearanceSettingsPage extends StatelessWidget {
             ? l10n.appearanceSettingsTerminalSizeFollow
             : l10n.appearanceSettingsTerminalSizeCustom;
         final groups = _groups();
+        final allThemes = [for (final group in groups) ...group];
+        String labelOf(String id) {
+          final entry = allThemes.where((theme) => theme.id == id).firstOrNull;
+          return entry == null ? id : localizedColorThemeLabel(entry, l10n);
+        }
+
         final currentId = themes.colorThemeId;
-        final current = groups
-            .expand((group) => group)
-            .where((theme) => theme.id == currentId)
-            .firstOrNull;
-        final shown = currentId == IdeColorThemeController.autoId
-            ? l10n.themeAuto
-            : current?.label ?? currentId;
+        final isAuto = currentId == IdeColorThemeController.autoId;
+        final shown = isAuto ? l10n.themeAuto : labelOf(currentId);
+        final auto = themes is AutoColorThemePreferences
+            ? themes as AutoColorThemePreferences
+            : null;
+        Widget preferredRow(bool dark) {
+          final prefs = auto!;
+          final selected = dark
+              ? prefs.preferredDarkColorTheme
+              : prefs.preferredLightColorTheme;
+          final currentLabel = labelOf(selected);
+          final hcType = dark
+              ? ColorScheme.highContrastDark
+              : ColorScheme.highContrastLight;
+          final choices = [
+            groups[dark ? 1 : 0],
+            [
+              for (final t in groups[2])
+                if (t.type == hcType) t,
+            ],
+          ].where((g) => g.isNotEmpty);
+          return SettingsRow(
+            label: dark
+                ? l10n.appearanceSettingsPreferredDarkTheme
+                : l10n.appearanceSettingsPreferredLightTheme,
+            description: dark
+                ? l10n.appearanceSettingsPreferredDarkThemeDescription
+                : l10n.appearanceSettingsPreferredLightThemeDescription,
+            trailing: SettingsDropdown(
+              current: currentLabel,
+              width: 220,
+              semanticLabel: dark
+                  ? l10n.appearanceSettingsPreferredDarkThemeLabel(currentLabel)
+                  : l10n.appearanceSettingsPreferredLightThemeLabel(
+                      currentLabel,
+                    ),
+              entries: () => ideMenuGroups([
+                for (final group in choices)
+                  [
+                    for (final theme in group)
+                      IdeMenuAction(
+                        localizedColorThemeLabel(theme, l10n),
+                        checked: theme.id == selected,
+                        onSelected: () =>
+                            _selectPreferred(prefs, theme.id, dark: dark),
+                      ),
+                  ],
+              ]),
+            ),
+          );
+        }
+
         final key = ChatKeys.keyLabel(ideSelectColorThemeCommandId);
         return SettingsPage(
           title: l10n.appearanceSettingsTitle,
@@ -479,7 +565,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                         IdeMenuAction(
                           l10n.themeAuto,
                           keybinding: l10n.themeFollowSystem,
-                          checked: currentId == IdeColorThemeController.autoId,
+                          checked: isAuto,
                           onSelected: () =>
                               _select(IdeColorThemeController.autoId),
                         ),
@@ -488,7 +574,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                         [
                           for (final theme in group)
                             IdeMenuAction(
-                              theme.label,
+                              localizedColorThemeLabel(theme, l10n),
                               checked: theme.id == currentId,
                               onSelected: () => _select(theme.id),
                             ),
@@ -496,6 +582,10 @@ class AppearanceSettingsPage extends StatelessWidget {
                     ]),
                   ),
                 ),
+                if (isAuto && auto != null) ...[
+                  preferredRow(false),
+                  preferredRow(true),
+                ],
                 SettingsRow(
                   label: l10n.appearanceSettingsChatWidth,
                   description: l10n.appearanceSettingsChatWidthDescription,
@@ -646,6 +736,30 @@ class AppearanceSettingsPage extends StatelessWidget {
                       onChanged: (step) => _selectMinimapElasticity(
                         ChatMinimapElasticity.values[step],
                       ),
+                    ),
+                  ),
+                if (ChatMinimap.enabled.value)
+                  SettingsRow(
+                    label: l10n.appearanceSettingsMarkedMessageHue,
+                    description:
+                        l10n.appearanceSettingsMarkedMessageHueDescription,
+                    trailing: SettingsDropdown(
+                      current: markedHueShown,
+                      width: 220,
+                      semanticLabel: l10n
+                          .appearanceSettingsMarkedMessageHueLabel(
+                            markedHueShown,
+                          ),
+                      entries: () => ideMenuGroups([
+                        [
+                          for (final hue in MarkedMessageHue.values)
+                            IdeMenuAction(
+                              _markedHueName(context, hue),
+                              checked: hue == MarkedMessageHue.current.value,
+                              onSelected: () => _selectMarkedHue(hue),
+                            ),
+                        ],
+                      ]),
                     ),
                   ),
               ],
@@ -875,7 +989,10 @@ class _TerminalFontPreview extends StatelessWidget {
           decoration: BoxDecoration(
             color: colors.background,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppColors.partBorder),
+            border: ThemeSurfaceStyle.subtleOutlineBorder(
+              context,
+              fallback: AppColors.partBorder,
+            ),
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -955,7 +1072,10 @@ if (add(p, q).x >= 0 && p !== q) {
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppColors.partBorder),
+          border: ThemeSurfaceStyle.subtleOutlineBorder(
+            context,
+            fallback: AppColors.partBorder,
+          ),
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(8),

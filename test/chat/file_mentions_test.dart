@@ -370,28 +370,6 @@ void main() {
     },
   );
 
-  test('a stalled root listing does not block indexed matches', () async {
-    final gate = Completer<void>();
-    final files = _CountingFiles(paths, {'$app/notes-extra.md'})
-      ..gate = gate.future;
-    final index = IdeFileIndex(
-      files,
-      app,
-      pathContext: paths,
-      lister: (_, _) async => IdeFileListing(['$app/notes.md']),
-    );
-    addTearDown(index.dispose);
-    final mention = FileMentions(files: files, paths: paths, index: index);
-    final found = await mention
-        .suggest('notes', root: app)
-        .timeout(const Duration(seconds: 2));
-    expect(found.map((s) => s.label), ['notes.md']);
-    gate.complete();
-    final next = await mention.suggest('notes', root: app);
-    expect(next.map((s) => s.label), contains('notes-extra.md'));
-    expect(files.listCalls, 1);
-  });
-
   test(
     'caches directory listings across keystrokes, coalesces concurrent calls, '
     'expires past TTL, and retries after failures (#1441)',

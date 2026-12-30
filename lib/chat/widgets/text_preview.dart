@@ -7,10 +7,10 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 
 import '../../base/smooth_scroll.dart';
 import '../../ide/ide_button.dart';
+import '../../ide/ide_modal.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../side_panel/file_link.dart';
 import '../side_panel/file_open.dart';
 import 'code_citation.dart' show CodeBlockIconButton;
@@ -33,9 +33,10 @@ Future<void> showTextPreview(
   return showTextDialog(context, title: title, text: text);
 }
 
-/// [text] whole, over the window, under [title]. Selectable, with a button
-/// to copy all of it. [markdown] renders it by default, except when [range]
-/// asks for numbered source lines. [banner] adds controls above the content.
+/// [text] whole, over the window, under [title]. Selectable, with its
+/// lines numbered and a button to copy all of it; Esc, the close button or
+/// a click beside it closes it. [markdown] renders it, unless [range] asks
+/// for lines, its numbered source a button away. [banner] goes over it.
 Future<void> showTextDialog(
   BuildContext context, {
   required String title,
@@ -43,13 +44,9 @@ Future<void> showTextDialog(
   FileLineRange? range,
   bool markdown = false,
   WidgetBuilder? banner,
-}) => showGeneralDialog<void>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => TextPreview(
+}) => showIdeModal<void>(
+  context,
+  builder: (context) => TextPreview(
     title: title,
     text: text,
     range: range,
@@ -70,6 +67,8 @@ class TextPreview extends StatefulWidget {
 
   final String title;
   final String text;
+
+  /// The lines shown first, marked.
   final FileLineRange? range;
   final bool markdown;
   final WidgetBuilder? banner;
@@ -101,17 +100,18 @@ class _TextPreviewState extends State<TextPreview> {
     if (_source) _jumpToRange();
   }
 
+  /// A couple of lines over the first of them.
   void _jumpToRange() {
-    if (widget.range case final range?) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_list.isAttached || !_scroll.hasClients) return;
-        _list.jumpToItem(
-          index: (range.start - 3).clamp(0, _lines.length - 1),
-          scrollController: _scroll,
-          alignment: 0,
-        );
-      });
-    }
+    final range = widget.range;
+    if (range == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_list.isAttached || !_scroll.hasClients) return;
+      _list.jumpToItem(
+        index: (range.start - 3).clamp(0, _lines.length - 1),
+        scrollController: _scroll,
+        alignment: 0,
+      );
+    });
   }
 
   @override
@@ -173,115 +173,76 @@ class _TextPreviewState extends State<TextPreview> {
       );
     }
 
-    // As tall as a few lines; more fill the room it has.
+    // As tall as a few lines; more fill the room it has, built as they
+    // scroll into view.
     final shrinkWrap = _lines.length <= 60;
-    const padding = EdgeInsets.fromLTRB(0, 10, 16, 12);
-    return Center(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: math.min(880, size.width - 80),
-          maxHeight: math.max(160, size.height * 0.8),
-        ),
-        child: Container(
-          decoration: BoxDecoration(
-            color: themeColors['editorWidget.background'],
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: themeColors['editorWidget.border']),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Material(
-            type: MaterialType.transparency,
-            child: Focus(
-              autofocus: true,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            widget.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: AppColors.textPrimary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (widget.markdown) ...[
-                          IdeButton(
-                            label: _source
-                                ? l10n.markdownShowPreview
-                                : l10n.sidePanelSource,
-                            secondary: true,
-                            onPressed: _toggleSource,
-                          ),
-                          const SizedBox(width: 8),
-                        ],
-                        CodeBlockIconButton(
-                          icon: _copied ? Codicons.check : Codicons.copy,
-                          tooltip: l10n.commonCopy,
-                          onTap: _copy,
-                        ),
-                        const SizedBox(width: 2),
-                        CodeBlockIconButton(
-                          icon: Codicons.close,
-                          tooltip: l10n.commonClose,
-                          onTap: () => Navigator.of(context).pop(),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    height: 1,
-                    color: themeColors['editorWidget.border'],
-                  ),
-                  if (widget.banner case final banner?) banner(context),
-                  Flexible(
-                    child: SelectionArea(
-                      child: Scrollbar(
-                        controller: _scroll,
-                        child: !_source
-                            ? SingleChildScrollView(
-                                controller: _scroll,
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  10,
-                                  16,
-                                  12,
-                                ),
-                                child: MarkdownView(widget.text),
-                              )
-                            : range == null
-                            ? ListView.builder(
-                                controller: _scroll,
-                                shrinkWrap: shrinkWrap,
-                                padding: padding,
-                                itemCount: _lines.length,
-                                itemBuilder: lineAt,
-                              )
-                            : SuperListView.builder(
-                                controller: _scroll,
-                                listController: _list,
-                                shrinkWrap: shrinkWrap,
-                                padding: padding,
-                                itemCount: _lines.length,
-                                itemBuilder: lineAt,
-                              ),
-                      ),
-                    ),
-                  ),
-                ],
+    const padding = EdgeInsets.fromLTRB(0, 6, 16, 14);
+    Widget body = SelectionArea(
+      child: Scrollbar(
+        controller: _scroll,
+        child: !_source
+            ? SingleChildScrollView(
+                controller: _scroll,
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
+                child: MarkdownView(widget.text),
+              )
+            : range == null
+            ? ListView.builder(
+                controller: _scroll,
+                shrinkWrap: shrinkWrap,
+                padding: padding,
+                itemCount: _lines.length,
+                itemBuilder: lineAt,
+              )
+            // Jumped to by its line, wherever it is.
+            : SuperListView.builder(
+                controller: _scroll,
+                listController: _list,
+                shrinkWrap: shrinkWrap,
+                padding: padding,
+                itemCount: _lines.length,
+                itemBuilder: lineAt,
               ),
-            ),
-          ),
-        ),
       ),
+    );
+    if (widget.banner case final banner?) {
+      body = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          banner(context),
+          Flexible(child: body),
+        ],
+      );
+    }
+    final copy = CodeBlockIconButton(
+      icon: _copied ? Codicons.check : Codicons.copy,
+      tooltip: l10n.commonCopy,
+      onTap: _copy,
+    );
+    return IdeModal(
+      maxWidth: math.min(880, size.width - 80),
+      maxHeight: math.max(160, size.height * 0.8),
+      alignment: Alignment.center,
+      title: widget.title,
+      headerTrailing: !widget.markdown
+          ? copy
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IdeButton(
+                  label: _source
+                      ? l10n.markdownShowPreview
+                      : l10n.sidePanelSource,
+                  secondary: true,
+                  onPressed: _toggleSource,
+                ),
+                const SizedBox(width: 8),
+                copy,
+              ],
+            ),
+      bodyPadding: EdgeInsets.zero,
+      child: body,
     );
   }
 }

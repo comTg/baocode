@@ -255,6 +255,143 @@ void main() {
     },
   );
 
+  /// [client] reached [server] through a proxy that can go silent, as a
+  /// frozen phone: how many packets the server sends in the 2 s after its
+  /// connection has ended by [end].
+  Future<int> packetsAfter(
+    Future<void> Function(IrohConnection connection, void Function() freeze)
+    end,
+  ) async {
+    final desk = await IrohEndpoint.bind(
+      secret: secret(),
+      alpn: alpn,
+      accept: true,
+      keepAlive: const Duration(milliseconds: 300),
+      idleTimeout: const Duration(seconds: 1),
+    );
+    addTearDown(desk.close);
+    final port = int.parse(
+      loopback(await desk.info())
+          .firstWhere((addr) => addr.startsWith('127.'))
+          .split(':')
+          .last,
+    );
+    final host = InternetAddress.loopbackIPv4;
+    final front = await RawDatagramSocket.bind(host, 0);
+    final back = await RawDatagramSocket.bind(host, 0);
+    addTearDown(front.close);
+    addTearDown(back.close);
+    var frozen = false;
+    var packets = 0;
+    int? phone;
+    front.listen((_) {
+      for (Datagram? packet; (packet = front.receive()) != null;) {
+        phone = packet!.port;
+        if (!frozen) back.send(packet.data, host, port);
+      }
+    });
+    back.listen((_) {
+      for (Datagram? packet; (packet = back.receive()) != null;) {
+        packets++;
+        if (!frozen) front.send(packet!.data, host, phone!);
+      }
+    });
+    final accepted = desk.incoming.first;
+    final connection = await client.connect(
+      IrohAddr(desk.id, addrs: ['127.0.0.1:${front.port}']),
+    );
+    final theirs = await accepted;
+    await end(connection, () => frozen = true);
+    await theirs.closed;
+    // What closing itself sends.
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    frozen = true;
+    packets = 0;
+    await Future<void>.delayed(const Duration(seconds: 2));
+    return packets;
+  }
+
+  test('one gone silent has the way to it kept open', () async {
+    expect(await packetsAfter((_, freeze) async => freeze()), greaterThan(0));
+  });
+
+  test('one that closed does not', () async {
+    expect(await packetsAfter((connection, _) async => connection.close()), 0);
+  });
+
+  test('multi-ALPN negotiates, raw stream exchanges bytes, priority and stats work', () async {
+    const v3Alpn = 'baocode/v3';
+    final multiServer = await IrohEndpoint.bind(
+      secret: secret(),
+      alpn: alpn,
+      alpns: const [v3Alpn, alpn],
+      accept: true,
+      holdOpen: false,
+      portmap: false,
+    );
+    addTearDown(multiServer.close);
+    final info = await multiServer.info();
+    final addr = IrohAddr(multiServer.id, addrs: loopback(info));
+
+    final accepted = multiServer.incoming.first;
+    final connection = await client.connect(addr, alpn: v3Alpn);
+    final theirs = await accepted;
+    expect(connection.alpn, v3Alpn);
+    expect(theirs.alpn, v3Alpn);
+
+    // Raw byte stream with priority bypasses framing and compression.
+    final rawClient = await connection.openRaw();
+    expect(rawClient.setPriority(IrohStreamPriority.control), isTrue);
+    final rawServerFut = theirs.acceptRaw();
+    await rawClient.write(utf8.encode('raw-ping'));
+    await rawClient.finish();
+    final rawServer = await rawServerFut;
+    expect(utf8.decode((await rawServer.read())!), 'raw-ping');
+    expect(await rawServer.read(), isNull);
+    expect(rawServer.setPriority(IrohStreamPriority.bulk), isTrue);
+    await rawServer.write(utf8.encode('raw-pong'));
+    await rawServer.finish();
+    expect(utf8.decode((await rawClient.read())!), 'raw-pong');
+    expect(await rawClient.read(), isNull);
+
+    // Framed stream priority and stats observability.
+    final framed = await connection.open();
+    expect(framed.setPriority(IrohStreamPriority.interactive), isTrue);
+    await framed.send(utf8.encode('{"msg":"${'x' * 2048}"}'));
+    final framedServer = await theirs.incoming.first;
+    expect(
+      await framedServer.receive(),
+      utf8.encode('{"msg":"${'x' * 2048}"}'),
+    );
+    framed.release();
+    framedServer.release();
+
+    final connStats = await connection.stats();
+    expect(connStats.alpn, v3Alpn);
+    expect(connStats.sentPackets, greaterThan(0));
+    expect(connStats.selected?.cwnd, greaterThan(0));
+    expect(connStats.selected?.ccMode, 'cubic');
+
+    final frameStats = await Iroh.frameStats();
+    expect(frameStats.encodeFrames, greaterThan(0));
+    expect(frameStats.encodeCompressedFrames, greaterThan(0));
+    expect(frameStats.compressionRatio, greaterThan(0));
+
+    // Negative read size is rejected.
+    await expectLater(rawClient.read(maxBytes: -1), throwsArgumentError);
+
+    // Delayed holdOpen toggle succeeds on accepted connection and returns
+    // false on outbound connections.
+    expect(theirs.setHoldOpen(true), isTrue);
+    expect(theirs.setHoldOpen(false), isTrue);
+    expect(connection.setHoldOpen(false), isFalse);
+
+    rawClient.release();
+    rawServer.release();
+    connection.close();
+    await theirs.closed;
+  });
+
   test('a wrong key is not reached', () async {
     final other = await IrohEndpoint.bind(secret: secret(), alpn: alpn);
     final wrong = IrohAddr(other.id, addrs: serverAddr.addrs);

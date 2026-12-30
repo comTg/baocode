@@ -82,108 +82,6 @@ class _NoKeychain implements SecretStore {
 const _loginKeychain = '/Users/me/Library/Keychains/login.keychain-db';
 
 void main() {
-  group('Qoder CN ACP', () {
-    const qoder = ModelProvider(
-      id: 'qoder',
-      name: 'Qoder CN',
-      protocol: ProviderProtocol.qoderCn,
-      baseUrl: 'https://old.example/v1',
-      modelsUrl: 'https://old.example/v1/models',
-      endpointUrl: 'https://old.example/v1/chat/completions',
-      models: [
-        ProviderModel(
-          id: 'auto',
-          protocol: ProviderProtocol.openaiChat,
-          endpointUrl: 'https://old.example/model',
-        ),
-      ],
-      roles: ProviderRoles(haiku: '@other/model'),
-    );
-
-    test('round trips as an agent and ignores stale HTTP settings', () {
-      final restored = ModelProvider.fromJson(qoder.toJson())!;
-      expect(ProviderProtocol.parse('qoder-cn-acp'), ProviderProtocol.qoderCn);
-      expect(restored.protocol, ProviderProtocol.qoderCn);
-      expect(restored.connected, isTrue);
-      expect(
-        restored.protocolOf(restored.models.single),
-        ProviderProtocol.qoderCn,
-      );
-      expect(restored.endpointOf(restored.models.single), isNull);
-      expect(restored.throughProxy, isFalse);
-      expect(UpstreamUrls.models(restored), isEmpty);
-      expect(UpstreamUrls.conversation(restored), isNull);
-    });
-
-    test('is not used by the HTTP proxy or auxiliary jobs', () {
-      final ref = modelRef(qoder.id, 'auto');
-      final data = <String, Object?>{
-        ModelProviders.providersKey: [qoder.toJson(), _gateway.toJson()],
-        ModelProviders.auxiliaryKey: ref,
-        ModelProviders.actionsKey: ref,
-      };
-      final providers = ModelProviders(
-        read: (key) => data[key],
-        write: (key, value) async => data[key] = value,
-      );
-      addTearDown(providers.dispose);
-      expect(providers.proxyModelRefs, [modelRef(_gateway.id, 'gpt-5')]);
-      expect(providers.auxiliary(ref), (model: null, exact: false));
-      expect(providers.actions, (model: null, exact: false));
-    });
-  });
-
-  group('Grok Build ACP', () {
-    const grok = ModelProvider(
-      id: 'grok',
-      name: 'Grok Build',
-      protocol: ProviderProtocol.grok,
-      baseUrl: 'https://old.example/v1',
-      modelsUrl: 'https://old.example/v1/models',
-      endpointUrl: 'https://old.example/v1/chat/completions',
-      models: [
-        ProviderModel(
-          id: 'grok-4',
-          protocol: ProviderProtocol.openaiChat,
-          endpointUrl: 'https://old.example/model',
-        ),
-      ],
-      roles: ProviderRoles(haiku: '@other/model'),
-    );
-
-    test('round trips as an agent and ignores stale HTTP settings', () {
-      final restored = ModelProvider.fromJson(grok.toJson())!;
-      expect(ProviderProtocol.parse('grok-acp'), ProviderProtocol.grok);
-      expect(restored.protocol, ProviderProtocol.grok);
-      expect(restored.connected, isTrue);
-      expect(
-        restored.protocolOf(restored.models.single),
-        ProviderProtocol.grok,
-      );
-      expect(restored.endpointOf(restored.models.single), isNull);
-      expect(restored.throughProxy, isFalse);
-      expect(UpstreamUrls.models(restored), isEmpty);
-      expect(UpstreamUrls.conversation(restored), isNull);
-    });
-
-    test('is not used by the HTTP proxy or auxiliary jobs', () {
-      final ref = modelRef(grok.id, 'grok-4');
-      final data = <String, Object?>{
-        ModelProviders.providersKey: [grok.toJson(), _gateway.toJson()],
-        ModelProviders.auxiliaryKey: ref,
-        ModelProviders.actionsKey: ref,
-      };
-      final providers = ModelProviders(
-        read: (key) => data[key],
-        write: (key, value) async => data[key] = value,
-      );
-      addTearDown(providers.dispose);
-      expect(providers.proxyModelRefs, [modelRef(_gateway.id, 'gpt-5')]);
-      expect(providers.auxiliary(ref), (model: null, exact: false));
-      expect(providers.actions, (model: null, exact: false));
-    });
-  });
-
   group('ModelProvider', () {
     test('models listed by name, or in the order the user put them', () {
       const byName = ModelProvider(
@@ -332,8 +230,13 @@ void main() {
           'x-api-key': 'nope',
           'User-Agent': 'opencode/1.17.12',
           'Host': 'nope',
+          'x-crlf': 'a\r\nX-Injected: evil',
         }),
-        {'x-session-id': 's', 'User-Agent': 'opencode/1.17.12'},
+        {
+          'x-session-id': 's',
+          'User-Agent': 'opencode/1.17.12',
+          'x-crlf': 'aX-Injected: evil',
+        },
       );
       // The Codex CLI's own, set by the app for each account and
       // conversation: kept from a Codex upstream only.
@@ -426,6 +329,51 @@ void main() {
       expect(parseModelRef('@gw/'), isNull);
       expect(parseModelRef('@/m'), isNull);
       expect(parseModelRef(null), isNull);
+    });
+
+    test('a model\'s most output tokens round-trips, is cleared to none, '
+        'and stands out in equality', () {
+      const model = ProviderModel(id: 'm', maxOutputTokens: 8192);
+      expect(model.toJson()['maxOutputTokens'], 8192);
+      expect(ProviderModel.fromJson(model.toJson())!.maxOutputTokens, 8192);
+      // None set: left out of JSON (the model's own default stands).
+      expect(
+        const ProviderModel(id: 'm').toJson(),
+        isNot(contains('maxOutputTokens')),
+      );
+      // Not a positive whole number: no cap.
+      expect(
+        ProviderModel.fromJson({'id': 'm', 'maxOutputTokens': 0})!
+            .maxOutputTokens,
+        isNull,
+      );
+      expect(
+        ProviderModel.fromJson({'id': 'm', 'maxOutputTokens': -1})!
+            .maxOutputTokens,
+        isNull,
+      );
+      expect(
+        ProviderModel.fromJson({'id': 'm', 'maxOutputTokens': 'x'})!
+            .maxOutputTokens,
+        isNull,
+      );
+      // Set through copyWith, and cleared (null) back to none.
+      expect(
+        model.copyWith(maxOutputTokens: () => 16000).maxOutputTokens,
+        16000,
+      );
+      expect(
+        model.copyWith(maxOutputTokens: () => null).maxOutputTokens,
+        isNull,
+      );
+      // Equality and hash: a cap that differs makes it another model.
+      expect(model, const ProviderModel(id: 'm', maxOutputTokens: 8192));
+      expect(
+        model.hashCode,
+        const ProviderModel(id: 'm', maxOutputTokens: 8192).hashCode,
+      );
+      expect(model, isNot(const ProviderModel(id: 'm')));
+      expect(model, isNot(const ProviderModel(id: 'm', maxOutputTokens: 8193)));
     });
 
     test('a window is as short as the picker shows it', () {
@@ -1413,6 +1361,36 @@ void main() {
       );
     });
 
+    test('a list refreshed keeps the user\'s most output tokens, as it '
+        'keeps their window', () {
+      // A cap set is kept as the user set it, listed again or not.
+      final kept = mergeModelList(
+        [
+          const ProviderModel(
+            id: 'kept',
+            contextWindow: 100,
+            maxOutputTokens: 8192,
+          ),
+        ],
+        [const RemoteModel('kept', label: 'Theirs', contextWindow: 200)],
+      );
+      expect(kept.single.maxOutputTokens, 8192);
+      // One the user set none on takes what the list says (none here).
+      final none = mergeModelList(
+        [const ProviderModel(id: 'fresh')],
+        [const RemoteModel('fresh', contextWindow: 200)],
+      );
+      expect(none.single.maxOutputTokens, isNull);
+      // A follow merge (magpie) takes what the list says, but the user's
+      // cap is not the list's to take: kept.
+      final followed = mergeModelList(
+        [const ProviderModel(id: 'm', maxOutputTokens: 4096)],
+        [const RemoteModel('m', contextWindow: 200)],
+        follow: true,
+      );
+      expect(followed.single.maxOutputTokens, 4096);
+    });
+
     test('errors are read from their bodies', () {
       expect(
         upstreamErrorMessage(401, '{"error":{"message":"bad key"}}'),
@@ -1516,6 +1494,42 @@ void main() {
         () => launchEnvironment(provider: _gateway, model: 'm'),
         throwsStateError,
       );
+    });
+
+    test('the model\'s most output tokens are set where one is, by its '
+        'own name (an effort suffix aside), and the provider\'s env says '
+        'the last word', () {
+      // No cap set on `gpt-5`: not in the environment.
+      final env = launchEnvironment(
+        provider: _gateway,
+        model: 'gpt-5(high)',
+        proxy: (baseUrl: 'http://127.0.0.1:5000/p/gw', token: 'tok'),
+      );
+      expect(env, isNot(contains('CLAUDE_CODE_MAX_OUTPUT_TOKENS')));
+      final capped = launchEnvironment(
+        provider: _gateway.copyWith(
+          models: [
+            ..._gateway.models,
+            const ProviderModel(id: 'big', maxOutputTokens: 16000),
+          ],
+        ),
+        model: 'big(high)',
+        proxy: (baseUrl: 'http://127.0.0.1:5000/p/gw', token: 'tok'),
+      );
+      expect(capped['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], '16000');
+      // The provider's own env goes last, and says the last word.
+      final overridden = launchEnvironment(
+        provider: _gateway.copyWith(
+          models: [
+            ..._gateway.models,
+            const ProviderModel(id: 'big', maxOutputTokens: 16000),
+          ],
+          env: const {'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '4096'},
+        ),
+        model: 'big',
+        proxy: (baseUrl: 'http://127.0.0.1:5000/p/gw', token: 'tok'),
+      );
+      expect(overridden['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], '4096');
     });
 
     test('subagents on another upstream take an Anthropic session through '
@@ -1769,6 +1783,99 @@ void main() {
         ),
         'o3',
       );
+    });
+
+    test('Magpie Messages Fast depends on follows, Anthropic protocol, and '
+        'model priority capability', () {
+      const fastModel = ProviderModel(id: 'codex/gpt-6.2-astra', fast: true);
+      const plainModel = ProviderModel(id: 'claude/claude-opus-5-5');
+      const chatOverride = ProviderModel(
+        id: 'codex/gpt-6.2-sol',
+        protocol: ProviderProtocol.openaiChat,
+        fast: true,
+      );
+
+      // ProviderModel.fast JSON round-trip and copyWith.
+      expect(fastModel.toJson()['fast'], isTrue);
+      expect(plainModel.toJson(), isNot(contains('fast')));
+      expect(ProviderModel.fromJson(fastModel.toJson()), fastModel);
+      expect(fastModel.copyWith(fast: false).fast, isFalse);
+      expect(fastModel, isNot(plainModel.copyWith(id: fastModel.id)));
+
+      const magpie = ModelProvider(
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'http://127.0.0.1:3425',
+        follows: 'magpie',
+        models: [fastModel, plainModel, chatOverride],
+      );
+      expect(magpie.supportsFast(fastModel), isTrue);
+      expect(magpie.supportsFast(plainModel), isFalse);
+      expect(magpie.supportsFast(chatOverride), isFalse);
+      expect(
+        requestedModel(magpie, fastModel, effort: 'high', fast: true),
+        'codex/gpt-6.2-astra(;fast)',
+      );
+      expect(
+        requestedModel(magpie, fastModel, effort: 'high', fast: false),
+        'codex/gpt-6.2-astra',
+      );
+      expect(
+        requestedModel(magpie, plainModel, effort: 'high', fast: true),
+        'claude/claude-opus-5-5',
+      );
+
+      // throughProxy and launchFingerprint reflect Magpie Fast models.
+      const magpiePlain = ModelProvider(
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'http://127.0.0.1:3425',
+        follows: 'magpie',
+        models: [plainModel],
+      );
+      expect(magpiePlain.throughProxy, isFalse);
+      final magpieFast = magpiePlain.copyWith(models: [fastModel, plainModel]);
+      expect(magpieFast.throughProxy, isTrue);
+      expect(
+        magpieFast.launchFingerprint,
+        isNot(magpiePlain.launchFingerprint),
+      );
+      expect(
+        magpieFast
+            .copyWith(models: [plainModel, fastModel], modelsOrdered: true)
+            .launchFingerprint,
+        magpieFast.launchFingerprint,
+      );
+
+      // Non-Magpie Anthropic provider does not enable Fast even if fast: true.
+      const nonMagpie = ModelProvider(
+        id: 'an',
+        name: 'Anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        models: [fastModel],
+      );
+      expect(nonMagpie.supportsFast(fastModel), isFalse);
+      expect(nonMagpie.throughProxy, isFalse);
+      expect(
+        requestedModel(nonMagpie, fastModel, effort: 'high', fast: true),
+        'codex/gpt-6.2-astra',
+      );
+
+      // Responses and Codex stay Fast-capable regardless of ProviderModel.fast.
+      const responses = ModelProvider(
+        id: 'rsp',
+        name: 'Responses',
+        protocol: ProviderProtocol.openaiResponses,
+        models: [plainModel],
+      );
+      const codex = ModelProvider(
+        id: 'cdx',
+        name: 'Codex',
+        protocol: ProviderProtocol.codex,
+        models: [plainModel],
+      );
+      expect(responses.supportsFast(plainModel), isTrue);
+      expect(codex.supportsFast(plainModel), isTrue);
     });
   });
 

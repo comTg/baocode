@@ -4,7 +4,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show SseDecoder;
-import 'package:bao_remote/local.dart' show endProcess;
+import 'package:bao_remote/local.dart'
+    show
+        IsolateProcess,
+        WindowsChildJob,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 
 import '../kernel/claude_code/claude_environment.dart';
 import 'mcp_probe.dart';
@@ -92,7 +98,7 @@ Future<McpProbeResult> _probeCommand(
 }) async {
   final Process process;
   try {
-    process = await Process.start(
+    process = await IsolateProcess.start(
       command,
       args,
       environment: environment,
@@ -102,6 +108,12 @@ Future<McpProbeResult> _probeCommand(
     );
   } on ProcessException catch (error) {
     return McpProbeResult(McpProbeStatus.failed, message: error.message);
+  }
+  final childJob = process is IsolateProcess
+      ? null
+      : WindowsChildJob.attach(process.pid);
+  if (process is! IsolateProcess && childJob == null) {
+    trackManagedChildProcess(process.pid);
   }
   final stderr = McpLogTail();
   final answered = Completer<McpProbeResult>();
@@ -171,7 +183,8 @@ Future<McpProbeResult> _probeCommand(
       // Gone already.
     }
   }
-  await _stop(process);
+  await _stop(process, childJob: childJob);
+  childJob?.close();
   for (final subscription in subscriptions) {
     unawaited(subscription.cancel());
   }
@@ -235,11 +248,20 @@ McpProbeResult _answer(Map<String, Object?> message) {
   );
 }
 
-/// Ends [process]: its input closed, which ends a server that keeps to
-/// MCP; what is left then of it, and of what it started (`npx`'s server,
-/// Windows' shell's), is ended after.
-Future<void> _stop(Process process) =>
-    endProcess(process, signal: false, patience: const Duration(seconds: 1));
+/// Ends [process] and its entire descendant tree (`npx` / `uvx` / `node` MCP
+/// servers): snapshots descendants before closing stdin, waits briefly for a
+/// polite MCP exit, then terminates the tree and sweeps any surviving
+/// descendants on all platforms.
+Future<void> _stop(Process process, {WindowsChildJob? childJob}) =>
+    stopProcessTree(
+      process.pid,
+      exited: process.exitCode.then<void>((_) {}),
+      timeout: const Duration(seconds: 2),
+      childJob: childJob,
+      terminateJob: isolateProcessJobTerminator(process),
+      gracefulClose: () => process.stdin.close().catchError((Object _) {}),
+      gracefulTimeout: const Duration(seconds: 1),
+    );
 
 /// Greets a remote server at [url]: Streamable HTTP's POST of
 /// `initialize`, or the old SSE transport's stream opened ([sse]).

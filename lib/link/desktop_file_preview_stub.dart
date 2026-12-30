@@ -13,6 +13,7 @@ Future<Map<String, Object?>> desktopFilePreview({
   required String path,
   required bool stat,
   required Future<String> Function(Uint8List) encodeImage,
+  required bool Function(String path) sensitive,
 }) async => throw const LinkRemoteException(
   LinkErrors.unsupported,
   'File previews need the desktop host',

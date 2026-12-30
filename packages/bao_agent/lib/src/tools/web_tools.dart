@@ -284,20 +284,16 @@ class WebFetchTool extends Tool {
             fetchTimeout,
             onTimeout: () {
               request.abort(TimeoutException('WebFetch timed out'));
-              throw TimeoutException(
-                'Fetching $current timed out',
-                fetchTimeout,
-              );
+              throw TimeoutException('Fetching $current timed out', fetchTimeout);
             },
           ),
         );
         if (response.isRedirect ||
             (response.statusCode >= 300 && response.statusCode < 400)) {
           final location = response.headers.value(HttpHeaders.locationHeader);
-          await response.drain<void>().timeout(
-            const Duration(seconds: 5),
-            onTimeout: () {},
-          );
+          await response
+              .drain<void>()
+              .timeout(const Duration(seconds: 5), onTimeout: () {});
           if (location == null) break;
           final next = current.resolve(location);
           // Another host: the model is to fetch it itself, so the user is

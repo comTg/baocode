@@ -10,6 +10,7 @@ import '../../icons/project_icon_view.dart';
 import '../../ide/editor_minimap_setting.dart';
 import '../../ide/editor_word_wrap.dart';
 import '../../ide/ide_command_center.dart';
+import '../../ide/ide_commands.dart' show ideUsesMacKeys;
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_layout.dart';
 import '../../ide/ide_modern_ui.dart';
@@ -21,6 +22,7 @@ import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_surface_style.dart';
 import '../back_to_chat_button.dart';
 import '../chat_terminal.dart';
 import '../islands.dart';
@@ -70,6 +72,9 @@ class WindowHeader extends StatefulWidget {
     this.project,
     this.ideLayout,
     this.ideNavigation,
+    this.chatNavigation,
+    this.onChatNavigate,
+    this.onChatSearch,
     this.ide,
     this.hasFolder,
     this.onBack,
@@ -106,6 +111,13 @@ class WindowHeader extends StatefulWidget {
   /// of the strip as on its own title bar (#539). They run through
   /// [onFileCommand].
   final ValueListenable<({bool back, bool forward})>? ideNavigation;
+
+  /// Over the chat, whether Go Back and Go Forward have an agent to jump to,
+  /// paired with [onChatNavigate] and [onChatSearch] for the centred command
+  /// center.
+  final ValueListenable<({bool back, bool forward})>? chatNavigation;
+  final ValueChanged<bool>? onChatNavigate;
+  final VoidCallback? onChatSearch;
 
   /// Whether it is over the IDE; by default, whether the workspace shows
   /// it ([Workspace.layout]). An IDE window's always is.
@@ -179,11 +191,11 @@ class WindowHeader extends StatefulWidget {
   /// terminal's.
   final Widget? reloadChat;
 
-  /// Whether the strip has the chat's terminal and side panel buttons.
-  /// Linked conversations put their side panel button here. Local chats do
-  /// so where the strip has the conversation's title; otherwise the card's
-  /// row has the buttons, as on macOS (the menus still toggle the focused
-  /// one's). Open in Editor stays in the window's top right.
+  /// Whether the strip has the chat's terminal and side panel buttons: only
+  /// where it has the conversation's title, the card having no row of its
+  /// own for them; else the card's row has them, as on macOS (the menus
+  /// still toggle the focused one's). Open in Editor stays, the focused
+  /// one's project's: the window's, at its top right.
   final bool chatTools;
 
   /// The File menu's Settings…: opens the settings dialog.
@@ -277,7 +289,7 @@ class _WindowHeaderState extends State<WindowHeader> {
         final layout? => IdeLayoutToggle.sidebar(layout),
         null => switch (widget.onToggleSidebar) {
           null => const SizedBox.shrink(),
-          // The IDE's layout icons: the icon shows whether it is open.
+          // Matches Fast IDE's IdeLayoutToggle.sidebar size, glyph, and color.
           final toggle => SidebarIconButton(
             icon: switch ((widget.sidebarShown, widget.sidebarAtRight)) {
               (true, false) => Codicons.layoutSidebarLeft,
@@ -289,13 +301,24 @@ class _WindowHeaderState extends State<WindowHeader> {
                 ? context.l10n.windowHideSidebar
                 : context.l10n.windowShowSidebar,
             command: _toggleSidebarCommand,
+            size: 22,
+            iconSize: 16,
+            color: IdeActionButton.foreground,
             onTap: toggle,
           ),
         },
       },
     );
+    final transparentOptical =
+        ThemeSurfaceStyle.current != null &&
+        (ide || title == null || Islands.on(context));
     return Material(
-      color: ide
+      type: transparentOptical
+          ? MaterialType.transparency
+          : MaterialType.canvas,
+      color: transparentOptical
+          ? null
+          : ide
           ? IdeModernUI.shell
           : title != null && !Islands.on(context)
           ? AppColors.conversationSurface
@@ -355,7 +378,8 @@ class _WindowHeaderState extends State<WindowHeader> {
                     ),
                   ),
                 )
-              else if (_commandCenter(ide && !settings) case final center?)
+              else if (_commandCenter(ide: ide, shown: !settings)
+                  case final center?)
                 Expanded(
                   child: Center(
                     child: KeyedSubtree(key: _center, child: center),
@@ -380,13 +404,34 @@ class _WindowHeaderState extends State<WindowHeader> {
     );
   }
 
-  /// Over the IDE, its command center: Go Back, Go Forward and the search
-  /// box, run as the IDE's commands.
-  Widget? _commandCenter(bool shown) {
+  /// Over the IDE or chat, the centred command center: Go Back, Go Forward
+  /// and the search box.
+  Widget? _commandCenter({required bool ide, required bool shown}) {
+    if (!shown) return null;
+    final l10n = context.l10n;
+    if (!ide) {
+      final navigation = widget.chatNavigation;
+      final onNavigate = widget.onChatNavigate;
+      final onSearch = widget.onChatSearch;
+      if (navigation == null || onNavigate == null || onSearch == null) {
+        return null;
+      }
+      return IdeCommandCenter(
+        label: l10n.sidebarSearch,
+        tooltip: ChatKeys.titleWithKey(
+          l10n.sidebarSearch,
+          ChatCommandIds.search,
+          ChatKeys.chatLayout,
+        ),
+        shortcutKeys: ideUsesMacKeys ? const ['⌘', 'P'] : const ['Ctrl', 'P'],
+        onSearch: onSearch,
+        navigation: navigation,
+        onNavigate: onNavigate,
+      );
+    }
     final navigation = widget.ideNavigation;
     final run = widget.onFileCommand;
-    if (!shown || navigation == null || run == null) return null;
-    final l10n = context.l10n;
+    if (navigation == null || run == null) return null;
     final hasFolder = widget.hasFolder ?? widget.workspace.ideFolder != null;
     final project = hasFolder ? widget.project : null;
     return IdeCommandCenter(
@@ -398,6 +443,7 @@ class _WindowHeaderState extends State<WindowHeader> {
         _quickOpenCommand,
         ChatKeys.ideLayout,
       ),
+      shortcutKeys: ideUsesMacKeys ? const ['⌘', 'P'] : const ['Ctrl', 'P'],
       onSearch: () => run(_quickOpenCommand),
       navigation: navigation,
       onNavigate: (back) => run(

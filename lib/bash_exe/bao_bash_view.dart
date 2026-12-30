@@ -4,6 +4,7 @@ import 'package:flutter/material.dart' show SelectableText;
 import 'package:flutter/widgets.dart';
 
 import '../chat/panels/interaction_panel.dart' show PanelButton;
+import '../chat/panels/panel_card.dart' show DockRadius;
 import '../ide/ide_button.dart';
 import '../ide/ide_menu.dart';
 import '../l10n/l10n.dart';
@@ -155,17 +156,20 @@ class _CommandLineSettingsState extends State<CommandLineSettings> {
                 ),
                 null => l10n.baoBashInstall,
               },
+              spinning: bash.installing,
               onPressed: bash.busy ? null : () => unawaited(bash.install()),
             )
           else ...[
             if (bash.updateAvailable)
               IdeButton(
                 label: l10n.baoBashUpdate,
+                spinning: bash.installing,
                 onPressed: bash.busy ? null : () => unawaited(bash.install()),
               ),
             IdeButton(
               label: l10n.baoBashUninstall,
               secondary: true,
+              spinning: bash.uninstalling,
               onPressed: bash.busy ? null : () => unawaited(bash.uninstall()),
             ),
           ],
@@ -225,10 +229,10 @@ class BaoBashHint extends StatelessWidget {
       return Padding(
         padding: const EdgeInsets.only(bottom: 8),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+          padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
           decoration: BoxDecoration(
             color: accent.withValues(alpha: .08),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(DockRadius.interactive),
             border: Border.all(color: accent.withValues(alpha: .35)),
           ),
           child: Row(

@@ -4,8 +4,11 @@ import 'package:flutter/services.dart';
 import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar_menu.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
 import '../floating/floating_placement.dart';
+import 'code_citation.dart' show MarkdownSnapshotScope;
 import 'hover_builder.dart';
 import 'shell_highlight.dart';
 import 'step_header.dart';
@@ -67,6 +70,7 @@ class CommandStep extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final snapshot = MarkdownSnapshotScope.active(context);
     // Rendered once opened: most steps stay closed.
     final printed = expanded ? terminalOutput(output) : null;
     return Column(
@@ -84,13 +88,15 @@ class CommandStep extends StatelessWidget {
           StepBody(
             followEnd: _running,
             scrollbar: true,
-            // Clear of the menu button.
-            padding: const EdgeInsets.fromLTRB(12, 10, 36, 10),
-            overlay: _CommandMenu(
-              command: command,
-              output: output,
-              onMoveToBackground: onMoveToBackground,
-            ),
+            // Clear of the menu button in live view; symmetric in static snapshots.
+            padding: EdgeInsets.fromLTRB(12, 10, snapshot ? 12 : 36, 10),
+            overlay: snapshot
+                ? null
+                : _CommandMenu(
+                    command: command,
+                    output: output,
+                    onMoveToBackground: onMoveToBackground,
+                  ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -167,11 +173,18 @@ class _CommandMenu extends StatelessWidget {
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: menu.open,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.menuTrigger,
+              scale: SpecularScale.micro,
+              hovered: hovered,
+              selected: menu.isOpen,
               width: 22,
               height: 22,
-              decoration: BoxDecoration(
+              alignment: Alignment.center,
+              borderRadius: BorderRadius.circular(5),
+              fallbackDecoration: BoxDecoration(
                 color: hovered || menu.isOpen
                     ? AppColors.hover
                     : Colors.transparent,
@@ -181,7 +194,9 @@ class _CommandMenu extends StatelessWidget {
                 Icons.more_horiz_rounded,
                 size: 16,
                 color: hovered || menu.isOpen
-                    ? AppColors.text
+                    ? (ThemeSurfaceStyle.current != null
+                          ? AppColors.textPrimary
+                          : AppColors.text)
                     : AppColors.textMuted,
               ),
             ),

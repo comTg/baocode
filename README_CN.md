@@ -34,7 +34,7 @@
 | 启动 | 约 0.18 秒 | 约 2–3 秒 | 约 2–3 秒 |
 | 单窗口空闲内存 | 约 120 MB | 约 970 MB | 约 1.9 GB |
 | 单窗口进程数 | 2 | 8 | 13 |
-| Windows 下载大小 | 约 16 MB | 约 244 MB | 约 214 MB |
+| Windows 下载大小 | 约 26 MB | 约 244 MB | 约 214 MB |
 
 ### 全平台远程直连与 SSH 开发
 
@@ -126,6 +126,14 @@ dart run tool/build_remote_server.dart    # SSH 远程服务端，用于 Linux�
 ## 反馈
 
 欢迎提交 Issue 和 Pull Request。改动请先在 Issue 里讨论；太大的 PR、未经讨论的 PR，不会被接受。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 代码签名政策（Code signing policy）
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **提交者与审查者（Committers and reviewers）：** [baocode-dev Owners](https://github.com/orgs/baocode-dev/people?query=role%3Aowner)（`@leookun`、`@kun6687`）
+- **审批者（Approvers）：** [baocode-dev Owners](https://github.com/orgs/baocode-dev/people?query=role%3Aowner)（`@leookun`、`@kun6687`）
+- **隐私政策：** 除非用户或安装、操作本程序的人员明确请求，本程序不会向任何其他网络系统传输信息。关于用户自行配置的 AI 模型服务商与可选网络功能，详见完整的[代码签名政策](https://baocode.dev/zh/code-signing)、[浏览器扩展隐私说明](https://baocode.dev/zh/browser-privacy)与[移动端隐私说明](https://baocode.dev/zh/mobile-privacy)。
 
 ## 许可证
 

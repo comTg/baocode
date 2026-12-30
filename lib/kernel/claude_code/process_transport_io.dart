@@ -2,18 +2,27 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_agent/bao_agent.dart' show Shell;
-import 'package:bao_remote/local.dart' show endProcess, killProcessTree;
+import 'package:bao_agent/bao_agent.dart' show Shell, newUuid;
+import 'package:bao_remote/local.dart'
+    show
+        IsolateProcess,
+        WindowsChildJob,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../bash_exe/bao_bash.dart';
 import '../../models/launch_environment.dart';
 import '../../network/network_proxy_io.dart';
 import '../../network/tls.dart';
+import '../../platform/app_paths.dart';
 import '../../platform/data_dir.dart';
 import '../../platform/child_process_registry.dart';
+import '../../scheduler/builtin_scheduler.dart';
 import 'claude_code_transport.dart';
 import 'claude_environment.dart';
+import 'claude_onboarding.dart';
 import 'claude_settings_file.dart';
 import 'local_claude_io.dart';
 
@@ -21,6 +30,15 @@ import 'local_claude_io.dart';
 class ProcessTransport implements ClaudeCodeTransport {
   ProcessTransport._(this._process, {this.executable}) {
     _live.add(this);
+    if (_process is! IsolateProcess) {
+      _childJob = WindowsChildJob.attach(
+        _process.pid,
+        sparesStartedApart: true,
+      );
+      if (_childJob == null) {
+        trackManagedChildProcess(_process.pid);
+      }
+    }
     unawaited(registry.add(_process.pid));
     _process.stdout
         .transform(_decoder)
@@ -78,10 +96,15 @@ class ProcessTransport implements ClaudeCodeTransport {
   static Future<void> reapLeftovers() => registry.reaped;
 
   Future<void> _stop(Duration timeout) async {
-    try {
-      await _close().timeout(timeout);
-    } on TimeoutException {
-      if (_exitCode == null) await killProcessTree(_process.pid, force: true);
+    await _closeTree(grace: timeout);
+    if (_exitCode == null) {
+      await stopProcessTree(
+        _process.pid,
+        exited: _process.exitCode.then<void>((_) {}),
+        force: true,
+        childJob: _childJob,
+        terminateJob: isolateProcessJobTerminator(_process),
+      );
     }
   }
 
@@ -101,11 +124,77 @@ class ProcessTransport implements ClaudeCodeTransport {
           ].join('\n\n'),
         );
 
+  static final Set<String> _onboarded = {};
+  static final Map<String, Future<void>> _onboarding = {};
+
+  /// Prepares Claude Code's onboarding flag once per resolved config location
+  /// before starting the local CLI.
+  static Future<void> ensureOnboarding(
+    Map<String, String> environment, {
+    Future<ClaudeOnboardingOutcome> Function({
+      Map<String, String>? environment,
+    })?
+    prepare,
+  }) {
+    final key =
+        '${AppPaths.home(environment)}\u0000'
+        '${environment[ClaudeEnvironment.dataPathVariable] ?? ''}\u0000'
+        '${environment['CLAUDE_CONFIG_DIR'] ?? ''}';
+    if (_onboarded.contains(key)) return Future.value();
+    return _onboarding.putIfAbsent(key, () async {
+      try {
+        final outcome = await (prepare ?? ensureClaudeOnboarding)(
+          environment: environment,
+        );
+        if (outcome != ClaudeOnboardingOutcome.failed) {
+          _onboarded.add(key);
+        }
+      } finally {
+        _onboarding.remove(key);
+      }
+    });
+  }
+
+  @visibleForTesting
+  static void resetOnboardingForTest() {
+    _onboarded.clear();
+    _onboarding.clear();
+  }
+
+  /// Pre-allocates a valid UUID for a brand-new local Claude Code CLI session
+  /// when BaoCode's built-in scheduler is running so `--session-id` and
+  /// `BAOCODE_SESSION_ID` are bound identically from Turn 1.
+  @visibleForTesting
+  static ({ClaudeLaunch launch, String? sessionId}) prepareScheduleLaunch(
+    ClaudeLaunch launch, {
+    bool? schedulerAvailable,
+    String Function() generateUuid = newUuid,
+  }) {
+    final resumed = launch.resume?.trim();
+    if (resumed != null && resumed.isNotEmpty) {
+      return (launch: launch, sessionId: resumed);
+    }
+    final explicit = launch.sessionId?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      return (launch: launch, sessionId: explicit);
+    }
+    final enabled = schedulerAvailable ?? BuiltinScheduler.isAvailable;
+    if (!enabled) {
+      return (launch: launch, sessionId: null);
+    }
+    final allocated = generateUuid();
+    return (
+      launch: launch.copyWith(sessionId: allocated),
+      sessionId: allocated,
+    );
+  }
+
   static Future<ClaudeCodeTransport> start(ClaudeLaunch launch) async {
     // Left over from a run that ended without stopping them: gone first, so
     // two processes never go on with one session.
     await registry.reaped;
     final cli = await LocalClaude.locate();
+    await ensureOnboarding(cli.environment);
     if (!Directory(launch.cwd).existsSync()) {
       throw ClaudeFolderGone(launch.cwd);
     }
@@ -126,10 +215,15 @@ class ProcessTransport implements ClaudeCodeTransport {
     final promptFile = told.systemPrompt.isEmpty
         ? null
         : await ClaudeSettingsFile.writePrompt(told.systemPrompt);
-    final started = told.copyWith(
-      settingsPath: settingsFile,
-      promptPath: promptFile,
+    final bundledDir = DataDirectory.current.existingBundledSkillsDir;
+    final prepared = prepareScheduleLaunch(
+      told.copyWith(
+        settingsPath: settingsFile,
+        promptPath: promptFile,
+        extraSkillsDirectories: [...told.extraSkillsDirectories, ?bundledDir],
+      ),
     );
+    final started = prepared.launch;
     Future<void> deleteFiles() async {
       if (settingsFile != null) await ClaudeSettingsFile.delete(settingsFile);
       if (promptFile != null) await ClaudeSettingsFile.delete(promptFile);
@@ -140,31 +234,39 @@ class ProcessTransport implements ClaudeCodeTransport {
     // The machine's own certificates, as the app's requests trust them:
     // Node bundles Mozilla's roots alone.
     final certificates = await nodeCertificatesEnvironment(cli.environment);
+    final environment = <String, String>{
+      if ((cli.environment['API_TIMEOUT_MS'] ?? '').isEmpty)
+        'API_TIMEOUT_MS': '360000',
+      ...cli.environment,
+      ...proxy,
+      ...certificates,
+      ...bash,
+      // A provider's session: none of the user's own model setup.
+      if (launch.env != null)
+        for (final name in ClaudeModelVariables.inherited) name: '',
+      ...ClaudeLaunch.environmentFor(cli.environment),
+      ...ClaudeEntrypoint.of(launch.env, cli.environment),
+      ...ClaudeEnvironment.stateDirectory(cli.environment),
+    };
+    environment.addAll(
+      BuiltinScheduler.environmentOverlay(
+        baseEnvironment: environment,
+        sessionId: prepared.sessionId,
+      ),
+    );
     try {
-      final process = await Process.start(
+      final process = await IsolateProcess.start(
         cli.executable,
         started.arguments,
         workingDirectory: launch.cwd,
-        environment: {
-          ...cli.environment,
-          if ((cli.environment['API_TIMEOUT_MS'] ?? '').isEmpty)
-            'API_TIMEOUT_MS': '360000',
-          ...proxy,
-          ...certificates,
-          ...bash,
-          // A provider's session: none of the user's own model setup.
-          if (launch.env != null)
-            for (final name in ClaudeModelVariables.inherited) name: '',
-          ...ClaudeLaunch.environment,
-          ...ClaudeEntrypoint.of(launch.env, cli.environment),
-          ...ClaudeEnvironment.stateDirectory(cli.environment),
-        },
+        environment: environment,
         // The login shell's environment is the whole of it; on Windows it
         // is the app's own, and the child needs the parent's beside it for
         // what `cmd.exe` itself runs on (COMSPEC, PATHEXT, …).
         includeParentEnvironment: Platform.isWindows,
         // An npm shim is a `.cmd`, which only the shell can run.
         runInShell: cli.throughShell,
+        sparesStartedApart: true,
       );
       // Read as it starts; gone with it.
       unawaited(process.exitCode.then((_) => deleteFiles()));
@@ -192,6 +294,7 @@ class ProcessTransport implements ClaudeCodeTransport {
   }
 
   final Process _process;
+  WindowsChildJob? _childJob;
 
   /// The CLI run, to name in a report of its failing.
   final String? executable;
@@ -204,8 +307,8 @@ class ProcessTransport implements ClaudeCodeTransport {
   static const _stderrLines = 30;
 
   int? _exitCode;
-  Future<void>? _closing;
   bool _stdoutClosed = false;
+  Future<void>? _closing;
 
   @override
   Stream<Map<String, Object?>> get messages => _messages.stream;
@@ -235,6 +338,9 @@ class ProcessTransport implements ClaudeCodeTransport {
   void _exited(int code) {
     _exitCode = code;
     _live.remove(this);
+    final childJob = _childJob;
+    _childJob = null;
+    childJob?.close();
     unawaited(registry.remove(_process.pid));
     _finish();
   }
@@ -265,13 +371,36 @@ class ProcessTransport implements ClaudeCodeTransport {
   Future<void> get exited => _process.exitCode.then((_) {});
 
   @override
-  void close() => unawaited(_close());
+  void close() {
+    if (_exitCode != null) return;
+    unawaited(_closeTree(grace: const Duration(seconds: 1)));
+  }
 
-  /// Given the time to end by itself what it started; what it leaves of it
-  /// (MCP servers go on without it) is ended after.
-  Future<void> _close() async {
-    if (_exitCode != null && _closing == null) return;
-    await (_closing ??= endProcess(_process));
+  /// Snapshots the descendant tree (MCP servers, sub-shells) before closing
+  /// stdin, waits briefly for a polite exit, then terminates the entire tree
+  /// and sweeps any verified surviving descendants on all platforms.
+  Future<void> _closeTree({required Duration grace}) {
+    if (_exitCode != null) return Future.value();
+    return _closing ??= () async {
+      final gracefulTimeout = grace < const Duration(seconds: 1)
+          ? grace
+          : const Duration(seconds: 1);
+      final killTimeout = grace > gracefulTimeout
+          ? grace - gracefulTimeout
+          : grace;
+      await stopProcessTree(
+        _process.pid,
+        exited: _process.exitCode.then<void>((_) {}),
+        timeout: killTimeout,
+        childJob: _childJob,
+        terminateJob: isolateProcessJobTerminator(_process),
+        gracefulClose: () => _process.stdin.close().catchError((Object _) {}),
+        gracefulTimeout: gracefulTimeout,
+      );
+      final childJob = _childJob;
+      _childJob = null;
+      childJob?.close();
+    }();
   }
 }
 
@@ -284,7 +413,7 @@ class ClaudeProcessRegistry extends ChildProcessRegistry {
     super.ownPid,
     super.lookup,
     super.signal,
-  }) : super(recognizes: _isClaude);
+  }) : super(recognizes: _isClaude, holdsInAppJob: false);
 
   static bool _isClaude(String command) =>
       command.contains('claude') && command.contains('stream-json');

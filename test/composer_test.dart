@@ -352,79 +352,79 @@ void main() {
       expect(position.pixels, position.maxScrollExtent);
     });
 
-    testWidgets('streams open in a capped box, then settles closed', (
-      tester,
-    ) async {
-      final session = await pumpScreen(tester);
-      await typeText(tester, 'build the composer');
-      await pressKey(tester, LogicalKeyboardKey.enter);
-      await tester.pump(const Duration(milliseconds: 600));
+    testWidgets(
+      'streams closed by default, opens into a capped box on tap, and stays closed when untouched',
+      (tester) async {
+        final session = await pumpScreen(tester);
+        await typeText(tester, 'build the composer');
+        await pressKey(tester, LogicalKeyboardKey.enter);
+        await tester.pump(const Duration(milliseconds: 600));
 
-      // Streaming: open, its time so far in the header, from 1s.
-      expect(section(tester).seconds, isNull);
-      expect(section(tester).expanded, isTrue);
-      expect(
-        find.descendant(
+        // Streaming: closed by default, its time so far in the header, from 1s.
+        expect(section(tester).seconds, isNull);
+        expect(section(tester).expanded, isFalse);
+        final header = find.descendant(
           of: liveThought(),
           matching: find.textContaining(RegExp(r'^Thinking [1-9]\d*s$')),
-        ),
-        findsOneWidget,
-      );
-      // The chevron follows the title, however wide the row.
-      final title = tester.getRect(
-        find.descendant(
-          of: liveThought(),
-          matching: find.textContaining(RegExp(r'^Thinking [1-9]\d*s$')),
-        ),
-      );
-      final chevron = tester.getRect(
-        find.descendant(
-          of: liveThought(),
-          matching: find.byIcon(Icons.chevron_right_rounded),
-        ),
-      );
-      expect(chevron.left - title.right, lessThan(8));
+        );
+        expect(header, findsOneWidget);
 
-      // Past seven lines: capped, following the newest, masked at the top.
-      final box = find.descendant(
-        of: liveThought(),
-        matching: find.byType(SingleChildScrollView),
-      );
-      ScrollPosition position() => tester
-          .state<ScrollableState>(
-            find.descendant(of: box, matching: find.byType(Scrollable)),
-          )
-          .position;
-      for (var i = 0; i < 150 && position().maxScrollExtent < 40; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      expect(section(tester).seconds, isNull);
-      expect(tester.getSize(box).height, lessThanOrEqualTo(13 * 1.6 * 7));
-      expect(position().pixels, position().maxScrollExtent);
-      expect(position().pixels, greaterThan(0));
-      expect(liveMask(tester).top, isTrue);
-
-      // Done: closed, with its time.
-      for (var i = 0; i < 150 && section(tester).seconds == null; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      await settleAnimations(tester);
-      expect(section(tester).expanded, isFalse);
-      expect(
-        find.descendant(
-          of: liveThought(),
-          matching: find.textContaining(
-            RegExp(r'^Thought (\d+s|briefly)$'),
-            findRichText: true,
+        // Tap to inspect while streaming: chevron follows title, capped box
+        // follows newest lines with a top fade mask.
+        await tester.tap(header);
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(section(tester).expanded, isTrue);
+        final title = tester.getRect(header);
+        final chevron = tester.getRect(
+          find.descendant(
+            of: liveThought(),
+            matching: find.byIcon(Icons.chevron_right_rounded),
           ),
-        ),
-        findsOneWidget,
-      );
-      session.stop();
-      await tester.pump(const Duration(seconds: 1));
-    });
+        );
+        expect(chevron.left - title.right, lessThan(8));
 
-    testWidgets('the user can close and reopen it while it streams', (
+        final box = find.descendant(
+          of: liveThought(),
+          matching: find.byType(SingleChildScrollView),
+        );
+        ScrollPosition position() => tester
+            .state<ScrollableState>(
+              find.descendant(of: box, matching: find.byType(Scrollable)),
+            )
+            .position;
+        for (var i = 0; i < 150 && position().maxScrollExtent < 40; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(section(tester).seconds, isNull);
+        expect(tester.getSize(box).height, lessThanOrEqualTo(13 * 1.6 * 7));
+        expect(position().pixels, position().maxScrollExtent);
+        expect(position().pixels, greaterThan(0));
+        expect(liveMask(tester).top, isTrue);
+
+        // Close again before it finishes: settles closed with its duration.
+        await tester.tap(header);
+        await tester.pump(const Duration(milliseconds: 100));
+        for (var i = 0; i < 150 && section(tester).seconds == null; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await settleAnimations(tester);
+        expect(section(tester).expanded, isFalse);
+        expect(
+          find.descendant(
+            of: liveThought(),
+            matching: find.textContaining(
+              RegExp(r'^Thought (\d+s|briefly)$'),
+              findRichText: true,
+            ),
+          ),
+          findsOneWidget,
+        );
+        session.stop();
+        await tester.pump(const Duration(seconds: 1));
+      },
+    );
+
+    testWidgets('the user can open and close it while it streams', (
       tester,
     ) async {
       final session = await pumpScreen(tester);
@@ -436,9 +436,16 @@ void main() {
         matching: find.textContaining('Thinking'),
       );
 
+      expect(section(tester).seconds, isNull);
+      expect(section(tester).expanded, isFalse);
+
       await tester.tap(header);
       await tester.pump(const Duration(milliseconds: 100));
       expect(section(tester).seconds, isNull);
+      expect(section(tester).expanded, isTrue);
+
+      await tester.tap(header);
+      await tester.pump(const Duration(milliseconds: 100));
       expect(section(tester).expanded, isFalse);
 
       await tester.tap(header);
@@ -462,6 +469,14 @@ void main() {
       await tester.pump(const Duration(milliseconds: 800));
       session.stop();
       await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(ShimmerText), findsNothing);
+      // Single-step stopped work is folded (#1766); expand it to inspect the
+      // settled thought section.
+      final workLine = find.textContaining('Stopped after', findRichText: true);
+      if (workLine.evaluate().isNotEmpty) {
+        await tester.tap(workLine.last);
+        await tester.pump();
+      }
       expect(section(tester).seconds, isNotNull);
       expect(find.byType(ShimmerText), findsNothing);
     });
@@ -483,7 +498,14 @@ void main() {
       find.descendant(of: ring, matching: find.byType(CustomPaint)).last,
     );
     expect(ringSize, const Size.square(13));
-    expect(find.text('Compact context'), findsOneWidget);
+    // Nothing to press but close: compacting is `/compact`.
+    expect(
+      find.descendant(
+        of: find.byType(ContextUsagePanel),
+        matching: find.text('Compact'),
+      ),
+      findsNothing,
+    );
     // The ring shows no number, even while its panel is open.
     expect(
       find.descendant(
@@ -496,22 +518,6 @@ void main() {
     await tester.tap(ring);
     await settleAnimations(tester);
     expect(find.byType(ContextUsagePanel), findsNothing);
-  });
-
-  testWidgets('context panel sends /compact without consuming the draft', (
-    tester,
-  ) async {
-    final session = await pumpScreen(tester);
-    await typeText(tester, 'keep this draft');
-    await tester.tap(find.byTooltip('Context usage'));
-    await settleAnimations(tester);
-    final before = session.itemCount;
-    await tester.tap(find.text('Compact context'));
-    await tester.pump();
-    expect((session.itemAt(before) as UserMessageItem).text, '/compact');
-    expect(composerController(tester).shownText, 'keep this draft');
-    session.stop();
-    await tester.pump(const Duration(seconds: 3));
   });
 
   testWidgets('history stays pinned to the bottom as panels open', (
@@ -558,21 +564,22 @@ void main() {
       final caretBox = tester.renderObject<RenderBox>(
         find.byType(ComposerCaret),
       );
-      // Its line's box, as high as its highest glyph; an empty one's, the
-      // caret's.
+      // Its line's box, as high as its highest glyph (matching MdText._lineBox,
+      // which also measures the zero-width space on empty lines).
       var line = paragraph.getFullHeightForCaret(TextPosition(offset: offset));
       var top = paragraph
           .getOffsetForCaret(TextPosition(offset: offset), Rect.zero)
           .dy;
-      if (offset > 0) {
-        final box = paragraph
-            .getBoxesForSelection(
-              TextSelection(baseOffset: 0, extentOffset: offset),
-              boxHeightStyle: ui.BoxHeightStyle.max,
-            )
-            .first;
-        line = box.bottom - box.top;
-        top = box.top;
+      final plainLen = paragraph.text.toPlainText().length;
+      if (plainLen > 0) {
+        final boxes = paragraph.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: plainLen),
+          boxHeightStyle: ui.BoxHeightStyle.max,
+        );
+        if (boxes.isNotEmpty) {
+          top = boxes.first.top;
+          line = boxes.first.bottom - boxes.first.top;
+        }
       }
       final lineTop = caretBox
           .globalToLocal(paragraph.localToGlobal(Offset(0, top)))
@@ -1354,7 +1361,14 @@ void main() {
     expect(menuRow, findsOneWidget);
     final focus = tester.widget<MarkdownEditor>(composerEditor()).focusNode!;
     expect(focus.hasFocus, isTrue);
-    await pressKey(tester, LogicalKeyboardKey.arrowDown); // Plan -> Agent
+    await pressKey(
+      tester,
+      LogicalKeyboardKey.arrowDown,
+    ); // Plan -> Orchestrator
+    await pressKey(
+      tester,
+      LogicalKeyboardKey.arrowDown,
+    ); // Orchestrator -> Agent
     await pressKey(tester, LogicalKeyboardKey.enter);
     await settleAnimations(tester);
     expect(menuRow, findsNothing);
@@ -1398,8 +1412,8 @@ void main() {
     }
 
     expect(
-      [await next(), await next(), await next()],
-      ['Ask', 'Plan', 'Agent'],
+      [await next(), await next(), await next(), await next()],
+      ['Ask', 'Plan', 'Orchestrator', 'Agent'],
     );
     // The input keeps its focus and its text.
     expect(focus.hasFocus, isTrue);
@@ -1812,6 +1826,7 @@ void main() {
       await tester.tap(bubble('第 2 轮'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
       // Not in the history's selection, whose gestures, keys (⌘C with
       // nothing selected in the editor) and menu would be the editor's too.
       expect(
@@ -1878,7 +1893,7 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         await tester.pump();
-        expect(copied, original.replaceAll('`', ' '));
+        expect(copied, original.replaceAll('`', ''));
         await tester.pump(const Duration(milliseconds: 500));
       }
     });
@@ -2074,9 +2089,9 @@ void main() {
 
       await reveal(tester, '第 3 轮');
       final longBubble = bubble('第 3 轮');
-      // Three lines of text, plus the bubble's padding and border.
+      // Three lines of text, plus the bubble's padding and border (no expand chevron).
       expect(tester.getSize(longBubble).height, 13.5 * 1.5 * 3 + 10 + 11 + 2);
-      expect(expandIcon(longBubble), findsOneWidget);
+      expect(expandIcon(longBubble), findsNothing);
 
       // A short one is not cut: as tall as its text. (Its overlay is built
       // but not painted.)

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:baocode/stash/stash_disk.dart';
@@ -18,7 +19,22 @@ class _CountingDisk extends MemoryStashDisk {
 
 class _MergeDisk extends MemoryStashDisk {
   void Function(int id)? beforeWrite;
+  void Function(Map<String, Object?> meta)? beforeWriteMeta;
   String? failedAsset;
+  final Set<int> failDeleteIds = {};
+  final List<int> deletedIds = [];
+  final List<String> discarded = [];
+  int lockDepth = 0;
+
+  @override
+  Future<T> locked<T>(Future<T> Function() body) => super.locked(() async {
+    lockDepth++;
+    try {
+      return await body();
+    } finally {
+      lockDepth--;
+    }
+  });
 
   @override
   Future<void> write(int id, String text) async {
@@ -27,9 +43,30 @@ class _MergeDisk extends MemoryStashDisk {
   }
 
   @override
+  Future<void> writeMeta(Map<String, Object?> meta) async {
+    beforeWriteMeta?.call(meta);
+    await super.writeMeta(meta);
+  }
+
+  @override
+  Future<void> delete(int id) async {
+    deletedIds.add(id);
+    if (failDeleteIds.contains(id)) {
+      throw FileSystemException('Busy', '$id');
+    }
+    await super.delete(id);
+  }
+
+  @override
   Future<String> copyAsset(int id, String source) async {
     if (source == failedAsset) throw StateError('Disk full');
     return super.copyAsset(id, source);
+  }
+
+  @override
+  Future<void> discardAssets(Iterable<String> paths) async {
+    discarded.addAll(paths);
+    await super.discardAssets(paths);
   }
 }
 
@@ -193,18 +230,16 @@ void main() {
       expect(watching.byId(b.id)!.body, 'new');
     });
 
-    test(
-      'pin and unpin preserve external metadata and Markdown exactly',
-      () async {
-        final note = await store.create(body: 'old');
-        const raw = '---\r\ncustom: true\r\n---\r\n\r\n    code  \r\n';
-        disk.files[note.id] = raw;
-        await store.update(note.id, (n) => n.pinned = true, touch: false);
-        expect(StashNote.decode(note.id, disk.files[note.id]!).pinned, isTrue);
-        await store.update(note.id, (n) => n.pinned = false, touch: false);
-        expect(disk.files[note.id], raw);
-      },
-    );
+    test('pin and unpin preserve external metadata and Markdown '
+        'exactly', () async {
+      final note = await store.create(body: 'old');
+      const raw = '---\r\ncustom: true\r\n---\r\n\r\n    code  \r\n';
+      disk.files[note.id] = raw;
+      await store.update(note.id, (n) => n.pinned = true, touch: false);
+      expect(StashNote.decode(note.id, disk.files[note.id]!).pinned, isTrue);
+      await store.update(note.id, (n) => n.pinned = false, touch: false);
+      expect(disk.files[note.id], raw);
+    });
 
     test('a reload of our write keeps the note and stays quiet', () async {
       final note = await store.create(body: 'typed\n');
@@ -217,19 +252,21 @@ void main() {
       expect(note.body, 'typed\n');
     });
 
-    test(
-      'a Forge edit can change the text without touching the date',
-      () async {
-        final note = await store.create(body: 'original');
-        final updated = note.updated;
-        note.body = 'from the issue';
-        await store.save(note, touch: false);
-        await store.reload();
-        final saved = StashNote.decode(note.id, disk.files[note.id]!);
-        expect(saved.body, 'from the issue');
-        expect(saved.updated, updated);
-      },
-    );
+    test('merge does not delete a source edited outside the app', () async {
+      final a = await store.create(body: 'first');
+      final b = await store.create(body: 'second');
+      disk.assets['2/x.png'] = Uint8List.fromList([1]);
+      disk.files[b.id] = 'new external text';
+      await expectLater(store.merge([a.id, b.id]), throwsStateError);
+      expect(disk.files[b.id], 'new external text');
+      expect(disk.assets.keys, ['2/x.png']);
+      expect(disk.meta['redirects'], isNull);
+      await store.reload();
+      await store.merge([a.id, b.id]);
+      await store.reload();
+      expect(store.notes.single.body, 'first\n\n---\n\nnew external text');
+      expect(store.byId(b.id), same(store.byId(a.id)));
+    });
 
     test('merges into the lowest number, the others leading to it', () async {
       final a = await store.create(body: 'first');
@@ -308,22 +345,6 @@ void main() {
       expect(await store.merge([a.id, b.id]), same(merged));
     });
 
-    test('merge does not delete a source edited outside the app', () async {
-      final a = await store.create(body: 'first');
-      final b = await store.create(body: 'second');
-      disk.assets['2/x.png'] = Uint8List.fromList([1]);
-      disk.files[b.id] = 'new external text';
-      await expectLater(store.merge([a.id, b.id]), throwsStateError);
-      expect(disk.files[b.id], 'new external text');
-      expect(disk.assets.keys, ['2/x.png']);
-      expect(disk.meta['redirects'], isNull);
-      await store.reload();
-      await store.merge([a.id, b.id]);
-      await store.reload();
-      expect(store.notes.single.body, 'first\n\n---\n\nnew external text');
-      expect(store.byId(b.id), same(store.byId(a.id)));
-    });
-
     test('a partial copy leaves only the original attachments', () async {
       final disk = _MergeDisk();
       final store = StashStore(disk);
@@ -340,6 +361,54 @@ void main() {
       expect(disk.files.keys, unorderedEquals([a.id, b.id]));
       expect(disk.meta['redirects'], isNull);
       expect(store.byId(a.id)!.body, 'first');
+    });
+
+    test('restores inside the lock, preserves the original error if restore '
+        'fails, and still discards copied assets', () async {
+      final disk = _MergeDisk();
+      final store = StashStore(disk);
+      final a = await store.create(body: 'first');
+      final b = await store.create(body: 'second ![](2/x.png)');
+      disk.assets['2/x.png'] = Uint8List.fromList([2]);
+      final metaFailure = StateError('meta write failed');
+      var sawMetaFailure = false;
+      var restoreRanInLock = false;
+      disk.beforeWriteMeta = (_) {
+        sawMetaFailure = true;
+        throw metaFailure;
+      };
+      disk.beforeWrite = (id) {
+        if (id == a.id && sawMetaFailure) {
+          restoreRanInLock = disk.lockDepth > 0;
+          throw StateError('restore write failed');
+        }
+      };
+
+      await expectLater(store.merge([a.id, b.id]), throwsA(same(metaFailure)));
+      expect(restoreRanInLock, isTrue);
+      expect(disk.discarded, ['1/x.png']);
+      expect(disk.assets, {
+        '2/x.png': [2],
+      });
+      expect(disk.meta['redirects'], isNull);
+    });
+
+    test('continues deleting remaining source notes when one delete throws '
+        'FileSystemException', () async {
+      final disk = _MergeDisk();
+      final store = StashStore(disk);
+      final a = await store.create(body: 'first');
+      final b = await store.create(body: 'second');
+      final c = await store.create(body: 'third');
+      disk.failDeleteIds.add(b.id);
+
+      final merged = (await store.merge([a.id, b.id, c.id]))!;
+      expect(merged.body, 'first\n\n---\n\nsecond\n\n---\n\nthird');
+      expect(disk.deletedIds, [b.id, c.id]);
+      expect(disk.files.containsKey(b.id), isTrue);
+      expect(disk.files.containsKey(c.id), isFalse);
+      expect(store.byId(b.id), same(merged));
+      expect(store.byId(c.id), same(merged));
     });
 
     test('merged, the issues each was are kept with it', () async {

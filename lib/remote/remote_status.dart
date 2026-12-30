@@ -3,6 +3,7 @@ import 'package:bao_remote/client.dart'
 import 'package:flutter/material.dart';
 
 import '../chat/panels/health_banner.dart';
+import '../chat/panels/panel_card.dart' show DockRadius;
 import '../ide/ide_status_bar.dart';
 import '../kernel/claude_code/claude_install_progress.dart';
 import '../kernel/kernel_types.dart';
@@ -56,23 +57,6 @@ class SshStatusIndicator implements IdeRemoteIndicator {
         },
         icon: Codicons.sync,
         tooltip: tooltip(claudeInstallText(l10n, name, installing)),
-        onTapRect: onChoose,
-      );
-    }
-    if (host.installingAgy case final installing?
-        when host.state == SshHostState.connected) {
-      return IdeStatusBarItem(
-        switch (installing.fraction) {
-          final fraction? => l10n.remoteStatusInstallingAgy(
-            kind,
-            name,
-            (fraction * 100).round(),
-          ),
-          // Its size not known yet: no 0% for what is under way.
-          null => l10n.remoteStatusInstallingAgyUnsized(kind, name),
-        },
-        icon: Codicons.sync,
-        tooltip: tooltip(agyInstallText(l10n, name, installing)),
         onTapRect: onChoose,
       );
     }
@@ -161,24 +145,7 @@ String claudeInstallText(
       : l10n.remoteInstallingClaudeProgress(host, percent);
 }
 
-/// What installing Antigravity CLI on [host] is doing, for the user.
-String agyInstallText(
-  AppLocalizations l10n,
-  String host,
-  ClaudeInstallProgress progress,
-) {
-  host = RemoteLocation.hostName(host);
-  final percent = switch (progress.fraction) {
-    final fraction? => (fraction * 100).round(),
-    null => null,
-  };
-  if (percent == null) return l10n.remoteInstallingAgy(host);
-  return progress.uploading
-      ? l10n.remoteUploadingAgy(host, percent)
-      : l10n.remoteInstallingAgyProgress(host, percent);
-}
-
-/// Over the composer while Claude Code or Antigravity CLI is being installed
+/// Over the composer while Claude Code is being installed
 /// for the agent to start: on a remote project's host, or downloaded for this
 /// machine (see LocalClaude). Nothing otherwise.
 class ClaudeInstallBanner extends StatelessWidget {
@@ -242,10 +209,10 @@ class _InstallCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
         decoration: BoxDecoration(
           color: themeColors['editorWidget.background'],
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(DockRadius.interactive),
           border: Border.all(color: themeColors['editorWidget.border']),
         ),
         child: Column(

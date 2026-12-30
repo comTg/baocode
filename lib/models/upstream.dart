@@ -16,6 +16,7 @@ class RemoteModel {
     this.efforts,
     this.images,
     this.kind,
+    this.fast = false,
   });
 
   final String id;
@@ -31,6 +32,9 @@ class RemoteModel {
   /// What it is for, where the upstream says (OpenRouter's output
   /// modalities, SiliconFlow's type); else it goes by its name.
   final ModelKind? kind;
+
+  /// Whether the upstream advertises the `priority` service tier (Fast).
+  final bool fast;
 }
 
 /// How [ModelProvider.baseUrl] is read, as each protocol's SDK has it:
@@ -122,7 +126,6 @@ abstract final class UpstreamUrls {
   /// else as its base URL says ([modelsByBase]).
   static List<Uri> models(ModelProvider provider) => switch (provider) {
     ModelProvider(protocol: ProviderProtocol.codex) => modelsByBase(provider),
-    ModelProvider(:final protocol) when protocol.isAcp => const [],
     ModelProvider(:final modelsUrl?) => [?parse(modelsUrl)],
     _ => modelsByBase(provider),
   };
@@ -139,11 +142,6 @@ abstract final class UpstreamUrls {
         ProviderProtocol.codex => [const CodexEndpoints().models],
         // Listed by its accounts (AntigravityAccounts.listModels).
         ProviderProtocol.antigravity => const [],
-        // ACP agents list their own models, not over HTTP.
-        ProviderProtocol.agy ||
-        ProviderProtocol.qoder ||
-        ProviderProtocol.qoderCn ||
-        ProviderProtocol.grok => const [],
         ProviderProtocol.anthropic => switch (anthropicBase(provider.baseUrl)) {
           final base? => _anthropicModels(Uri.parse(base)),
           null => const [],
@@ -228,14 +226,13 @@ abstract final class UpstreamUrls {
   /// Where [provider] takes a conversation: Chat Completions or
   /// Responses (Anthropic's is Claude Code's to call, or [messages]); its
   /// own endpoint ([ModelProvider.endpointUrl]), when it has one.
-  static Uri? conversation(ModelProvider provider) => provider.protocol.isAcp
-      ? null
-      : switch (provider.endpointUrl) {
-          final url? when provider.protocol != ProviderProtocol.codex => parse(
-            url,
-          ),
-          _ => conversationByBase(provider),
-        };
+  static Uri? conversation(ModelProvider provider) =>
+      switch (provider.endpointUrl) {
+        final url? when provider.protocol != ProviderProtocol.codex => parse(
+          url,
+        ),
+        _ => conversationByBase(provider),
+      };
 
   /// Where [provider] takes a conversation as its base URL says, its own
   /// endpoint aside.
@@ -249,11 +246,7 @@ abstract final class UpstreamUrls {
             ProviderProtocol.anthropic ||
             ProviderProtocol.gemini ||
             ProviderProtocol.codex ||
-            ProviderProtocol.antigravity ||
-            ProviderProtocol.agy ||
-            ProviderProtocol.qoder ||
-            ProviderProtocol.qoderCn ||
-            ProviderProtocol.grok => null,
+            ProviderProtocol.antigravity => null,
           },
           null => null,
         };
@@ -588,10 +581,25 @@ List<RemoteModel> parseModelList(Object? json) {
           _ => null,
         },
         kind: _kindOf(item),
+        fast: _hasPriorityTier(item['service_tiers']),
       ),
     );
   }
   return models;
+}
+
+/// Whether `service_tiers` advertises the `priority` tier (Magpie's Fast).
+bool _hasPriorityTier(Object? raw) {
+  if (raw is! List) return false;
+  for (final entry in raw) {
+    final id = switch (entry) {
+      final String value => value,
+      {'id': final String value} => value,
+      _ => null,
+    };
+    if (id?.trim().toLowerCase() == 'priority') return true;
+  }
+  return false;
 }
 
 /// What a listed model is for, where its entry says: magpie's `kind`, what
@@ -650,6 +658,7 @@ List<ProviderModel> mergeModelList(
           contextWindow: () => remote.contextWindow,
           efforts: () => remote.efforts,
           images: remote.images ?? true,
+          fast: remote.fast,
           kind: () => _listedKind(remote),
           enabled: enable.contains(model.id) ? true : null,
         )
@@ -683,6 +692,7 @@ List<ProviderModel> mergeModelList(
         contextWindow: remote.contextWindow,
         efforts: remote.efforts,
         images: remote.images ?? true,
+        fast: remote.fast,
         enabled: enable.contains(remote.id),
         kind: _listedKind(remote),
       ),

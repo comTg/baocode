@@ -1,0 +1,8 @@
+{
+  "name": { "message": "BaoCode" },
+  "description": { "message": "Cho phép các AI agent của BaoCode sử dụng những tab bạn chia sẻ: mở trang, đọc nội dung, nhấp chuột và nhập văn bản, trong khi bạn theo dõi." },
+  "connected": { "message": "BaoCode: đã kết nối" },
+  "notConnected": { "message": "BaoCode: chưa kết nối" },
+  "watching": { "message": "BaoCode đang theo dõi bạn thao tác: xong thì nhấp vào đây" },
+  "openFirst": { "message": "Hãy mở BaoCode rồi nhấp lại. Nếu đã mở, hãy bật “Cho phép agent sử dụng trình duyệt” trong Cài đặt → Trình duyệt." }
+}

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show SynchronousFuture, listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
@@ -238,8 +238,19 @@ class FileExistence extends ChangeNotifier {
 
   final Map<String, bool> _known = {};
   final Set<String> _asking = {};
+  Completer<void>? _idle;
   bool _notifying = false;
   bool _disposed = false;
+
+  /// Whether any file-existence probes or listener notifications are in flight.
+  bool get hasPending => _asking.isNotEmpty || _notifying;
+
+  /// Completes once all currently in-flight probes (and any queued listener
+  /// notifications) have settled.
+  Future<void> waitForPending() {
+    if (!hasPending) return SynchronousFuture<void>(null);
+    return (_idle ??= Completer<void>()).future;
+  }
 
   /// Whether [path] exists: null until known, asked then.
   bool? known(String path) {
@@ -262,7 +273,11 @@ class FileExistence extends ChangeNotifier {
     _asking.remove(path);
     final before = _known[path];
     _known[path] = found;
-    if ((before ?? false) != found) _notifySoon();
+    if ((before ?? false) != found) {
+      _notifySoon();
+    } else {
+      _completeIdleIfReady();
+    }
   }
 
   void _notifySoon() {
@@ -271,12 +286,24 @@ class FileExistence extends ChangeNotifier {
     scheduleMicrotask(() {
       _notifying = false;
       if (!_disposed) notifyListeners();
+      _completeIdleIfReady();
     });
+  }
+
+  void _completeIdleIfReady() {
+    if (!hasPending) {
+      final idle = _idle;
+      _idle = null;
+      if (idle != null && !idle.isCompleted) idle.complete();
+    }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _asking.clear();
+    _notifying = false;
+    _completeIdleIfReady();
     super.dispose();
   }
 }
@@ -344,7 +371,9 @@ class FileOpenScope extends InheritedWidget {
   /// menu then shows them in the file manager, and opens them in apps.
   final bool local;
 
-  /// Whether this view can also preview files on the viewer's own machine.
+  /// Whether files of the computer it shows on are shown from it too: not
+  /// for another computer's conversation (a linked desktop's), which names
+  /// no file here.
   final bool allowLocal;
   final ValueChanged<FileOpenRequest> onOpen;
   final FileExistence existence;
@@ -411,8 +440,8 @@ class FileOpenScope extends InheritedWidget {
     return seenFile != null && context.equals(seenFile, full) ? full : null;
   }
 
-  /// Possible locations for a retry of a relative image. Check each full
-  /// path separately: `..` may leave one workspace folder but not another.
+  /// Where to read a relative image again: each full path checked on its
+  /// own, as `..` may leave one workspace folder but not another.
   Iterable<String> shownImageCandidates(String path) =>
       _candidates(path)
           .where((file) => showsImage(file) && resolveShown(file) != null);
@@ -535,9 +564,11 @@ class FileOpenScope extends InheritedWidget {
     );
   }
 
-  /// A file link's click and right-click menu, shared by text links and
-  /// pictures waiting for a click. An image shows enlarged over [context]'s
-  /// window, and a web page here opens in the browser (see [activate]).
+  /// What a click on [parsed] does, and what a right click offers, for a
+  /// link in the text and a picture waiting for a click alike: opens the
+  /// file it goes to, when that is in [root]; null for any other. An image
+  /// shows enlarged over [context]'s window, and a web page here opens in
+  /// the browser (see [activate]).
   ({VoidCallback? onTap, FileLinkMenu menu})? linkActions(
     FileLink parsed, {
     BuildContext? context,
@@ -563,7 +594,8 @@ class FileOpenScope extends InheritedWidget {
     );
   }
 
-  /// The recognizer for a markdown text link to a file.
+  /// The recognizer of a markdown link to [href]: a click as [linkActions]
+  /// says, a right click has its menu (see [FileLinkMenu]).
   GestureRecognizer? linkRecognizer(String? href, {BuildContext? context}) {
     final parsed = FileLink.parseHref(href);
     if (parsed == null) return null;
@@ -712,11 +744,8 @@ class FileOpenScope extends InheritedWidget {
           when await sizeOf(path) > most) {
         return null;
       }
-      final bytes = await read(path);
-      // Remote readers may not offer a size, or the file may have changed.
-      if (maxBytes != null && bytes.length > maxBytes) return null;
       return ImageAttachment(
-        bytes: bytes,
+        bytes: await read(path),
         mediaType:
             _imageTypes[(paths ?? p.context).extension(path).toLowerCase()] ??
             'image/png',
@@ -755,9 +784,10 @@ class FileOpenScope extends InheritedWidget {
   /// The right click's menu of the file at [path] (absolute), [open]
   /// opening it (in the side panel, or the IDE: see [inPanel]); in the
   /// IDE too ([onOpenInIde]). An image also shows enlarged over
-  /// [context]'s window (unless it is [previewing]), and copies. When
-  /// [copyImage] is given (e.g. a tool call's own snapshot), copying uses
-  /// that picture directly instead of re-reading [path] from disk.
+  /// [context]'s window (unless it is [previewing]), by [onPreview] when
+  /// given (a retry), and copies. When [copyImage] is given (e.g. a tool
+  /// call's own snapshot), copying uses that picture directly instead of
+  /// re-reading [path] from disk.
   FileLinkMenu menuFor(
     String path,
     VoidCallback open, {

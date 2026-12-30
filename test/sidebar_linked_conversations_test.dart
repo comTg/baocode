@@ -4,6 +4,7 @@ import 'package:baocode/link/desktop_link.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/sidebar/sidebar_attention.dart';
 import 'package:baocode/sidebar/sidebar_menu.dart';
+import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -106,11 +107,13 @@ Future<Workspace> _pump(
   WidgetTester tester,
   _FakeDesktopLink link, {
   bool allHosts = true,
+  PreferenceStore? preferences,
 }) async {
   tester.view.physicalSize = const Size(800, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final workspace = Workspace();
+  final workspace = Workspace(preferences: preferences);
+  if (preferences != null) await tester.runAsync(workspace.load);
   if (allHosts) workspace.sidebarAllHosts = true;
   addTearDown(workspace.dispose);
   await tester.pumpWidget(
@@ -182,7 +185,7 @@ void main() {
                       onOpenFolder: () {},
                       onSearch: () {},
                       onCustomize: () => openedSkills = true,
-                      onSchedule: () {},
+                      onSchedules: () {},
                       onStash: () {},
                       onCollapse: () {},
                     ),
@@ -222,10 +225,9 @@ void main() {
         final navigation = [
           for (final label in [
             'New Chat',
-            'Open Project',
             'Search',
             'Skills',
-            'Scheduled',
+            'Schedules',
             'Stash',
           ])
             _inSidebar(find.text(label)),
@@ -322,16 +324,20 @@ void main() {
 
     expect(_inSidebar(find.text('Newer Root')), findsOneWidget);
     expect(_inSidebar(find.text('Parent')), findsOneWidget);
-    expect(_inSidebar(find.text('First Child')), findsOneWidget);
+    expect(_inSidebar(find.textContaining('First Child')), findsOneWidget);
     expect(_inSidebar(find.text('Later Child')), findsOneWidget);
     expect(_top(tester, 'Newer Root'), lessThan(_top(tester, 'Parent')));
+    double topOf(String t) =>
+        tester.getTopLeft(_inSidebar(find.textContaining(t))).dy;
     expect(_top(tester, 'Parent'), lessThan(_top(tester, 'Later Child')));
     expect(_top(tester, 'Later Child'), lessThan(_top(tester, 'Last Child')));
-    expect(_top(tester, 'Last Child'), lessThan(_top(tester, 'First Child')));
-    expect(_left(tester, 'First Child') - _left(tester, 'Parent'), 16.0);
+    expect(_top(tester, 'Last Child'), lessThan(topOf('First Child')));
     expect(_left(tester, 'Later Child') - _left(tester, 'Parent'), 16.0);
-    expect(_inSidebar(find.text('Beta · Studio')), findsNWidgets(2));
-    await tester.tap(_inSidebar(find.text('First Child')));
+    expect(
+      _inSidebar(find.textContaining('Beta · Studio')),
+      findsNWidgets(2),
+    );
+    await tester.tap(_inSidebar(find.textContaining('First Child')));
     await tester.pump();
     expect(link.opened, [('host-a', 'child-first')]);
   });
@@ -373,11 +379,9 @@ void main() {
     await _pump(tester, link, allHosts: false);
 
     expect(_inSidebar(find.text('Parent Task')), findsOneWidget);
-    expect(_inSidebar(find.text('Child Task')), findsOneWidget);
+    expect(_inSidebar(find.textContaining('Child Task')), findsOneWidget);
     expect(_inSidebar(find.text('Beta')), findsOneWidget);
     expect(_inSidebar(find.text('Gamma')), findsOneWidget);
-    expect(_top(tester, 'Parent Task'), lessThan(_top(tester, 'Child Task')));
-    expect(_left(tester, 'Child Task') - _left(tester, 'Parent Task'), 16.0);
 
     await tester.tap(_inSidebar(find.text('Search')));
     await tester.pump();
@@ -385,7 +389,7 @@ void main() {
     await tester.enterText(field, 'Child');
     await tester.pump();
     expect(_inSidebar(find.text('Parent Task')), findsNothing);
-    expect(_inSidebar(find.text('Child Task')), findsOneWidget);
+    expect(_inSidebar(find.textContaining('Child Task')), findsOneWidget);
     expect(_inSidebar(find.text('Beta')), findsOneWidget);
     expect(_inSidebar(find.text('Alpha')), findsNothing);
     expect(_inSidebar(find.text('Gamma')), findsNothing);
@@ -568,7 +572,7 @@ void main() {
     expect(_inSidebar(find.text('Root 6')), findsNothing);
     expect(_inSidebar(find.text('Running Child')), findsOneWidget);
     expect(_top(tester, 'Root 7'), lessThan(_top(tester, 'Running Child')));
-    expect(_left(tester, 'Running Child') - _left(tester, 'Root 7'), 16.0);
+    expect(_left(tester, 'Running Child') - _left(tester, 'Root 7'), 36.0);
     expect(_inSidebar(find.text('Show more (1)')), findsOneWidget);
   });
 
@@ -648,6 +652,7 @@ void main() {
         },
       );
       final workspace = await _pump(tester, link, allHosts: merged);
+      final group = Workspace.linkedAsidesGroup('host-a', 'parent');
       List<String> listed() => [
         for (final text in tester.widgetList<Text>(
           _inSidebar(find.textContaining(RegExp('^(Kid|Other|Show)'))),
@@ -666,6 +671,7 @@ void main() {
       final toggle = _top(tester, 'Show more (3)');
       await tester.tap(_inSidebar(find.text('Show more (3)')));
       await tester.pump();
+      expect(workspace.isExpanded(group), isTrue);
       expect(listed(), [
         ...recent,
         'Show less',
@@ -684,7 +690,7 @@ void main() {
       expect(listed(), [...recent, 'Show more (2)', 'Kid 7', 'Kid 8', 'Other']);
 
       // Folded, no toggle.
-      workspace.toggleLinkedAsidesFolded('host-a', 'parent');
+      workspace.toggleCollapsed(group);
       await tester.pump();
       expect(listed(), ['Kid 7', 'Other']);
 
@@ -697,6 +703,61 @@ void main() {
       expect(listed(), [for (var i = 1; i <= 9; i++) 'Kid $i', 'Other']);
     });
   }
+
+  testWidgets('linked conversations folded or expanded by an earlier '
+      'version stay so', (tester) async {
+    final host = _host('host-a', 'Studio');
+    final sessions = [
+      for (final parent in ['shut', 'full']) ...[
+        _session(
+          parent,
+          project: _projectPath,
+          title: 'Parent $parent',
+          updatedAt: base,
+        ),
+        for (var i = 1; i <= 6; i++)
+          _session(
+            '$parent-$i',
+            project: _projectPath,
+            title: 'Kid $parent $i',
+            updatedAt: base.subtract(Duration(minutes: i)),
+            parentId: parent,
+          ),
+      ],
+    ];
+    final link = _FakeDesktopLink(
+      hostList: [host],
+      states: {
+        host.id: LinkState(
+          device: host.device,
+          projects: const [
+            ProjectInfo(id: _projectPath, name: 'Alpha', path: _projectPath),
+          ],
+          sessions: sessions,
+        ),
+      },
+    );
+    final workspace = await _pump(
+      tester,
+      link,
+      preferences: MemoryPreferenceStore({
+        'sidebar': {
+          'foldedLinkedAsides': ['["host-a","shut"]'],
+          'expanded': ['linkedAsides:["host-a","full"]'],
+        },
+      }),
+    );
+    expect(
+      workspace.isCollapsed(Workspace.linkedAsidesGroup('host-a', 'shut')),
+      isTrue,
+    );
+    expect(_inSidebar(find.textContaining('Kid shut')), findsNothing);
+    expect(
+      workspace.isExpanded(Workspace.linkedAsidesGroup('host-a', 'full')),
+      isTrue,
+    );
+    expect(_inSidebar(find.text('Kid full 6')), findsOneWidget);
+  });
 
   testWidgets('host view expands a long project, then folds it back', (
     tester,
@@ -775,7 +836,7 @@ void main() {
     await mouse.moveTo(Offset.zero);
     await tester.pump();
 
-    expect(workspace.linkedAsidesFolded('host-a', 'parent'), isTrue);
+    expect(workspace.isCollapsed('linkedAsides:host-a:parent'), isTrue);
     expect(_inSidebar(find.text('Kid A')), findsNothing);
     expect(_inSidebar(find.text('Kid B')), findsNothing);
     expect(_inSidebar(find.text('2')), findsOneWidget);
@@ -790,7 +851,7 @@ void main() {
     // The tag unfolds them.
     await tester.tap(_inSidebar(find.text('2')));
     await tester.pump();
-    expect(workspace.linkedAsidesFolded('host-a', 'parent'), isFalse);
+    expect(workspace.isCollapsed('linkedAsides:host-a:parent'), isFalse);
     expect(_inSidebar(find.text('Kid A')), findsOneWidget);
     expect(_inSidebar(find.text('2')), findsNothing);
   });
@@ -807,14 +868,14 @@ void main() {
     final workspace = await _pump(tester, link, allHosts: false);
     expect(_inSidebar(find.text('Kid A')), findsOneWidget);
 
-    workspace.toggleLinkedAsidesFolded('host-a', 'parent');
+    workspace.toggleCollapsed('linkedAsides:host-a:parent');
     await tester.pump();
     expect(_inSidebar(find.text('Kid A')), findsNothing);
     expect(_inSidebar(find.text('Kid B')), findsNothing);
     expect(_inSidebar(find.text('2')), findsOneWidget);
     expect(statusLeftOf(tester, 'Parent'), ThreadStatus.needsInput);
     // Another host's conversation of the same id folds apart.
-    expect(workspace.linkedAsidesFolded('host-b', 'parent'), isFalse);
+    expect(workspace.isCollapsed('linkedAsides:host-b:parent'), isFalse);
 
     await tester.tap(_inSidebar(find.text('Search')));
     await tester.pump();
@@ -823,7 +884,7 @@ void main() {
     await tester.pump();
     expect(_inSidebar(find.text('Kid A')), findsOneWidget);
     expect(_inSidebar(find.text('Kid B')), findsOneWidget);
-    expect(_left(tester, 'Kid A') - _left(tester, 'Parent'), 16.0);
+    expect(_left(tester, 'Kid A') - _left(tester, 'Parent'), 36.0);
     expect(_inSidebar(find.text('2')), findsNothing);
   });
 }

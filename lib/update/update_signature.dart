@@ -9,6 +9,10 @@ import 'package:pinenacl/ed25519.dart';
 /// tool/release_manifest.dart signs with it.
 const updatePublicKey = 'MH8ajiZJtCaZ5u/v2GIo/cYuvXsgBmaNAbST6hxAKrs=';
 
+/// Upstream's key, which its plugin registry (dl.baocode.dev) is signed
+/// with: the official plugins' fixes come from there, not with our releases.
+const pluginRegistryPublicKey = 'iBSgPUxNeT4jvgaua22aN/jCDwG+ry8rGc17kMcU4II=';
+
 /// What a release's signature covers, and checking it. Not the file
 /// itself (a few hundred megabytes, read whole): its SHA-256, which the
 /// download is checked against, with the version and platform it is for,

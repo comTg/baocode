@@ -542,7 +542,7 @@ void main() {
     session.send(const ComposerMessage(text: 'held follow-up'));
     await tester.pump(const Duration(milliseconds: 10));
     final heldId = session.queued.single.$1;
-    expect(await session.setQueuedHeld(heldId, held: true), isTrue);
+    expect(await session.setQueuedHeld(heldId, held: true), heldId);
     await tester.pump(const Duration(milliseconds: 10));
     expect(session.queued.single.$2.held, isTrue);
 
@@ -589,7 +589,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 10));
         if (held) {
           final id = session.queued.single.$1;
-          expect(await session.setQueuedHeld(id, held: true), isTrue);
+          expect(await session.setQueuedHeld(id, held: true), id);
         }
         await tester.runAsync(workspace.keepQueued);
         await tester.pumpWidget(const SizedBox());
@@ -643,7 +643,7 @@ void main() {
       session.send(ComposerMessage(text: '[Image #1] later', images: [held]));
       await tester.pump(const Duration(milliseconds: 10));
       final id = session.queued.single.$1;
-      expect(await session.setQueuedHeld(id, held: true), isTrue);
+      expect(await session.setQueuedHeld(id, held: true), id);
       session
         ..send(
           ComposerMessage(
@@ -868,6 +868,86 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('canSummarizeTitle checks titler and history without opening '
+      'a closed session; summarizeTitle waits for history read', (
+    tester,
+  ) async {
+    final historyGate = Completer<List<Map<String, Object?>>>();
+    final asked = <String>[];
+    final record = SessionRecord(
+      id: 'kept-1',
+      title: 'Old kept title',
+      updatedAt: DateTime.now().subtract(const Duration(minutes: 5)),
+      cwd: '/tmp/a',
+    );
+    late final KernelDescriptor claude;
+    claude = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: _SingleCatalog(record),
+      create: (context) => ClaudeCodeKernel(
+        claude,
+        context,
+        start: MockClaudeCodeTransport.start,
+        readHistory: (_) => historyGate.future,
+      ),
+    );
+    final noTitler = Workspace(kernels: [claude]);
+    await tester.runAsync(noTitler.load);
+    final noTitlerKept = noTitler.threads.firstWhere(
+      (thread) => thread.record?.id == 'kept-1',
+    );
+    expect(noTitler.canSummarizeTitle(noTitlerKept), isFalse);
+    noTitler.dispose();
+
+    final workspace = Workspace(
+      kernels: [claude],
+      titler: (message, {model, location, session}) async {
+        asked.add(message);
+        return 'Refreshed title';
+      },
+    );
+    await tester.runAsync(workspace.load);
+    final kept = workspace.threads.firstWhere(
+      (thread) => thread.record?.id == 'kept-1',
+    );
+    expect(kept.isOpen, isFalse);
+    expect(workspace.canSummarizeTitle(kept), isTrue);
+    expect(kept.isOpen, isFalse);
+
+    final pending = workspace.summarizeTitle(kept);
+    expect(kept.isOpen, isTrue);
+    expect(kept.session.loadingHistory, isTrue);
+    expect(workspace.canSummarizeTitle(kept), isTrue);
+    historyGate.complete([
+      {
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'Refactor title generation'},
+          ],
+        },
+        'uuid': 'u1',
+        'sessionId': 'kept-1',
+        'cwd': '/tmp/a',
+        'timestamp': '2026-10-01T00:00:00.000Z',
+      },
+    ]);
+    expect(await pending, 'Refreshed title');
+    expect(asked, ['Refactor title generation']);
+    kept.session.stop();
+
+    final empty = workspace.create(project: const Project('a', '/tmp/a'));
+    expect(workspace.canSummarizeTitle(empty), isFalse);
+    expect(await workspace.summarizeTitle(empty), isNull);
+    empty.session.stop();
+    workspace.dispose();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('renamed in Claude Code (/rename), it is named so here too '
       '(#171)', (tester) async {
     final renames = <String>[];
@@ -900,6 +980,139 @@ void main() {
     thread.session.stop();
     await tester.pump(const Duration(seconds: 1));
   });
+
+  testWidgets(
+    'auxiliary title wins over a faster backend automatic title (#1449)',
+    (tester) async {
+      final renames = <String>[];
+      final generated = Completer<String?>();
+      final workspace = await pumpLoaded(
+        tester,
+        kernel: titledClaude(renames),
+        titler: (_, {model, location, session}) => generated.future,
+      );
+      final thread = workspace.selected;
+      thread.session.send(const ComposerMessage(text: '修复登录测试'));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      // Backend (e.g. Antigravity) pushes its own English title first.
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Fix Login Test',
+        'automatic': true,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      // Held back while the auxiliary titler is still running: does not flash
+      // the English title or lock the session as user-renamed.
+      expect(thread.title, '修复登录测试');
+      expect(renames, isEmpty);
+
+      // Auxiliary model finishes: its title wins and is persisted via rename.
+      generated.complete('修复登录问题');
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, '修复登录问题');
+      expect(inSidebar(find.text('修复登录问题')), findsOneWidget);
+      expect(renames, ['修复登录问题']);
+
+      // A late backend automatic title cannot overwrite it either.
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Late English Title',
+        'automatic': true,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, '修复登录问题');
+      expect(renames, ['修复登录问题']);
+
+      thread.session.stop();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'backend automatic title falls back when auxiliary titler gives none (#1449)',
+    (tester) async {
+      final renames = <String>[];
+      final generated = Completer<String?>();
+      final workspace = await pumpLoaded(
+        tester,
+        kernel: titledClaude(renames),
+        titler: (_, {model, location, session}) => generated.future,
+      );
+      final thread = workspace.selected;
+      thread.session.send(const ComposerMessage(text: 'Fix login'));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Fix Login Bug',
+        'automatic': true,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Fix login');
+
+      // Auxiliary titler returns null: falls back to the backend's automatic
+      // title without forging a custom rename.
+      generated.complete(null);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Fix Login Bug');
+      expect(inSidebar(find.text('Fix Login Bug')), findsOneWidget);
+      expect(renames, isEmpty);
+
+      // User can still explicitly rename afterwards.
+      workspace.rename(thread, 'My Custom Name');
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'My Custom Name');
+      expect(renames, ['My Custom Name']);
+
+      thread.session.stop();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'backend automatic title arriving after failed auxiliary titler is applied (#1449)',
+    (tester) async {
+      final renames = <String>[];
+      final workspace = await pumpLoaded(
+        tester,
+        kernel: titledClaude(renames),
+        titler: (_, {model, location, session}) async => null,
+      );
+      final thread = workspace.selected;
+      thread.session.send(const ComposerMessage(text: 'Fix login'));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Fix login');
+
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Fix Login Bug',
+        'automatic': true,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Fix Login Bug');
+      expect(renames, isEmpty);
+
+      thread.session.stop();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
 
   testWidgets('a kept session keeps its title', (tester) async {
     final asked = <String>[];
@@ -1074,56 +1287,38 @@ void main() {
     );
   });
 
-  testWidgets('opening a project restores an explicit Opus context choice', (
-    tester,
-  ) async {
-    final key = modelSettingKey(KernelChoiceKind.context, 'opus');
+  testWidgets('opening an older 200k session does not overwrite global '
+      'context@<model> when context did not change', (tester) async {
     final store = MemoryPreferenceStore({
-      'settings': {'model': 'sonnet', 'context': '200k'},
+      'settings': {
+        KernelChoiceKind.model.name: 'opus',
+        KernelChoiceKind.context.name: '1m',
+        modelSettingKey(KernelChoiceKind.context, 'opus'): '1m',
+      },
       'agents': {
-        FakeCatalog.kept.id: {'model': 'opus', 'context': '200k'},
+        FakeCatalog.kept.id: {
+          KernelChoiceKind.model.name: 'opus',
+          KernelChoiceKind.context.name: '200k',
+        },
       },
     });
     final workspace = await pumpLoaded(tester, preferences: store);
-    final initial = await workspace.openFolder('/tmp/initial-context-project');
-    final first = initial.session;
-    await tester.pumpAndSettle();
-    expect(first.models!.selected.id, 'sonnet');
-    expect((store.preferences['settings'] as Map)[key], isNull);
-
-    // Pick Opus's context directly from its submenu, without selecting Opus first.
-    final context = first
-        .modelSettings('opus')
-        .firstWhere((setting) => setting.kind == KernelChoiceKind.context);
-    context.onSelected(
-      context.options.firstWhere((option) => option.id == '1m'),
-    );
-    await tester.pump();
-    expect(first.models!.selected.id, 'opus');
-    expect((store.preferences['settings'] as Map)[key], '1m');
-
     final kept = workspace.threads.firstWhere(
       (thread) => thread.record?.id == FakeCatalog.kept.id,
     );
     workspace.select(kept);
     await tester.pump();
-    expect(kept.session.selected(KernelChoiceKind.context), '200k');
+    // Trigger an unrelated choice change on the opened 200k session.
     kept.session.modes!.onSelected(
-      kept.session.modes!.options.firstWhere((option) => option.id == 'ask'),
+      kept.session.modes!.options.firstWhere((m) => m.id == 'ask'),
     );
     await tester.pump();
-    expect((store.preferences['settings'] as Map)[key], '1m');
-    await tester.pump(const Duration(seconds: 1));
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    final reopened = await pumpLoaded(tester, preferences: store);
-    await tester.runAsync(
-      () => reopened.openFolder('/tmp/opus-context-project'),
-    );
-    await tester.pumpAndSettle();
-    final fresh = reopened.selected.session;
-    expect(fresh.models!.selected.id, 'opus');
-    expect(fresh.selected(KernelChoiceKind.context), '1m');
+    final saved = store.preferences['settings'] as Map;
+    expect(saved[KernelChoiceKind.context.name], '1m');
+    expect(saved[modelSettingKey(KernelChoiceKind.context, 'opus')], '1m');
+    kept.session.stop();
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('Fast stays with its conversation, not the next agent', (
@@ -1841,29 +2036,6 @@ void main() {
       expect(deleted, [('remote-1', '/tmp/remote-proj')]);
     },
   );
-
-  test('deletions that fail do not hold up quitting', () async {
-    final workspace = Workspace(
-      kernels: [
-        _deletingClaude(
-          _ScopedDeletingCatalog([
-            SessionRecord(
-              id: 'remote-2',
-              title: 'Unreachable',
-              updatedAt: DateTime(2026, 9, 28),
-              cwd: '/tmp/remote-proj',
-            ),
-          ], onDeleteIn: (_, _) async => throw StateError('host away')),
-        ),
-      ],
-    );
-    addTearDown(workspace.dispose);
-    await workspace.load();
-    workspace.delete(
-      workspace.threads.singleWhere((t) => t.record?.id == 'remote-2'),
-    );
-    await workspace.finishPendingDeletes();
-  });
 }
 
 /// [Workspace] as the next run reads it, after a project's last agent was
@@ -1995,6 +2167,23 @@ KernelDescriptor _deletingClaude(_DeletingCatalog catalog) {
       readHistory: _readHistory,
     ),
   );
+}
+
+class _SingleCatalog implements SessionCatalog {
+  _SingleCatalog(this.record);
+
+  final SessionRecord record;
+
+  @override
+  Future<List<ProjectRecord>> projects() async => [
+    ProjectRecord(path: record.cwd, sessions: [record]),
+  ];
+
+  @override
+  Future<List<SessionRecord>> sessionsIn(String cwd) async => const [];
+
+  @override
+  Future<void> delete(String id) async {}
 }
 
 class _FailingCatalog implements SessionCatalog {

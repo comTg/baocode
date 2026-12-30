@@ -32,17 +32,16 @@ class _InterleavedChunk {
 /// answers ([originalRequest], decoded or as JSON text).
 class OpenAIChatResponseTranslator {
   OpenAIChatResponseTranslator(Object? originalRequest)
-    : this._(JsonValue.of(originalRequest));
+    : this._fromRequest(JsonValue.of(originalRequest));
 
-  // Only what the answer needs of the request, which may be megabytes.
-  OpenAIChatResponseTranslator._(JsonValue request)
+  OpenAIChatResponseTranslator._fromRequest(JsonValue request)
     : _toolNameMap = toolNameMapFromClaudeRequest(request),
-      _stream = switch (request.get('stream')) {
+      _streaming = switch (request.get('stream')) {
         final stream => stream.exists && stream.value != false,
       };
 
   final Map<String, String>? _toolNameMap;
-  final bool _stream;
+  final bool _streaming;
 
   String messageId = '';
   String model = '';
@@ -78,7 +77,7 @@ class OpenAIChatResponseTranslator {
     if (!line.startsWith('data:')) return const [];
     final data = line.substring(5).trim();
     if (data == '[DONE]') return _done();
-    if (!_stream) {
+    if (!_streaming) {
       return [jsonEncode(_nonStreaming(JsonValue.parse(data)))];
     }
     return _chunk(JsonValue.parse(data));

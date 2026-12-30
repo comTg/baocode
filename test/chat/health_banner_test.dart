@@ -45,6 +45,20 @@ void main() {
     expect(find.textContaining('is gone'), findsNothing);
   });
 
+  testWidgets('a plugin not installed yet is said in the user\'s language, '
+      'to be tried again', (tester) async {
+    await pump(
+      tester,
+      const KernelHealth(
+        KernelHealthStatus.failed,
+        message: 'The Qoder plugin is not installed yet',
+        missingPlugin: 'Qoder',
+      ),
+    );
+    expect(find.text('Qoder 插件还没装好'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
   testWidgets('another failure shows its message', (tester) async {
     await pump(
       tester,

@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../platform/process_isolate.dart'
+    show IsolateProcess, isolateProcessJobTerminator;
+import '../platform/process_tree.dart';
 import 'ssh_launcher.dart';
 
 /// The hosts of this machine's WSL distributions (`wsl+Ubuntu`…; see
@@ -10,10 +13,14 @@ import 'ssh_launcher.dart';
 Future<List<String>> wslHosts({String wsl = 'wsl.exe'}) async {
   if (!Platform.isWindows) return const [];
   try {
-    final process = await Process.start(wsl, const [
-      '--list',
-      '--quiet',
-    ], environment: const {'WSL_UTF8': '1'});
+    final process = await IsolateProcess.start(
+      wsl,
+      const ['--list', '--quiet'],
+      environment: const {'WSL_UTF8': '1'},
+    );
+    if (process is! IsolateProcess) {
+      trackManagedChildProcess(process.pid);
+    }
     unawaited(process.stdin.close().catchError((Object _) {}));
     unawaited(process.stderr.drain<void>().catchError((Object _) {}));
     final output = process.stdout.fold<List<int>>(
@@ -23,11 +30,21 @@ Future<List<String>> wslHosts({String wsl = 'wsl.exe'}) async {
     final code = await process.exitCode.timeout(
       const Duration(seconds: 5),
       onTimeout: () {
-        process.kill();
+        unawaited(
+          stopProcessTree(
+            process.pid,
+            exited: process.exitCode.then<void>((_) {}),
+            force: true,
+            terminateJob: isolateProcessJobTerminator(process),
+          ),
+        );
         return -1;
       },
     );
-    if (code != 0) return const [];
+    if (code != 0) {
+      unawaited(output.catchError((Object _) => const <int>[]));
+      return const [];
+    }
     return [
       for (final distro in wslDistributions(await output))
         SshTarget.wslHost(distro),

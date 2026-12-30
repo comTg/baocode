@@ -13,7 +13,6 @@ import '../platform/app_paths.dart';
 import 'claude_environment.dart';
 import 'claude_history_page.dart';
 import 'session_index.dart';
-import 'token_estimate.dart';
 
 /// A session Claude Code kept: its title, the folder it ran in, and when
 /// it was last talked in.
@@ -24,6 +23,7 @@ class ClaudeSessionSummary {
     required this.updatedAt,
     required this.cwd,
     required this.path,
+    this.lastPrompt,
   });
 
   factory ClaudeSessionSummary.fromJson(Map<String, Object?> json) =>
@@ -35,6 +35,7 @@ class ClaudeSessionSummary {
         ),
         cwd: json['cwd'] as String,
         path: json['path'] as String,
+        lastPrompt: json['lastPrompt'] as String?,
       );
 
   final String id;
@@ -50,12 +51,16 @@ class ClaudeSessionSummary {
   /// Its JSON-lines file.
   final String path;
 
+  /// Plain-text preview of the user's most recent non-empty message, if any.
+  final String? lastPrompt;
+
   Map<String, Object?> toJson() => {
     'id': id,
     'title': title,
     'updatedAt': updatedAt.microsecondsSinceEpoch,
     'cwd': cwd,
     'path': path,
+    if (lastPrompt != null) 'lastPrompt': lastPrompt,
   };
 }
 
@@ -146,6 +151,15 @@ class ClaudeSessions {
     return Isolate.run(() => _delete(id, config, temp));
   }
 
+  /// Plugin session ids recorded in [id]'s transcript markers, keyed by
+  /// plugin id (with legacy `antigravity-session` and `antigravity-acp`
+  /// normalized to `'antigravity'`).
+  Future<Map<String, Set<String>>> linkedPluginSessions(String id) async {
+    _checkId(id);
+    final config = await _config();
+    return Isolate.run(() => _linkedPluginSessions(id, config));
+  }
+
   /// The projects with sessions, the most recently talked in first.
   ///
   /// One listing at a time: asked again meanwhile (each remote project of a
@@ -175,92 +189,21 @@ class ClaudeSessions {
   static final _scanning = <String, Future<List<ClaudeProjectSummary>>>{};
   static final _scanNext = <String, Future<List<ClaudeProjectSummary>>>{};
 
+  /// Finds the `.jsonl` transcript file for session [id] under `<config>/projects`,
+  /// checking [cwd]'s hashed project folder first before falling back to a scan.
+  static Future<String?> findFile(
+    String id, {
+    String? cwd,
+    String? configDir,
+  }) async {
+    _checkId(id);
+    final config = configDir ?? await ClaudeEnvironment.configDir();
+    return Isolate.run(() => _findFile(id, config, cwd));
+  }
+
   /// The session's conversation along the branch it ended on.
   static Future<List<Map<String, Object?>>> read(String path) =>
       Isolate.run(() => _branch(path));
-
-  /// The session's conversation as [read] gives it, but of each line only
-  /// what its calls and their results are counted by (see [outlineOf]): read
-  /// a line at a time. Whole, a session of screenshots is hundreds of MB,
-  /// and several times that decoded.
-  static Future<List<Map<String, Object?>>> outline(
-    String path, {
-    String? indexDir,
-  }) {
-    final kept = _indexKept[path];
-    final dir = indexDir ?? indexCacheDir;
-    return Isolate.run(() {
-      final index = SessionIndexStore(cacheDir: dir)
-          .openSync(path, inMemory: kept);
-      final file = File(path).openSync();
-      try {
-        return [
-          for (final row in index.branch()) outlineOf(index.entry(file, row)),
-        ];
-      } finally {
-        file.closeSync();
-      }
-    });
-  }
-
-  /// [entry], a line of a session, with a call's name but not its input, a
-  /// result's tokens ([resultTokensKey]) but not its content, and a text's
-  /// start, which tells what the user typed from what the CLI noted.
-  static Map<String, Object?> outlineOf(Map<String, Object?> entry) {
-    const told = [
-      'type',
-      'subtype',
-      'uuid',
-      'isSidechain',
-      'isMeta',
-      'isCompactSummary',
-      'parent_tool_use_id',
-      'kernelId',
-    ];
-    String start(String text) {
-      final trimmed = text.trimLeft();
-      return trimmed.length > 40 ? trimmed.substring(0, 40) : trimmed;
-    }
-
-    return {
-      for (final key in told) key: ?entry[key],
-      if (entry['toolUseResult'] != null) 'toolUseResult': true,
-      if (entry['message'] case {'content': final Object content})
-        'message': {
-          'content': switch (content) {
-            final String text => start(text),
-            final List<Object?> blocks => [
-              for (final block in blocks)
-                ?switch (block) {
-                  {
-                    'type': 'tool_use' || 'server_tool_use',
-                    'id': final String id,
-                  } =>
-                    {
-                      'type': (block as Map)['type'],
-                      'id': id,
-                      'name': block['name'],
-                    },
-                  {'type': 'tool_result', 'tool_use_id': final String id} => {
-                    'type': 'tool_result',
-                    'tool_use_id': id,
-                    resultTokensKey: estimateToolResultTokens(
-                      (block as Map)['content'],
-                    ),
-                  },
-                  {'type': 'text', 'text': final String text} => {
-                    'type': 'text',
-                    'text': start(text),
-                  },
-                  {'type': 'image'} => const {'type': 'image'},
-                  _ => null,
-                },
-            ],
-            _ => null,
-          },
-        },
-    };
-  }
 
   /// The last [turns] of the session's conversation, along the branch it
   /// ended on; or the [turns] before the line [before] (see
@@ -284,11 +227,11 @@ class ClaudeSessions {
     int maxSingleTurnBytes = maxTurnBytes,
     String? indexDir,
   }) async {
-    final kept = _indexKept[path];
+    final kept = _indexKept[path]?.withoutTexts();
     final dir = indexDir ?? indexCacheDir;
     final (index, page) = await Isolate.run(() {
       final store = SessionIndexStore(cacheDir: dir);
-      final index = store.openSync(path, inMemory: kept);
+      final index = store.openSync(path, inMemory: kept, includeTexts: false);
       final file = File(path).openSync();
       try {
         final branch = _Branch(file, index);
@@ -301,6 +244,9 @@ class ClaudeSessions {
             until: until,
             bytes: bytes,
             maxSingleTurnBytes: maxSingleTurnBytes,
+            toolResultTokens: before == null
+                ? index.toolResultTokens(activeBranch: branch._rows)
+                : null,
           ),
         );
       } finally {
@@ -325,7 +271,7 @@ class ClaudeSessions {
     final dir = indexDir ?? indexCacheDir;
     final (index, hits) = await Isolate.run(() {
       final store = SessionIndexStore(cacheDir: dir);
-      final index = store.openSync(path, inMemory: kept);
+      final index = store.openSync(path, inMemory: kept, includeTexts: true);
       final pattern = RegExp(patternSource, caseSensitive: caseSensitive);
       return (index, index.searchTurns(pattern, beforeId: before));
     });
@@ -334,20 +280,32 @@ class ClaudeSessions {
   }
 
   static void _rememberIndex(String path, SessionIndex index) {
+    final existing = _indexKept[path];
+    // Preserve an already-hydrated in-memory index when an unchanged paging
+    // read returns a text-less view for the same file stamp.
+    final toKeep =
+        existing != null &&
+            existing.textsLoaded &&
+            !index.textsLoaded &&
+            existing.size == index.size &&
+            existing.modified == index.modified &&
+            existing.scanned == index.scanned
+        ? existing
+        : index;
     _indexKept
       ..remove(path)
-      ..[path] = index;
+      ..[path] = toKeep;
     if (_indexKept.length > 16) _indexKept.remove(_indexKept.keys.first);
   }
 
-  /// Optional directory for persisted per-session `.idx.gz` sidecar files.
+  /// Optional directory for persisted per-session binary turn index files.
   static String? indexCacheDir;
 
   /// The indexes of the sessions whose pages were read or searched last.
   static final _indexKept = <String, SessionIndex>{};
 
   /// How much a page of [readPage] comes to, about.
-  static const pageBytes = 512 * 1024;
+  static const pageBytes = 1024 * 1024;
 
   /// Safety cap for a single slimmed turn before forcing a mid-turn cut.
   static const maxTurnBytes = 4 * 1024 * 1024;
@@ -800,6 +758,67 @@ void _delete(String id, String config, String temp) {
   }
 }
 
+/// Scans `<config>/projects/*/<id>.jsonl` for plugin session markers without
+/// loading an entire transcript into memory at once.
+Future<Map<String, Set<String>>> _linkedPluginSessions(
+  String id,
+  String config,
+) async {
+  final linked = <String, Set<String>>{};
+  final projects = Directory('$config/projects');
+  if (!projects.existsSync()) return linked;
+  final List<Directory> dirs;
+  try {
+    dirs = projects.listSync().whereType<Directory>().toList();
+  } on FileSystemException {
+    return linked;
+  }
+  for (final project in dirs) {
+    final path = p.join(project.path, '$id.jsonl');
+    if (FileSystemEntity.typeSync(path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      continue;
+    }
+    try {
+      final lines = File(path)
+          .openRead()
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter());
+      await for (final line in lines) {
+        if (!line.contains('"antigravity-session"') &&
+            !line.contains('"kernel-session"')) {
+          continue;
+        }
+        try {
+          switch (jsonDecode(line)) {
+            case {
+                  'type': 'antigravity-session',
+                  'agySessionId': final String remoteId,
+                }
+                when remoteId.isNotEmpty:
+              (linked['antigravity'] ??= <String>{}).add(remoteId);
+            case {
+                  'type': 'kernel-session',
+                  'kernelId': final String kernelId,
+                  'remoteSessionId': final String remoteId,
+                }
+                when kernelId.isNotEmpty && remoteId.isNotEmpty:
+              final pluginId = kernelId == 'antigravity-acp'
+                  ? 'antigravity'
+                  : kernelId;
+              (linked[pluginId] ??= <String>{}).add(remoteId);
+          }
+        } on FormatException {
+          // Cut short: no id in it.
+        }
+      }
+    } on FileSystemException {
+      continue;
+    }
+  }
+  return linked;
+}
+
 // Mirrors magpie's internal/bridgesid: six checksum bytes, not a UUID prefix.
 final _bridgeId = RegExp(
   r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
@@ -892,7 +911,7 @@ class _SummaryCache {
   _SummaryCache._(this._path, this._root, this._old);
 
   /// Raise it whenever [_Summary] makes something else of a file.
-  static const _version = 6;
+  static const _version = 8;
 
   factory _SummaryCache.load(String path, String root) {
     var old = const <String, Object?>{};
@@ -987,8 +1006,10 @@ class _Summary {
   const _Summary({
     this.cwd,
     this.prompt,
+    this.lastPrompt,
     this.command,
     this.replied = false,
+    this.hidden = false,
     this.named,
     this.generated,
     this.said,
@@ -1016,8 +1037,10 @@ class _Summary {
       return _Summary(
         cwd: cwd,
         prompt: prompt,
+        lastPrompt: json['lastPrompt'] as String?,
         command: command,
         replied: replied,
+        hidden: json['hidden'] == true,
         named: named,
         generated: generated,
         said: said,
@@ -1037,6 +1060,10 @@ class _Summary {
   /// characters: its title until it has one.
   final String? prompt;
 
+  /// Plain-text snippet of the most recent message the user typed, folded to
+  /// one line and capped at 240 characters.
+  final String? lastPrompt;
+
   /// The first argument-less slash command the user ran (e.g. `/review`):
   /// used as a fallback title when the assistant actually replied and no
   /// prompt or title was recorded.
@@ -1044,6 +1071,10 @@ class _Summary {
 
   /// Whether a non-synthetic assistant message appeared in the file.
   final bool replied;
+
+  /// Whether this session is an internal BaoCode orchestrator worker/handover/
+  /// design session that must never appear in the user's conversation list.
+  final bool hidden;
 
   /// The last title the user gave it (`/rename`), and the last Claude Code
   /// generated: as written, blank too (then it is not titled so).
@@ -1068,8 +1099,10 @@ class _Summary {
   _Summary at({required int size, required int modified}) => _Summary(
     cwd: cwd,
     prompt: prompt,
+    lastPrompt: lastPrompt,
     command: command,
     replied: replied,
+    hidden: hidden,
     named: named,
     generated: generated,
     said: said,
@@ -1086,16 +1119,20 @@ class _Summary {
     'mark': mark,
     'cwd': cwd,
     'prompt': prompt,
+    if (lastPrompt != null) 'lastPrompt': lastPrompt,
     'command': command,
     'replied': replied,
+    if (hidden) 'hidden': true,
     'named': named,
     'generated': generated,
     'said': said,
   };
 
   /// The session it is; null for one with no conversation (e.g. only a
-  /// failed start or an isolated local command).
+  /// failed start or an isolated local command) or an internal orchestrator
+  /// worker/design session.
   ClaudeSessionSummary? session(String path) {
+    if (hidden) return null;
     final cwd = this.cwd;
     if (cwd == null) return null;
     String? titled(String? title) =>
@@ -1116,6 +1153,7 @@ class _Summary {
       updatedAt: DateTime.fromMicrosecondsSinceEpoch(said ?? modified ?? 0),
       cwd: cwd,
       path: path,
+      lastPrompt: lastPrompt,
     );
   }
 
@@ -1158,16 +1196,21 @@ class _Summary {
     var prompt = kept.prompt;
     var command = kept.command;
     var replied = kept.replied;
+    var hidden = kept.hidden;
     // Where the lines that may tell the rest are, read once all are seen:
     // only the last that does counts.
     (int, int)? named;
     (int, int)? generated;
     final said = ListQueue<(int, int)>();
+    final userLines = ListQueue<(int, int)>();
     void line(Uint8List bytes, int start, int end) {
-      if (prompt == null && _has(bytes, _userType)) {
+      final isUser = _has(bytes, _userType);
+      if (prompt == null && !hidden && isUser) {
         if (SessionIndex.decodeBytes(bytes) case final entry?) {
           cwd ??= entry['cwd'] as String?;
-          if (entry['isSidechain'] != true && entry['isMeta'] != true) {
+          if (_isInternalOrchestratorEntry(entry)) {
+            hidden = true;
+          } else if (entry['isSidechain'] != true && entry['isMeta'] != true) {
             if (_promptText(entry) case final typed?) {
               final first = typed.trim().split('\n').first;
               prompt = first.length > 120
@@ -1179,6 +1222,10 @@ class _Summary {
           }
         }
       }
+      if (!hidden && isUser && !_has(bytes, _toolResultType)) {
+        userLines.add((start, end));
+        if (userLines.length > 24) userLines.removeFirst();
+      }
       if (!replied &&
           _has(bytes, _assistantType) &&
           !_has(bytes, _syntheticModel)) {
@@ -1186,8 +1233,7 @@ class _Summary {
       }
       if (_has(bytes, _customTitleType)) named = (start, end);
       if (_has(bytes, _aiTitleType)) generated = (start, end);
-      if (_has(bytes, _timestamp) &&
-          (_has(bytes, _userType) || _has(bytes, _assistantType))) {
+      if (_has(bytes, _timestamp) && (isUser || _has(bytes, _assistantType))) {
         said.add((start, end));
         // Each one reads, but for a line cut short.
         if (said.length > 16) said.removeFirst();
@@ -1253,14 +1299,40 @@ class _Summary {
       return null;
     }
 
+    String? lastUserPrompt() {
+      for (final where in userLines.toList().reversed) {
+        final entry = entryAt(where);
+        if (entry == null) continue;
+        if (entry['type'] != 'user' ||
+            entry['isSidechain'] == true ||
+            entry['isMeta'] == true ||
+            entry['isCompactSummary'] == true ||
+            entry['isVisibleInTranscriptOnly'] == true ||
+            _isInternalOrchestratorEntry(entry)) {
+          continue;
+        }
+        final typed = _userMessageOnlyText(entry);
+        if (typed == null || typed.isEmpty) continue;
+        final compact = typed
+            .replaceAll(_imageRef, '')
+            .replaceAll(_whitespace, ' ')
+            .trim();
+        if (compact.isEmpty) continue;
+        return compact.length > 240 ? '${compact.substring(0, 240)}…' : compact;
+      }
+      return null;
+    }
+
     final markFrom = math.max(from, scanned - _markLength);
     file.setPositionSync(markFrom);
     final before = file.readSync(scanned - markFrom);
     return _Summary(
       cwd: cwd,
       prompt: prompt,
+      lastPrompt: lastUserPrompt() ?? kept.lastPrompt,
       command: command,
       replied: replied,
+      hidden: hidden,
       named: title(named, 'customTitle') ?? kept.named,
       generated: title(generated, 'aiTitle') ?? kept.generated,
       said: lastSaid() ?? kept.said,
@@ -1270,6 +1342,7 @@ class _Summary {
   }
 
   static final _userType = utf8.encode('"type":"user"');
+  static final _toolResultType = utf8.encode('"type":"tool_result"');
   static final _assistantType = utf8.encode('"type":"assistant"');
   static final _syntheticModel = utf8.encode('"<synthetic>"');
   static final _customTitleType = utf8.encode('"type":"custom-title"');
@@ -1292,6 +1365,53 @@ bool _has(Uint8List bytes, List<int> marker) {
     return true;
   }
   return false;
+}
+
+/// Whether [entry] is the opening user turn of an internal BaoCode
+/// orchestrator worker, handover, or isolated design-studio session that must
+/// never appear in the user's formal sidebar conversation list.
+bool _isInternalOrchestratorEntry(Map<String, Object?> entry) {
+  final message = entry['message'];
+  if (message is! Map) return false;
+  final content = message['content'];
+  bool matches(String text) =>
+      text.contains('<baocode-orchestrator-internal') ||
+      text.contains('in a BaoCode cross-agent orchestration team.') ||
+      text.contains('Seamless auto-heal handover for role "') ||
+      text.contains('BaoCode Orchestrator Mode Designer is active.');
+  if (content is String) return matches(content);
+  if (content is List<Object?>) {
+    for (final block in content) {
+      if (block is Map &&
+          block['type'] == 'text' &&
+          block['text'] is String &&
+          matches(block['text'] as String)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+String? _findFile(String id, String config, String? cwd) {
+  final projectsDir = Directory(p.join(config, 'projects'));
+  if (!projectsDir.existsSync()) return null;
+  if (cwd != null && cwd.isNotEmpty) {
+    final direct = File(
+      p.join(projectsDir.path, AgentPaths.projectDirName(cwd), '$id.jsonl'),
+    );
+    if (direct.existsSync()) return direct.path;
+  }
+  try {
+    for (final entity in projectsDir.listSync(followLinks: false)) {
+      if (entity is! Directory) continue;
+      final candidate = File(p.join(entity.path, '$id.jsonl'));
+      if (candidate.existsSync()) return candidate.path;
+    }
+  } on FileSystemException {
+    return null;
+  }
+  return null;
 }
 
 /// The text of a message the user typed: empty for images alone, null for
@@ -1406,8 +1526,44 @@ bool _isCliNote(String trimmed) =>
     trimmed.startsWith('<ide_opened_file>') ||
     trimmed.startsWith('<ide_selection>');
 
+/// The text typed directly by the user (excluding bot events, cross-agent
+/// handoffs, tool results, and CLI wrappers); null when [entry] is not one.
+String? _userMessageOnlyText(Map<String, Object?> entry) {
+  final message = entry['message'];
+  if (message is! Map) return null;
+  final content = message['content'];
+  final blocks = content is List<Object?> ? content : const <Object?>[];
+  final text = switch (content) {
+    final String text => text,
+    _ => [
+      for (final block in blocks)
+        if (block is Map && block['type'] == 'text')
+          if (block['text'] as String? ?? '' case final text
+              when !_imageName.hasMatch(text) &&
+                  !text.trimLeft().startsWith('<system-reminder>'))
+            text,
+    ].join('\n'),
+  };
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return null;
+  if (_botEvent.hasMatch(trimmed) || trimmed.startsWith('<agent-message')) {
+    return null;
+  }
+  if (_isCommandWrapper(trimmed)) {
+    final name = _commandName.firstMatch(trimmed)?[1]?.trim();
+    final args = _commandArgs.firstMatch(trimmed)?[1]?.trim();
+    if (name == null || args == null || args.isEmpty) return null;
+    return '${name.startsWith('/') ? name : '/$name'} $args';
+  }
+  if (_isCliNote(trimmed)) return null;
+  if (trimmed.startsWith('[Request interrupted')) return null;
+  return trimmed;
+}
+
 /// A text block that is only an image's name, as the CLI puts ahead of it.
 final _imageName = RegExp(r'^\s*\[Image #\d+\]\s*$');
+final _imageRef = RegExp(r'\[Image #\d+\]');
+final _whitespace = RegExp(r'\s+');
 
 /// A note of the app's to a bot (`bot_prompt.dart`'s `botEventMessage`).
 final _botEvent = RegExp(r'^<bao-event>([\s\S]*?)(?:</bao-event>|$)');
@@ -1481,6 +1637,7 @@ ClaudeHistoryPage _page(
   int maxSingleTurnBytes = ClaudeSessions.maxTurnBytes,
   String? before,
   String? until,
+  Map<String, int>? toolResultTokens,
 }) {
   var end = branch.length;
   if (before != null) {
@@ -1504,8 +1661,9 @@ ClaudeHistoryPage _page(
       start = lastTurnBoundary!;
       break;
     }
-    final entry = branch[i] = _slim(branch[i]);
-    size += jsonEncode(entry).length;
+    final (entry, dropped) = _slimWithSavedBytes(branch[i]);
+    branch[i] = entry;
+    size += math.max(64, branch.rawBytesAt(i) - dropped);
     for (final block in _blocks(entry)) {
       switch (block) {
         case {'type': 'tool_result', 'tool_use_id': final String id}:
@@ -1535,14 +1693,18 @@ ClaudeHistoryPage _page(
       break;
     }
   }
-  return ClaudeHistoryPage([
-    if (before == null) ...branch.syncMarkerEntries(),
-    if (before == null)
-      for (var i = 0; i < start; i++)
-        if (branch.isGoalAt(i)) branch[i],
-    for (var i = start; i < end; i++)
-      if (before == null || !branch.isGoalAt(i)) branch[i],
-  ], earlier: start > 0 ? branch.idAt(start) : null);
+  return ClaudeHistoryPage(
+    [
+      if (before == null) ...branch.syncMarkerEntries(),
+      if (before == null)
+        for (var i = 0; i < start; i++)
+          if (branch.isGoalAt(i)) branch[i],
+      for (var i = start; i < end; i++)
+        if (before == null || !branch.isGoalAt(i)) branch[i],
+    ],
+    earlier: start > 0 ? branch.idAt(start) : null,
+    toolResultTokens: toolResultTokens,
+  );
 }
 
 /// The conversation along the branch [SessionIndex.branch] gives, each line
@@ -1578,6 +1740,12 @@ class _Branch extends ListBase<Map<String, Object?>> {
 
   String? idAt(int index) => _index.ids[_rows[index]];
 
+  /// Raw UTF-8 byte length of line [index] in the `.jsonl` file.
+  int rawBytesAt(int index) {
+    final row = _rows[index];
+    return _index.ends[row] - _index.starts[row];
+  }
+
   /// Whether line [index] is how the goal stood (see [_kept]).
   bool isGoalAt(int index) =>
       _index.kinds[_rows[index]] & SessionIndex.flagGoal != 0;
@@ -1598,10 +1766,16 @@ class _Branch extends ListBase<Map<String, Object?>> {
 /// file read whole (kept twice, in the call's result for the model and in
 /// the CLI's), the CLI's copy of the pictures a call gave the model (they
 /// are shown from the call's result), a file as it was before an edit.
-Map<String, Object?> _slim(Map<String, Object?> entry) {
+/// Returns the slimmed entry along with an approximate count of dropped bytes
+/// so [_page] can budget page sizes without re-encoding every entry to JSON.
+(Map<String, Object?>, int) _slimWithSavedBytes(Map<String, Object?> entry) {
   final result = entry['toolUseResult'];
   final read = result is Map && result['file'] is Map;
-  final edit = result is Map && result.containsKey('originalFile');
+  final edit =
+      result is Map &&
+      (result.containsKey('originalFile') ||
+          result.containsKey('oldString') ||
+          result.containsKey('newString'));
   // An MCP tool's result, as the call's: its pictures twice.
   final pictures =
       result is List &&
@@ -1611,27 +1785,48 @@ Map<String, Object?> _slim(Map<String, Object?> entry) {
       message is Map &&
       message['content'] is List &&
       _blocks(entry).any((block) => block['type'] == 'tool_result');
-  if (!read && !edit && !pictures && !results) return entry;
+  if (!read && !edit && !pictures && !results) return (entry, 0);
+  var dropped = 0;
   final slim = {...entry};
   if (read) {
-    final file = {...result['file'] as Map}
+    final rawFile = result['file'] as Map;
+    if (rawFile['content'] case final String s) dropped += s.length;
+    if (rawFile['base64'] case final String s) dropped += s.length;
+    final file = {...rawFile}
       ..remove('content')
       ..remove('base64');
     slim['toolUseResult'] = {...result, 'file': file};
   } else if (edit) {
-    slim['toolUseResult'] = {...result}..remove('originalFile');
+    if (result['originalFile'] case final String s) dropped += s.length;
+    if (result['oldString'] case final String s) dropped += s.length;
+    if (result['newString'] case final String s) dropped += s.length;
+    slim['toolUseResult'] = {...result}
+      ..remove('originalFile')
+      ..remove('oldString')
+      ..remove('newString');
   } else if (pictures) {
-    slim['toolUseResult'] = [
-      for (final block in result)
-        if (block is! Map || block['type'] != 'image') block,
-    ];
+    final keptBlocks = <Object?>[];
+    for (final block in result) {
+      if (block is Map && block['type'] == 'image') {
+        final data = switch (block['source']) {
+          {'data': final String s} => s.length,
+          _ => 0,
+        };
+        dropped += data + 64;
+      } else {
+        keptBlocks.add(block);
+      }
+    }
+    slim['toolUseResult'] = keptBlocks;
   }
   if (results) {
     // A file read is shown by its start (a failed call by its end: left
     // whole).
     Object? cut(Object? content, bool shorten) => switch (content) {
-      final String text when shorten && text.length > _readShown =>
-        '${text.substring(0, _readShown)}…',
+      final String text when shorten && text.length > _readShown => () {
+        dropped += text.length - _readShown;
+        return '${text.substring(0, _readShown)}…';
+      }(),
       final List<Object?> blocks => [
         for (final block in blocks) cut(block, shorten),
       ],
@@ -1658,7 +1853,7 @@ Map<String, Object?> _slim(Map<String, Object?> entry) {
       ],
     };
   }
-  return slim;
+  return (slim, dropped);
 }
 
 /// How much of a file read is shown, at most.

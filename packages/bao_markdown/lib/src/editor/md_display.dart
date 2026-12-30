@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/painting.dart';
 
 import '../md_blocks.dart';
@@ -106,10 +108,12 @@ MdLineDisplay buildLineDisplay(
   TextStyle? lineStyle,
   int? reveal,
   bool blockRevealed = false,
+  bool hideHtmlComments = false,
   bool Function(MdInline run)? isAtomic,
   InlineSpan Function(MdInline run, TextStyle style)? atomic,
   List<InlineSpan>? code,
   bool Function(MdInline run)? revealed,
+  (int, int)? muted,
 }) {
   final base = lineStyle ?? lineStyleOf(info, style);
   final builder = _Builder(
@@ -120,6 +124,8 @@ MdLineDisplay buildLineDisplay(
     atomic,
     grounds: true,
     revealed: revealed,
+    hideHtmlComments: hideHtmlComments,
+    muted: muted,
   );
   final length = text.length;
   final marks = base.copyWith(color: style.marks);
@@ -193,6 +199,7 @@ TextSpan buildInlineSpan(
   required MarkdownEditorStyle style,
   required TextStyle textStyle,
   Map<String, String> definitions = const {},
+  bool hideHtmlComments = false,
   bool Function(MdInline run)? isAtomic,
   InlineSpan Function(MdInline run, TextStyle style)? atomic,
 }) {
@@ -202,6 +209,7 @@ TextSpan buildInlineSpan(
     null,
     isAtomic ?? (run) => run.atomic,
     atomic,
+    hideHtmlComments: hideHtmlComments,
   );
   builder.runs(
     0,
@@ -222,6 +230,8 @@ class _Builder {
     this.atomic, {
     this.grounds = false,
     this.revealed,
+    this.hideHtmlComments = false,
+    this.muted,
   });
 
   final String text;
@@ -237,6 +247,12 @@ class _Builder {
   /// Whether a run the caret is in shows its marks; every one by default.
   final bool Function(MdInline run)? revealed;
 
+  /// Whether inline HTML comments (`<!-- … -->`) are hidden outside the caret.
+  final bool hideHtmlComments;
+
+  /// Line-local `[start, end)` range rendered in [MarkdownEditorStyle.muted].
+  final (int, int)? muted;
+
   /// The ground of the run being shown, with [grounds].
   Color? _ground;
 
@@ -247,6 +263,22 @@ class _Builder {
 
   void show(int from, int to, TextStyle textStyle) {
     if (from >= to) return;
+    final range = muted;
+    if (range != null && range.$1 < to && range.$2 > from) {
+      final mutedStyle = textStyle.merge(
+        style.muted ?? TextStyle(color: style.marks),
+      );
+      final mStart = math.max(from, range.$1);
+      final mEnd = math.min(to, range.$2);
+      if (from < mStart) _emitText(from, mStart, textStyle);
+      _emitText(mStart, mEnd, mutedStyle);
+      if (mEnd < to) _emitText(mEnd, to, textStyle);
+      return;
+    }
+    _emitText(from, to, textStyle);
+  }
+
+  void _emitText(int from, int to, TextStyle textStyle) {
     final shown = text.substring(from, to);
     _spans.add(switch (_ground) {
       final ground? => MdGroundSpan(
@@ -266,6 +298,15 @@ class _Builder {
   void hide(int from, int to, MdPieceKind kind) {
     if (from >= to) return;
     _pieces.add(MdPiece(kind, from, to, _shown, _shown));
+  }
+
+  /// A line break tag (`<br>`) shown as `\n`, its source range mapped to
+  /// that one character so caret offsets stay exact.
+  void _break(int from, int to, TextStyle textStyle) {
+    _spans.add(TextSpan(text: '\n', style: textStyle));
+    _pieces.add(MdPiece(MdPieceKind.atomic, from, to, _shown, _shown + 1));
+    _shown += 1;
+    _endsInWidget = false;
   }
 
   /// [from] to [to] shown as [spans] (their text the same).
@@ -318,7 +359,13 @@ class _Builder {
     }
 
     if (run.kind == MdInlineKind.rawHtml) {
-      show(run.start, run.end, marks);
+      if (hideHtmlComments && run.tag == '!--' && !revealed) {
+        hide(run.start, run.end, MdPieceKind.closer);
+      } else if (run.tag == 'br' && !revealed) {
+        _break(run.start, run.end, parent);
+      } else {
+        show(run.start, run.end, marks);
+      }
       return;
     }
     var inner = _styleOf(run, parent);

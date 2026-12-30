@@ -14,27 +14,49 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 import '../base/smooth_scroll.dart';
 import '../diagnostics/frame_watch.dart';
 import '../ide/ide_commands.dart' show IdeKeybinding;
+import '../ide/ide_dialog.dart';
 import '../ide/ide_find_widget.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
+import '../ide/ide_notifications.dart';
 import '../ide/selection_bubble.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/plugins/plugin_model_ref.dart'
+    show parsePluginModelRef, pluginDefaultModelId;
 import '../l10n/l10n.dart';
+import '../models/model_provider.dart' show parseModelRef;
+import '../orchestrator/orchestrator_board.dart'
+    show
+        OrchestratorLiveStatus,
+        OrchestratorMemberView,
+        canonicalOrchestratorAgentId,
+        orchestratorCoordinatorName;
+import '../orchestrator/orchestrator_runtime.dart'
+    show OrchestratorRuntime, OrchestratorRuntimeRegistry;
+import '../swarm/swarm_model.dart' show SwarmMemberRole;
 import '../theme/app_theme.dart';
+import '../theme/codicons.dart';
 import '../theme/pixel_snapped_text_scaler.dart';
 import '../theme/svg_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../usage/usage_ledger.dart';
 import '../usage/usage_prices.dart';
 import '../usage/usage_query.dart';
 import '../usage/usage_record.dart';
+import '../workspace/editor_launcher.dart' show openExternal;
 import 'chat_column.dart';
 import 'chat_feed.dart';
 import 'selection/chat_selection.dart';
+import 'selection/selected_link.dart';
 import 'chat_find.dart';
 import 'chat_keys.dart';
+import 'chat_message_marks.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
+import 'chat_word_wrap.dart';
 import 'composer/composer.dart';
 import 'composer/composer_draft.dart';
 import 'composer/composer_embeds.dart';
@@ -46,6 +68,8 @@ import 'side_panel/file_open.dart';
 import 'steadiness.dart';
 import 'step_folds.dart';
 import 'user_message_style.dart';
+import 'widgets/agent_message_block.dart'
+    show ChatKernelAvatar, ChatKernelScope, formatAgentModelAndEffort;
 import 'widgets/chat_item_view.dart';
 import 'widgets/chat_minimap.dart';
 import 'widgets/edge_fade_mask.dart';
@@ -54,6 +78,7 @@ import 'widgets/content_image.dart' show ChatImage, ChatImages;
 import 'widgets/fold_line.dart';
 import 'widgets/hover_builder.dart';
 import 'widgets/message_time.dart';
+import 'widgets/reply_image.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
@@ -80,13 +105,17 @@ class ChatHistoryView extends StatefulWidget {
     this.minimapRoom,
     this.onOpenAgent,
     this.onSetGoal,
+    this.orchestratorRuntime,
+    this.orchestratorLive = false,
     this.onFindClosed,
     this.after,
     this.forkAfter,
     this.onQuote,
     this.onQuoteAside,
+    this.onOpenLink,
     this.underTitle = false,
     this.messageEditor,
+    this.markable = true,
   });
 
   /// The conversation shown: a session's, or a subagent's.
@@ -108,6 +137,16 @@ class ChatHistoryView extends StatefulWidget {
 
   /// Sets a goal the agent proposed as the session's, from its card.
   final ValueChanged<String>? onSetGoal;
+
+  /// The [OrchestratorRuntime] this conversation participates in (for member
+  /// worker sessions rendered outside the coordinator session). When null,
+  /// falls back to the feed's own coordinator runtime or registry binding.
+  final OrchestratorRuntime? orchestratorRuntime;
+
+  /// True while the owning orchestration has not stopped (e.g. coordinator or
+  /// teammates are still active), suppressing completion summary footers and
+  /// premature work folds on the trailing turn.
+  final bool orchestratorLive;
 
   /// Where the focus goes once its find bar closes (see [find]).
   final VoidCallback? onFindClosed;
@@ -131,6 +170,10 @@ class ChatHistoryView extends StatefulWidget {
   /// conversation.
   final ValueChanged<String>? onQuoteAside;
 
+  /// Opens a link selected in the conversation (the selection's Open);
+  /// defaults to opening it in the system browser or mail app.
+  final ValueChanged<Uri>? onOpenLink;
+
   /// Whether a row is right over it (its card's title): room of its own
   /// above the history, which then keeps less above its first item and a
   /// stuck message, and fades less deep at its top.
@@ -140,6 +183,10 @@ class ChatHistoryView extends StatefulWidget {
   /// [ChatSession] (a linked desktop's): without it, it is only shown.
   final ChatMessageEditorBuilder? messageEditor;
 
+  /// Whether its messages are marked for review from the minimap; not
+  /// another computer's, whose marks are not kept here.
+  final bool markable;
+
   @override
   State<ChatHistoryView> createState() => _ChatHistoryViewState();
 
@@ -148,6 +195,35 @@ class ChatHistoryView extends StatefulWidget {
   static void focus(GlobalKey key) =>
       (key.currentState as _ChatHistoryViewState?)?._selectionFocusNode
           .requestFocus();
+
+  /// Resolves the active kernel/plugin/provider identifier for [session],
+  /// preferring the selected plugin or provider model ref (e.g.
+  /// `@plugin:antigravity/gemini-4-neon-xhigh` -> `'antigravity'`,
+  /// `@provider/deepseek-v4.1-flash` -> `'@provider/deepseek-v4.1-flash'`)
+  /// before falling back to `session.kernel.id`.
+  static String? resolveSessionKernelId(ChatSession session) {
+    final selected = session.models?.selected.id.trim();
+    if (selected != null && selected.isNotEmpty) {
+      if (parsePluginModelRef(selected) case final pluginRef?) {
+        return pluginRef.pluginId;
+      }
+      if (parseModelRef(selected) != null) {
+        return selected;
+      }
+      if (session.kernel.id == 'claude-code') {
+        final lower = selected.toLowerCase();
+        if (lower != 'default' &&
+            lower != 'sonnet' &&
+            lower != 'opus' &&
+            lower != 'haiku') {
+          return selected;
+        }
+      }
+    } else if (session.swarm != null && session.kernel.id == 'claude-code') {
+      return 'antigravity';
+    }
+    return session.kernel.id;
+  }
 
   /// Shows the find bar of the history [key] is on, looking for [query]
   /// when given (a search's), its first match brought into view.
@@ -177,46 +253,19 @@ final Expando<_LeftAt> _leftAt = Expando('chat history left at');
 /// first frame, not a few frames on, once it is laid out.
 final Expando<bool> _longFeeds = Expando('chat history long');
 
-typedef _HistoryEditDraft = ({
-  String? itemId,
-  String originalText,
+typedef _SavedEditDraft = ({
   ComposerDraft draft,
+  String? initialContent,
+  List<ImageAttachment>? initialImages,
 });
 
-class _HistoryEditDrafts {
-  _HistoryEditDrafts(this.userSendSeq, this.prependedCount);
+/// Unsent edit drafts kept per conversation and item index so switching to
+/// another message does not discard uncommitted edits (#1353).
+final Expando<Map<int, _SavedEditDraft>> _editDrafts = Expando(
+  'chat history edit drafts',
+);
 
-  int userSendSeq;
-  int prependedCount;
-
-  // Index minus prependedCount, so a page does not move drafts even when
-  // this conversation has no mounted history view.
-  final byIndex = <int, _HistoryEditDraft>{};
-}
-
-final _historyEditDrafts = Expando<_HistoryEditDrafts>('history edit drafts');
-
-_HistoryEditDrafts _draftsFor(ChatSession session) {
-  final seq = session.userSendSeq;
-  final prepended = session.prependedCount;
-  final drafts = _historyEditDrafts[session] ??= _HistoryEditDrafts(
-    seq,
-    prepended,
-  );
-  if (drafts.userSendSeq != seq) {
-    drafts.userSendSeq = seq;
-    drafts.byIndex.clear();
-    session.editing = null;
-  } else if (session.editing case (:final index, :final draft)
-      when drafts.prependedCount != prepended) {
-    session.editing = (
-      index: index + prepended - drafts.prependedCount,
-      draft: draft,
-    );
-  }
-  drafts.prependedCount = prepended;
-  return drafts;
-}
+enum _SelectionImageCopyState { idle, copying, copied }
 
 class _ChatHistoryViewState extends State<ChatHistoryView>
     with TickerProviderStateMixin, ChatKeyTarget {
@@ -227,7 +276,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   );
 
   /// Steps the user opened (true) or closed (false). Others follow
-  /// [defaultExpanded]: open while they stream or run, closed once done.
+  /// [defaultExpanded] (closed by default).
   final Map<int, bool> _expanded = {};
 
   // --- Folds ---------------------------------------------------------------
@@ -258,15 +307,23 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether a turn was under way, as last seen: to tell when it ends.
   bool _wasLive = false;
 
+  /// External [OrchestratorRuntime] listened to when viewing a member worker
+  /// session (coordinator sessions already forward their own runtime changes).
+  OrchestratorRuntime? _boundOrchestrator;
+  int _lastOrchestratorStructureRevision = -1;
+
   /// Date dividers keyed by the item index above which each appears, populated
   /// when a conversation spans at least two local calendar days.
   Map<int, DateTime> _dateDividers = const {};
 
   void _refold() {
+    final orchLive = _isOrchestrationActive;
     _folds = StepFolds.of(
       _feed.itemCount,
       _feed.itemAt,
-      live: _feed.isStreaming,
+      live: _feed.isStreaming || orchLive,
+      mergeAgentMessages: _isOrchestratorConversation,
+      orchestrationLive: orchLive,
     );
     _computeDateDividers();
     _liveFoldSummaries.clear();
@@ -325,9 +382,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   int? _liveStart;
 
   /// What shows of the turn under way only while it lasts, steadied: a
-  /// closed run's step under way, a thought open as it streams. What is
-  /// done in a blink never shows, rather than flash; what showed stays a
-  /// moment before it folds away.
+  /// closed run's step under way. What is done in a blink never shows,
+  /// rather than flash; what showed stays a moment before it folds away.
   late final Steadiness _steady = Steadiness(
     onChange: () {
       if (mounted) setState(() {});
@@ -433,29 +489,51 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   String? _usageSessionId;
   int _usageSessionVersion = -1;
+  int _usageSettingsVersion = -1;
   List<UsageCall> _usageCalls = const [];
-  Map<int, UsageCost> _turnCosts = const {};
+  Map<int, TurnUsageSummary> _turnUsage = const {};
 
   void _syncUsageSession() {
     final id = _session?.sessionId;
     if (id == _usageSessionId) return;
     _usageSessionId = id;
     _usageSessionVersion = -1;
+    _usageSettingsVersion = -1;
     _usageCalls = const [];
-    _turnCosts = const {};
+    _turnUsage = const {};
     if (id != null) unawaited(_loadUsageCalls(id));
+  }
+
+  Set<String>? _orchestratorChildSessionIds(String coordinatorId) {
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null) return null;
+    if (runtime.sessionId != null && runtime.sessionId != coordinatorId) {
+      return null;
+    }
+    final ids = <String>{
+      for (final member in runtime.snapshot.members)
+        if (member.sessionId case final sid?
+            when sid.trim().isNotEmpty && sid != coordinatorId)
+          sid.trim(),
+    };
+    return ids.isEmpty ? null : ids;
   }
 
   Future<void> _loadUsageCalls(String id) async {
     final ledger = UsageLedger.current;
     final version = ledger.sessionVersion(id);
-    final calls = await ledger.ofSession(id);
+    final settingsVersion = ledger.settingsVersion;
+    final calls = await ledger.ofSessionCosts(
+      id,
+      childSessionIds: _orchestratorChildSessionIds(id),
+    );
     if (!mounted || id != _usageSessionId) return;
     _usageSessionVersion = version;
+    _usageSettingsVersion = settingsVersion;
     _usageCalls = calls;
-    final next = _computeTurnCosts();
-    if (_turnCostsChanged(_turnCosts, next)) {
-      setState(() => _turnCosts = next);
+    final next = _computeTurnUsage();
+    if (_turnUsageChanged(_turnUsage, next)) {
+      setState(() => _turnUsage = next);
     }
   }
 
@@ -466,60 +544,186 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _syncUsageSession();
       return;
     }
-    if (UsageLedger.current.sessionVersion(id) == _usageSessionVersion) return;
+    final ledger = UsageLedger.current;
+    if (ledger.settingsVersion != _usageSettingsVersion) {
+      _usageSettingsVersion = ledger.settingsVersion;
+      final next = _computeTurnUsage();
+      if (_turnUsageChanged(_turnUsage, next)) {
+        setState(() => _turnUsage = next);
+      }
+    }
+    if (ledger.sessionVersion(id) == _usageSessionVersion) return;
     unawaited(_loadUsageCalls(id));
   }
 
   void _handleUsagePricesChanged() {
     if (_usageCalls.isEmpty) return;
-    final next = _computeTurnCosts();
-    if (_turnCostsChanged(_turnCosts, next)) {
-      setState(() => _turnCosts = next);
+    final next = _computeTurnUsage();
+    if (_turnUsageChanged(_turnUsage, next)) {
+      setState(() => _turnUsage = next);
     }
   }
 
-  Map<int, UsageCost> _computeTurnCosts() {
+  Map<int, TurnUsageSummary> _computeTurnUsage() {
     if (_usageCalls.isEmpty) return const {};
+    final visibleCalls = UsageLedger.current.shown(_usageCalls);
+    if (visibleCalls.isEmpty) return const {};
+    final isOrchestrator = _isOrchestratorConversation;
     final indices = <int>[];
     final spans = <TurnSpan>[];
+    final ends = <DateTime?>[];
     final count = _feed.itemCount;
     for (var i = 0; i < count; i++) {
       switch (_feed.itemAt(i)) {
-        case UserMessageItem(queued: false, :final sentAt, :final worked):
+        case final UserMessageItem msg when !msg.queued:
+          // For orchestrator runs, internal peer wakeup messages stay folded
+          // inside their owning top-level human turn instead of splitting the
+          // time window or dropping worker usage when worked is null.
+          if (isOrchestrator && msg.fromAgent != null) break;
+          DateTime? wallEnd;
+          if (!isOrchestrator) {
+            for (var j = i + 1; j < count; j++) {
+              final next = _feed.itemAt(j);
+              if (next is UserMessageItem && next.fromAgent == null) break;
+              if (_folds.turnEndingAt(j) == i) {
+                wallEnd = _turnFinishedAt(i, j, msg);
+                break;
+              }
+            }
+          }
           indices.add(i);
-          spans.add((sentAt: sentAt, worked: worked));
+          spans.add((sentAt: msg.sentAt, worked: msg.worked));
+          ends.add(wallEnd);
         case AssistantTextItem(:final at?, :final worked?)
             when _folds.turnEndingAt(i) == null:
           indices.add(i);
           spans.add((sentAt: at.subtract(worked), worked: worked));
+          ends.add(at);
         default:
           break;
       }
     }
-    final costs = turnCostsOf(_usageCalls, spans);
+    final totals = turnUsageOf(
+      visibleCalls,
+      spans,
+      boundFinishedTurns: !isOrchestrator,
+      turnEnds: isOrchestrator ? null : ends,
+    );
     return {
       for (var i = 0; i < indices.length; i++)
-        if (spans[i].worked != null && costs[i] != null) indices[i]: costs[i]!,
+        if (totals[i] != null && (isOrchestrator || spans[i].worked != null))
+          indices[i]: totals[i]!,
     };
   }
 
-  static bool _turnCostsChanged(Map<int, UsageCost> a, Map<int, UsageCost> b) {
+  static bool _turnUsageChanged(
+    Map<int, TurnUsageSummary> a,
+    Map<int, TurnUsageSummary> b,
+  ) {
     if (a.length != b.length) return true;
     for (final MapEntry(:key, :value) in a.entries) {
       final other = b[key];
       if (other == null ||
-          other.text != value.text ||
-          other.unpriced != value.unpriced) {
+          other.cost.text != value.cost.text ||
+          other.cost.unpriced != value.cost.unpriced ||
+          other.total != value.total ||
+          other.workerCalls != value.workerCalls ||
+          other.workerTokens != value.workerTokens) {
         return true;
       }
     }
     return false;
   }
 
+  OrchestratorRuntime? _resolveOrchestratorRuntime() {
+    if (widget.orchestratorRuntime case final explicit?) return explicit;
+    final session = _session;
+    if (session == null) return null;
+    return session.orchestratorOrNull ??
+        OrchestratorRuntimeRegistry.resolveBySession(session.sessionId);
+  }
+
+  void _syncOrchestratorBinding() {
+    final runtime = _resolveOrchestratorRuntime();
+    // Coordinator sessions already forward their own orchestrator updates via
+    // ChatSession.notifyListeners(); only listen directly for worker sessions.
+    final external =
+        runtime != null && !identical(runtime, _session?.orchestratorOrNull)
+        ? runtime
+        : null;
+    if (identical(external, _boundOrchestrator)) return;
+    _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
+    _boundOrchestrator = external;
+    _lastOrchestratorStructureRevision = external?.structureRevision ?? -1;
+    _boundOrchestrator?.addListener(_handleOrchestratorChanged);
+  }
+
+  void _handleOrchestratorChanged() {
+    if (!mounted) return;
+    final rev = _boundOrchestrator?.structureRevision;
+    if (rev != null && rev == _lastOrchestratorStructureRevision) return;
+    _lastOrchestratorStructureRevision = rev ?? -1;
+    setState(_refold);
+  }
+
+  /// Whether this history belongs to an orchestrated run (either the active
+  /// coordinator conversation or an orchestrated member worker session).
+  bool get _isOrchestratorConversation {
+    if (widget.orchestratorRuntime != null || widget.orchestratorLive) {
+      return true;
+    }
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null) return false;
+    final session = _session;
+    if (session != null && identical(runtime, session.orchestratorOrNull)) {
+      return runtime.isEnabled || runtime.hasActivity;
+    }
+    return true;
+  }
+
+  /// Whether the orchestration owning this conversation has active running
+  /// members right now.
+  bool get _isOrchestrationActive {
+    if (widget.orchestratorLive) return true;
+    final runtime = _resolveOrchestratorRuntime();
+    if (runtime == null) return false;
+    final session = _session;
+    if (session != null && identical(runtime, session.orchestratorOrNull)) {
+      return runtime.hasRunningMembers;
+    }
+    // Worker session participating in an orchestration: once this member has
+    // been explicitly killed, treat its own conversation as stopped.
+    final memberName = OrchestratorRuntimeRegistry.resolveWorkerMemberName(
+      session?.sessionId,
+    );
+    if (memberName != null) {
+      final status = runtime.snapshot.memberByNameOrSession(memberName)?.status;
+      if (status == OrchestratorLiveStatus.killed) {
+        return false;
+      }
+    }
+    return runtime.hasRunningMembers;
+  }
+
+  /// Whether [index] is part of the trailing (most recent) human turn in the
+  /// conversation. Peer `UserMessageItem(fromAgent: ...)` handoffs stay inside
+  /// the same orchestration turn rather than starting a new human turn.
+  bool _isInTrailingTurn(int index) {
+    final mergePeers = _isOrchestratorConversation;
+    for (var i = index + 1; i < _feed.itemCount; i++) {
+      final item = _feed.itemAt(i);
+      if (item is UserMessageItem && (!mergePeers || item.fromAgent == null)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// The footer under item [index], when it ends a finished turn: its
   /// answer to copy, a fork from there, how fast, how long, and what it
   /// cost.
   Widget? _turnFooter(int index) {
+    if (_isOrchestrationActive && _isInTrailingTurn(index)) return null;
     final prompt = _folds.turnEndingAt(index);
     if (prompt == null) return null;
     final message = _feed.itemAt(prompt);
@@ -537,6 +741,35 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         break;
       }
     }
+    var worked = message.worked;
+    var usage = message.usage;
+    final primaryLedgerUsage = _turnUsage[prompt];
+    TurnUsageSummary? ledgerUsage = primaryLedgerUsage;
+    if (_isOrchestratorConversation || message.fromAgent == null) {
+      for (var i = prompt + 1; i <= index; i++) {
+        if (_feed.itemAt(i) case UserMessageItem(
+          queued: false,
+          fromAgent: != null,
+          worked: final extraWorked,
+          usage: final extraUsage,
+        )) {
+          if (extraWorked != null) {
+            worked = (worked ?? Duration.zero) + extraWorked;
+          }
+          usage = TurnUsage.merge(usage, extraUsage);
+          if (!_isOrchestratorConversation) {
+            if (_turnUsage[i] case final extraLedger?) {
+              if (identical(ledgerUsage, primaryLedgerUsage)) {
+                ledgerUsage = primaryLedgerUsage == null
+                    ? TurnUsageSummary()
+                    : (TurnUsageSummary()..addSummary(primaryLedgerUsage));
+              }
+              ledgerUsage!.addSummary(extraLedger);
+            }
+          }
+        }
+      }
+    }
     return TurnFooter(
       answer: words.isEmpty ? null : words.join('\n\n'),
       onRetry: _canRetry(prompt, index)
@@ -544,9 +777,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           : null,
       onFork: widget.forkAfter?.call(index),
       at: _turnFinishedAt(prompt, index, message),
-      worked: message.worked,
-      usage: message.usage,
-      cost: _turnCosts[prompt],
+      worked: worked,
+      usage: usage,
+      cost: ledgerUsage?.cost,
+      ledgerUsage: ledgerUsage,
     );
   }
 
@@ -555,6 +789,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     for (var i = end; i > prompt; i--) {
       if (_feed.itemAt(i) case AssistantTextItem(at: final at?)) {
         return at;
+      }
+    }
+    if (_isOrchestratorConversation || message.fromAgent == null) {
+      for (var i = end; i > prompt; i--) {
+        if (_feed.itemAt(i) case UserMessageItem(
+          queued: false,
+          fromAgent: != null,
+          finishedAt: final finished?,
+        )) {
+          return finished;
+        }
       }
     }
     if (message.finishedAt case final finished?) return finished;
@@ -569,13 +814,20 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// older reply whose prompt has no recorded duration): copy, fork, timestamp,
   /// and any duration, usage, or cost recorded on the reply itself.
   Widget? _standaloneFooter(int index) {
+    if (_isOrchestrationActive && _isInTrailingTurn(index)) return null;
     final item = _feed.itemAt(index);
     if (item is! AssistantTextItem) return null;
     final finalized = item.finalReply || item.worked != null;
+    final mergePeers = _isOrchestratorConversation;
     var hasFollowUp = false;
     for (var i = index + 1; i < _feed.itemCount; i++) {
       final next = _feed.itemAt(i);
       if (next is ThinkingItem || next is LiveStatusItem) continue;
+      if (mergePeers && next is UserMessageItem && next.fromAgent != null) {
+        // Intermediate commentary before a peer message is part of the same
+        // ongoing team turn — suppress duplicate footers.
+        return null;
+      }
       if (next is AssistantTextItem) {
         if (next.worked == null) {
           // Consecutive assistant prose belongs to the same reply; show the
@@ -626,7 +878,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       at: item.at,
       worked: item.worked,
       usage: item.usage,
-      cost: _turnCosts[index],
+      cost: _turnUsage[index]?.cost,
+      ledgerUsage: _turnUsage[index],
     );
   }
 
@@ -678,6 +931,153 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       from: UserPlace.computer,
       revertFiles: revertFiles,
     );
+  }
+
+  /// Rewinds the conversation to before the user message at [index],
+  /// without sending it; null where it cannot.
+  VoidCallback? _rewindAt(int index) {
+    if (_session == null ||
+        !_feed.canEditMessages ||
+        index < 0 ||
+        index >= _feed.itemCount) {
+      return null;
+    }
+    final item = _feed.itemAt(index);
+    if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
+      return null;
+    }
+    return () => unawaited(_rewindToMessage(index));
+  }
+
+  /// Resolves a previously snapshotted rewind target after an async dialog,
+  /// returning null if the message disappeared, changed, or became queued.
+  int? _resolveRewindTarget(
+    ChatSession feed, {
+    required int originalIndex,
+    required String? targetId,
+    required UserMessageItem snapshot,
+    required int userOrdinal,
+  }) {
+    bool matches(UserMessageItem item) =>
+        !item.queued &&
+        item.fromAgent == null &&
+        item.text == snapshot.text &&
+        listEquals(item.images, snapshot.images);
+
+    if (targetId != null) {
+      final at = feed.indexOfItem(targetId);
+      if (at == null || at < 0 || at >= feed.itemCount) return null;
+      final current = feed.itemAt(at);
+      return current is UserMessageItem && matches(current) ? at : null;
+    }
+    if (originalIndex < 0 ||
+        originalIndex >= feed.itemCount ||
+        feed.itemIdAt(originalIndex) != null) {
+      return null;
+    }
+    final current = feed.itemAt(originalIndex);
+    if (current is! UserMessageItem || !matches(current)) return null;
+    var ordinal = 0;
+    for (var i = 0; i < originalIndex; i++) {
+      if (feed.itemAt(i) is UserMessageItem) ordinal++;
+    }
+    return ordinal == userOrdinal ? originalIndex : null;
+  }
+
+  /// Rewinds the conversation to before the user message at [index]
+  /// without sending it: asks about the files and whether to go ahead,
+  /// drops it and everything after, and puts it back in the composer.
+  Future<void> _rewindToMessage(int index) async {
+    final feed = _feed;
+    if (feed is! ChatSession || _askingRewind || !feed.canEditMessages) return;
+    if (index < 0 || index >= feed.itemCount) return;
+    final initial = feed.itemAt(index);
+    if (initial is! UserMessageItem ||
+        initial.queued ||
+        initial.fromAgent != null) {
+      return;
+    }
+    final targetId = feed.itemIdAt(index);
+    var userOrdinal = 0;
+    if (targetId == null) {
+      for (var i = 0; i < index; i++) {
+        if (feed.itemAt(i) is UserMessageItem) userOrdinal++;
+      }
+    }
+    _askingRewind = true;
+    try {
+      final revertFiles = await askRewindFiles(
+        context,
+        () {
+          final at = _resolveRewindTarget(
+            feed,
+            originalIndex: index,
+            targetId: targetId,
+            snapshot: initial,
+            userOrdinal: userOrdinal,
+          );
+          return at == null ? Future.value(const []) : feed.rewindPlanAt(at);
+        },
+        sending: false,
+        confirm: (revert, hasFiles) async {
+          if (!mounted) return false;
+          final l10n = context.l10n;
+          final result = await showIdeInputDialog(
+            context,
+            message: l10n.rewindHereConfirmTitle,
+            detail: [
+              l10n.rewindHereConfirmDetail,
+              if (hasFiles)
+                revert ? l10n.rewindHereRevertFiles : l10n.rewindHereKeepFiles,
+            ].join('\n\n'),
+            buttons: [l10n.chatRewindToMessage],
+            type: IdeDialogType.question,
+          );
+          return result != null && result.button >= 0;
+        },
+      );
+      if (revertFiles == null || !mounted || !identical(_feed, feed)) return;
+      final resolved = _resolveRewindTarget(
+        feed,
+        originalIndex: index,
+        targetId: targetId,
+        snapshot: initial,
+        userOrdinal: userOrdinal,
+      );
+      final message = resolved == null
+          ? null
+          : await feed.rewindToMessage(resolved, rewindFiles: revertFiles);
+      if (message == null || resolved == null) {
+        if (mounted && identical(_feed, feed)) {
+          await showIdeDialog(
+            context,
+            type: IdeDialogType.warning,
+            message: context.l10n.rewindHereFailed,
+            buttons: const [],
+            cancel: context.l10n.commonOk,
+          );
+        }
+        return;
+      }
+      _editDrafts[feed]?.removeWhere((i, _) => i >= resolved);
+      if (_editDrafts[feed]?.isEmpty ?? false) _editDrafts[feed] = null;
+      if (mounted && identical(_feed, feed)) {
+        setState(() {
+          // Everything from the message on is gone; so are its steps.
+          _expanded.removeWhere((i, _) => i >= resolved);
+          _foldOpen.removeWhere((key, _) => key.$2 >= resolved);
+          _unfoldedTurns.clear();
+          if (_editingIndex case final editing? when editing >= resolved) {
+            feed.editing = null;
+            _editingIndex = _editingBaseline = _closingIndex = null;
+            _clearEditorScrollTracking();
+          }
+        });
+      }
+      feed.draft.restore(message.text, message.images);
+    } finally {
+      _askingRewind = false;
+    }
   }
 
   /// Under the status row of the turn under way, the last of all, whether
@@ -881,9 +1281,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// edited (e.g. a subagent's), it opens read only, in a viewer in the
   /// editor's place ([_viewerScroll] scrolling it).
   int? _editingIndex;
-  ComposerDraft? _editingDraft;
   String _editingText = '';
   List<ImageAttachment> _editingImages = const [];
+  ({String content, List<ImageAttachment> images})? _editingBaseline;
   final GlobalKey _editorPlaceholderKey = GlobalKey();
 
   /// The status row's, kept as the items before it grow in number: it
@@ -932,6 +1332,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   void _seeItems() {
     _itemCountSeen = _feed.itemCount;
+    _userSendSeqSeen = _session?.userSendSeq ?? 0;
     _seenItems = _contentCount;
     _statusShown = _statusShowing;
     _appearing.clear();
@@ -987,7 +1388,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   // What came meanwhile is in the feed already: only showing it waits.
 
   /// The least time between showings of streamed words: while watched (at
-  /// the end of the conversation, the app in front), and otherwise.
+  /// the end of the conversation in a visible window), and otherwise (scrolled
+  /// up or hidden).
   static const _wordsGap = Duration(milliseconds: 66);
   static const _wordsGapUnwatched = Duration(milliseconds: 250);
 
@@ -1000,11 +1402,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// (and the status row as it was) only streams words.
   int _itemCountSeen = 0;
 
+  /// Monotonic count of direct user sends already seen on [_session]
+  /// (excludes `<agent-message>` wakeups, edits, and queued promotion).
+  int _userSendSeqSeen = 0;
+
   bool get _watched =>
       _atBottom &&
       switch (SchedulerBinding.instance.lifecycleState) {
-        null || AppLifecycleState.resumed => true,
-        _ => false,
+        null || AppLifecycleState.resumed || AppLifecycleState.inactive => true,
+        AppLifecycleState.hidden ||
+        AppLifecycleState.paused ||
+        AppLifecycleState.detached => false,
       };
 
   /// Shows a change at once; streamed words waiting show with it.
@@ -1202,6 +1610,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     UserMessageStyle.current.addListener(_handleStyleChanged);
     MessageTimes.shown.addListener(_handleStyleChanged);
     ChatMinimap.side.addListener(_handleStyleChanged);
+    ChatWordWrap.on.addListener(_handleWordWrapChanged);
     UsageLedger.current.addListener(_handleUsageLedgerChanged);
     UsagePrices.current.addListener(_handleUsagePricesChanged);
     // Its size, for a slow frame's line in the event log.
@@ -1209,6 +1618,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _wasLive = _feed.isStreaming;
     _prependedSeen = _session?.prependedCount ?? 0;
     _long = _longFeeds[_feed] ?? false;
+    _syncOrchestratorBinding();
     _refold();
     _syncUsageSession();
     _seeItems();
@@ -1255,7 +1665,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         : (
             index: shown.index,
             above: shown.above,
-            prepended: feed is ChatSession ? feed.prependedCount : 0,
+            prepended: _session?.prependedCount ?? 0,
             expanded: {..._expanded},
             folds: {..._foldOpen},
             unfolded: {..._unfoldedTurns},
@@ -1290,41 +1700,25 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Opens the editor again on the message it was left open on, with what
   /// was typed in it.
   void _resumeEditing() {
-    if (_session case final session?) _pruneEditDrafts(session);
     final editing = _feed.editing;
     if (editing == null) return;
-    if (editing.index < 0 ||
-        editing.index >= _feed.itemCount ||
+    if (editing.index >= _feed.itemCount ||
         _feed.itemAt(editing.index) is! UserMessageItem) {
       _feed.editing = null;
       return;
     }
     final item = _feed.itemAt(editing.index) as UserMessageItem;
     _editingIndex = editing.index;
-    _editingDraft = editing.draft;
     _editingText = item.text;
     _editingImages = item.images;
-    _editComposerKey = GlobalKey();
-  }
-
-  // A rewind can replace a row with another user message at the same index.
-  // Do not restore the old draft onto the replacement.
-  void _pruneEditDrafts(ChatSession session) {
-    final drafts = _draftsFor(session).byIndex;
-    drafts.removeWhere((key, saved) {
-      final index = key + session.prependedCount;
-      final item = index >= 0 && index < session.itemCount
-          ? session.itemAt(index)
-          : null;
-      final valid =
-          item is UserMessageItem &&
-          item.text == saved.originalText &&
-          session.itemIdAt(index) == saved.itemId;
-      if (!valid && identical(session.editing?.draft, saved.draft)) {
-        session.editing = null;
-      }
-      return !valid;
-    });
+    _editingBaseline = null;
+    if (_editDrafts[_feed]?[editing.index] case final saved?
+        when saved.initialContent != null && saved.initialImages != null) {
+      _editingBaseline = (
+        content: saved.initialContent!,
+        images: saved.initialImages!,
+      );
+    }
   }
 
   @override
@@ -1334,16 +1728,22 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _long = _longFeeds[widget.feed] ?? false;
       _noteLeft(oldWidget.feed);
       _shownFirst = null;
-      oldWidget.feed.removeListener(_handleSessionChanged);
+      if (oldWidget.feed case final ChatSession s when s.isDisposed) {
+        // Already disposed before unmount/swap.
+      } else {
+        _saveCurrentEditDraft(feed: oldWidget.feed, resetCleanDraft: true);
+        oldWidget.feed.removeListener(_handleSessionChanged);
+      }
       widget.feed.addListener(_handleSessionChanged);
       _statusIndex = _lastStatusIndex();
       _find.feed = widget.feed;
       // Another conversation: what was selected was in the one before.
       _selection.clear();
+      _resetBubbleImageState();
       _stickyKeys.clear();
       _stickyIndices = const {};
       _editingIndex = null;
-      _editingDraft = null;
+      _editingBaseline = null;
       _closingIndex = null;
       _clearEditorScrollTracking();
       _foldOpen.clear();
@@ -1355,16 +1755,21 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _leaving.clear();
       _entering.clear();
       _wasLive = widget.feed.isStreaming;
-      _prependedSeen = _session?.prependedCount ?? 0;
       _usageSessionId = null;
       _usageSessionVersion = -1;
       _usageCalls = const [];
-      _turnCosts = const {};
+      _turnUsage = const {};
+      _syncOrchestratorBinding();
       _refold();
       _syncUsageSession();
+      _prependedSeen = _session?.prependedCount ?? 0;
       _seeItems();
       _resumeEditing();
       _goBack();
+    } else if (oldWidget.orchestratorRuntime != widget.orchestratorRuntime ||
+        oldWidget.orchestratorLive != widget.orchestratorLive) {
+      _syncOrchestratorBinding();
+      _refold();
     }
   }
 
@@ -1425,18 +1830,33 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   };
 
   @override
+  void deactivate() {
+    if (_editingIndex case final index?) _captureEditBaseline(index);
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
     FrameWatch.notes.remove(this);
     _noteLeft(_feed);
     _steady.dispose();
     _wordsCooldown?.cancel();
-    _feed.removeListener(_handleSessionChanged);
+    if (_feed case final ChatSession s when s.isDisposed) {
+      // Already disposed before unmount.
+    } else {
+      _saveCurrentEditDraft(feed: _feed, resetCleanDraft: true);
+      _feed.removeListener(_handleSessionChanged);
+    }
+    _boundOrchestrator?.removeListener(_handleOrchestratorChanged);
+    _boundOrchestrator = null;
+    _lastOrchestratorStructureRevision = -1;
     _find
       ..removeListener(_findChanged)
       ..dispose();
     UserMessageStyle.current.removeListener(_handleStyleChanged);
     MessageTimes.shown.removeListener(_handleStyleChanged);
     ChatMinimap.side.removeListener(_handleStyleChanged);
+    ChatWordWrap.on.removeListener(_handleWordWrapChanged);
     UsageLedger.current.removeListener(_handleUsageLedgerChanged);
     UsagePrices.current.removeListener(_handleUsagePricesChanged);
     _scrubEnded?.cancel();
@@ -1452,6 +1872,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       ..removeListener(_selectionChanged)
       ..dispose();
     _bubble.dispose();
+    _bubbleLinkTimer?.cancel();
+    _bubbleLink.dispose();
+    _bubbleImageTimer?.cancel();
+    _bubbleImageState.dispose();
     _inertSelection.dispose();
     _listController.dispose();
     _scrollController.dispose();
@@ -1459,15 +1883,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     super.dispose();
   }
 
-  /// Open as the user left it; else as [defaultExpanded] says, steadied
-  /// while the turn is under way: a thought of a blink stays closed.
-  bool _isExpanded(int index) {
-    if (_expanded[index] case final open?) return open;
-    final item = _shownAt(index);
-    final open = defaultExpanded(item);
-    if (!_isLive(index) || item is! ThinkingItem) return open;
-    return _steady.shows((#open, index), wanted: open);
-  }
+  /// Open as the user left it; else items follow [defaultExpanded].
+  bool _isExpanded(int index) =>
+      _expanded[index] ?? defaultExpanded(_shownAt(index));
 
   /// What row [index] shows: a run of thoughts as one (see [StepFolds]).
   ChatItem _shownAt(int index) => _folds.shownAt(index, _feed.itemAt(index));
@@ -1654,8 +2072,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (_shownFirst case (:final index, :final above)) {
       _shownFirst = (index: index + count, above: above);
     }
+    if (_keepWrap case final keep?) keep.index += count;
     if (_editingIndex case final index?) _editingIndex = index + count;
     if (_closingIndex case final index?) _closingIndex = index + count;
+    if (_feed.editing case (:final index, :final draft)) {
+      _feed.editing = (index: index + count, draft: draft);
+    }
+    if (_editDrafts[_feed] case final drafts?) {
+      _editDrafts[_feed] = {
+        for (final MapEntry(:key, :value) in drafts.entries) key + count: value,
+      };
+    }
     _selection.shiftItems(count);
   }
 
@@ -1724,15 +2151,301 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   /// How far the list is to move once laid out: the row under a press held
-  /// to select kept where it was, if there is one ([_dragRow]); else an
-  /// opening, growing, or closing editor anchored in view; else the row shown
-  /// first, rows put before it ([_keepShown]).
+  /// to select kept where it was, if there is one ([_dragRow]); else a block
+  /// whose word-wrap just toggled ([_keepWrap]); else an opening, growing, or
+  /// closing editor anchored in view; else the row shown first, rows put
+  /// before it ([_keepShown]).
   double _keepLaidOut() {
     final shown = _keepShownLaidOut();
     return _keepDragRowLaidOut() ??
+        _keepWrapLaidOut() ??
         _keepEditorVisibleLaidOut() ??
         _keepEditorClosingLaidOut() ??
         shown;
+  }
+
+  /// Where the last context menu opened (global), kept until it closes so a
+  /// Word Wrap toggle triggered from it can anchor to the exact line or cell
+  /// under the pointer.
+  Offset? _menuAt;
+
+  /// Anchor captured when [ChatWordWrap.on] flips, before wrapped/unwrapped
+  /// blocks lay out: applied during layout by [_keepWrapLaidOut] so earlier
+  /// tables or code blocks expanding/shrinking shift the scroll offset instead
+  /// of displacing what the user is reading.
+  _KeepWrap? _keepWrap;
+
+  /// Finds the laid-out sliver row containing [target] and [target]'s laid-out
+  /// top offset within that row; null if [target] is not inside [sliver].
+  static (RenderBox row, double inRow)? _rowContaining(
+    RenderBox target,
+    RenderSliverMultiBoxAdaptor sliver,
+  ) {
+    var top = 0.0;
+    RenderObject node = target;
+    while (true) {
+      final parent = node.parent;
+      if (parent == null) return null;
+      if (identical(parent, sliver)) {
+        return node is RenderBox ? (node, top) : null;
+      }
+      final data = node.parentData;
+      if (data is BoxParentData) top += data.offset.dy;
+      node = parent;
+    }
+  }
+
+  static double _caretTopIn(RenderBox box, int? textOffset) {
+    if (textOffset == null || box is! RenderParagraph) return 0;
+    final length = box.text.toPlainText().length;
+    final clamped = textOffset.clamp(0, length);
+    return box.getOffsetForCaret(TextPosition(offset: clamped), Rect.zero).dy;
+  }
+
+  void _handleWordWrapChanged() {
+    if (!mounted) return;
+    _keepWrap = null;
+    final sliver = _findSliver();
+    if (sliver != null &&
+        sliver.attached &&
+        _scrollController.hasClients &&
+        _scrollController.position.hasPixels) {
+      final position = _scrollController.position;
+      final pixels = position.pixels;
+      final preceding = sliver.constraints.precedingScrollExtent;
+
+      RenderBox? row;
+      RenderBox? anchorBox;
+      int? anchorLeaf;
+      int? textOffset;
+      var inRow = 0.0;
+      var fromHere = false;
+
+      // Prefer the block (and line/cell under the right-click point) that
+      // triggered this toggle when it belongs to this history.
+      final clicked = ChatWordWrap.toggleAnchor;
+      if (clicked != null && clicked.attached) {
+        if (_rowContaining(clicked, sliver) case (final r, final top)) {
+          row = r;
+          anchorBox = clicked;
+          inRow = top;
+          fromHere = true;
+          if (_menuAt case final at?) {
+            if (_selection.positionAt(at, shown: _shownRect()) case final pos?
+                when pos.item == _indexOf(r)) {
+              final item = _selection.builtItems[pos.item];
+              final leaves = item != null && item.attached
+                  ? item.leaves()
+                  : null;
+              if (leaves != null && pos.leaf < leaves.length) {
+                final leafBox = leaves[pos.leaf].box;
+                if (leafBox.attached &&
+                    _laidOutTopIn(leafBox, clicked) != null) {
+                  if (_laidOutTopIn(leafBox, r) case final leafTop?) {
+                    anchorBox = leafBox;
+                    anchorLeaf = pos.leaf;
+                    textOffset = leafBox is RenderParagraph ? pos.offset : null;
+                    inRow = leafTop + _caretTopIn(leafBox, textOffset);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // When toggled elsewhere (another conversation or settings.json), keep
+      // what is on screen steady if scrolled up; leave bottom-anchored views
+      // pinned to the bottom. Prefer the first row whose top is in view so an
+      // earlier row whose bottom padding barely peeks in expands upward above
+      // the viewport; if one tall row spans the whole viewport, anchor to the
+      // visible text near the top of the viewport.
+      if (row == null && !_scrollController.anchored) {
+        final shownRect = _shownRect();
+        if (shownRect != null) {
+          RenderBox? spanning;
+          for (var child = sliver.firstChild; child != null;) {
+            final data = child.parentData! as SliverMultiBoxAdaptorParentData;
+            if (data.layoutOffset != null && child.hasSize) {
+              final childTop = child.localToGlobal(Offset.zero).dy;
+              final childBottom = childTop + child.size.height;
+              if (childBottom > shownRect.top) {
+                if (childTop >= shownRect.top && childTop < shownRect.bottom) {
+                  row = child;
+                  break;
+                }
+                spanning ??= child;
+              }
+            }
+            child = sliver.childAfter(child);
+          }
+          if (row == null && spanning != null) {
+            row = spanning;
+            final probe = Offset(shownRect.center.dx, shownRect.top + 8);
+            if (_selection.positionAt(probe, shown: shownRect) case final pos?
+                when pos.item == _indexOf(spanning)) {
+              final item = _selection.builtItems[pos.item];
+              final leaves = item != null && item.attached
+                  ? item.leaves()
+                  : null;
+              if (leaves != null && pos.leaf < leaves.length) {
+                final leafBox = leaves[pos.leaf].box;
+                if (leafBox.attached) {
+                  if (_laidOutTopIn(leafBox, spanning) case final leafTop?) {
+                    anchorBox = leafBox;
+                    anchorLeaf = pos.leaf;
+                    textOffset = leafBox is RenderParagraph ? pos.offset : null;
+                    inRow = leafTop + _caretTopIn(leafBox, textOffset);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (row != null) {
+        final data = row.parentData! as SliverMultiBoxAdaptorParentData;
+        final offset = data.layoutOffset;
+        if (offset != null) {
+          final rowAbove = pixels - preceding - offset;
+          final wasAnchored = _scrollController.anchored;
+          if (fromHere && wasAnchored) {
+            _scrollController.anchored = false;
+          }
+          final rowHeight = row.hasSize ? row.size.height : 0.0;
+          _keepWrap = _KeepWrap(
+            index: _indexOf(row),
+            box: anchorBox,
+            leaf: anchorLeaf,
+            textOffset: textOffset,
+            inRowFraction: rowHeight > 0
+                ? (inRow / rowHeight).clamp(0.0, 1.0)
+                : 0.0,
+            above: rowAbove - inRow,
+            rowAbove: rowAbove,
+            scrolled: _scrollController.scrolled,
+            wasAnchored: wasAnchored,
+          );
+        }
+      }
+    }
+
+    if (_listController.isAttached && !_listController.isLocked) {
+      _listController.invalidateAllExtents();
+    }
+    _bubbleStale = true;
+    _editorMoved.value++;
+    _scheduleStickyUpdate();
+
+    final captured = _keepWrap;
+    if (captured != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (identical(_keepWrap, captured)) {
+          _finishKeepWrap(captured);
+        }
+      });
+    }
+  }
+
+  void _finishKeepWrap(_KeepWrap keep) {
+    _keepWrap = null;
+    if (keep.wasAnchored && _scrollController.hasClients) {
+      final position =
+          _scrollController.position as _BottomAnchoredScrollPosition;
+      if (position.hasContentDimensions &&
+          position.pixels >= position.bottomPixels - 1) {
+        _scrollController.anchored = true;
+      }
+    }
+  }
+
+  double? _keepWrapLaidOut() {
+    final keep = _keepWrap;
+    if (keep == null) return null;
+    final sliver = _findSliver();
+    if (sliver == null ||
+        !_scrollController.hasClients ||
+        !_scrollController.position.hasPixels) {
+      _finishKeepWrap(keep);
+      return null;
+    }
+    final position = _scrollController.position;
+    final preceding = sliver.constraints.precedingScrollExtent;
+    final scrollDelta = _scrollController.scrolled - keep.scrolled;
+
+    RenderBox? row;
+    double? offset;
+    for (var child = sliver.firstChild; child != null;) {
+      final data = child.parentData! as SliverMultiBoxAdaptorParentData;
+      if (data.layoutOffset != null && _indexOf(child) == keep.index) {
+        row = child;
+        offset = data.layoutOffset;
+        break;
+      }
+      child = sliver.childAfter(child);
+    }
+
+    final double desiredMove;
+    if (row != null && offset != null) {
+      var nowAbove = position.pixels - preceding - offset;
+      var targetAbove = keep.rowAbove;
+      RenderBox? box = keep.box;
+      if (box == null || !box.attached) {
+        // Row was temporarily evicted and rebuilt during layout: re-acquire
+        // the same text leaf by index.
+        if (keep.leaf case final leafIdx?) {
+          final item = _selection.builtItems[keep.index];
+          if (item != null && item.attached) {
+            final leaves = item.leaves();
+            if (leafIdx < leaves.length) box = leaves[leafIdx].box;
+          }
+        }
+      }
+      if (box != null && box.attached) {
+        if (_laidOutTopIn(box, row) case final inRow?) {
+          nowAbove -= inRow + _caretTopIn(box, keep.textOffset);
+          targetAbove = keep.above;
+        }
+      }
+      desiredMove = targetAbove - nowAbove + scrollDelta;
+    } else {
+      // Anchor row was pushed outside the laid-out range (e.g. massive height
+      // change above or inside it): estimate its anchor point from the
+      // updated extents to pull it back into layout, then refine on the next
+      // pass once laid out again.
+      final rowIdx = _rowOf(keep.index);
+      if (rowIdx < 0 ||
+          rowIdx >= _rows.length ||
+          _rows[rowIdx] != keep.index ||
+          !_listController.isAttached ||
+          _listController.numberOfItems != _rows.length) {
+        _finishKeepWrap(keep);
+        return null;
+      }
+      var estimatedOffset = 0.0;
+      for (var r = 0; r < rowIdx; r++) {
+        estimatedOffset += _listController.extentForIndex(r).$1;
+      }
+      final estimatedInRow =
+          keep.inRowFraction * _listController.extentForIndex(rowIdx).$1;
+      final nowAbove =
+          position.pixels - preceding - estimatedOffset - estimatedInRow;
+      desiredMove = keep.above - nowAbove + scrollDelta;
+    }
+
+    final target = (position.pixels + desiredMove).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    final move = target - position.pixels;
+    if (move.abs() < 0.5 || keep.passes >= 5) {
+      _finishKeepWrap(keep);
+      return null;
+    }
+    keep.passes++;
+    return move;
   }
 
   /// The row under a press held to select, the text in it under the
@@ -2287,6 +3000,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _dragAt = null;
     _dragRow = null;
     _letGo();
+    // Resolve deferred link parsing once the drag ends.
+    if (_bubbleLinkStale &&
+        _pointerSelects &&
+        _selection.hasSelection &&
+        !_selection.selectsAll) {
+      _refreshBubbleLink();
+    }
     // Its focus taken while held (a panel come up): back, for the keys to
     // copy what it selected.
     if (selecting && _selection.hasSelection && !_selectionFocusNode.hasFocus) {
@@ -2471,6 +3191,26 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (text != null) put(text);
   }
 
+  /// The link currently selected, when the selection is a single web or mail
+  /// link within one item.
+  Uri? _selectedLink() {
+    if (_selection.selectsAll) return null;
+    final range = _selection.range;
+    if (range == null || range.$1.item != range.$2.item) return null;
+    return parseSelectedLink(_selection.selectedText());
+  }
+
+  /// Opens [link] selected in the conversation (see
+  /// [ChatHistoryView.onOpenLink]).
+  void _openSelectedLink(Uri link) {
+    _hideBubble();
+    if (widget.onOpenLink case final open?) {
+      open(link);
+      return;
+    }
+    unawaited(openExternal(link.toString()));
+  }
+
   /// A right click: a file link's menu on one; else what there is to do
   /// with the selection (the bar's, and select all) plus any extra actions
   /// contributed by the block under the pointer ([ChatMenuActionsRegion]),
@@ -2493,9 +3233,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     final l10n = context.l10n;
     final selected = _selection.hasSelection;
+    final selectedLink = selected ? _selectedLink() : null;
     String? keys(LogicalKeyboardKey key) =>
         IdeKeybinding(key, primary: true).label();
     final extras = chatMenuActionsAt(context, at);
+    _menuAt = at;
     unawaited(
       showIdeMenu(
         context,
@@ -2508,6 +3250,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
               enabled: selected,
               onSelected: _copySelection,
             ),
+            if (selected)
+              IdeMenuAction(
+                l10n.turnCopyAsImage,
+                onSelected: () =>
+                    unawaited(_copySelectionAsImage(fromBubble: false)),
+              ),
+            if (selectedLink case final link?)
+              IdeMenuAction(
+                l10n.chatOpenLink,
+                onSelected: () => _openSelectedLink(link),
+              ),
             if (widget.onQuote case final quote? when selected)
               IdeMenuAction(
                 l10n.chatQuote,
@@ -2528,27 +3281,46 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           ],
           ...extras,
         ]),
-      ),
+      ).whenComplete(() {
+        if (_menuAt == at) _menuAt = null;
+      }),
     );
   }
 
   // --- The bar over the selection ---------------------------------------------
   //
-  // Text selected with the pointer has a small bar, with Copy, Quote and By
-  // the Way, as a document's editor has its marks: over the selection (what
-  // of it shows), in its middle; under it where there is no room over it.
-  // It comes in as soon as there is a selection, while it is still dragged;
-  // as it grows, it goes there once it holds still a moment (or is let go
-  // of), not at a quick drag's every step, and at once then (it only comes
-  // and goes softly). It goes with the selection, at the next press, or at
-  // a click anywhere else. Placed as it is painted (see
-  // [_Follower]), it goes with the text as the list scrolls, nothing built
-  // or laid out for it meanwhile; and nothing is read of what is selected
-  // until one of its buttons wants it.
+  // Text selected with the pointer has a small bar, with Copy, Open (when the
+  // selection is a link), Quote and By the Way, as a document's editor has its
+  // marks: over the selection (what of it shows), in its middle; under it
+  // where there is no room over it. It comes in as soon as there is a
+  // selection, while it is still dragged; as it grows, it goes there once it
+  // holds still a moment (or is let go of), not at a quick drag's every step,
+  // and at once then (it only comes and goes softly). It goes with the
+  // selection, at the next press, or at a click anywhere else. Placed as it is
+  // painted (see [_Follower]), it goes with the text as the list scrolls,
+  // nothing built or laid out for it meanwhile.
 
   /// Which showing of the bar this is (see [_bubbleShows]), while it shows;
   /// 0 while it does not (fading out).
   final ValueNotifier<int> _bubble = ValueNotifier(0);
+
+  /// The link the bar's Open button opens, when what is selected is one.
+  final ValueNotifier<Uri?> _bubbleLink = ValueNotifier(null);
+
+  /// Copy-as-Image button feedback state in the floating selection bar.
+  final ValueNotifier<_SelectionImageCopyState> _bubbleImageState =
+      ValueNotifier(_SelectionImageCopyState.idle);
+  Timer? _bubbleImageTimer;
+  int _bubbleImageGen = 0;
+
+  /// Delays parsing [_bubbleLink] during active drags so moving the pointer
+  /// does not walk the item's RenderObject subtree every frame.
+  Timer? _bubbleLinkTimer;
+
+  /// Whether the selection changed since [_bubbleLink] was last parsed.
+  bool _bubbleLinkStale = false;
+
+  static const _bubbleLinkDebounce = Duration(milliseconds: 150);
 
   /// The bar's showings so far: each comes in anew, where the last one, if
   /// still fading out, goes at once.
@@ -2578,17 +3350,128 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// click elsewhere).
   void _hideBubble() {
     _pointerSelects = false;
+    _bubbleLinkTimer?.cancel();
+    _bubbleLinkTimer = null;
+    _bubbleLinkStale = false;
+    _resetBubbleImageState();
     _bubble.value = 0;
   }
 
+  void _resetBubbleImageState() {
+    _bubbleImageGen++;
+    _bubbleImageTimer?.cancel();
+    _bubbleImageTimer = null;
+    if (_bubbleImageState.value != _SelectionImageCopyState.idle) {
+      _bubbleImageState.value = _SelectionImageCopyState.idle;
+    }
+  }
+
+  double? _selectionImageWidth() {
+    final list = _listKey.currentContext?.findRenderObject() as RenderBox?;
+    if (list == null || !list.attached || !list.hasSize) return null;
+    final width = _columnIn(list.size.width).width;
+    return width > 0 ? width : null;
+  }
+
+  Future<void> _copySelectionAsImage({required bool fromBubble}) async {
+    if (fromBubble &&
+        _bubbleImageState.value == _SelectionImageCopyState.copying) {
+      return;
+    }
+    final notifications = IdeNotificationsScope.maybeOf(context);
+    final failedText = context.l10n.chatCopyAsImageFailed;
+    final blocks = resolveSelectionImageBlocks(
+      selected: _selection.selectedItemBlocks(),
+      itemCount: _feed.itemCount,
+      itemAt: _shownAt,
+      rowAt: _rowAt,
+      isExpanded: _isExpanded,
+      isFoldOpen: _isFoldOpen,
+      summaryOf: _summaryOf,
+      isHistoricalTodo: _folds.isSupersededTodo,
+      isLiveTodo: _folds.isLiveTodo,
+    );
+    if (blocks.isEmpty) {
+      if (fromBubble) {
+        _hideBubble();
+      } else {
+        notifications?.notify(IdeSeverity.warning, failedText);
+      }
+      return;
+    }
+    final gen = ++_bubbleImageGen;
+    _bubbleImageTimer?.cancel();
+    _bubbleImageTimer = null;
+    if (fromBubble) {
+      _bubbleImageState.value = _SelectionImageCopyState.copying;
+    }
+    final image = await renderSelectionBlocksImage(
+      context,
+      blocks,
+      contentWidth: _selectionImageWidth(),
+    );
+    if (!mounted || gen != _bubbleImageGen) return;
+    final ok = image != null && await writeReplyImageToClipboard(image);
+    if (!mounted || gen != _bubbleImageGen) return;
+    if (ok) {
+      if (fromBubble && _bubble.value != 0) {
+        _bubbleImageState.value = _SelectionImageCopyState.copied;
+        _bubbleImageTimer = Timer(const Duration(milliseconds: 900), () {
+          if (mounted && gen == _bubbleImageGen) _hideBubble();
+        });
+      } else {
+        _bubbleImageState.value = _SelectionImageCopyState.idle;
+      }
+      return;
+    }
+    _bubbleImageState.value = _SelectionImageCopyState.idle;
+    if (fromBubble) _hideBubble();
+    notifications?.notify(IdeSeverity.warning, failedText);
+  }
+
+  void _refreshBubbleLink() {
+    _bubbleLinkTimer?.cancel();
+    _bubbleLinkTimer = null;
+    _bubbleLinkStale = false;
+    _bubbleLink.value = _selectedLink();
+  }
+
+  void _scheduleBubbleLink() {
+    _bubbleLinkStale = true;
+    _bubbleLinkTimer?.cancel();
+    _bubbleLinkTimer = Timer(_bubbleLinkDebounce, () {
+      _bubbleLinkTimer = null;
+      if (!mounted ||
+          !_pointerSelects ||
+          !_selection.hasSelection ||
+          _selection.selectsAll) {
+        return;
+      }
+      _refreshBubbleLink();
+    });
+  }
+
   void _selectionChanged() {
+    _resetBubbleImageState();
     if (!_selection.hasSelection || _selection.selectsAll) {
+      _bubbleLinkTimer?.cancel();
+      _bubbleLinkTimer = null;
+      _bubbleLinkStale = false;
       _bubble.value = 0;
     } else if (_pointerSelects) {
       if (_bubble.value == 0) {
+        _bubbleLinkStale = true;
         _bubbleSoon();
       } else {
         _bubbleStale = true;
+        if (_dragAt != null) {
+          // Clear any stale Open action in O(1) and wait for the drag to
+          // settle or end before calling selectedText().
+          if (_bubbleLink.value != null) _bubbleLink.value = null;
+          _scheduleBubbleLink();
+        } else {
+          _refreshBubbleLink();
+        }
       }
     }
   }
@@ -2612,6 +3495,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         _selection.selectsAll ||
         !_readBubbleAt()) {
       return;
+    }
+    if (_dragAt != null) {
+      if (_bubbleLink.value != null) _bubbleLink.value = null;
+      _scheduleBubbleLink();
+    } else if (_bubbleLinkStale || _bubble.value == 0) {
+      _refreshBubbleLink();
     }
     if (_bubble.value == 0) _bubble.value = ++_bubbleShows;
   }
@@ -2715,37 +3604,76 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                   },
                   child: PopIn(
                     // As the user's messages are: their fill and line.
-                    child: SelectionBubble(
-                      color: AppColors.bubbleFill,
-                      border: AppColors.bubbleBorder(),
-                      children: [
-                        SelectionBubbleButton(
-                          icon: SvgIcons.copy,
-                          label: l10n.commonCopy,
-                          color: color,
-                          hover: AppColors.bubbleHover,
-                          onTap: () {
-                            _copySelection();
-                            _hideBubble();
-                          },
-                        ),
-                        if (widget.onQuote case final quote?)
-                          SelectionBubbleButton(
-                            icon: SvgIcons.quote,
-                            label: l10n.chatQuote,
-                            color: color,
-                            hover: AppColors.bubbleHover,
-                            onTap: () => _quoteSelection(quote),
-                          ),
-                        if (widget.onQuoteAside case final aside?)
-                          SelectionBubbleButton(
-                            icon: SvgIcons.aside,
-                            label: l10n.chatQuoteAside,
-                            color: color,
-                            hover: AppColors.bubbleHover,
-                            onTap: () => _quoteSelection(aside),
-                          ),
-                      ],
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([
+                        _bubbleLink,
+                        _bubbleImageState,
+                      ]),
+                      builder: (context, _) {
+                        final link = _bubbleLink.value;
+                        final imageState = _bubbleImageState.value;
+                        final imageCopied =
+                            imageState == _SelectionImageCopyState.copied;
+                        final imageCopying =
+                            imageState == _SelectionImageCopyState.copying;
+                        return SelectionBubble(
+                          color: AppColors.bubbleFill,
+                          border: AppColors.bubbleBorder(),
+                          children: [
+                            SelectionBubbleButton(
+                              icon: SvgIcons.copy,
+                              label: l10n.commonCopy,
+                              color: color,
+                              hover: AppColors.bubbleHover,
+                              onTap: () {
+                                _copySelection();
+                                _hideBubble();
+                              },
+                            ),
+                            SelectionBubbleButton(
+                              icon: imageCopied
+                                  ? Codicons.check
+                                  : SvgIcons.image,
+                              label: imageCopied
+                                  ? l10n.turnCopied
+                                  : l10n.turnCopyAsImage,
+                              color: color,
+                              hover: AppColors.bubbleHover,
+                              active: imageCopied,
+                              busy: imageCopying,
+                              onTap: imageCopying
+                                  ? null
+                                  : () => unawaited(
+                                      _copySelectionAsImage(fromBubble: true),
+                                    ),
+                            ),
+                            if (link != null)
+                              SelectionBubbleButton(
+                                icon: Codicons.linkExternal,
+                                label: l10n.chatOpenLink,
+                                color: color,
+                                hover: AppColors.bubbleHover,
+                                onTap: () => _openSelectedLink(link),
+                              ),
+                            if (widget.onQuote case final quote?)
+                              SelectionBubbleButton(
+                                icon: SvgIcons.quote,
+                                label: l10n.chatQuote,
+                                color: color,
+                                hover: AppColors.bubbleHover,
+                                onTap: () => _quoteSelection(quote),
+                              ),
+                            if (widget.onQuoteAside case final aside?)
+                              SelectionBubbleButton(
+                                icon: SvgIcons.aside,
+                                label: l10n.chatQuoteAside,
+                                color: color,
+                                hover: AppColors.bubbleHover,
+                                onTap: () => _quoteSelection(aside),
+                              ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 )
@@ -2909,6 +3837,31 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         : null;
   }
 
+  /// Whether the live turn currently streaming was initiated by an inbound
+  /// `<agent-message>` (peer/worker/watchdog wakeup) rather than typed by the
+  /// user.
+  bool get _liveTurnFromAgent {
+    for (var i = _feed.itemCount - 1; i >= 0; i--) {
+      if (_feed.itemAt(i) case UserMessageItem(
+        queued: false,
+        :final fromAgent,
+      )) {
+        return fromAgent != null;
+      }
+    }
+    return false;
+  }
+
+  /// Whether the editor on a linked desktop's message at [index] is to
+  /// close: its counts of what was sent and read before are not known here,
+  /// so a new [turn] closes it, as does another message come to its row
+  /// (earlier ones read, or rewound there), not to edit that one instead.
+  bool _changedUnderEditor(int index, {required bool turn}) {
+    if (_feed is! RewindsFiles || _feed is ChatSession) return false;
+    final item = _feed.itemAt(index);
+    return turn || item is! UserMessageItem || item.text != _editingText;
+  }
+
   void _handleSessionChanged() {
     final prepended = _session?.prependedCount ?? 0;
     final moved = prepended - _prependedSeen;
@@ -2937,10 +3890,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final ended = _wasLive && !_feed.isStreaming;
     _wasLive = _feed.isStreaming;
     if (moved > 0 || ended || startedStreaming) _steady.clear();
-    // A turn the agent took up on its own (a background task's report)
-    // leaves the user reading where they are, the turns they read open.
-    final sent = _feed.isStreaming && !_feed.isUnprompted;
+    // A turn the agent took up on its own (a background task's report or an
+    // inbound `<agent-message>` peer wakeup) leaves the user reading where
+    // they are, the turns they read open.
+    final sent =
+        _feed.isStreaming && !_feed.isUnprompted && !_liveTurnFromAgent;
+    _syncOrchestratorBinding();
     _refold();
+    if (_bubble.value != 0 && _pointerSelects) _bubbleStale = true;
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
       // If prepending earlier history completed a split turn (or split quick
@@ -2967,22 +3924,36 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (ended && !_atBottom) {
       if (_lastTurnWork() case final fold?) _unfoldedTurns.add(fold.start);
     }
-    if (_session case final session?) _pruneEditDrafts(session);
+    final wordsOnly =
+        _feed.isStreaming &&
+        !startedStreaming &&
+        moved == 0 &&
+        count == _itemCountSeen &&
+        _statusShowing == _statusShown;
+    final userSendSeq = _session?.userSendSeq ?? 0;
+    final sentHumanMessage = userSendSeq > _userSendSeqSeen;
+    _userSendSeqSeen = userSendSeq;
     final editing = _editingIndex;
     if (startedStreaming) _closingIndex = null;
-    final closedEdit =
-        editing != null &&
-        (editing >= count ||
-            _feed.itemAt(editing) is! UserMessageItem ||
-            (_editingDraft != null &&
-                !identical(_feed.editing?.draft, _editingDraft)) ||
-            // The linked editor and read-only viewers keep their own behavior.
-            (startedStreaming && (_session == null || _editingDraft == null)));
-    if (closedEdit) {
-      if (identical(_feed.editing?.draft, _editingDraft)) _feed.editing = null;
+    if (sentHumanMessage) _editDrafts[_feed] = null;
+    if (_editDrafts[_feed] case final drafts?) {
+      drafts.removeWhere(
+        (i, _) => i >= _feed.itemCount || _feed.itemAt(i) is! UserMessageItem,
+      );
+      if (drafts.isEmpty) _editDrafts[_feed] = null;
+    }
+    if (sentHumanMessage ||
+        (editing != null &&
+            (editing >= _feed.itemCount ||
+                _feed.itemAt(editing) is! UserMessageItem ||
+                _changedUnderEditor(
+                  editing,
+                  turn: startedStreaming && sent,
+                )))) {
       _editingIndex = null;
-      _editingDraft = null;
+      _editingBaseline = null;
       _clearEditorScrollTracking();
+      _feed.editing = null;
     }
     // Sending a message always brings the live turn into view.
     if (startedStreaming && sent) {
@@ -2990,16 +3961,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _toReplyStart = true;
     }
     if (ended) _toReplyStart = false;
-    final wordsOnly =
-        _feed.isStreaming &&
-        !closedEdit &&
-        !startedStreaming &&
-        moved == 0 &&
-        count == _itemCountSeen &&
-        _statusShowing == _statusShown;
     if (!wordsOnly) {
       _syncUsageSession();
-      if (_usageCalls.isNotEmpty) _turnCosts = _computeTurnCosts();
+      if (_usageCalls.isNotEmpty) _turnUsage = _computeTurnUsage();
     }
     _itemCountSeen = count;
     _itemsCame();
@@ -3012,31 +3976,124 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _wantEarlier();
   }
 
+  bool _sameImages(List<ImageAttachment> a, List<ImageAttachment> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.number != y.number) return false;
+      // The same picture (or what cannot be it), without reading its file.
+      if (identical(x.picture, y.picture)) continue;
+      if (x.mediaType != y.mediaType ||
+          x.picture.length != y.picture.length ||
+          !listEquals(x.bytes, y.bytes)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _captureEditBaseline(int index, {ChatFeed? feed}) {
+    final target = feed ?? _feed;
+    if (_editingIndex != index) return;
+    if (_editDrafts[target]?[index] case final saved?
+        when saved.initialContent != null && saved.initialImages != null) {
+      _editingBaseline = (
+        content: saved.initialContent!,
+        images: saved.initialImages!,
+      );
+      return;
+    }
+    final composer = _editComposerKey.currentState;
+    if (composer?.initialContent case final content?
+        when composer?.initialImages != null) {
+      _editingBaseline = (content: content, images: composer!.initialImages!);
+    }
+  }
+
+  ({String? content, List<ImageAttachment>? images}) _editBaseline(
+    int index, {
+    ChatFeed? feed,
+  }) {
+    final target = feed ?? _feed;
+    final saved = _editDrafts[target]?[index];
+    if (saved?.initialContent != null && saved?.initialImages != null) {
+      return (content: saved!.initialContent, images: saved.initialImages);
+    }
+    final composer = _editComposerKey.currentState;
+    if (composer?.initialContent != null && composer?.initialImages != null) {
+      return (
+        content: composer!.initialContent,
+        images: composer.initialImages,
+      );
+    }
+    if (target == _feed && _editingIndex == index && _editingBaseline != null) {
+      return (
+        content: _editingBaseline!.content,
+        images: _editingBaseline!.images,
+      );
+    }
+    return (content: null, images: null);
+  }
+
+  bool _isEditingDirty(int index, {ChatFeed? feed}) {
+    final target = feed ?? _feed;
+    if (!target.canEditMessages) return false;
+    final editing = target.editing;
+    if (editing == null || editing.index != index) return false;
+    final draft = editing.draft;
+    if (!draft.saved) return false;
+    final baseline = _editBaseline(index, feed: target);
+    if (baseline.content == null || baseline.images == null) return true;
+    return draft.content != baseline.content ||
+        !_sameImages(draft.images, baseline.images!);
+  }
+
+  void _saveCurrentEditDraft({ChatFeed? feed, bool resetCleanDraft = false}) {
+    final target = feed ?? _feed;
+    final index = _editingIndex;
+    final editing = target.editing;
+    if (index == null ||
+        editing == null ||
+        editing.index != index ||
+        !target.canEditMessages) {
+      return;
+    }
+    if (_isEditingDirty(index, feed: target)) {
+      final baseline = _editBaseline(index, feed: target);
+      if (baseline.content != null && baseline.images != null) {
+        (_editDrafts[target] ??= {})[index] = (
+          draft: editing.draft,
+          initialContent: baseline.content,
+          initialImages: baseline.images,
+        );
+      }
+    } else {
+      _clearEditDraft(index, feed: target);
+      if (resetCleanDraft && editing.draft.saved) {
+        target.editing = (index: index, draft: ComposerDraft());
+      }
+    }
+  }
+
+  void _clearEditDraft(int index, {ChatFeed? feed}) {
+    final target = feed ?? _feed;
+    final drafts = _editDrafts[target];
+    if (drafts == null) return;
+    drafts.remove(index);
+    if (drafts.isEmpty) _editDrafts[target] = null;
+  }
+
   void _startEditing(int index) {
     final item = _feed.itemAt(index);
-    if (item is! UserMessageItem || index == _editingIndex) return;
+    if (item is! UserMessageItem) return;
+    if (_editingIndex == index) return;
+    _saveCurrentEditDraft();
     // Until the editor reports its height, hold the message's.
     final laidOut = _laidOutItems().where((box) => _indexOf(box) == index);
     if (_feed.canEditMessages) {
-      var draft = ComposerDraft();
-      if (_session case final session?) {
-        _pruneEditDrafts(session);
-        final drafts = _draftsFor(session).byIndex;
-        final key = index - session.prependedCount;
-        final previous = session.editing;
-        if (previous != null && !previous.draft.hasEditChanges) {
-          drafts.remove(previous.index - session.prependedCount);
-        }
-        if (drafts[key]?.draft case final saved? when saved.hasEditChanges) {
-          draft = saved;
-        }
-        drafts[key] = (
-          itemId: session.itemIdAt(index),
-          originalText: item.text,
-          draft: draft,
-        );
-      }
-      _feed.editing = (index: index, draft: draft);
+      final saved = _editDrafts[_feed]?[index];
+      _feed.editing = (index: index, draft: saved?.draft ?? ComposerDraft());
     }
     _editorClose.stop();
     // Not following the end as the editor grows: that would push its top out
@@ -3067,9 +4124,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     setState(() {
       _closingIndex = null;
       _editingIndex = index;
-      _editingDraft = _feed.canEditMessages ? _feed.editing?.draft : null;
       _editingText = item.text;
       _editingImages = item.images;
+      _editingBaseline = null;
       _editComposerKey = GlobalKey();
       _editorHeight = _editorFromHeight = laidOut.isEmpty
           ? 0
@@ -3092,16 +4149,19 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
   }
 
-  /// A press in this column closes an unchanged editor, not an unsent edit.
-  /// A press beside it (e.g. in the sidebar) leaves it open to find again.
+  /// A press elsewhere in this conversation's column (its title bar, its
+  /// history, the composer below) closes an unmodified editor. Unsent edits
+  /// (changed text or images) stay open until explicitly canceled (Esc) or
+  /// replaced by sending a new message (#1353). One beside the column (the
+  /// sidebar, to go to another conversation) leaves it open as well.
   void _handleTapOutsideEditor(PointerDownEvent event) {
-    if (_editingIndex == null) return;
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final column = box.localToGlobal(Offset.zero) & box.size;
     final x = event.position.dx;
     if (x < column.left || x > column.right) return;
-    if (_editingDraft?.hasEditChanges == true) return;
+    final index = _editingIndex;
+    if (index != null && _isEditingDirty(index)) return;
     _cancelEditing();
   }
 
@@ -3151,15 +4211,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   void _cancelEditing() {
-    if (_session case final session?) {
-      if (_editingIndex case final index?) {
-        final drafts = _draftsFor(session).byIndex;
-        final key = index - session.prependedCount;
-        if (identical(drafts[key]?.draft, _editingDraft)) drafts.remove(key);
-      }
-    }
-    if (identical(_feed.editing?.draft, _editingDraft)) _feed.editing = null;
-    _editingDraft = null;
+    if (_editingIndex case final index?) _clearEditDraft(index);
+    _editingBaseline = null;
+    _feed.editing = null;
     _revealEditor = false;
     // A click on text below the editor closes it on pointer down, right after
     // [_handlePointerDown] remembered [_dragRow]: keeping that anchor while the
@@ -3587,6 +4641,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                           text: item.text,
                           images: item.images,
                           onEdit: () => _startEditing(index),
+                          onRewind: !item.queued && item.fromAgent == null
+                              ? _rewindAt(index)
+                              : null,
                         ),
                       ),
                     ),
@@ -3605,6 +4662,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Widget _buildEditorLayer(int index) {
     final closing = _editingIndex == null;
     return Positioned.fill(
+      key: const ValueKey('editor'),
       // The editor's text area scrolls on its own. It is not inside the list,
       // so its scroll notifications would reach the history's scrollbar as
       // if they were the list's (depth 0) and move its thumb: keep them here.
@@ -3686,32 +4744,31 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                               child: TapRegion(
                                 groupId: _editorTapRegion,
                                 onTapOutside: _handleTapOutsideEditor,
-                                child: switch (_feed) {
-                                  final ChatSession session
+                                child: switch ((_feed, widget.messageEditor)) {
+                                  (final ChatSession session, _)
                                       when session.canEditMessages =>
                                     ChatComposer(
                                       key: _editComposerKey,
-                                      // Only a session's own messages are edited.
                                       session: session,
                                       initialText: _editingText,
                                       initialImages: _editingImages,
-                                      draft: _editingDraft,
+                                      draft: _feed.editing?.draft,
                                       tapRegionGroupId: _editorTapRegion,
-                                      onSubmit: (message) =>
-                                          unawaited(_submitEdit(message)),
+                                      onSubmit: (message) => unawaited(
+                                        _submitEdit(index, message),
+                                      ),
                                       onCancel: _cancelEditing,
                                     ),
-                                  final feed
-                                      when feed is! ChatSession &&
-                                          feed.canEditMessages &&
-                                          widget.messageEditor != null =>
-                                    widget.messageEditor!(
+                                  (final RewindsFiles feed, final editor?)
+                                      when feed.canEditMessages =>
+                                    editor(
                                       context,
                                       text: _editingText,
                                       images: _editingImages,
                                       tapRegionGroupId: _editorTapRegion,
-                                      onSubmit: (message) =>
-                                          unawaited(_submitEdit(message)),
+                                      onSubmit: (message) => unawaited(
+                                        _submitEdit(index, message),
+                                      ),
                                       onCancel: _cancelEditing,
                                     ),
                                   _ => UserMessageViewer(
@@ -3820,56 +4877,59 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether the edited message waits on whether the files go back.
   bool _askingRewind = false;
 
-  Future<void> _submitEdit(ComposerMessage message) async {
-    final openingIndex = _editingIndex;
-    if (_askingRewind || openingIndex == null) return;
+  Future<void> _submitEdit(int index, ComposerMessage message) async {
+    if (_askingRewind) return;
     _askingRewind = true;
     final feed = _feed;
-    final editor = _editComposerKey;
     final bool? revertFiles;
     try {
-      revertFiles = feed is RewindsFiles
-          ? await askRewindFiles(context, () => feed.rewindPlanAt(openingIndex))
-          : false;
+      // What going back would put back of its files, where it does.
+      final plan = switch (feed) {
+        final ChatSession session => () => session.rewindPlanAt(index),
+        final RewindsFiles linked => () => linked.rewindPlanAt(index),
+        _ => null,
+      };
+      revertFiles = plan == null ? false : await askRewindFiles(context, plan);
     } finally {
       _askingRewind = false;
     }
-    // The same editor may have moved if earlier pages arrived meanwhile.
-    final index = _editingIndex;
-    if (revertFiles == null ||
-        !mounted ||
-        !identical(_feed, feed) ||
-        !identical(_editComposerKey, editor) ||
-        !identical(feed.editing?.draft, _editingDraft) ||
-        index == null ||
-        !feed.canEditMessages) {
-      return;
+    // Turned down: still being edited.
+    if (revertFiles == null || !mounted || _editingIndex != index) return;
+    final drafts = _editDrafts[_feed];
+    if (drafts != null) {
+      drafts.removeWhere((i, _) => i >= index);
+      if (drafts.isEmpty) _editDrafts[_feed] = null;
     }
-    if (feed is ChatSession) {
-      final key = index - feed.prependedCount;
-      _draftsFor(feed).byIndex.removeWhere((i, _) => i >= key);
-    }
-    feed.editing = null;
+    _feed.editing = null;
+    _editingBaseline = null;
     _clearEditorScrollTracking();
     if (!_scrolledPast(index)) _animateItem(index);
     setState(() {
       _editingIndex = null;
-      _editingDraft = null;
+      _editingBaseline = null;
       _closingIndex = null;
       // Everything after the message is replaced; so are its steps.
       _expanded.removeWhere((i, _) => i > index);
       _foldOpen.removeWhere((key, _) => key.$2 > index);
       _unfoldedTurns.clear();
     });
-    if (feed is RewindsFiles) {
-      feed.editMessage(
-        index,
-        message,
-        from: UserPlace.computer,
-        revertFiles: revertFiles,
-      );
-    } else {
-      feed.editMessage(index, message, from: UserPlace.computer);
+    switch (feed) {
+      case final ChatSession session:
+        session.editMessage(
+          index,
+          message,
+          from: UserPlace.computer,
+          revertFiles: revertFiles,
+        );
+      case final RewindsFiles linked:
+        linked.editMessage(
+          index,
+          message,
+          from: UserPlace.computer,
+          revertFiles: revertFiles,
+        );
+      default:
+        feed.editMessage(index, message, from: UserPlace.computer);
     }
   }
 
@@ -4015,8 +5075,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Widget _hiddenRow(int index) =>
       _row(index, gap: 0, child: const SizedBox(width: double.infinity));
 
-  double _insetOf(int index) =>
-      _feed.itemAt(index) is UserMessageItem ? 0 : UserMessageBubble.radius;
+  double _insetOf(int index) => switch (_feed.itemAt(index)) {
+    UserMessageItem(fromAgent: null) => 0,
+    _ => UserMessageBubble.radius,
+  };
 
   AgentItem? _agentByName(String name) {
     final bare = name.startsWith('@') ? name.substring(1) : name;
@@ -4078,9 +5140,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         key: item is LiveStatusItem ? _statusKey : ValueKey(index),
         item: item,
         expanded: _isExpanded(index),
+        historicalTodo: _folds.isSupersededTodo(index),
+        liveTodo: _folds.isLiveTodo(index),
         onToggle: () => _toggle(index),
         onEdit: item is UserMessageItem && item.fromAgent == null
             ? () => _startEditing(index)
+            : null,
+        onRewind:
+            item is UserMessageItem && !item.queued && item.fromAgent == null
+            ? _rewindAt(index)
             : null,
         onMoveToBackground: _feed.moveToBackgroundAt(index),
         onStop: _feed.stopAt(index),
@@ -4099,20 +5167,23 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         },
         onSetGoal: widget.onSetGoal,
       );
-      shown = switch (item) {
-        // Meanwhile over the item it gave way to.
-        LiveStatusItem() when _handoffIndex != null => const SizedBox(
-          width: double.infinity,
-        ),
-        LiveStatusItem() => view,
-        _ => _Appear(
-          key: ValueKey(('appear', index)),
-          appear: _appearing.contains(index),
-          onShown: () => _appearing.remove(index),
-          ghost: index == _handoffIndex ? _statusGhost(index) : null,
-          child: view,
-        ),
-      };
+      shown = ChatSelectionBlock(
+        tag: ChatSelectionPart.itemBody,
+        child: switch (item) {
+          // Meanwhile over the item it gave way to.
+          LiveStatusItem() when _handoffIndex != null => const SizedBox(
+            width: double.infinity,
+          ),
+          LiveStatusItem() => view,
+          _ => _Appear(
+            key: ValueKey(('appear', index)),
+            appear: _appearing.contains(index),
+            onShown: () => _appearing.remove(index),
+            ghost: index == _handoffIndex ? _statusGhost(index) : null,
+            child: view,
+          ),
+        },
+      );
     }
     return _selectable(
       index,
@@ -4126,36 +5197,42 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 children: [
                   ?dateDivider,
                   if (row.work case StepFold(:final worked?) && final fold) ...[
-                    () {
-                      final summary = _summaryOf(fold);
-                      return WorkFoldLine(
-                        worked: worked,
-                        stopped: fold.stopped,
-                        tally: summary.tally,
-                        edits: summary.edits,
-                        images: summary.images,
-                        imageFiles: summary.imageFiles,
-                        webIcons: summary.webIcons,
-                        expanded: _isFoldOpen(fold),
-                        onToggle: () => _toggleFold(fold),
-                      );
-                    }(),
+                    ChatSelectionBlock(
+                      tag: ChatSelectionPart.workFold,
+                      child: () {
+                        final summary = _summaryOf(fold);
+                        return WorkFoldLine(
+                          worked: worked,
+                          stopped: fold.stopped,
+                          tally: summary.tally,
+                          edits: summary.edits,
+                          images: summary.images,
+                          imageFiles: summary.imageFiles,
+                          webIcons: summary.webIcons,
+                          expanded: _isFoldOpen(fold),
+                          onToggle: () => _toggleFold(fold),
+                        );
+                      }(),
+                    ),
                     // Words under it stand apart, as under any step.
-                    if (row.steps == null && row.item && !isStep(item))
+                    if (row.steps == null && row.item && !_isStepRow(item))
                       const SizedBox(height: 10),
                   ],
                   if (row.steps case final fold?)
-                    () {
-                      final summary = _summaryOf(fold);
-                      return StepsFoldLine(
-                        tally: summary.tally,
-                        images: summary.images,
-                        imageFiles: summary.imageFiles,
-                        webIcons: summary.webIcons,
-                        expanded: _isFoldOpen(fold),
-                        onToggle: () => _toggleFold(fold),
-                      );
-                    }(),
+                    ChatSelectionBlock(
+                      tag: ChatSelectionPart.stepsFold,
+                      child: () {
+                        final summary = _summaryOf(fold);
+                        return StepsFoldLine(
+                          tally: summary.tally,
+                          images: summary.images,
+                          imageFiles: summary.imageFiles,
+                          webIcons: summary.webIcons,
+                          expanded: _isFoldOpen(fold),
+                          onToggle: () => _toggleFold(fold),
+                        );
+                      }(),
+                    ),
                   ?shown,
                   ?footer,
                 ],
@@ -4303,15 +5380,21 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _feed.itemAt(index),
   );
 
+  static bool _isHumanPrompt(ChatItem item) =>
+      item is UserMessageItem && item.fromAgent == null;
+
+  static bool _isStepRow(ChatItem item) =>
+      isStep(item) || (item is UserMessageItem && item.fromAgent != null);
+
   double _gapBetween(ChatItem? previous, ChatItem item) {
     if (previous == null) return 0;
-    if (item is UserMessageItem) {
+    if (_isHumanPrompt(item)) {
       return previous is KernelSwitchItem ? 16 : 32;
     }
     if (item is KernelSwitchItem) return 22;
-    if (previous is UserMessageItem) return 14;
-    // Steps follow one another as a list.
-    if (isStep(item) && isStep(previous)) return 0;
+    if (_isHumanPrompt(previous)) return 14;
+    // Steps and peer agent message rows follow one another cleanly as a list.
+    if (_isStepRow(item) && _isStepRow(previous)) return 0;
     return 10;
   }
 
@@ -4368,6 +5451,172 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// shown each frame.
   Widget? _built;
 
+  String? get _feedKernelId => switch (widget.feed) {
+    final ChatSession s => ChatHistoryView.resolveSessionKernelId(s),
+    SubagentFeed(session: final ChatSession s) =>
+      ChatHistoryView.resolveSessionKernelId(s),
+    _ => null,
+  };
+
+  static String? _resolveSessionModelBadge(ChatSession session) {
+    final selectedId = session.models?.selected.id.trim() ?? '';
+    final pluginRef = parsePluginModelRef(selectedId);
+    final rawModel = pluginRef != null
+        ? (pluginRef.modelId == pluginDefaultModelId ? '' : pluginRef.modelId)
+        : selectedId;
+    var effort = session.selected(KernelChoiceKind.effort)?.trim() ?? '';
+    if (effort.isEmpty && selectedId.isNotEmpty) {
+      effort =
+          session
+              .modelSettings(selectedId)
+              .where((s) => s.kind == KernelChoiceKind.effort)
+              .firstOrNull
+              ?.selected
+              ?.id
+              .trim() ??
+          '';
+    }
+    final formatted = formatAgentModelAndEffort(rawModel, effort);
+    return formatted.isEmpty ? null : formatted;
+  }
+
+  String? get _feedModelBadge => switch (widget.feed) {
+    final ChatSession s => _resolveSessionModelBadge(s),
+    SubagentFeed(session: final ChatSession s) => _resolveSessionModelBadge(s),
+    _ => null,
+  };
+
+  Map<String, String> get _feedPeerModels {
+    final owningSession = switch (widget.feed) {
+      final ChatSession s => s,
+      SubagentFeed(session: final ChatSession s) => s,
+      _ => null,
+    };
+    final swarm = owningSession?.swarm;
+    final runtime = _resolveOrchestratorRuntime();
+    final orchestrator = runtime?.snapshot;
+    if (swarm == null && orchestrator == null) return const {};
+    final map = <String, String>{};
+
+    if (swarm != null) {
+      for (final member in swarm.members) {
+        final key = ChatKernelScope.normalizePeerKey(member.name);
+        final formatted = formatAgentModelAndEffort(member.model);
+        if (key.isNotEmpty && formatted.isNotEmpty) {
+          map[key] = formatted;
+        }
+      }
+    }
+
+    if (runtime != null && orchestrator != null) {
+      final coordDefaults = runtime.host.coordinatorDefaults();
+      final coordBadge = coordDefaults != null
+          ? formatAgentModelAndEffort(
+              coordDefaults.modelId,
+              coordDefaults.effort,
+            )
+          : (_feedModelBadge ?? '');
+      if (coordBadge.isNotEmpty) {
+        map[ChatKernelScope.normalizePeerKey(orchestratorCoordinatorName)] =
+            coordBadge;
+        map['coordinator'] = coordBadge;
+      }
+      for (final member in orchestrator.members) {
+        final formatted = formatAgentModelAndEffort(
+          member.model,
+          member.effort,
+        );
+        if (formatted.isEmpty) continue;
+        final nameKey = ChatKernelScope.normalizePeerKey(member.name);
+        if (nameKey.isNotEmpty) map[nameKey] = formatted;
+        final sid = member.sessionId?.trim().toLowerCase();
+        if (sid != null && sid.isNotEmpty) map[sid] = formatted;
+      }
+    }
+    return map;
+  }
+
+  static String? _resolveOrchestratorMemberKernel(
+    OrchestratorMemberView member,
+  ) {
+    final model = member.model.trim();
+    final agent = member.agent.trim();
+    if (model.isNotEmpty) {
+      if (parsePluginModelRef(model) case final pluginRef?) {
+        return pluginRef.pluginId;
+      }
+      if (parseModelRef(model) != null) {
+        return model;
+      }
+    }
+    if (agent.isNotEmpty &&
+        canonicalOrchestratorAgentId(agent) != 'claude-code') {
+      return agent;
+    }
+    if (model.isNotEmpty &&
+        model.toLowerCase() != 'default' &&
+        model.toLowerCase() != 'inherit') {
+      return model;
+    }
+    return agent.isNotEmpty ? agent : null;
+  }
+
+  Map<String, String> get _feedPeerKernels {
+    final owningSession = switch (widget.feed) {
+      final ChatSession s => s,
+      SubagentFeed(session: final ChatSession s) => s,
+      _ => null,
+    };
+    final swarm = owningSession?.swarm;
+    final orchestrator = _resolveOrchestratorRuntime()?.snapshot;
+    if (swarm == null && orchestrator == null) return const {};
+    final map = <String, String>{};
+
+    if (swarm != null) {
+      final selectedId = owningSession?.models?.selected.id.trim();
+      final selectedPluginRef = parsePluginModelRef(selectedId);
+      String? coordinatorModel;
+      for (final m in swarm.members) {
+        if (m.role == SwarmMemberRole.coordinator) {
+          coordinatorModel = m.model?.trim();
+          break;
+        }
+      }
+      final defaultModel =
+          (selectedPluginRef != null && selectedPluginRef.modelId != 'default')
+          ? selectedPluginRef.modelId.toLowerCase()
+          : coordinatorModel?.toLowerCase();
+      for (final member in swarm.members) {
+        final key = ChatKernelScope.normalizePeerKey(member.name);
+        final rawModel = member.model?.trim();
+        if (key.isEmpty || rawModel == null || rawModel.isEmpty) continue;
+        // When running inside a plugin (e.g. Antigravity) and a worker runs on
+        // the coordinator's default model, let it inherit the plugin icon from
+        // ChatKernelScope rather than overriding with a raw model brand.
+        if (selectedPluginRef != null &&
+            defaultModel != null &&
+            rawModel.toLowerCase() == defaultModel) {
+          continue;
+        }
+        if (ChatKernelAvatar.isRecognizedKernel(rawModel)) {
+          map[key] = rawModel;
+        }
+      }
+    }
+
+    if (orchestrator != null) {
+      for (final member in orchestrator.members) {
+        final kernel = _resolveOrchestratorMemberKernel(member);
+        if (kernel == null) continue;
+        final nameKey = ChatKernelScope.normalizePeerKey(member.name);
+        if (nameKey.isNotEmpty) map[nameKey] = kernel;
+        final sid = member.sessionId?.trim().toLowerCase();
+        if (sid != null && sid.isNotEmpty) map[sid] = kernel;
+      }
+    }
+    return map;
+  }
+
   @override
   Widget build(BuildContext context) {
     _built = null;
@@ -4380,34 +5629,40 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final inset = _inset = ChatColumnInset.of(context);
     final insetLeft = _insetLeft = ChatColumnInset.leftOf(context);
     // A picture shown whole goes on to the others: ← and →.
-    return ChatImages(
-      all: _images,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final gutter = chatGutter(constraints.maxWidth);
-          final right = math.max(0.0, inset - gutter);
-          final left = math.max(0.0, insetLeft - gutter);
-          final minimapFits =
-              widget.minimap &&
-              ChatMinimap.besides(
-                    _columnIn(constraints.maxWidth),
-                    width: constraints.maxWidth,
-                    side: ChatMinimap.side.value,
-                  ) !=
-                  null;
-          if (_built == null ||
-              gutter != _gutter ||
-              right != _columnRight ||
-              left != _columnLeft ||
-              minimapFits != _minimapFits) {
-            _gutter = gutter;
-            _columnRight = right;
-            _columnLeft = left;
-            _minimapFits = minimapFits;
-            _built = _buildHistory(context);
-          }
-          return _built!;
-        },
+    return ChatKernelScope(
+      kernelId: _feedKernelId,
+      peerKernels: _feedPeerKernels,
+      modelBadge: _feedModelBadge,
+      peerModels: _feedPeerModels,
+      child: ChatImages(
+        all: _images,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final gutter = chatGutter(constraints.maxWidth);
+            final right = math.max(0.0, inset - gutter);
+            final left = math.max(0.0, insetLeft - gutter);
+            final minimapFits =
+                widget.minimap &&
+                ChatMinimap.besides(
+                      _columnIn(constraints.maxWidth),
+                      width: constraints.maxWidth,
+                      side: ChatMinimap.side.value,
+                    ) !=
+                    null;
+            if (_built == null ||
+                gutter != _gutter ||
+                right != _columnRight ||
+                left != _columnLeft ||
+                minimapFits != _minimapFits) {
+              _gutter = gutter;
+              _columnRight = right;
+              _columnLeft = left;
+              _minimapFits = minimapFits;
+              _built = _buildHistory(context);
+            }
+            return _built!;
+          },
+        ),
       ),
     );
   }
@@ -4578,8 +5833,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                       })
                                         if (index != _editingIndex &&
                                             index < _feed.itemCount &&
-                                            _feed.itemAt(index)
-                                                is UserMessageItem)
+                                            _isHumanPrompt(_feed.itemAt(index)))
                                           Positioned.fill(
                                             key: ValueKey(('sticky', index)),
                                             child: _buildSticky(index),
@@ -4619,10 +5873,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 // Beside the list, not over it: a press on it selects nothing.
                 if (widget.minimap)
                   Positioned.fill(
+                    key: const ValueKey('minimap'),
                     child: ChatMinimap(
                       // Another conversation's: its glass not sprung over
                       // from where the last one's was.
                       key: ObjectKey(_feed),
+                      cacheKey: _feed,
                       rowCount: _feed.itemCount,
                       rowAt: _minimapRow,
                       span: _spanInView,
@@ -4632,6 +5888,45 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       ]),
                       columnIn: _columnIn,
                       at: ChatMinimap.side.value,
+                      marked: (row, message) {
+                        final session = _session;
+                        final id = session?.sessionId;
+                        if (session == null || id == null) return false;
+                        final itemId = session.itemIdAt(row);
+                        return ChatMessageMarks.isMarked(
+                          id,
+                          message,
+                          itemId: itemId,
+                          occurrence: itemId == null
+                              ? ChatMessageMarks.occurrenceAt(
+                                  row,
+                                  message,
+                                  _feed.itemAt,
+                                )
+                              : 0,
+                        );
+                      },
+                      onToggleMark: !widget.markable
+                          ? null
+                          : (row, message) {
+                              final session = _session;
+                              final id = session?.sessionId;
+                              if (session == null || id == null) return;
+                              final itemId = session.itemIdAt(row);
+                              ChatMessageMarks.toggle(
+                                id,
+                                message,
+                                itemId: itemId,
+                                occurrence: itemId == null
+                                    ? ChatMessageMarks.occurrenceAt(
+                                        row,
+                                        message,
+                                        _feed.itemAt,
+                                      )
+                                    : 0,
+                              );
+                            },
+                      marks: ChatMessageMarks.current,
                       long: _long,
                       scrolling: () =>
                           _scrollController.hasClients && _userScrolling,
@@ -4646,6 +5941,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                   ),
                 // By the selection (see [_placeBubbleBy]).
                 Positioned.fill(
+                  key: const ValueKey('selectionBubble'),
                   child: SelectionBubbleFollower(
                     place: _placeBubble,
                     repaint: Listenable.merge([
@@ -4653,24 +5949,31 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       _editorMoved,
                       _selection,
                       _bubble,
+                      _bubbleLink,
+                      _bubbleImageState,
                     ]),
-                    child: _buildBubble(),
+                    child: Listener(
+                      onPointerSignal: _wheelList,
+                      child: _buildBubble(),
+                    ),
                   ),
                 ),
                 // Over the history's top right, as the editor's; over the
                 // side panel's rail too, where it floats there.
                 Positioned(
+                  key: const ValueKey('findBar'),
                   top: 0,
                   left: _gutter,
                   right: _gutter,
-                  child: _inset > 0
-                      ? ListenableBuilder(
-                          listenable: _find,
-                          builder: (context, _) => _find.visible
-                              ? _OverRail(child: _findBar())
-                              : const SizedBox.shrink(),
-                        )
-                      : _findBar(),
+                  child: ListenableBuilder(
+                    listenable: _find,
+                    builder: (context, _) {
+                      if (!_find.visible) return const SizedBox.shrink();
+                      return _inset > 0
+                          ? _OverRail(child: _findBar())
+                          : _findBar();
+                    },
+                  ),
                 ),
               ],
             ),
@@ -4692,11 +5995,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 /// [child] where it would be laid out, but in the overlay: over what floats
 /// over the chat (the side panel's rail, which is outside it).
 ///
-/// Built only while there is something to show (as FloatingLayer's
-/// entry): shown with the conversation it is in (an aside opened in place
-/// of its parent), its overlay child's semantics node was sent under the
-/// overlay, then moved under the anchor, and the desktop engines reject a
-/// node moved between parents (see test/semantics_tree.dart).
+/// Only mounted while the find bar is visible, and drops its [OverlayPortal]
+/// while the chat is hidden under [TickerMode] disabled (such as an offstage
+/// IDE chat tab), creating a fresh controller when shown again so the desktop
+/// accessibility tree receives the overlay subtree anew rather than keeping a
+/// portal entry whose anchor is hidden (see FloatingLayer).
 class _OverRail extends StatefulWidget {
   const _OverRail({required this.child});
 
@@ -4707,29 +6010,36 @@ class _OverRail extends StatefulWidget {
 }
 
 class _OverRailState extends State<_OverRail> {
-  final _portal = OverlayPortalController()..show();
+  OverlayPortalController? _portal;
 
   @override
-  Widget build(BuildContext context) => OverlayPortal.overlayChildLayoutBuilder(
-    controller: _portal,
-    overlayChildBuilder: (context, info) {
-      final rect = MatrixUtils.transformRect(
-        info.childPaintTransform,
-        Offset.zero & info.childSize,
-      );
-      return Stack(
-        children: [
-          Positioned(
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-            child: widget.child,
-          ),
-        ],
-      );
-    },
-    child: const SizedBox(height: 0),
-  );
+  Widget build(BuildContext context) {
+    if (!TickerMode.valuesOf(context).enabled) {
+      _portal = null;
+      return const SizedBox.shrink();
+    }
+    final portal = _portal ??= OverlayPortalController()..show();
+    return OverlayPortal.overlayChildLayoutBuilder(
+      controller: portal,
+      overlayChildBuilder: (context, info) {
+        final rect = MatrixUtils.transformRect(
+          info.childPaintTransform,
+          Offset.zero & info.childSize,
+        );
+        return Stack(
+          children: [
+            Positioned(
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              child: widget.child,
+            ),
+          ],
+        );
+      },
+      child: const SizedBox(height: 0),
+    );
+  }
 }
 
 /// The conversation's side margin at [width]: roomy in a wide window, and
@@ -4764,31 +6074,84 @@ class _JumpToBottomButton extends StatelessWidget {
               const {'listFocus': true, 'inputFocus': false},
             ),
             position: IdeHoverPosition.above,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                onTap: onTap,
-                child: Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceRaised,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: AppColors.borderStrong),
-                    boxShadow: [
-                      BoxShadow(
-                        color: themeColors['widget.shadow'],
-                        blurRadius: 12,
+            child: Semantics(
+              button: true,
+              label: context.l10n.cmdTerminalScrollToBottom,
+              child: switch (ThemeSurfaceStyle.current) {
+                final style? => HoverBuilder(
+                  cursor: SystemMouseCursors.click,
+                  builder: (context, hovered) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: OpticalHoverRim(
+                      scale: SpecularScale.micro,
+                      borderRadius: BorderRadius.circular(14),
+                      enabled: !themeColors.highContrast,
+                      showStaticRim: true,
+                      staticRimTopColor: hovered ? style.hoverRimTop : null,
+                      staticRimBottomColor: hovered
+                          ? style.hoverRimBottom
+                          : null,
+                      showInnerTopHighlight: false,
+                      outsetShadows: themeColors.highContrast
+                          ? null
+                          : style.elev2Shadows,
+                      child: OpticalFrostedSurface(
+                        borderRadius: BorderRadius.circular(14),
+                        topColor: hovered
+                            ? Color.alphaBlend(
+                                style.hoverFillStart,
+                                style.composerFrostedTop,
+                              )
+                            : style.composerFrostedTop,
+                        bottomColor: hovered
+                            ? Color.alphaBlend(
+                                style.hoverFillEnd,
+                                style.composerFrostedBottom,
+                              )
+                            : style.composerFrostedBottom,
+                        child: SizedBox.square(
+                          dimension: 28,
+                          child: Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 15,
+                            color: hovered
+                                ? AppColors.textPrimary
+                                : AppColors.text,
+                          ),
+                        ),
                       ),
-                    ],
-                  ),
-                  child: Icon(
-                    Icons.arrow_downward_rounded,
-                    size: 15,
-                    color: AppColors.text,
+                    ),
                   ),
                 ),
-              ),
+                null => MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceRaised,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.borderStrong),
+                        boxShadow: [
+                          BoxShadow(
+                            color: themeColors['widget.shadow'],
+                            blurRadius: 12,
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        Icons.arrow_downward_rounded,
+                        size: 15,
+                        color: AppColors.text,
+                      ),
+                    ),
+                  ),
+                ),
+              },
             ),
           ),
         ),
@@ -5414,3 +6777,30 @@ typedef _CachedFoldSummary = ({
   ChatItem last,
   FoldSummary summary,
 });
+
+/// Scroll anchor captured before [ChatWordWrap] flips, so layout can shift the
+/// viewport by whatever expanded or shrank above the anchor.
+class _KeepWrap {
+  _KeepWrap({
+    required this.index,
+    required this.box,
+    required this.leaf,
+    required this.textOffset,
+    required this.inRowFraction,
+    required this.above,
+    required this.rowAbove,
+    required this.scrolled,
+    required this.wasAnchored,
+  });
+
+  int index;
+  final RenderBox? box;
+  final int? leaf;
+  final int? textOffset;
+  final double inRowFraction;
+  final double above;
+  final double rowAbove;
+  final double scrolled;
+  final bool wasAnchored;
+  int passes = 0;
+}

@@ -5,6 +5,7 @@ import 'package:bao_remote/client.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
+import '../../channel/channel_setup.dart' show ChannelSetup;
 import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
 import '../../ide/ide_menu.dart';
@@ -26,14 +27,16 @@ import 'settings_widgets.dart';
 /// Settings → SSH Servers: the servers remote projects connect to, added,
 /// edited (the window's form: see [editSshServer]), connected to or
 /// disconnected from, and removed; those of `~/.ssh/config` listed as they
-/// are there; and whether each one's agents may act on this machine
-/// ([RemoteHostSettings.localAccess]).
+/// are there; whether each one offers its own Claude Code models
+/// ([RemoteHostSettings.showClaudeModels]); and whether each one's agents may
+/// act on this machine ([RemoteHostSettings.localAccess]).
 class SshSettingsPage extends StatefulWidget {
   const SshSettingsPage({
     super.key,
     this.workspace,
     this.settings,
     this.configHosts,
+    this.channelBuild = ChannelSetup.channelBuild,
   });
 
   /// The window's; none under test.
@@ -46,6 +49,10 @@ class SshSettingsPage extends StatefulWidget {
   /// The hosts of `~/.ssh/config`; [defaultRemoteConfigHosts] when not
   /// given.
   final Future<List<String>> Function()? configHosts;
+
+  /// Whether this is the channel build ([ChannelSetup.channelBuild]);
+  /// overridable under test.
+  final bool channelBuild;
 
   @override
   State<SshSettingsPage> createState() => _SshSettingsPageState();
@@ -78,6 +85,7 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
       workspace,
       host: host,
       configHosts: _config,
+      channelBuild: widget.channelBuild,
     );
     if (result == null || !result.connect) return;
     final ssh = SshHosts.instance[result.host];
@@ -142,6 +150,9 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
                 !_config.contains(host) && !RemoteLocation.isWsl(host))
               host,
         ];
+        final hosts = [
+          ...{...servers, ..._config},
+        ];
         final configFile = _configFile;
         return SettingsPage(
           title: l10n.settingsSectionSsh,
@@ -156,6 +167,24 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
                     host: host,
                     label: workspace.hostLabel(host),
                     details: _details(l10n, workspace, host),
+                    saved: workspace.sshServers[host],
+                    onCoreChanged: (core) {
+                      final server = workspace.sshServers[host];
+                      if (server == null || server.core == core) return;
+                      workspace.saveSshServer(
+                        host,
+                        SshServer(
+                          hostName: server.hostName,
+                          user: server.user,
+                          port: server.port,
+                          auth: server.auth,
+                          identityFile: server.identityFile,
+                          jump: server.jump,
+                          core: core,
+                        ),
+                        name: workspace.hostLabel(host),
+                      );
+                    },
                     onEdit: () => unawaited(_edit(workspace, host: host)),
                     onDisconnect: () => unawaited(_disconnect(workspace, host)),
                     onRemove: () => unawaited(_remove(workspace, host)),
@@ -229,14 +258,39 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
                   ),
                 ],
               ),
-            if ([
-                  ...{...servers, ..._config},
-                ]
-                case final hosts when hosts.isNotEmpty)
-              _localAccess(l10n, workspace, hosts),
+            if (!widget.channelBuild && hosts.isNotEmpty)
+              _remoteBuiltinModels(l10n, workspace, hosts),
+            if (hosts.isNotEmpty) _localAccess(l10n, workspace, hosts),
           ],
         );
       },
+    );
+  }
+
+  /// Whether each of [hosts] offers its own Claude Code models in the model
+  /// picker (on unless turned off).
+  static Widget _remoteBuiltinModels(
+    AppLocalizations l10n,
+    Workspace workspace,
+    List<String> hosts,
+  ) {
+    final settings = RemoteHostSettings.instance;
+    return SettingsGroup(
+      title: l10n.remoteBuiltinModels,
+      description: l10n.remoteBuiltinModelsDetail,
+      children: [
+        for (final host in hosts)
+          SettingsSwitchRow(
+            label: workspace.hostLabel(host),
+            description:
+                (workspace.sshServers[host]?.core ?? settings.core(host)) ==
+                    SshCore.builtin
+                ? l10n.remoteBuiltinModelsBuiltinCoreHint
+                : null,
+            value: settings.showClaudeModels(host),
+            onChanged: (on) => settings.setShowClaudeModels(host, on),
+          ),
+      ],
     );
   }
 
@@ -305,7 +359,6 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
       },
       if (server.jump case final jump?)
         l10n.sshSettingsVia(workspace.hostLabel(jump)),
-      l10n.sshSettingsCore(_coreLabel(l10n, server.core)),
     ];
   }
 }
@@ -326,6 +379,7 @@ class _HostRow extends StatelessWidget {
     required this.label,
     required this.details,
     required this.onDisconnect,
+    this.saved,
     this.core,
     this.onCoreChanged,
     this.onEdit,
@@ -336,6 +390,7 @@ class _HostRow extends StatelessWidget {
   final String label;
   final List<String> details;
   final VoidCallback onDisconnect;
+  final SshServer? saved;
   final SshCore? core;
   final ValueChanged<SshCore>? onCoreChanged;
   final VoidCallback? onEdit;
@@ -361,12 +416,27 @@ class _HostRow extends StatelessWidget {
         final connecting =
             state == SshHostState.connecting ||
             state == SshHostState.reconnecting;
-        return SettingsRow(
+        final connected = state == SshHostState.connected;
+        final selected = connected ? saved?.core ?? core : core;
+        Widget row(String? info, List<IdeMenuEntry> updates) => SettingsRow(
           label: label,
-          description: [status, ...details].join(' · '),
+          description: [
+            status,
+            ?info,
+            ...details,
+            if (!connected && saved != null)
+              l10n.sshSettingsCore(_coreLabel(l10n, saved!.core)),
+          ].join(' · '),
           trailing: SettingsButtons(
             children: [
-              if ((core, onCoreChanged) case (
+              if (updates.isNotEmpty)
+                SettingsDropdown(
+                  key: const ValueKey('cli-channel'),
+                  current: l10n.sshCliUpdates,
+                  semanticLabel: '$label, ${l10n.sshCliUpdates}',
+                  entries: () => updates,
+                ),
+              if ((selected, onCoreChanged) case (
                 final core?,
                 final onCoreChanged?,
               ))
@@ -410,7 +480,90 @@ class _HostRow extends StatelessWidget {
             ],
           ),
         );
+        final client = ssh.client;
+        if (connected && selected == SshCore.cli && client != null) {
+          return _CliUpdates(key: ObjectKey(client), client: client, row: row);
+        }
+        return row(null, const []);
       },
     );
+  }
+}
+
+/// Bound to one live connection. A disconnect closes the menu and discards
+/// responses from the previous client.
+class _CliUpdates extends StatefulWidget {
+  const _CliUpdates({super.key, required this.client, required this.row});
+  final RemoteClient client;
+  final Widget Function(String?, List<IdeMenuEntry>) row;
+  @override
+  State<_CliUpdates> createState() => _CliUpdatesState();
+}
+
+class _CliUpdatesState extends State<_CliUpdates> {
+  ({bool latest, String version})? _status;
+  bool _busy = false;
+  bool _checked = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load({bool check = false, bool? latest}) async {
+    if (!mounted || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _checked = false;
+    });
+    try {
+      _status = await widget.client.claudeUpdate(check: check, latest: latest);
+      _checked = check;
+    } on Object catch (e) {
+      _error = e.toString();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.l10n;
+    final status = _status;
+    if (!_busy && status == null && _error == null) {
+      return widget.row(null, const []);
+    }
+    final info = [
+      if (status != null) status.version,
+      if (_busy)
+        t.updateChecking
+      else if (_error != null)
+        t.updateCheckFailed(_error!)
+      else if (_checked)
+        t.sshCliCurrent,
+    ].join(' · ');
+    return widget.row(info, [
+      if (status != null) ...[
+        IdeMenuAction(t.sshCliAutoChannel, enabled: false, leadingWidth: 6),
+        for (final latest in [false, true])
+          IdeMenuAction(
+            latest ? t.sshCliAlwaysLatest : t.sshCliOnlyStable,
+            enabled: !_busy,
+            checked: latest == status.latest,
+            onSelected: () => unawaited(_load(check: true, latest: latest)),
+          ),
+        const IdeMenuSeparator(),
+      ],
+      if (status != null || _error != null)
+        IdeMenuAction(
+          t.updateCheckNow,
+          leadingWidth: 6,
+          enabled: !_busy,
+          onSelected: () => unawaited(_load(check: true)),
+        ),
+    ]);
   }
 }

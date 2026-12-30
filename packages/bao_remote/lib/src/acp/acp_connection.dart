@@ -56,7 +56,6 @@ class AcpConnection {
     this._transport, {
     required this.onRequest,
     required this.onNotification,
-    this.includeVersion = true,
   }) {
     _subscription = _transport.messages.listen(
       _receive,
@@ -66,7 +65,6 @@ class AcpConnection {
   }
 
   final AcpTransport _transport;
-  final bool includeVersion;
   final AcpRequestHandler onRequest;
   final void Function(String method, Map<String, Object?> params)
   onNotification;
@@ -94,7 +92,7 @@ class AcpConnection {
     final completer = Completer<Map<String, Object?>>();
     _pending[id] = completer;
     _transport.write({
-      if (includeVersion) 'jsonrpc': '2.0',
+      'jsonrpc': '2.0',
       'id': id,
       'method': method,
       'params': params,
@@ -104,11 +102,7 @@ class AcpConnection {
 
   void notify(String method, [Map<String, Object?> params = const {}]) {
     if (_done) return;
-    _transport.write({
-      if (includeVersion) 'jsonrpc': '2.0',
-      'method': method,
-      'params': params,
-    });
+    _transport.write({'jsonrpc': '2.0', 'method': method, 'params': params});
   }
 
   void close() {
@@ -178,11 +172,7 @@ class AcpConnection {
       };
     }
     if (_done) return;
-    _transport.write({
-      if (includeVersion) 'jsonrpc': '2.0',
-      'id': id,
-      ...reply,
-    });
+    _transport.write({'jsonrpc': '2.0', 'id': id, ...reply});
   }
 
   void _closed() {

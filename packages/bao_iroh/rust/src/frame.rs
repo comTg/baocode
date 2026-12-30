@@ -1,21 +1,118 @@
 //! The messages on a stream: each one `u32` length (big-endian), a flags
 //! byte, then the payload, deflated when that is worth it (flag bit 0).
 
-use std::io::{Read, Write};
+use std::{
+    io::{Read, Write},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
+use serde::Serialize;
 
 /// The largest message, as sent (before compression) and as received
 /// (after): an 8 MB picture is about 11 MB of base64 in JSON.
 pub const MAX_MESSAGE: usize = 32 << 20;
 
+/// Frames larger than this are encoded/decoded on Tokio's blocking pool so
+/// worker threads stay responsive to small control frames.
+pub const BLOCKING_THRESHOLD: usize = 64 * 1024;
+
 /// Shorter than this is sent as it is: deflate gains little and costs a
 /// header.
 const COMPRESS_FROM: usize = 1024;
 
-const DEFLATED: u8 = 1;
+pub const DEFLATED: u8 = 1;
 
 pub const HEADER: usize = 5;
+
+static ENCODE_RAW_BYTES: AtomicU64 = AtomicU64::new(0);
+static ENCODE_WIRE_BYTES: AtomicU64 = AtomicU64::new(0);
+static ENCODE_FRAMES: AtomicU64 = AtomicU64::new(0);
+static ENCODE_COMPRESSED_FRAMES: AtomicU64 = AtomicU64::new(0);
+static ENCODE_RAW_PASSTHROUGH_BYTES: AtomicU64 = AtomicU64::new(0);
+static ENCODE_RAW_PASSTHROUGH_FRAMES: AtomicU64 = AtomicU64::new(0);
+static DECODE_WIRE_BYTES: AtomicU64 = AtomicU64::new(0);
+static DECODE_RAW_BYTES: AtomicU64 = AtomicU64::new(0);
+static DECODE_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// Cumulative compression/framing statistics for [`frame`] and [`crate::frame_v3`].
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameStatsSnapshot {
+    pub encode_raw_bytes: u64,
+    pub encode_wire_bytes: u64,
+    pub encode_frames: u64,
+    pub encode_compressed_frames: u64,
+    pub encode_raw_passthrough_bytes: u64,
+    pub encode_raw_passthrough_frames: u64,
+    pub decode_wire_bytes: u64,
+    pub decode_raw_bytes: u64,
+    pub decode_frames: u64,
+    pub compression_ratio: f64,
+    pub v3_encode_raw_bytes: u64,
+    pub v3_encode_wire_bytes: u64,
+    pub v3_encode_frames: u64,
+    pub v3_encode_compressed_frames: u64,
+    pub v3_encode_dict_frames: u64,
+    pub v3_encode_raw_passthrough_bytes: u64,
+    pub v3_encode_raw_passthrough_frames: u64,
+    pub v3_decode_wire_bytes: u64,
+    pub v3_decode_raw_bytes: u64,
+    pub v3_decode_frames: u64,
+    pub v3_compression_ratio: f64,
+    pub v3_dict_id: u8,
+    pub v3_dict_sha256: &'static str,
+}
+
+pub fn stats() -> FrameStatsSnapshot {
+    let encode_raw_bytes = ENCODE_RAW_BYTES.load(Ordering::Relaxed);
+    let encode_wire_bytes = ENCODE_WIRE_BYTES.load(Ordering::Relaxed);
+    let compression_ratio = if encode_raw_bytes == 0 {
+        1.0
+    } else {
+        encode_wire_bytes as f64 / encode_raw_bytes as f64
+    };
+    let v3 = crate::frame_v3::stats();
+    FrameStatsSnapshot {
+        encode_raw_bytes,
+        encode_wire_bytes,
+        encode_frames: ENCODE_FRAMES.load(Ordering::Relaxed),
+        encode_compressed_frames: ENCODE_COMPRESSED_FRAMES.load(Ordering::Relaxed),
+        encode_raw_passthrough_bytes: ENCODE_RAW_PASSTHROUGH_BYTES.load(Ordering::Relaxed),
+        encode_raw_passthrough_frames: ENCODE_RAW_PASSTHROUGH_FRAMES.load(Ordering::Relaxed),
+        decode_wire_bytes: DECODE_WIRE_BYTES.load(Ordering::Relaxed),
+        decode_raw_bytes: DECODE_RAW_BYTES.load(Ordering::Relaxed),
+        decode_frames: DECODE_FRAMES.load(Ordering::Relaxed),
+        compression_ratio,
+        v3_encode_raw_bytes: v3.encode_raw_bytes,
+        v3_encode_wire_bytes: v3.encode_wire_bytes,
+        v3_encode_frames: v3.encode_frames,
+        v3_encode_compressed_frames: v3.encode_compressed_frames,
+        v3_encode_dict_frames: v3.encode_dict_frames,
+        v3_encode_raw_passthrough_bytes: v3.encode_raw_passthrough_bytes,
+        v3_encode_raw_passthrough_frames: v3.encode_raw_passthrough_frames,
+        v3_decode_wire_bytes: v3.decode_wire_bytes,
+        v3_decode_raw_bytes: v3.decode_raw_bytes,
+        v3_decode_frames: v3.decode_frames,
+        v3_compression_ratio: v3.compression_ratio,
+        v3_dict_id: v3.dict_id,
+        v3_dict_sha256: v3.dict_sha256,
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub fn reset_stats() {
+    ENCODE_RAW_BYTES.store(0, Ordering::Relaxed);
+    ENCODE_WIRE_BYTES.store(0, Ordering::Relaxed);
+    ENCODE_FRAMES.store(0, Ordering::Relaxed);
+    ENCODE_COMPRESSED_FRAMES.store(0, Ordering::Relaxed);
+    ENCODE_RAW_PASSTHROUGH_BYTES.store(0, Ordering::Relaxed);
+    ENCODE_RAW_PASSTHROUGH_FRAMES.store(0, Ordering::Relaxed);
+    DECODE_WIRE_BYTES.store(0, Ordering::Relaxed);
+    DECODE_RAW_BYTES.store(0, Ordering::Relaxed);
+    DECODE_FRAMES.store(0, Ordering::Relaxed);
+}
 
 /// [payload] as a frame, header and all.
 pub fn encode(payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -27,9 +124,15 @@ pub fn encode(payload: &[u8]) -> Result<Vec<u8>, String> {
         ));
     }
     let (flags, body) = match deflate(payload) {
-        Some(body) => (DEFLATED, body),
+        Some(body) => {
+            ENCODE_COMPRESSED_FRAMES.fetch_add(1, Ordering::Relaxed);
+            (DEFLATED, body)
+        }
         None => (0, payload.to_vec()),
     };
+    ENCODE_RAW_BYTES.fetch_add(payload.len() as u64, Ordering::Relaxed);
+    ENCODE_WIRE_BYTES.fetch_add(body.len() as u64, Ordering::Relaxed);
+    ENCODE_FRAMES.fetch_add(1, Ordering::Relaxed);
     let mut frame = Vec::with_capacity(HEADER + body.len());
     frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
     frame.push(flags);
@@ -47,6 +150,8 @@ pub fn encode_raw(payload: &[u8]) -> Result<Vec<u8>, String> {
             MAX_MESSAGE
         ));
     }
+    ENCODE_RAW_PASSTHROUGH_BYTES.fetch_add(payload.len() as u64, Ordering::Relaxed);
+    ENCODE_RAW_PASSTHROUGH_FRAMES.fetch_add(1, Ordering::Relaxed);
     let mut frame = Vec::with_capacity(HEADER + payload.len());
     frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     frame.push(0);
@@ -65,7 +170,11 @@ pub fn header(bytes: &[u8; HEADER]) -> Result<(usize, u8), String> {
 
 /// The payload of a frame's [body], read as its [flags] say.
 pub fn decode(flags: u8, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    let wire_len = body.len() as u64;
     if flags & DEFLATED == 0 {
+        DECODE_WIRE_BYTES.fetch_add(wire_len, Ordering::Relaxed);
+        DECODE_RAW_BYTES.fetch_add(wire_len, Ordering::Relaxed);
+        DECODE_FRAMES.fetch_add(1, Ordering::Relaxed);
         return Ok(body);
     }
     let mut out = Vec::with_capacity(body.len() * 4);
@@ -76,6 +185,9 @@ pub fn decode(flags: u8, body: Vec<u8>) -> Result<Vec<u8>, String> {
     if out.len() > MAX_MESSAGE {
         return Err(format!("inflates past {MAX_MESSAGE} bytes"));
     }
+    DECODE_WIRE_BYTES.fetch_add(wire_len, Ordering::Relaxed);
+    DECODE_RAW_BYTES.fetch_add(out.len() as u64, Ordering::Relaxed);
+    DECODE_FRAMES.fetch_add(1, Ordering::Relaxed);
     Ok(out)
 }
 
@@ -175,5 +287,29 @@ mod tests {
         assert_eq!((len, flags), (0, 0));
         assert_eq!(decode(flags, empty[HEADER..].to_vec()).unwrap(), b"");
         assert!(encode_raw(&vec![0; MAX_MESSAGE + 1]).is_err());
+    }
+
+    #[test]
+    fn stats_track_encode_raw_and_decode_bytes() {
+        let before = stats();
+        let text = "{\"items\":[".to_string() + &"{\"text\":\"hello world\"},".repeat(500) + "]}";
+        let frame = encode(text.as_bytes()).unwrap();
+        let (_, flags) = header(frame[..HEADER].try_into().unwrap()).unwrap();
+        let decoded = decode(flags, frame[HEADER..].to_vec()).unwrap();
+        assert_eq!(decoded, text.as_bytes());
+        let raw_frame = encode_raw(b"abcdef").unwrap();
+        let (_, raw_flags) = header(raw_frame[..HEADER].try_into().unwrap()).unwrap();
+        let _ = decode(raw_flags, raw_frame[HEADER..].to_vec()).unwrap();
+
+        let after = stats();
+        assert!(after.encode_raw_bytes >= before.encode_raw_bytes + text.len() as u64);
+        assert!(after.encode_wire_bytes >= before.encode_wire_bytes);
+        assert!(after.encode_frames >= before.encode_frames + 1);
+        assert!(after.encode_compressed_frames >= before.encode_compressed_frames + 1);
+        assert!(after.encode_raw_passthrough_bytes >= before.encode_raw_passthrough_bytes + 6);
+        assert!(after.encode_raw_passthrough_frames >= before.encode_raw_passthrough_frames + 1);
+        assert!(after.decode_raw_bytes >= before.decode_raw_bytes + text.len() as u64 + 6);
+        assert!(after.decode_frames >= before.decode_frames + 2);
+        assert!(after.compression_ratio > 0.0 && after.compression_ratio <= 1.0);
     }
 }

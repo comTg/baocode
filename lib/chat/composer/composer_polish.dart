@@ -205,7 +205,7 @@ composerPolishAsker;
 
 /// How much of the agent's last turn the model is given, at most: its end,
 /// where it comes to what the message answers.
-const composerPolishReplyLimit = 30000;
+const composerPolishReplyLimit = 4000;
 
 /// [asked] polished by the auxiliary model (automatic: [model]'s, the
 /// session's), through Claude Code where the session runs ([location]),
@@ -213,8 +213,7 @@ const composerPolishReplyLimit = 30000;
 /// [composerPolishReplyLimit] characters) to know what [asked] refers to:
 /// the composer's new content. Completing [cancel] stops the request and
 /// throws [ClaudeHaikuCancelled]. Throws [ComposerPolishException] when there
-/// is none, or the reply lost what it was to keep, or ran on far longer
-/// than a prompt made more specific does (written on, not polished).
+/// is none, or the reply lost what it was to keep.
 Future<String> polishComposerText(
   ComposerPolishText asked, {
   String? reply,
@@ -256,8 +255,7 @@ Future<String> polishComposerText(
       .replaceFirst(RegExp(r'^<message>\s*'), '')
       .replaceFirst(RegExp(r'\s*</message>$'), '');
   final words = cleaned.replaceAll(_marker, '');
-  final before = asked.text.replaceAll(_marker, '');
-  if (words.trim().isEmpty || words.length > before.length * 4 + 600) {
+  if (words.trim().isEmpty) {
     throw const ComposerPolishException();
   }
   final content = composerPolishContent(cleaned, asked);

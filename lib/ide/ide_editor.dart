@@ -79,6 +79,8 @@ import 'lsp_ui/language_widgets.dart';
 import 'lsp_ui/semantic_tokens.dart';
 import 'lsp_ui/lsp_convert.dart';
 import 'lsp_ui/workspace_edit.dart';
+import 'todo_tree/todo_editor_highlights.dart';
+import 'todo_tree/todo_tag.dart';
 
 /// How the editor takes a key with the app's keybindings: the [command] it
 /// runs, else [other], the workbench's answer (a command it runs,
@@ -118,6 +120,7 @@ class IdeEditor extends StatefulWidget {
     this.onShowCommands,
     this.formatOnSave = false,
     this.gitBlame = true,
+    this.todoTags = defaultTodoTags,
     this.onShowCommit,
     this.onShowHistory,
     this.onCompare,
@@ -161,6 +164,9 @@ class IdeEditor extends StatefulWidget {
   /// Shows who last changed each line with a caret, when, and why, after
   /// its end (`git.blame.editorDecoration.enabled`), in a repository.
   final bool gitBlame;
+
+  /// Comment tags highlighted inline in the editor (`todoTree.tags`).
+  final List<String> todoTags;
 
   /// Shows a commit in the Git log: Annotate's pressed.
   final ValueChanged<String>? onShowCommit;
@@ -286,6 +292,9 @@ class IdeEditorState extends State<IdeEditor> {
   late final IdeGitBlameController _blame = IdeGitBlameController()
     ..addListener(_rebuildSoon);
 
+  /// Cached inline decorations for Todo comment tags in the active document.
+  final TodoEditorHighlightCache _todoHighlights = TodoEditorHighlightCache();
+
   /// The carets last moved without an edit ([IdeGitBlameController.update]).
   bool _caretsNavigated = false;
   EditorKeyChord? _pendingChord;
@@ -344,7 +353,6 @@ class IdeEditorState extends State<IdeEditor> {
       ].join('; ');
     },
   );
-  String _path = '';
   bool _syncing = false;
   bool _positionUpdatePending = false;
   Position? _reportedPosition;
@@ -365,7 +373,6 @@ class IdeEditorState extends State<IdeEditor> {
   @override
   void initState() {
     super.initState();
-    _path = widget.active.path;
     _controller.addListener(_selectionChanged);
     _findController.addListener(_refreshFindResults);
     widget.workspace.addListener(_workspaceChanged);
@@ -407,6 +414,7 @@ class IdeEditorState extends State<IdeEditor> {
     if (debug == null ||
         !widget.nativeEditorEnabled ||
         _nativeController == null ||
+        widget.active.virtualDocument != null ||
         _diffOf(widget.active) != null) {
       return null;
     }
@@ -428,7 +436,11 @@ class IdeEditorState extends State<IdeEditor> {
   List<EditorDecoration> _debugDecorations() {
     final debug = widget.debug;
     final controller = _nativeController;
-    if (debug == null || controller == null) return const [];
+    if (debug == null ||
+        controller == null ||
+        widget.active.virtualDocument != null) {
+      return const [];
+    }
     final snapshot = controller.document.snapshot;
     return debugEditorDecorations(
       debug,
@@ -443,7 +455,7 @@ class IdeEditorState extends State<IdeEditor> {
     if (navigated != null) _caretsNavigated = navigated;
     final controller = _nativeController;
     final doc = widget.active;
-    if (!widget.gitBlame || controller == null || !doc.isFile) {
+    if (!widget.gitBlame || controller == null || !doc.isFile || doc.isLocal) {
       _blame.clear();
       return;
     }
@@ -475,9 +487,11 @@ class IdeEditorState extends State<IdeEditor> {
         controller.setSelections(kept);
       }
       controller.viewState = view.editor;
-      // Its lines pasted into the chat go in as a reference to them; not
-      // so a revision's, whose lines are not the file's.
-      if (doc.readRevision == null) {
+      // Its lines pasted into the chat go in as a file reference; not
+      // a revision's or a language server's virtual source.
+      if (doc.virtualDocument != null) {
+        controller.onCopy = (_, _, _) => CopiedCode.clear();
+      } else if (doc.readRevision == null) {
         controller.onCopy = (text, start, end) => CopiedCode.record(
           path: doc.path,
           start: start,
@@ -524,8 +538,9 @@ class IdeEditorState extends State<IdeEditor> {
     if (languages == null ||
         controller == null ||
         !widget.nativeEditorEnabled ||
-        doc.readOnly ||
-        doc.isUntitled) {
+        (doc.readOnly && doc.virtualDocument == null) ||
+        doc.isUntitled ||
+        doc.isLocal) {
       _disposeLanguageSession();
       return;
     }
@@ -553,7 +568,10 @@ class IdeEditorState extends State<IdeEditor> {
       onNavigationUnavailable: _navigationUnavailable,
       paths: widget.workspace.paths,
       semanticTokenStyler: _semanticTokenStyler,
-      languageId: _textMateDocuments[doc]?.$2.languageId ?? 'plaintext',
+      languageId:
+          doc.virtualDocument?.languageId ??
+          _textMateDocuments[doc]?.$2.languageId ??
+          'plaintext',
       semanticSource: _semanticSources[doc],
     )..addListener(_languageChanged);
     _language!.l10n = _l10n;
@@ -686,26 +704,55 @@ class IdeEditorState extends State<IdeEditor> {
 
   /// Selects the protocol [range] (or places the caret at its start unless
   /// [select]) in the active document and scrolls it into view, centered
-  /// when it was outside the viewport, or always when [center].
-  void revealRange(LspRange range, {bool select = false, bool center = false}) {
+  /// when it was outside the viewport, or always when [center]. Smoothly
+  /// glides when [animate] is true, and plays a breathing border highlight
+  /// around the target lines when [pulse] is true.
+  void revealRange(
+    LspRange range, {
+    bool select = false,
+    bool center = false,
+    bool animate = false,
+    bool pulse = false,
+  }) {
     final snapshot = widget.active.model.snapshot;
     final (start, end) = lspOffsetsOf(snapshot, range);
     if (widget.nativeEditorEnabled) {
       final controller = _nativeController;
       if (controller == null) return;
       if (select) {
-        controller.select(start, end);
+        controller.select(start, end, reveal: !animate);
       } else {
-        controller.select(start, start);
+        controller.select(start, start, reveal: !animate);
       }
-      controller.revealSelection();
+      if (!animate) controller.revealSelection();
+      final current = _surfaceView;
+      if (animate && current != null && current.textArea != null) {
+        current.revealRange(
+          start,
+          end,
+          center: center,
+          animate: animate,
+          pulse: pulse,
+        );
+        focus();
+        return;
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final view = _surfaceKey.currentState;
         if (mounted && view is EditorSurfaceView) {
-          (view as EditorSurfaceView).revealRange(start, end, center: center);
+          (view as EditorSurfaceView).revealRange(
+            start,
+            end,
+            center: center,
+            animate: animate,
+            pulse: pulse,
+          );
+          if (animate) focus();
         }
       });
       WidgetsBinding.instance.scheduleFrame();
+      if (!animate) focus();
+      return;
     } else {
       _controller.selection = TextSelection(
         baseOffset: start,
@@ -878,7 +925,7 @@ class IdeEditorState extends State<IdeEditor> {
     return switch (id) {
       'editor.action.marker.next' ||
       'editor.action.marker.prev' => widget.workspace.languages != null,
-      'editor.action.format' => _language != null,
+      'editor.action.format' => _language != null && !widget.active.readOnly,
       'editor.action.showContextMenu' => _nativeController != null,
       'workbench.action.editor.nextChange' ||
       'workbench.action.editor.previousChange' ||
@@ -1052,9 +1099,7 @@ class IdeEditorState extends State<IdeEditor> {
     if (!doc.tailing) return;
     final view = _surfaceView;
     if (view == null) return;
-    final atBottom = view.isAtBottom(
-      tolerance: math.max(8.0, view.lineHeight),
-    );
+    final atBottom = view.isAtBottom(tolerance: math.max(8.0, view.lineHeight));
     final wasPaused = _tailPaused.contains(doc);
     if (!atBottom && !wasPaused) {
       _tailPaused.add(doc);
@@ -1091,7 +1136,11 @@ class IdeEditorState extends State<IdeEditor> {
   }
 
   void _showReadOnlyHint() {
-    if (!mounted || !widget.active.tailing) return;
+    if (!mounted ||
+        !widget.active.tailing ||
+        widget.active.readRevision != null) {
+      return;
+    }
     final selection = _nativeController?.value.selection;
     final offset = selection != null && selection.isValid
         ? selection.extentOffset
@@ -1277,7 +1326,9 @@ class IdeEditorState extends State<IdeEditor> {
     try {
       final firstLine = snapshot.text.substring(0, snapshot.contentEnds.first);
       final textMateLanguage = await _textMate.languageIdForPath(
-        doc.path,
+        // This API guesses from a filename and constructs a file URI. A
+        // virtual source identity is not a Windows filesystem path.
+        doc.virtualDocument?.name ?? doc.path,
         firstLine: firstLine.startsWith('\uFEFF')
             ? firstLine.substring(1)
             : firstLine,
@@ -1520,6 +1571,7 @@ class IdeEditorState extends State<IdeEditor> {
   bool get canAnnotate =>
       widget.nativeEditorEnabled &&
       widget.active.isFile &&
+      !widget.active.isLocal &&
       widget.active.diff == null &&
       widget.workspace.gitAt(widget.active.path) != null;
 
@@ -1527,6 +1579,7 @@ class IdeEditorState extends State<IdeEditor> {
   bool get canShowHistory =>
       widget.onShowHistory != null &&
       widget.active.isFile &&
+      !widget.active.isLocal &&
       widget.active.diff == null &&
       widget.workspace.gitAt(widget.active.path) != null;
 
@@ -1702,7 +1755,7 @@ class IdeEditorState extends State<IdeEditor> {
   /// [doc]'s lines changed since HEAD, where it is a file in a repository
   /// shown in its own tab.
   IdeGitLineChanges? _lineChangesOf(IdeDocument doc) {
-    final repository = doc.isFile && doc.diff == null
+    final repository = doc.isFile && !doc.isLocal && doc.diff == null
         ? widget.workspace.gitAt(doc.path)
         : null;
     final shown = _lineChanges[doc];
@@ -2071,7 +2124,7 @@ class IdeEditorState extends State<IdeEditor> {
           workspaceChanged ? oldWidget.workspace : null,
         );
       }
-      if (oldWidget.active.path != widget.active.path ||
+      if (oldWidget.active.key != widget.active.key ||
           _controller.text != widget.active.text ||
           oldWidget.nativeEditorEnabled ||
           workspaceChanged) {
@@ -2079,7 +2132,6 @@ class IdeEditorState extends State<IdeEditor> {
         changed = true;
       }
     }
-    _path = widget.active.path;
     if (changed) {
       _hideReadOnlyHint();
       _scheduleFindRefresh();
@@ -2135,7 +2187,7 @@ class IdeEditorState extends State<IdeEditor> {
 
   void _changed(String text) {
     if (!_syncing) {
-      widget.workspace.edit(_path, text);
+      widget.workspace.editDocument(widget.active, text);
       _snapshot = widget.active.model.snapshot;
       _refreshFindResults();
     }
@@ -2217,6 +2269,18 @@ class IdeEditorState extends State<IdeEditor> {
   bool _languageCommandEnabled(String id) {
     final session = _language;
     if (session == null) return false;
+    if (widget.active.readOnly &&
+        const {
+          'editor.action.rename',
+          'editor.action.formatDocument',
+          'editor.action.formatSelection',
+          'editor.action.quickFix',
+          'editor.action.refactor',
+          'editor.action.sourceAction',
+          'editor.action.triggerSuggest',
+        }.contains(id)) {
+      return false;
+    }
     // Explicit navigation waits for a starting server or explains how to
     // install/retry a missing one, as formatting does without a formatter.
     if (id == 'editor.action.revealDefinition' ||
@@ -2466,12 +2530,16 @@ class IdeEditorState extends State<IdeEditor> {
   bool get hasTextFocus => _focusNode.hasFocus;
 
   /// The lines selected, each selection's, as references to them for the
-  /// chat (Add Selection to Chat); none of a revision's, whose lines are
-  /// not the file's.
+  /// chat (Add Selection to Chat); none of a revision's or virtual source's,
+  /// which are not the file's lines.
   List<CodeReference> selectedCode() {
     final doc = widget.active;
     final controller = _nativeController;
-    if (controller == null || doc.readRevision != null) return const [];
+    if (controller == null ||
+        doc.readRevision != null ||
+        doc.virtualDocument != null) {
+      return const [];
+    }
     return [
       for (final (:text, :startLine, :endLine) in controller.selectedLines())
         CodeReference(
@@ -2487,11 +2555,19 @@ class IdeEditorState extends State<IdeEditor> {
   /// widget, the rename input (upstream `editorFocus`).
   bool get hasFocus => _areaFocusNode.hasFocus;
 
-  /// The editor's context keys for keybindings ([editorContextKeys]) while
-  /// it [hasFocus] (upstream's are the focused editor's); null for other
-  /// keys, and while it has not.
+  static const _formattingContextKeys = {
+    'editorHasFormattingProvider',
+    'editorHasDocumentFormattingProvider',
+    'editorHasDocumentSelectionFormattingProvider',
+  };
+
+  /// The editor's context keys for keybindings ([editorContextKeys] and
+  /// formatting capability keys) while it [hasFocus] (upstream's are the
+  /// focused editor's); null for other keys, and while it has not.
   Object? contextKey(String key) {
-    if (!_areaFocusNode.hasFocus || !editorContextKeys.contains(key)) {
+    if (!_areaFocusNode.hasFocus ||
+        (!editorContextKeys.contains(key) &&
+            !_formattingContextKeys.contains(key))) {
       return null;
     }
     return _keyContext(key);
@@ -2523,7 +2599,11 @@ class IdeEditorState extends State<IdeEditor> {
       'editorHasMultipleSelections' => controller?.hasMultipleSelections,
       'editorReadonly' => widget.active.readOnly,
       'editorTabMovesFocus' => false,
-      'editorHasFormattingProvider' => session?.canFormat(),
+      'editorHasFormattingProvider' ||
+      'editorHasDocumentFormattingProvider' => session?.canFormat(),
+      'editorHasDocumentSelectionFormattingProvider' => session?.canFormat(
+        selection: true,
+      ),
       'editorHasCompletionItemProvider' => session?.supports(
         LanguageRequest.completion,
       ),
@@ -2689,7 +2769,9 @@ class IdeEditorState extends State<IdeEditor> {
   void _gotoMarker({required bool next}) {
     final languages = widget.workspace.languages;
     final controller = _nativeController;
-    if (languages == null || controller == null) return;
+    if (languages == null || controller == null || widget.active.isLocal) {
+      return;
+    }
     final path = widget.active.path;
     final diagnostics = languages.diagnosticsFor(path);
     final caret = controller.value.selection.extentOffset;
@@ -2825,7 +2907,7 @@ class IdeEditorState extends State<IdeEditor> {
     final replacement = _replacePattern.buildReplaceString(
       matches[_findIndex].matches,
     );
-    widget.workspace.applyEdits(widget.active.path, [
+    widget.workspace.applyEditsToDocument(widget.active, [
       EditorDocumentEdit(range, replacement),
     ]);
     _snapshot = widget.active.model.snapshot;
@@ -2842,7 +2924,7 @@ class IdeEditorState extends State<IdeEditor> {
     );
     if (matches.isEmpty) return;
     final pattern = _replacePattern;
-    widget.workspace.applyEdits(document.path, [
+    widget.workspace.applyEditsToDocument(document, [
       for (final match in matches)
         EditorDocumentEdit(
           match.range,
@@ -2869,7 +2951,7 @@ class IdeEditorState extends State<IdeEditor> {
   /// the workspace's model synchronously, so it has no separate text to flush.
   Future<void> flush() async {
     if (!_syncing && !widget.nativeEditorEnabled) {
-      widget.workspace.edit(_path, _controller.text);
+      widget.workspace.editDocument(widget.active, _controller.text);
     }
   }
 
@@ -2969,6 +3051,7 @@ class IdeEditorState extends State<IdeEditor> {
       ...?agent?.decorations,
       ...?_language?.decorations,
       ..._snippetDecorations(_nativeController!, colors),
+      ..._todoDecorations(colors),
       ..._findDecorations,
       ..._blameDecorations(colors),
       ..._debugDecorations(),
@@ -3001,6 +3084,17 @@ class IdeEditorState extends State<IdeEditor> {
     contentCursor: _language?.link == null ? null : SystemMouseCursors.click,
     style: _editorStyle(colors),
   );
+
+  /// Inline comment tag highlights (TODO, FIXME, …) for the active document.
+  List<EditorDecoration> _todoDecorations(WorkbenchColors colors) {
+    final controller = _nativeController;
+    if (controller == null) return const [];
+    return _todoHighlights.decorationsFor(
+      controller.document.snapshot,
+      tags: widget.todoTags,
+      isDark: colors.dark,
+    );
+  }
 
   /// [_blame]'s lines, each after its end (`GitBlameEditorDecoration`).
   List<EditorDecoration> _blameDecorations(WorkbenchColors colors) {

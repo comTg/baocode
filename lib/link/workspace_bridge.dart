@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io' show Directory, File, Platform;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_link/sync.dart' show CatalogScreenCapability;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
@@ -19,18 +21,21 @@ import '../chat/chat_session.dart';
 import '../chat/composer/composer_files.dart'
     show codeAppendix, fileReferenceText;
 import '../chat/composer/composer_images.dart' show compactImage;
+import '../chat/composer/composer_polish.dart';
 import '../chat/composer/paste_store.dart';
 import '../chat/composer/remote_drops.dart';
 import '../chat/panels/context_usage_panel.dart' show ContextUsagePanel;
 import '../chat/panels/goal_panel.dart' show GoalPanel;
 import '../chat/rewind_files_setting.dart';
-import '../images/picture_bytes.dart';
 import '../customize/customization_store.dart';
 import '../customize/customizations.dart';
 import '../ide/file_service.dart';
+import '../images/picture_bytes.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import '../kernel/kernel_types.dart';
-import '../kernel/qoder/qoder_edition.dart';
+import '../platform/data_dir.dart';
+import '../platform/event_log.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
@@ -39,11 +44,6 @@ import '../stash/stash_note.dart' show StashStatus;
 import '../stash/stash_store.dart';
 import '../usage/usage_ledger.dart';
 import '../usage/usage_record.dart';
-import '../schedule/schedule_text.dart';
-import '../schedule/scheduled_task.dart';
-import '../schedule/task_scheduler.dart';
-import '../schedule/task_time.dart';
-import '../schedule/tasks_folder.dart';
 import '../workspace/agent_work_path.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
@@ -113,10 +113,11 @@ class WorkspaceBridge {
     this.bots,
     this.quota,
     this.screenHost,
-    this.schedule,
+    this.hasPushToken,
     this.desktop = false,
     this.throttle = const Duration(milliseconds: 150),
     this.outputEvery = const Duration(milliseconds: 500),
+    this.historyWaitTimeout = const Duration(seconds: 15),
     this.acks = false,
     this.maxInFlight = 2,
   });
@@ -164,8 +165,13 @@ class WorkspaceBridge {
   /// Remote screen host service; none told without.
   final ScreenHostService? screenHost;
 
-  /// The scheduled tasks; none told without.
-  final TaskScheduler? schedule;
+  /// Whether this phone has an active APNs push token registered. When false
+  /// and the phone is away, urgent interactive prompts still bypass [setAway]
+  /// suppression so they are not silently dropped.
+  final bool Function()? hasPushToken;
+
+  /// Another computer's app rather than a phone's: it reaches only what the
+  /// sidebar lists, and is told what a window here would show.
   final bool desktop;
 
   /// How often a phone hears of changes at most: a turn's text streams in
@@ -174,6 +180,10 @@ class WorkspaceBridge {
 
   /// How often a watched task's output is looked at.
   final Duration outputEvery;
+
+  /// Maximum time [LinkMethods.open] waits for a cold session's initial
+  /// history replay ([ChatSession.loadingHistory]) before responding.
+  final Duration historyWaitTimeout;
 
   /// Whether the phone acknowledges [LinkEvents.session] updates
   /// ([LinkEvents.ack]), letting the desktop cap in-flight updates.
@@ -205,12 +215,57 @@ class WorkspaceBridge {
 
   /// Task outputs the phone watches, by session and task.
   final Map<String, OutputWatch> _watches = {};
+
+  /// In-flight prompt polish requests from the phone, keyed by request id.
+  final Map<String, Completer<void>> _polishing = {};
   StreamSubscription<LinkEvent>? _events;
   Timer? _stateTimer;
   Map<String, Object?>? _stateSent;
   bool _stateSending = false;
   bool _stateDirty = false;
+  bool _groupDirty = false;
+  bool _away = false;
   bool _disposed = false;
+
+  /// Pauses real-time push events ([LinkEvents.state], [LinkEvents.session],
+  /// [LinkEvents.group], [LinkEvents.output]) while the phone is in the
+  /// background, marking changes dirty and catching up once when it returns.
+  void setAway(bool away) {
+    if (_disposed || _away == away) return;
+    _away = away;
+    if (away) {
+      if (_stateTimer != null) {
+        _stateTimer?.cancel();
+        _stateTimer = null;
+        _stateDirty = true;
+      }
+      for (final follow in _follows.values) {
+        follow.setAway(true);
+      }
+      for (final watch in _watches.values) {
+        watch.setAway(true);
+      }
+      return;
+    }
+    if (_groupDirty) {
+      _groupDirty = false;
+      _flushGroups();
+    }
+    for (final follow in _follows.values) {
+      follow.setAway(false);
+    }
+    for (final watch in _watches.values) {
+      watch.setAway(false);
+    }
+    if (_stateDirty) {
+      _stateDirty = false;
+      _stateChanged();
+    }
+  }
+
+  /// Triggers a throttled [LinkEvents.state] check (e.g. after async Git
+  /// branch refresh finishes).
+  void refreshState() => _stateChanged();
 
   /// Starts telling the phone of changes; what it asks goes to [handle].
   void start() {
@@ -236,8 +291,6 @@ class WorkspaceBridge {
     bots?.removeListener(_stateChanged);
     bots?.groups.removeListener(_groupsChanged);
     screenHost?.removeListener(_stateChanged);
-    schedule?.removeListener(_schedulesChanged);
-    _schedulesTimer?.cancel();
     unawaited(_events?.cancel());
     _events = null;
     _stateTimer?.cancel();
@@ -249,6 +302,10 @@ class WorkspaceBridge {
       watch.dispose();
     }
     _watches.clear();
+    for (final cancel in _polishing.values) {
+      if (!cancel.isCompleted) cancel.complete();
+    }
+    _polishing.clear();
   }
 
   /// A command task's output as it is now; null when there is none.
@@ -283,6 +340,48 @@ class WorkspaceBridge {
   static String idOf(AgentThread thread) =>
       _ids[thread] ??= thread.id ?? 'new-$_run-${_nextId++}';
 
+  /// The initial synthetic `new-*` handle assigned to [thread] before its
+  /// persistent kernel session id arrived, if any.
+  static String? syntheticAliasOf(AgentThread thread) => switch (_ids[thread]) {
+    final id? when id.startsWith('new-') => id,
+    _ => null,
+  };
+
+  /// Read-only alias exposed for Protocol v3 catalog projection.
+  static String? aliasOf(AgentThread thread) => _aliasOf(thread);
+
+  /// Maps a [ThreadStatus] to its [LinkSessionStatus] representation without
+  /// mutating bridge state.
+  static LinkSessionStatus sessionStatusOf(AgentThread thread) =>
+      switch (thread.shownStatus) {
+        ThreadStatus.needsInput => LinkSessionStatus.needsInput,
+        ThreadStatus.running => LinkSessionStatus.running,
+        ThreadStatus.unread || ThreadStatus.idle => LinkSessionStatus.idle,
+      };
+
+  /// Maps a [ScreenHostService] capability snapshot to its v3 catalog summary.
+  static CatalogScreenCapability? catalogScreenCapabilityOf(
+    ScreenHostService? screenHost,
+  ) {
+    final cap = screenHost?.capability();
+    if (cap == null) return null;
+    return CatalogScreenCapability(
+      enabled: cap.enabled,
+      canControl: cap.canControl,
+      permissionScreen: cap.permissionScreen,
+      permissionInput: cap.permissionInput,
+      viewing: cap.viewing,
+    );
+  }
+
+  /// Resolves a tool-level session identifier to the stable handle exposed to
+  /// paired clients ([idOf]).
+  static String phoneSessionOf(Workspace workspace, String id) =>
+      switch (SessionTools.threadOf(workspace, id)) {
+        final thread? => idOf(thread),
+        null => id,
+      };
+
   /// [thread]'s session's own id, when the phones know it by another
   /// ([idOf]: given before it had a session, and kept for the run). That
   /// is what the agents' tools call it ([SessionTools.idOf]), and so what
@@ -301,9 +400,9 @@ class WorkspaceBridge {
         null => id,
       };
 
-  /// The index of [thread]'s user message that [params] names by its
-  /// `index` (counted from the phone's first item, as its updates are).
-  int _messageAt(AgentThread thread, Map<String, Object?> params) {
+  /// Captures the prompt in the phone's window. Recheck its position after
+  /// each await as the desktop may have loaded earlier turns meanwhile.
+  int Function() _editTarget(AgentThread thread, Map<String, Object?> params) {
     final session = thread.session;
     if (!session.canEditMessages) {
       throw const LinkRemoteException(
@@ -311,14 +410,32 @@ class WorkspaceBridge {
         'This agent cannot go back',
       );
     }
-    final index =
-        (_follows[idOf(thread)]?.from ?? 0) + (params['index'] as int? ?? -1);
-    if (index < 0 ||
-        index >= session.itemCount ||
-        session.itemAt(index) is! UserMessageItem) {
-      throw const LinkRemoteException(LinkErrors.notFound, 'No message there');
-    }
-    return index;
+    const missing = LinkRemoteException(
+      LinkErrors.notFound,
+      'No message there',
+    );
+    final offset = params['index'];
+    if (offset is! int || offset < 0) throw missing;
+    final index = (_follows[idOf(thread)]?.from ?? 0) + offset;
+    bool isPrompt(int at) =>
+        at >= 0 &&
+        at < session.itemCount &&
+        session.itemAt(at) is UserMessageItem;
+    if (!isPrompt(index)) throw missing;
+    final id = session.itemIdAt(index);
+    return () {
+      if (session.isDisposed ||
+          !identical(thread.session, session) ||
+          !workspace.threads.contains(thread)) {
+        throw missing;
+      }
+      // Only the fixed history prefix uses a position in place of an ID.
+      final at = id == null ? index : session.indexOfItem(id);
+      if (at == null || !isPrompt(at) || session.itemIdAt(at) != id) {
+        throw missing;
+      }
+      return at;
+    };
   }
 
   AgentThread _thread(Object? id) {
@@ -506,23 +623,31 @@ class WorkspaceBridge {
   /// the state told.
   void _groupsChanged() {
     if (_disposed) return;
-    final groups = bots?.groups;
-    if (groups != null) {
-      for (final MapEntry(key: id, value: sent) in [..._groupsOpen.entries]) {
-        final fresh = [
-          for (final message in groups.messages(id))
-            if (message.seq > sent) message,
-        ];
-        if (fresh.isEmpty) continue;
-        _groupsOpen[id] = fresh.last.seq;
-        groups.seen(id);
-        peer.emit(LinkEvents.group, {
-          'group': id,
-          'messages': [for (final message in fresh) message.toJson()],
-        });
-      }
+    if (_away) {
+      _groupDirty = true;
+      _stateDirty = true;
+      return;
     }
+    _flushGroups();
     _stateChanged();
+  }
+
+  void _flushGroups() {
+    final groups = bots?.groups;
+    if (groups == null) return;
+    for (final MapEntry(key: id, value: sent) in [..._groupsOpen.entries]) {
+      final fresh = [
+        for (final message in groups.messages(id))
+          if (message.seq > sent) message,
+      ];
+      if (fresh.isEmpty) continue;
+      _groupsOpen[id] = fresh.last.seq;
+      groups.seen(id);
+      peer.emit(LinkEvents.group, {
+        'group': id,
+        'messages': [for (final message in fresh) message.toJson()],
+      });
+    }
   }
 
   BotGroups _groups() => _bots().groups;
@@ -552,10 +677,14 @@ class WorkspaceBridge {
   }
 
   LinkBot _linkBot(Bots bots, Bot bot) {
-    final thread = bots.threadOf(bot);
-    final session = thread == null ? null : idOf(thread);
+    final existing = bots.threadOf(bot);
+    final existingSession = existing == null ? null : idOf(existing);
     // Read as it comes, while the phone follows it.
-    if (session != null && _follows.containsKey(session)) bots.seen(bot);
+    if (existingSession != null && _follows.containsKey(existingSession)) {
+      bots.seen(bot);
+    }
+    final summary = bots.summary(bot);
+    final session = summary.thread == null ? null : idOf(summary.thread!);
     return LinkBot(
       id: bot.id,
       name: bot.name,
@@ -566,16 +695,16 @@ class WorkspaceBridge {
       style: bot.style,
       abilities: bot.abilities,
       proactive: bot.proactive,
-      model: bots.modelOf(bot),
+      model: summary.model,
       assistant: bot.assistant,
       chatOnly: bot.chatOnly,
       writesFirst: bot.writesFirst,
       session: session,
-      status: bots.typing(bot) ? BotStatus.typing : BotStatus.idle,
-      unread: bots.unread(bot),
-      last: bots.lastLine(bot),
+      status: summary.typing ? BotStatus.typing : BotStatus.idle,
+      unread: summary.unread,
+      last: summary.lastLine,
       // Its chat's, not its groups'.
-      updatedAt: bots.chattedAt(bot),
+      updatedAt: summary.chattedAt,
       notices: bots.notices(bot),
     );
   }
@@ -594,7 +723,12 @@ class WorkspaceBridge {
   void _stateChanged() {
     if (_disposed) return;
     _refollow();
-    if (_stateSending) {
+    final urgent =
+        _away &&
+        hasPushToken != null &&
+        !hasPushToken!() &&
+        workspace.threads.any((t) => t.shownStatus == ThreadStatus.needsInput);
+    if ((_away && !urgent) || _stateSending) {
       _stateDirty = true;
       return;
     }
@@ -604,7 +738,15 @@ class WorkspaceBridge {
 
   void _sendState() {
     _stateTimer = null;
-    if (_disposed || _stateSending) return;
+    final urgent =
+        _away &&
+        hasPushToken != null &&
+        !hasPushToken!() &&
+        workspace.threads.any((t) => t.shownStatus == ThreadStatus.needsInput);
+    if (_disposed || (_away && !urgent) || _stateSending) {
+      if (_away && !_disposed) _stateDirty = true;
+      return;
+    }
     final json = state().toJson();
     if (_stateSent != null && _jsonEquals(json, _stateSent)) return;
     _stateSent = json;
@@ -613,7 +755,7 @@ class WorkspaceBridge {
     unawaited(
       peer.emit(LinkEvents.state, json).whenComplete(() {
         _stateSending = false;
-        if (_stateDirty && !_disposed) {
+        if (_stateDirty && !_disposed && !_away) {
           _stateDirty = false;
           _stateChanged();
         }
@@ -635,9 +777,20 @@ class WorkspaceBridge {
       if (!thread.isOpen || identical(thread.session, follow.session)) {
         continue;
       }
+      final wasAttached = follow.isAttached;
       follow.dispose();
       final fresh = _follows[id] = follow.over(thread.session);
-      peer.emit(LinkEvents.session, fresh.start());
+      if (wasAttached || thread.session.needsPrepareForOpen) {
+        fresh.activate();
+      } else {
+        unawaited(thread.session.ensureReview());
+      }
+      if (_away) {
+        fresh.deferFull();
+      } else {
+        final wire = fresh.start();
+        peer.emit(LinkEvents.session, wire);
+      }
     }
   }
 
@@ -695,6 +848,7 @@ class WorkspaceBridge {
     if (!session.canSend) {
       throw const LinkRemoteException('busy', 'The agent is at work');
     }
+    _follows[idOf(thread)]?.activate();
     final turnId = session.send(
       _message(thread, params, images),
       now: params['now'] == true,
@@ -709,132 +863,86 @@ class WorkspaceBridge {
     return {'session': idOf(thread), 'turn': ?turnId};
   }
 
-  // --- The scheduled tasks ----------------------------------------------------
-
-  Timer? _schedulesTimer;
-  String? _schedulesSent;
-
-  TaskScheduler _schedules() =>
-      schedule ??
-      (throw const LinkRemoteException(
-        LinkErrors.unsupported,
-        'No scheduled tasks here',
-      ));
-
-  (TaskScheduler, ScheduledTask) _scheduleToChange(
-    Map<String, Object?> params,
-  ) {
-    final tasks = _schedules();
-    if (!tasks.leading) {
-      throw const LinkRemoteException(
-        LinkErrors.unsupported,
-        'Another BaoCode runs them',
-      );
-    }
-    final id = params['schedule'];
-    final task = id is String ? tasks[id] : null;
-    if (task == null) {
-      throw LinkRemoteException(LinkErrors.notFound, 'No schedule $id');
-    }
-    return (tasks, task);
-  }
-
-  void _schedulesChanged() {
-    if (_disposed || (_schedulesTimer?.isActive ?? false)) return;
-    _schedulesTimer = Timer(throttle, () {
-      final tasks = schedule;
-      if (_disposed || tasks == null) return;
-      final json = _schedulesJson(tasks);
-      final text = jsonEncode(json);
-      if (text == _schedulesSent) return;
-      _schedulesSent = text;
-      unawaited(peer.emit(LinkEvents.schedules, json));
-    });
-  }
-
-  Map<String, Object?> _schedulesJson(TaskScheduler tasks) => {
-    'schedules': [for (final task in tasks.tasks) _linkSchedule(task).toJson()],
-    if (!tasks.leading) 'elsewhere': true,
-  };
-
-  LinkSchedule _linkSchedule(ScheduledTask task) {
-    final l10n = workspace.l10n();
-    String? listed(String? session) =>
-        switch (workspace.threadOfSession(session)) {
-          final thread? => idOf(thread),
-          null => null,
-        };
-    return LinkSchedule(
-      id: task.id,
-      name: task.name,
-      prompt: task.prompt,
-      enabled: task.enabled,
-      cron: switch (task.time) {
-        CronAt(:final source) => source,
-        OnceAt() => null,
-      },
-      once: switch (task.time) {
-        OnceAt(:final at) => at,
-        CronAt() => null,
-      },
-      next: task.nextAt,
-      project: task.project,
-      projectName: TasksFolder.nameOf(workspace.projectAt(task.project), l10n),
-      session: listed(task.session) ?? task.session,
-      worktree: task.worktree,
-      runs: [
-        for (final run in task.runs.take(maxScheduleRuns))
-          LinkScheduleRun(
-            id: run.id,
-            at: run.planned,
-            state: run.state.name,
-            session: listed(run.session),
-            why: run.why(l10n),
-          ),
-      ],
-    );
-  }
-
-  /// How many of a task's runs a phone is told of.
-  static const maxScheduleRuns = 20;
-
   Future<Object?> handle(String method, Map<String, Object?> params) async {
     switch (method) {
+      case LinkMethods.ping:
+        return linkPingReply();
       case LinkMethods.state:
-        final json = state().toJson();
+        final sw = Stopwatch()..start();
+        final linkState = state();
+        final json = linkState.toJson();
         _stateSent = json;
+        if (EventLog.current != null) {
+          final bytes = _estimateJsonSizeBounded(json);
+          appEvent(
+            'link',
+            'rpc state ms=${sw.elapsedMilliseconds} bytes=$bytes '
+                'projects=${linkState.projects.length} '
+                'sessions=${linkState.sessions.length} '
+                'bots=${linkState.bots.length} '
+                'groups=${linkState.groups.length}',
+          );
+        }
         return json;
       case LinkMethods.open:
+        final sw = Stopwatch()..start();
         final thread = _thread(params['session']);
         final id = idOf(thread);
         if (bots?.botAt(thread.project.path) case final bot?) {
           bots!.seen(bot);
         }
-        _follows.remove(id)?.dispose();
+        final previous = _follows.remove(id);
+        final sameSession =
+            previous != null && identical(previous.session, thread.session);
+        final carryAttach = sameSession ? previous.takeAttachment() : false;
+        previous?.dispose();
+        final window = params['window'] as int?;
+        final have = [
+          for (final digest in (params['have'] as List?) ?? const [])
+            if (digest is String) digest,
+        ];
         final follow = _follows[id] = _Follow(
           id: id,
           session: thread.session,
           peer: peer,
           throttle: throttle,
-          window: params['window'] as int?,
+          window: window,
           pathOf: (full) => _phonePath(thread.project, full),
           sessionOf: _phoneSession,
           quota: quota,
           acks: acks,
           maxInFlight: maxInFlight,
+          historyWaitTimeout: historyWaitTimeout,
+          hasPushToken: hasPushToken,
+          attached: carryAttach,
           desktop: desktop,
           branchOf:
               desktop && sessionBranchOf != null && thread.project.host == null
               ? (workPath) => _sessionBranch(thread.project, workPath)
               : null,
-        );
-        return follow.startAsync(
-          have: [
-            for (final digest in (params['have'] as List?) ?? const [])
-              if (digest is String) digest,
-          ],
-        );
+        )..setAway(_away);
+        if (thread.session.needsPrepareForOpen) {
+          follow.activate();
+        } else {
+          unawaited(thread.session.ensureReview());
+        }
+        final wire = await follow.startAsync(have: have);
+        if (EventLog.current != null) {
+          final bytes = _estimateJsonSizeBounded(wire);
+          final items = switch (wire['items']) {
+            final List list => list.length,
+            _ => 0,
+          };
+          appEvent(
+            'link',
+            'rpc open ms=${sw.elapsedMilliseconds} bytes=$bytes '
+                'window=${window ?? -1} have=${have.length} items=$items '
+                'waitedHistoryMs=${follow.waitedHistoryMs}',
+          );
+        }
+        return wire;
       case LinkMethods.earlier:
+        final sw = Stopwatch()..start();
         final follow = _follows[params['session']];
         if (follow == null) {
           throw LinkRemoteException(
@@ -842,14 +950,24 @@ class WorkspaceBridge {
             'No agent ${params['session']} followed',
           );
         }
-        return follow.earlier(params['count'] as int? ?? 50);
+        final count = params['count'] as int? ?? 50;
+        final result = await follow.earlier(count);
+        if (EventLog.current != null) {
+          final bytes = _estimateJsonSizeBounded(result);
+          final items = switch (result['items']) {
+            final List list => list.length,
+            _ => 0,
+          };
+          appEvent(
+            'link',
+            'rpc earlier ms=${sw.elapsedMilliseconds} bytes=$bytes '
+                'count=$count items=$items',
+          );
+        }
+        return result;
       case LinkMethods.quota:
         final thread = _thread(params['session']);
-        if (desktop && params['models'] == true) {
-          await quota?.refreshQoderModels(thread.session);
-        } else {
-          await quota?.refresh(thread.session, includeQoder: desktop);
-        }
+        await quota?.refresh(thread.session);
         return null;
       case LinkMethods.close:
         if (params['session'] case final String id) {
@@ -886,15 +1004,15 @@ class WorkspaceBridge {
         }
       case LinkMethods.edit:
         final thread = _thread(params['session']);
-        final index = _messageAt(thread, params);
-        final images = await Future.wait(
-          _images(
-            params['images'],
-            numbered: desktop && params['imageRefs'] is List,
-          ).map(compactImage),
+        final requireIndex = _editTarget(thread, params);
+        final images = await _compacted(
+          params['images'],
+          numbered: desktop && params['imageRefs'] is List,
         );
+        final index = requireIndex();
         final message = _message(thread, params, images);
         if (message.isEmpty) return null;
+        _follows[idOf(thread)]?.activate();
         thread.session.editMessage(
           index,
           message,
@@ -904,8 +1022,10 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.rewindPlan:
         final thread = _thread(params['session']);
-        final index = _messageAt(thread, params);
-        final files = await thread.session.rewindPlanAt(index);
+        final requireIndex = _editTarget(thread, params);
+        await thread.session.ensureReview();
+        final files = await thread.session.rewindPlanAt(requireIndex());
+        requireIndex(); // The prompt must still exist when the plan arrives.
         return {
           'files': [
             for (final file in files)
@@ -993,11 +1113,13 @@ class WorkspaceBridge {
         }
         return {'cancelled': await session.cancelQueued(id)};
       case LinkMethods.sendQueuedNow:
-        final session = _thread(params['session']).session;
+        final thread = _thread(params['session']);
+        final session = thread.session;
         final id = params['id'];
         if (id is! String) {
           throw const LinkRemoteException('bad', 'No queued message id');
         }
+        _follows[idOf(thread)]?.activate();
         session.sendQueuedNow(id);
         return null;
       case LinkMethods.moveQueued:
@@ -1010,44 +1132,37 @@ class WorkspaceBridge {
         session.moveQueued(id, index);
         return null;
       case LinkMethods.setQueuedHeld:
-        final session = _thread(params['session']).session;
+        final thread = _thread(params['session']);
+        final session = thread.session;
         final id = params['id'];
         final held = params['held'];
         if (id is! String || held is! bool) {
           throw const LinkRemoteException('bad', 'Bad queued hold');
         }
-        return {'changed': await session.setQueuedHeld(id, held: held)};
+        if (!held) _follows[idOf(thread)]?.activate();
+        final updatedId = await session.setQueuedHeld(id, held: held);
+        return {'changed': updatedId != null, 'id': ?updatedId};
       case LinkMethods.answer:
         final session = _thread(params['session']).session;
         final pending = session.pendingInteraction;
+        final answer = InteractionCodec.decodeAnswer(params['answer']);
         if (pending == null || pending.id != params['request']) {
           throw const LinkRemoteException(
             LinkErrors.notFound,
             'Nothing is asked',
           );
         }
-        final answer = InteractionCodec.decodeAnswer(params['answer']);
-        switch ((pending, answer)) {
-          case (QuestionRequest(:final questions), final QuestionAnswer answer)
-              when !desktop ||
-                  answer.skipped ||
-                  answer.picks.length == questions.length:
-            session.answer(answer);
-          // Always allowed only where the agent offers it, as its card does.
-          case (
-                ApprovalRequest(:final alwaysAllowLabel),
-                final ApprovalAnswer answer,
-              )
-              when !desktop ||
-                  answer.decision != ApprovalDecision.allowAlways ||
-                  alwaysAllowLabel != null:
-            session.answer(answer);
-          default:
-            throw const LinkRemoteException(
-              'bad',
-              'Not an answer to this request',
-            );
+        if (answer == null) {
+          throw const LinkRemoteException('bad', 'Not an answer');
         }
+        if (desktop && !_answers(pending, answer)) {
+          throw const LinkRemoteException(
+            'bad',
+            'Not an answer to this request',
+          );
+        }
+        _follows[params['session']]?.activate();
+        session.answer(answer);
         return null;
       case LinkMethods.startPlan:
         final session = _thread(params['session']).session;
@@ -1060,6 +1175,7 @@ class WorkspaceBridge {
         if (!session.canStartPlan) {
           throw const LinkRemoteException('busy', 'The agent is at work');
         }
+        _follows[params['session']]?.activate();
         session.startPlan(workspace.l10n().planStartMessage);
         return null;
       case LinkMethods.choose:
@@ -1075,7 +1191,10 @@ class WorkspaceBridge {
             'A bot works as it does',
           );
         }
+        _follows[idOf(thread)]?.activate();
         final session = thread.session;
+        // Another computer picks for the model it shows, and is told when
+        // what it picked is gone.
         if (desktop &&
             (kind == 'effort' || kind == 'context') &&
             (params['model'] is! String ||
@@ -1091,10 +1210,15 @@ class WorkspaceBridge {
             'This option is no longer available',
           );
         }
-        if (bot != null && kind == 'model') {
-          if (thread.session.models?.selected.id case final model?) {
-            bots!.setModel(bot, model);
+        if (kind == 'model') {
+          if (bot != null) {
+            if (thread.session.models?.selected.id case final model?) {
+              bots!.setModel(bot, model);
+            }
           }
+          unawaited(
+            quota?.refresh(thread.session, force: false).catchError((_) {}),
+          );
         }
         return null;
       case LinkMethods.rename:
@@ -1126,6 +1250,7 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.keep:
         final session = _thread(params['session']).session;
+        await session.ensureReview();
         switch (_paths(params, session)) {
           case null:
             session.keepAllChanges();
@@ -1138,6 +1263,7 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.undo:
         final session = _thread(params['session']).session;
+        await session.ensureReview();
         switch (_paths(params, session)) {
           case null:
             session.undoAllChanges?.call();
@@ -1177,7 +1303,7 @@ class WorkspaceBridge {
           read: () => _outputOf(session, task),
           emit: (output) => peer.emit(LinkEvents.output, output.toJson()),
           every: outputEvery,
-        );
+        )..setAway(_away);
         return {'text': _tail(text), 'offset': text.length};
       case LinkMethods.unwatchOutput:
         _watches.remove('${params['session']}\n${params['task']}')?.dispose();
@@ -1213,6 +1339,8 @@ class WorkspaceBridge {
           _filesProject(params),
           params['path'] as String? ?? '',
           pieces: params['pieces'] == true,
+          offset: (params['offset'] as num?)?.toInt() ?? 0,
+          expectedSize: (params['expectedSize'] as num?)?.toInt(),
         );
       case LinkMethods.upload:
         return _upload(_filesProject(params), params);
@@ -1228,30 +1356,6 @@ class WorkspaceBridge {
           (_desktopDrafts[draft] ??= {}).add(peer.remote);
         }
         return {'session': idOf(draft)};
-      case LinkMethods.schedules:
-        final tasks = _schedules();
-        // Told of each change from now on, once.
-        tasks
-          ..removeListener(_schedulesChanged)
-          ..addListener(_schedulesChanged);
-        final json = _schedulesJson(tasks);
-        _schedulesSent = jsonEncode(json);
-        return json;
-      case LinkMethods.setSchedule:
-        final (tasks, task) = _scheduleToChange(params);
-        tasks.setEnabled(task.id, params['enabled'] == true);
-        return _linkSchedule(tasks[task.id] ?? task).toJson();
-      case LinkMethods.runSchedule:
-        final (tasks, task) = _scheduleToChange(params);
-        if (task.activeRun != null) {
-          throw const LinkRemoteException(LinkErrors.busy, 'It is running');
-        }
-        await tasks.runNow(task.id);
-        return null;
-      case LinkMethods.deleteSchedule:
-        final (tasks, task) = _scheduleToChange(params);
-        tasks.remove(task.id);
-        return null;
       case LinkMethods.saveBot:
         final bots = _bots();
         final saved = bots.save(
@@ -1475,8 +1579,79 @@ class WorkspaceBridge {
           width: width,
           height: height,
         );
+      case LinkMethods.polishPrompt:
+        return _polishPrompt(params);
+      case LinkMethods.cancelPolishPrompt:
+        if (params['id'] case final String id when id.isNotEmpty) {
+          final cancel = _polishing.remove(id);
+          if (cancel != null && !cancel.isCompleted) cancel.complete();
+        }
+        return null;
     }
     throw LinkRemoteException('unknown', 'No such request: $method');
+  }
+
+  Future<Map<String, Object?>> _polishPrompt(
+    Map<String, Object?> params,
+  ) async {
+    final text = params['text'] as String? ?? '';
+    final asked = composerPolishText(text);
+    if (!asked.hasWords) return {'text': text};
+
+    AgentThread? thread;
+    if (params['session'] case final String sessionId
+        when sessionId.isNotEmpty) {
+      for (final candidate in workspace.threads) {
+        if (idOf(candidate) == sessionId) {
+          thread = candidate;
+          break;
+        }
+      }
+    }
+    String? location = thread?.session.kernelContext.cwd;
+    if (location == null) {
+      if (params['project'] case final String projectId
+          when projectId.isNotEmpty) {
+        for (final project in workspace.sidebarProjects) {
+          if (project.path == projectId) {
+            location = project.path;
+            break;
+          }
+        }
+      }
+    }
+
+    final reqId = switch (params['id']) {
+      final String id when id.isNotEmpty => id,
+      _ => null,
+    };
+    final cancel = Completer<void>();
+    if (reqId != null) {
+      final previous = _polishing.remove(reqId);
+      if (previous != null && !previous.isCompleted) previous.complete();
+      _polishing[reqId] = cancel;
+    }
+    try {
+      final polished = await polishComposerText(
+        asked,
+        reply: thread?.session.lastTurnReply,
+        model: thread?.session.selected(KernelChoiceKind.model),
+        location: location,
+        cancel: cancel.future,
+      );
+      return {'text': polished};
+    } on ClaudeHaikuCancelled {
+      throw const LinkRemoteException('cancelled', 'Cancelled');
+    } on ComposerPolishException catch (error) {
+      throw LinkRemoteException(
+        'failed',
+        error.message ?? 'Could not enhance prompt',
+      );
+    } finally {
+      if (reqId != null && identical(_polishing[reqId], cancel)) {
+        _polishing.remove(reqId);
+      }
+    }
   }
 
   static KernelTask? _task(ChatSession session, Object? id) {
@@ -1509,10 +1684,20 @@ class WorkspaceBridge {
       images,
       numbered,
     );
-    final named = [
+    final named = <String>[
       for (final mention in (params['mentions'] as List?) ?? const [])
         if (mention is String && mention.isNotEmpty) mention,
     ];
+    for (final file in (params['files'] as List?) ?? const []) {
+      final path = switch (file) {
+        final String p when p.isNotEmpty => p,
+        {'path': final String p} when p.isNotEmpty => p,
+        _ => null,
+      };
+      if (path != null && !named.contains(path)) {
+        named.add(path);
+      }
+    }
     // A workspace's files named from its folders' names: by their
     // paths, as its agent finds them.
     final mentions = <String>[];
@@ -1628,6 +1813,7 @@ class WorkspaceBridge {
     }
     final local = isLocalFileService(files);
     for (final full in candidates) {
+      if (await _isSensitiveCandidate(files, full)) continue;
       String? currentStamp;
       if (local) {
         if (await fileStamp(full) case (final int modified, final int size)) {
@@ -1666,18 +1852,33 @@ class WorkspaceBridge {
     Project project,
     String path, {
     bool pieces = false,
+    int offset = 0,
+    int? expectedSize,
   }) async {
     await _reach(project);
     final (:files, paths: _) = _filesOf(project);
     for (final full in _candidates(project, path)) {
+      if (await _isSensitiveCandidate(files, full)) continue;
       if (pieces) {
-        final ({int size, Stream<Uint8List> bytes}) read;
+        final ({int size, int totalSize, int offset, Stream<Uint8List> bytes})
+        read;
         try {
-          read = await readPiecesThrough(files, full, length: LinkLimits.piece);
+          read = await readPiecesThrough(
+            files,
+            full,
+            length: LinkLimits.piece,
+            offset: offset,
+            expectedSize: expectedSize,
+          );
         } on Object {
           continue; // Not there: the next place it may be.
         }
-        return LinkPieces(read.size, read.bytes);
+        return LinkPieces(
+          read.size,
+          read.bytes,
+          offset: read.offset,
+          totalSize: read.totalSize,
+        );
       }
       final Uint8List bytes;
       try {
@@ -1715,18 +1916,69 @@ class WorkspaceBridge {
     return {'path': path};
   }
 
+  /// Maximum raw byte payload accepted by [_uploadPieces] when passed inline
+  /// via `bytesBase64` over a Protocol v3 JSON-RPC frame (23 MiB expands to
+  /// ~30.67 MiB Base64, leaving comfortable headroom for JSON and envelope
+  /// overhead inside the 32 MiB `defaultMaxFrameBytes` ceiling).
+  static const int maxInlineUploadPiecesBytes = 23 * 1024 * 1024;
+
+  static const int _maxInlineUploadPiecesBase64Chars =
+      ((maxInlineUploadPiecesBytes + 2) ~/ 3) * 4;
+
   /// [_upload], the file's bytes in pieces after the request
-  /// ([LinkMethods.uploadPieces]): of any size, written as they come.
+  /// ([LinkMethods.uploadPieces]): of any size, written as they come. Also
+  /// accepts inline `bytesBase64` for Protocol v3 JSON-RPC callers.
   Future<Map<String, Object?>> _uploadPieces(
     Project project,
     Map<String, Object?> params,
   ) async {
-    final pieces =
-        LinkPeer.piecesOf(params) ??
-        (throw const LinkRemoteException('bad', 'No pieces'));
-    final (:files, :path) = await _uploadPath(project, params['name']);
-    await writePiecesThrough(files, path, pieces.bytes);
-    return {'path': path};
+    final pieces = LinkPeer.piecesOf(params);
+    if (pieces != null) {
+      final (:files, :path) = await _uploadPath(project, params['name']);
+      await writePiecesThrough(files, path, pieces.bytes);
+      return {'path': path};
+    }
+    final rawBase64 = params['bytesBase64'];
+    if (rawBase64 is String) {
+      final declaredSize = (params['size'] as num?)?.toInt();
+      if (declaredSize != null && declaredSize < 0) {
+        throw LinkRemoteException('bad', 'Negative size: $declaredSize');
+      }
+      if (declaredSize != null && declaredSize > maxInlineUploadPiecesBytes) {
+        return {'tooLarge': true, 'size': declaredSize};
+      }
+      if (rawBase64.length > _maxInlineUploadPiecesBase64Chars) {
+        final pad = rawBase64.endsWith('==')
+            ? 2
+            : rawBase64.endsWith('=')
+            ? 1
+            : 0;
+        final estimatedSize = (rawBase64.length ~/ 4) * 3 - pad;
+        return {
+          'tooLarge': true,
+          'size': declaredSize ?? (estimatedSize > 0 ? estimatedSize : 0),
+        };
+      }
+      final Uint8List bytes;
+      try {
+        bytes = await _decodeBytesAsync(rawBase64);
+      } on FormatException {
+        throw const LinkRemoteException('bad', 'Not base64');
+      }
+      if (declaredSize != null && declaredSize != bytes.length) {
+        throw LinkRemoteException(
+          'bad',
+          'Size mismatch: expected $declaredSize, got ${bytes.length}',
+        );
+      }
+      if (bytes.length > maxInlineUploadPiecesBytes) {
+        return {'tooLarge': true, 'size': bytes.length};
+      }
+      final (:files, :path) = await _uploadPath(project, params['name']);
+      await files.writeBytes(path, bytes);
+      return {'path': path};
+    }
+    throw const LinkRemoteException('bad', 'No pieces');
   }
 
   /// Where a file the phone sends, [name], goes for [project]'s agent
@@ -1801,6 +2053,13 @@ class WorkspaceBridge {
     throw const LinkRemoteException('bad', 'Not a picture, or too large');
   }
 
+  /// [json]'s pictures ([_images]), an opaque PNG (a phone's screenshot,
+  /// which its picker keeps PNG) as JPEG ([compactImage]).
+  static Future<List<ImageAttachment>> _compacted(
+    Object? json, {
+    bool numbered = false,
+  }) => Future.wait(_images(json, numbered: numbered).map(compactImage));
+
   static ImageAttachment? _image(String data, String type, String? name) {
     try {
       return ImageAttachment(
@@ -1845,11 +2104,204 @@ class WorkspaceBridge {
 
   /// [path] anywhere on [project]'s machine, by its full path (a log in
   /// /tmp, what an agent or its subagent read elsewhere): the phone is the
-  /// user's own, and opens what they would here. Null for one not full.
+  /// user's own, and opens what they would here. Null for one not full or
+  /// matching a sensitive credential/key/state location.
   String? _anywhere(Project project, String path) {
     final paths = _filesOf(project).paths;
     path = nativePath(path, paths);
-    return paths.isAbsolute(path) ? paths.normalize(path) : null;
+    if (!paths.isAbsolute(path)) return null;
+    final normalized = paths.normalize(path);
+    if (isSensitiveExternalPath(normalized)) return null;
+    return normalized;
+  }
+
+  static String? _cachedDataDirKey;
+  static List<String> _cachedSensitivePrefixes = const [];
+
+  static List<String> _sensitiveDataPrefixes() {
+    final dataDir = DataDirectory.current.path;
+    if (_cachedDataDirKey == dataDir) return _cachedSensitivePrefixes;
+    final prefixes = <String>{};
+    for (final raw in [
+      DataDirectory.current.stateDir,
+      p.join(dataDir, 'secrets'),
+    ]) {
+      prefixes.add(_normalizeForPolicy(p.normalize(raw)));
+      try {
+        final resolved = Directory(raw).resolveSymbolicLinksSync();
+        prefixes.add(_normalizeForPolicy(resolved));
+      } on Object {
+        // Directory may not exist yet (e.g. under test).
+      }
+    }
+    _cachedDataDirKey = dataDir;
+    return _cachedSensitivePrefixes = [
+      for (final prefix in prefixes) prefix.replaceFirst(RegExp(r'/+$'), ''),
+    ];
+  }
+
+  /// Normalizes slashes, case, Windows extended-length prefixes (`\\?\`,
+  /// `\\?\UNC\`, `\\.\`), and NTFS alternate data streams (`::$DATA`) before
+  /// policy evaluation.
+  static String _normalizeForPolicy(String value, {bool? isWindows}) {
+    var out = value.replaceAll(r'\', '/').toLowerCase();
+    final lowerValue = value.toLowerCase();
+    final hasExtendedPrefix =
+        lowerValue.startsWith(r'\\?\') ||
+        lowerValue.startsWith(r'\\.\') ||
+        lowerValue.startsWith('//?/') ||
+        lowerValue.startsWith('//./');
+    final hasUncBackslash = value.startsWith(r'\\');
+    if (out.startsWith('//?/unc/')) {
+      out = '//${out.substring(8)}';
+    } else if (out.startsWith('//?/') || out.startsWith('//./')) {
+      out = out.substring(4);
+    }
+    final hasWindowsDrive = RegExp(r'^[a-z]:').hasMatch(out);
+    // Strip NTFS alternate data streams such as `file.json::$DATA` only for
+    // Windows paths (or when running on Windows), preserving POSIX directory
+    // and file names that legitimately contain `:`.
+    if ((isWindows ?? Platform.isWindows) ||
+        hasWindowsDrive ||
+        hasExtendedPrefix ||
+        hasUncBackslash) {
+      final colonBase = hasWindowsDrive ? 2 : 0;
+      final streamColon = out.indexOf(':', colonBase);
+      if (streamColon != -1) {
+        out = out.substring(0, streamColon);
+      }
+    }
+    final isUnc = out.startsWith('//');
+    out = out.replaceAll(RegExp(r'/+'), '/');
+    if (isUnc && !out.startsWith('//')) out = '/$out';
+    if (out.length > 1) {
+      out = out.replaceFirst(RegExp(r'/+$'), '');
+    }
+    return out;
+  }
+
+  /// Checks both the logical candidate path and (for local files) its resolved
+  /// symlink target against [isSensitiveExternalPath].
+  static Future<bool> _isSensitiveCandidate(
+    IdeFileService files,
+    String candidate,
+  ) async {
+    if (isSensitiveExternalPath(candidate)) return true;
+    if (!isLocalFileService(files)) return false;
+    try {
+      final resolved = await File(candidate).resolveSymbolicLinks();
+      if (isSensitiveExternalPath(resolved)) return true;
+    } on Object {
+      // Missing file or dangling symlink; let the file service handle it
+      // unless it's already blocked logically above.
+    }
+    return false;
+  }
+
+  /// Whether [path] refers to a high-risk credential, private key, or
+  /// BaoCode internal state location that must never be served through the
+  /// phone link file endpoints.
+  @visibleForTesting
+  static bool isSensitiveExternalPath(String path, {bool? isWindows}) {
+    final candidate = _normalizeForPolicy(path, isWindows: isWindows);
+
+    // Block BaoCode's own state/secrets directories (e.g. mobile.json key),
+    // including resolved realpath variants.
+    for (final prefix in _sensitiveDataPrefixes()) {
+      if (candidate == prefix || candidate.startsWith('$prefix/')) {
+        return true;
+      }
+    }
+
+    // Check normalized segment-level sensitive directories.
+    const sensitiveSegments = [
+      '/.ssh/',
+      '/.gnupg/',
+      '/.aws/',
+      '/.kube/',
+      '/.azure/',
+      '/.config/gcloud/',
+      '/.baocode/state/',
+      '/.baocode/secrets/',
+      '/application support/baocode/state/',
+      '/application support/baocode/secrets/',
+      '/appdata/roaming/baocode/state/',
+      '/appdata/roaming/baocode/secrets/',
+      '/appdata/local/baocode/state/',
+      '/appdata/local/baocode/secrets/',
+      '/.config/baocode/state/',
+      '/.config/baocode/secrets/',
+      '/library/keychains/',
+      '/windows/system32/config/',
+      '/appdata/local/microsoft/credentials/',
+      '/appdata/roaming/microsoft/credentials/',
+      '/appdata/roaming/microsoft/protect/',
+    ];
+    final matchBase = RegExp(r'^[a-z]:[^/]').hasMatch(candidate)
+        ? '${candidate.substring(0, 2)}/${candidate.substring(2)}'
+        : candidate;
+    final padded = '$matchBase/';
+    for (final segment in sensitiveSegments) {
+      if (padded.contains(segment)) return true;
+    }
+
+    // Block BaoCode mobile identity file regardless of custom data dir layout.
+    if (matchBase.endsWith('/mobile.json') &&
+        (matchBase.contains('/state/') || matchBase.contains('baocode'))) {
+      return true;
+    }
+
+    const sensitiveSuffixes = [
+      '/.docker/config.json',
+      '/.netrc',
+      '/.git-credentials',
+      '/.npmrc',
+      '/.pypirc',
+      '/.claude/.credentials.json',
+      '/.codex/auth.json',
+      '/gh/hosts.yml',
+      '/cookies.sqlite',
+      '/cookies.binarycookies',
+      '/config-dir.json',
+    ];
+    for (final suffix in sensitiveSuffixes) {
+      if (candidate.endsWith(suffix)) return true;
+    }
+
+    const exactSystemFiles = {
+      '/etc/shadow',
+      '/etc/gshadow',
+      '/etc/master.passwd',
+      '/etc/sudoers',
+      '/private/etc/shadow',
+      '/private/etc/gshadow',
+      '/private/etc/master.passwd',
+      '/private/etc/sudoers',
+    };
+    if (exactSystemFiles.contains(candidate)) return true;
+    if (RegExp(r'^/proc/[^/]+/environ$').hasMatch(candidate)) return true;
+
+    const browserDirs = [
+      '/google/chrome/',
+      '/chromium/',
+      '/microsoft/edge/',
+      '/brave-browser/',
+      '/mozilla/firefox/',
+      '/safari/',
+      '/arc/',
+    ];
+    const browserFiles = [
+      '/cookies',
+      '/login data',
+      '/key4.db',
+      '/logins.json',
+      '/web data',
+    ];
+    if (browserDirs.any(candidate.contains) &&
+        browserFiles.any(candidate.endsWith)) {
+      return true;
+    }
+    return false;
   }
 
   /// The folders [project]'s files are in, each with the name the phone
@@ -2027,6 +2479,7 @@ class WorkspaceBridge {
           repository: repository,
           path: path,
           group: group,
+          sensitive: isSensitiveExternalPath,
         ),
       (LinkMethods.desktopTaskOutput, {'task': final String task}) =>
         await _desktopTaskOutput(thread, task, params['have']),
@@ -2080,6 +2533,8 @@ class WorkspaceBridge {
             'cw',
             'cw1',
             'rt',
+            'ut',
+            'usd',
             'qc',
             'ru',
             'sr',
@@ -2162,6 +2617,7 @@ class WorkspaceBridge {
       path: path,
       stat: params['stat'] == true,
       encodeImage: _encodeBytesAsync,
+      sensitive: isSensitiveExternalPath,
     );
     checkFollow();
     final currentRoots = rootsOf().toSet();
@@ -2181,6 +2637,7 @@ class WorkspaceBridge {
     String? full;
     String? text;
     for (final candidate in _candidates(project, path)) {
+      if (await _isSensitiveCandidate(files, candidate)) continue;
       try {
         text = await files.read(candidate);
         full = candidate;
@@ -2292,6 +2749,20 @@ class WorkspaceBridge {
     };
   }
 
+  /// Whether [answer] is one [request]'s card here could give: each question
+  /// picked for or all skipped, always allowed only where the agent offers it.
+  static bool _answers(InteractionRequest request, InteractionAnswer answer) =>
+      switch ((request, answer)) {
+        (QuestionRequest(:final questions), final QuestionAnswer answer) =>
+          answer.skipped || answer.picks.length == questions.length,
+        (
+          ApprovalRequest(:final alwaysAllowLabel),
+          ApprovalAnswer(:final decision),
+        ) =>
+          decision != ApprovalDecision.allowAlways || alwaysAllowLabel != null,
+        _ => false,
+      };
+
   static bool _choose(ChatSession session, String kind, String id) {
     final KernelChoice? choice = switch (kind) {
       'model' => session.models,
@@ -2332,9 +2803,14 @@ class _Follow {
     this.quota,
     this.acks = false,
     this.maxInFlight = 2,
+    this.historyWaitTimeout = const Duration(seconds: 15),
+    this.hasPushToken,
     this.desktop = false,
     this.branchOf,
-  });
+    bool attached = false,
+  }) {
+    _attached = attached;
+  }
 
   final String id;
   final ChatSession session;
@@ -2342,6 +2818,13 @@ class _Follow {
   final Duration throttle;
   final bool acks;
   final int maxInFlight;
+  final Duration historyWaitTimeout;
+  final bool Function()? hasPushToken;
+
+  /// Milliseconds spent waiting for [ChatSession.loadingHistory] on open.
+  int waitedHistoryMs = 0;
+
+  /// Followed by another computer ([WorkspaceBridge.desktop]).
   final bool desktop;
   final String? Function(String? workPath)? branchOf;
 
@@ -2363,6 +2846,8 @@ class _Follow {
     quota: quota,
     acks: acks,
     maxInFlight: maxInFlight,
+    historyWaitTimeout: historyWaitTimeout,
+    hasPushToken: hasPushToken,
     desktop: desktop,
     branchOf: branchOf,
   );
@@ -2447,10 +2932,32 @@ class _Follow {
   DateTime? _lastSent;
   bool _attached = false;
   bool _listening = false;
+  bool _away = false;
+  bool _pendingFull = false;
   bool _disposed = false;
   Future<void>? _preparing;
+  Completer<void>? _historyWaiter;
 
-  bool get _paused => _sending || (acks && _seq - _acked >= maxInFlight);
+  bool get isAttached => _attached;
+
+  /// Transfers ownership of the session attachment to a replacement [_Follow]
+  /// so disposing the old one does not drop [_views] and release the CLI.
+  bool takeAttachment() {
+    if (!_attached) return false;
+    _attached = false;
+    return true;
+  }
+
+  bool get _hasUrgentInteraction =>
+      _away &&
+      hasPushToken != null &&
+      !hasPushToken!() &&
+      session.pendingInteraction != null;
+
+  bool get _paused =>
+      (_away && !_hasUrgentInteraction) ||
+      _sending ||
+      (acks && _seq - _acked >= maxInFlight);
 
   /// Slims what follows the first update against what was sent (see
   /// [LinkSessionWire]).
@@ -2460,18 +2967,97 @@ class _Follow {
   /// [_update] when it was sent.
   Object? _before;
 
-  void _attach() {
-    if (_attached) return;
+  /// Activates the underlying session (starting its kernel process and review
+  /// watcher) once the phone actually interacts with it rather than merely
+  /// browsing history.
+  void activate() {
+    if (_attached || _disposed) return;
     _attached = true;
     session.attach();
+  }
+
+  /// Defers emitting the initial full snapshot until the phone returns from
+  /// [setAway](false), avoiding consuming the [_slimmer] baseline while away.
+  void deferFull() {
+    _away = true;
+    _pendingFull = true;
+    _dirty = true;
+    _prependedSeen = session.prependedCount;
+    if (window case final window?) {
+      _from = math.max(0, session.itemCount - window);
+    }
+    _listen();
+  }
+
+  void setAway(bool away) {
+    if (_disposed || _away == away) return;
+    _away = away;
+    if (away) {
+      if (_timer != null) {
+        _timer?.cancel();
+        _timer = null;
+        _dirty = true;
+      }
+      return;
+    }
+    _timer?.cancel();
+    _timer = null;
+    if (_sending) {
+      _dirty = true;
+      return;
+    }
+    if (_pendingFull) {
+      if (!_paused) {
+        _dirty = false;
+        unawaited(_flushAsync());
+      } else {
+        _dirty = true;
+      }
+      return;
+    }
+    if (_dirty && !_paused) {
+      _dirty = false;
+      _schedule();
+    }
+  }
+
+  Future<void> _waitForHistory() async {
+    if (!session.loadingHistory || _disposed) return;
+    final sw = Stopwatch()..start();
+    final waiter = Completer<void>();
+    _historyWaiter = waiter;
+    void onSession() {
+      if ((!session.loadingHistory || _disposed) && !waiter.isCompleted) {
+        waiter.complete();
+      }
+    }
+
+    final timer = Timer(historyWaitTimeout, () {
+      if (!waiter.isCompleted) waiter.complete();
+    });
+    session.addListener(onSession);
+    try {
+      if (session.loadingHistory && !_disposed) {
+        await waiter.future;
+      }
+    } finally {
+      timer.cancel();
+      session.removeListener(onSession);
+      if (identical(_historyWaiter, waiter)) _historyWaiter = null;
+      waitedHistoryMs = sw.elapsedMilliseconds;
+    }
   }
 
   void _listen() {
     if (_listening || _disposed) return;
     _listening = true;
     session.addListener(_sessionChanged);
-    quota?.changes.addListener(_quotaChanged);
-    _refreshQuota();
+    if (quota case final quota?) {
+      quota.changes.addListener(_changed);
+      _quotaModel = session.selected(KernelChoiceKind.model);
+      // Not known, or old: nothing on the desktop may be asking now.
+      unawaited(quota.refresh(session, force: false).catchError((_) {}));
+    }
     if (branchOf case final read?) {
       final workPath = _workPath = AgentWorkPath(session);
       _branch = read(workPath.path ?? session.root);
@@ -2496,50 +3082,15 @@ class _Follow {
   }
 
   String? _quotaModel;
-  QoderEdition? _quotaEdition;
-  int _quotaTurn = 0;
-  Timer? _qoderPoll;
-
-  void _refreshQuota() {
-    if (quota case final quota?) {
-      _quotaModel = session.selected(KernelChoiceKind.model);
-      _quotaTurn = session.lastTurnEndSeq;
-      _quotaEdition = desktop ? quota.qoderEditionOf(session) : null;
-      _qoderPoll?.cancel();
-      _qoderPoll = switch (_quotaEdition) {
-        final edition? => Timer.periodic(const Duration(minutes: 1), (_) {
-          // Check the shared cache while followed; only query when stale.
-          unawaited(quota.qoder.refresh(edition));
-        }),
-        _ => null,
-      };
-      // Not known, or old: no local conversation view may be asking now.
-      unawaited(
-        quota
-            .refresh(session, force: false, includeQoder: desktop)
-            .catchError((_) {}),
-      );
-    }
-  }
-
-  void _quotaChanged() {
-    if (desktop && _quotaEdition != quota?.qoderEditionOf(session)) {
-      _refreshQuota();
-    }
-    _changed();
-  }
 
   void _sessionChanged() {
-    if (quota case final quota?) {
-      if (_quotaModel != session.selected(KernelChoiceKind.model)) {
-        _refreshQuota();
-      } else if (_quotaTurn != session.lastTurnEndSeq) {
-        _quotaTurn = session.lastTurnEndSeq;
-        if (_quotaEdition case final edition?) {
-          unawaited(
-            quota.qoder.refresh(edition, age: const Duration(seconds: 30)),
-          );
-        }
+    // Another computer shows the quota of the model in effect, picked here
+    // or there.
+    if (desktop) {
+      final model = session.selected(KernelChoiceKind.model);
+      if (quota case final quota? when _quotaModel != model) {
+        _quotaModel = model;
+        unawaited(quota.refresh(session, force: false).catchError((_) {}));
       }
     }
     _changed();
@@ -2554,7 +3105,6 @@ class _Follow {
     if (window case final window?) {
       _from = math.max(0, session.itemCount - window);
     }
-    _attach();
     _listen();
     if (_had(have) case (:final from, :final same)) {
       _from = from;
@@ -2568,10 +3118,12 @@ class _Follow {
     return _slimmer.encode(_update(full: true)!, full: true);
   }
 
-  /// Async [start] for [LinkMethods.open]: pre-warms large uncached image
+  /// Async [start] for [LinkMethods.open]: waits for cold history replay to
+  /// finish before [have] matching, then pre-warms large uncached image
   /// base64 and heavy [have] digests / slimming off the UI isolate while
   /// holding [_sending] and [_preparing], so no delta or [earlier] call can
   /// interleave or race on [_slimmer] before the initial response returns.
+  /// Read-only browsing does not call [ChatSession.attach] (no CLI cold start).
   Future<Map<String, Object?>> startAsync({
     List<String> have = const [],
   }) async {
@@ -2580,7 +3132,8 @@ class _Follow {
     final preparing = Completer<void>();
     _preparing = preparing.future;
     try {
-      _attach();
+      await _waitForHistory();
+      if (_disposed) return const {};
       final total = session.itemCount;
       final cap = window;
       final lowest = have.isNotEmpty
@@ -2859,14 +3412,26 @@ class _Follow {
     final preparing = Completer<void>();
     _preparing = preparing.future;
     try {
+      final isPendingFull = _pendingFull;
+      if (isPendingFull) {
+        _pendingFull = false;
+        _sent = const [];
+        _sentEncoded = const [];
+        _restSent = null;
+        _slimmer = LinkSessionSlimmer();
+        _prependedSeen = session.prependedCount;
+        if (window case final window?) {
+          _from = math.max(0, session.itemCount - window);
+        }
+      }
       final uncached = _uncachedPendingImages();
       if (uncached.isNotEmpty) {
         await _base64Cache.warm(uncached);
         if (_disposed) return;
       }
-      final update = _update();
+      final update = _update(full: isPendingFull);
       if (update == null) return;
-      final full = update.start == 0 && _wasFull;
+      final full = isPendingFull || (update.start == 0 && _wasFull);
       final wire = await _slimEncode(
         update,
         full: full,
@@ -2937,7 +3502,7 @@ class _Follow {
         : _from > 0 || session.hasEarlierHistory || session.loadingEarlier;
     final goal = _goal(session.goal);
     final context = _context(session.context);
-    final quota = this.quota?.of(session, includeQoder: desktop);
+    final quota = this.quota?.of(session);
     final queued = session.canQueue
         ? [
             for (final (id, item) in session.queued)
@@ -3142,15 +3707,7 @@ class _Follow {
           final choice? => LinkChoice(
             kind: kind,
             selected: choice.selected.id,
-            options: [
-              for (final option in choice.options)
-                _option(
-                  option,
-                  qoderFactor: desktop && kind == 'model'
-                      ? quota?.modelFactor(session, option.id)
-                      : null,
-                ),
-            ],
+            options: [for (final option in choice.options) _option(option)],
             kernel: kernel,
           ),
           null => null,
@@ -3159,7 +3716,12 @@ class _Follow {
     return [
       ?of('model', model),
       ?of('mode', session.modes),
-      ?of('permission', session.permissions, kernel: session.kernel.id),
+      // Named so another computer can say its options in its own words.
+      ?of(
+        'permission',
+        session.permissions,
+        kernel: desktop ? session.kernel.id : null,
+      ),
       if (model != null)
         for (final setting in session.modelSettings(model.selected.id))
           if (setting.kind case final kind?)
@@ -3171,28 +3733,28 @@ class _Follow {
     ];
   }
 
-  static LinkOption _option(KernelOption option, {num? qoderFactor}) =>
-      LinkOption(
-        id: option.id,
-        label: option.label,
-        description: option.description,
-        group: option.group?.id,
-        groupLabel: option.group?.label,
-        caution: option.caution,
-        qoderFactor: qoderFactor,
-      );
+  static LinkOption _option(KernelOption option) => LinkOption(
+    id: option.id,
+    label: option.label,
+    description: option.description,
+    group: option.group?.id,
+    groupLabel: option.group?.label,
+    caution: option.caution,
+  );
 
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     _timer?.cancel();
-    _qoderPoll?.cancel();
+    if (_historyWaiter case final waiter? when !waiter.isCompleted) {
+      waiter.complete();
+    }
     _branchPoll?.cancel();
     _workPath?.dispose();
     if (_listening) {
       _listening = false;
       session.removeListener(_sessionChanged);
-      quota?.changes.removeListener(_quotaChanged);
+      quota?.changes.removeListener(_changed);
     }
     if (_attached) {
       _attached = false;
@@ -3215,11 +3777,11 @@ final _base64Cache = _Base64Cache();
 final _placeholderImage = ImageAttachment(bytes: Uint8List(0), mediaType: '');
 const _placeholderChild = LiveStatusItem('');
 
-/// Bounded weak-keyed base64 cache for immutable pictures: avoids repeating
-/// [base64Encode] across updates/reopens while automatically letting GC
-/// reclaim closed conversations' pictures and capping active memory. By the
-/// picture ([PictureBytes]), its bytes being in memory only while used; by
-/// the bytes themselves for those of no conversation.
+/// Bounded weak-keyed base64 cache: avoids repeating [base64Encode] across
+/// updates/reopens while automatically letting GC reclaim closed
+/// conversations' pictures and capping active memory. A conversation's are
+/// keyed by the picture ([PictureBytes]), its bytes being in memory only
+/// while used; others by the bytes themselves.
 class _Base64Cache {
   static const _maxEntries = 64;
   static const _maxChars = 24 * 1024 * 1024;
@@ -3235,8 +3797,10 @@ class _Base64Cache {
   String encodeSync(PictureBytes picture) {
     if (_entries[picture] case final cached?) return cached;
     encodeCount++;
-    final encoded = base64Encode(picture.now);
-    _store(picture, encoded);
+    final bytes = picture.now;
+    final encoded = base64Encode(bytes);
+    // One that could not be read is asked for again, not kept empty.
+    if (bytes.isNotEmpty) _store(picture, encoded);
     return encoded;
   }
 
@@ -3254,9 +3818,12 @@ class _Base64Cache {
     var totalBytes = 0;
     for (final picture in pictures) {
       if (_entries[picture] != null) continue;
+      // Read back off the UI thread where it went to a file.
+      final bytes = picture.inMemory ?? await picture.load();
+      if (bytes.isEmpty) continue;
       uncached.add(picture);
-      missing.add(picture.inMemory ?? await picture.load());
-      totalBytes += picture.length;
+      missing.add(bytes);
+      totalBytes += bytes.length;
     }
     if (missing.isEmpty) return;
     encodeCount += missing.length;
@@ -3272,10 +3839,10 @@ class _Base64Cache {
     }
   }
 
-  void _store(Object picture, String encoded) {
-    if (_entries[picture] != null || encoded.length > _maxSingleChars) return;
-    _entries[picture] = encoded;
-    _order.addLast((WeakReference(picture), encoded.length));
+  void _store(Object key, String encoded) {
+    if (_entries[key] != null || encoded.length > _maxSingleChars) return;
+    _entries[key] = encoded;
+    _order.addLast((WeakReference(key), encoded.length));
     _chars += encoded.length;
     while (_order.length > _maxEntries || _chars > _maxChars) {
       final (ref, length) = _order.removeFirst();
@@ -3489,6 +4056,43 @@ bool _jsonEquals(Object? a, Object? b) {
   return a == b;
 }
 
+/// Bounded JSON byte-size estimator used only when [EventLog.current] is
+/// enabled, avoiding full-tree walks on large payloads.
+int _estimateJsonSizeBounded(
+  Object? value, {
+  int limit = 4 * 1024 * 1024,
+  int maxNodes = 2000,
+}) {
+  final visited = [0];
+  int walk(Object? node, int remaining) {
+    if (remaining <= 0 || visited[0] >= maxNodes) return 0;
+    visited[0]++;
+    if (node == null || node is bool) return 5;
+    if (node is num) return 8;
+    if (node is String) return node.length + 2;
+    var total = 2;
+    if (node is List) {
+      for (final element in node) {
+        total += walk(element, remaining - total) + 1;
+        if (total >= remaining || visited[0] >= maxNodes) return total;
+      }
+      return total;
+    }
+    if (node is Map) {
+      for (final MapEntry(:key, :value) in node.entries) {
+        total += (key is String ? key.length + 3 : 8);
+        if (total >= remaining || visited[0] >= maxNodes) return total;
+        total += walk(value, remaining - total) + 1;
+        if (total >= remaining || visited[0] >= maxNodes) return total;
+      }
+      return total;
+    }
+    return 16;
+  }
+
+  return walk(value, limit);
+}
+
 /// Rough serialized size of JSON-shaped [value], stopping once [limit] is hit.
 int _estimateJsonSize(Object? value, {int limit = _isolateJsonThreshold}) {
   if (value == null || value is bool) return 5;
@@ -3560,14 +4164,21 @@ class OutputWatch {
   /// The end of what the phone has, to tell more added from it rewritten.
   String _end;
   bool _looking = false;
+  bool _away = false;
   bool _disposed = false;
 
+  void setAway(bool away) {
+    if (_disposed || _away == away) return;
+    _away = away;
+    if (!away) unawaited(_look());
+  }
+
   Future<void> _look() async {
-    if (_looking || _disposed) return;
+    if (_looking || _away || _disposed) return;
     _looking = true;
     try {
       final text = await read();
-      if (text == null || _disposed || text.length == _length) return;
+      if (text == null || _disposed || _away || text.length == _length) return;
       final follows =
           text.length > _length &&
           text.substring(_length - _end.length, _length) == _end;

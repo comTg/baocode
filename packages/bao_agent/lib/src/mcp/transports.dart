@@ -4,7 +4,7 @@ import 'dart:io';
 
 import '../api/sse.dart';
 import '../util/json.dart';
-import '../util/process_tree.dart';
+import '../util/processes.dart';
 import 'jsonrpc.dart';
 
 /// How an MCP server's messages travel.
@@ -30,14 +30,38 @@ class StdioTransport extends McpTransport {
     this.arguments = const [],
     this.environment = const {},
     this.workingDirectory,
-  });
+    Future<Process> Function(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+      bool includeParentEnvironment,
+      bool runInShell,
+    })?
+    startProcess,
+    WindowsChildJob? Function(int pid)? attachChildJob,
+  }) : _startProcess = startProcess ?? Process.start,
+       _attachChildJob = attachChildJob ?? WindowsChildJob.attach;
 
   final String command;
   final List<String> arguments;
   final Map<String, String> environment;
   final String? workingDirectory;
+  final Future<Process> Function(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment,
+    bool runInShell,
+  })
+  _startProcess;
+  final WindowsChildJob? Function(int pid) _attachChildJob;
 
   Process? _process;
+  WindowsChildJob? _childJob;
+  bool _closed = false;
+  Future<void>? _closing;
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
   final List<String> _stderr = [];
@@ -50,7 +74,8 @@ class StdioTransport extends McpTransport {
 
   @override
   Future<void> start() async {
-    final process = await Process.start(
+    if (_closed) throw const JsonRpcError('Transport closed');
+    final process = await _startProcess(
       command,
       arguments,
       environment: environment,
@@ -58,7 +83,37 @@ class StdioTransport extends McpTransport {
       workingDirectory: workingDirectory,
       runInShell: Platform.isWindows,
     );
+    final childJob = _attachChildJob(process.pid);
+    if (childJob == null) {
+      trackManagedChildProcess(process.pid);
+    }
+    if (_closed) {
+      // Closed while Process.start was in flight: snapshot descendants before
+      // closing stdin so a launcher (e.g. `npx`/`sh`) exiting on EOF cannot
+      // orphan grandchildren, terminate any Windows child job atomically, close
+      // stdin with a strict bound, and force-kill the process tree.
+      final snapshot = snapshotProcessTreeSync(process.pid);
+      childJob?.terminateAndClose();
+      try {
+        await process.stdin
+            .close()
+            .timeout(const Duration(milliseconds: 500))
+            .catchError((Object _) {});
+      } on Object {
+        // Gone already.
+      }
+      await killTree(
+        process.pid,
+        force: true,
+        exited: process.exitCode.then<void>((_) {}),
+        initialSnapshot: snapshot,
+        childJob: childJob,
+      );
+      if (!_messages.isClosed) unawaited(_messages.close());
+      throw const JsonRpcError('Transport closed');
+    }
     _process = process;
+    _childJob = childJob;
     process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -89,6 +144,10 @@ class StdioTransport extends McpTransport {
     unawaited(
       process.exitCode.then((code) {
         if (code != 0) _note('Process exited with code $code');
+        if (identical(_childJob, childJob)) {
+          _childJob = null;
+          childJob?.close();
+        }
       }),
     );
   }
@@ -101,23 +160,48 @@ class StdioTransport extends McpTransport {
   @override
   Future<void> send(Map<String, Object?> message) async {
     final process = _process;
-    if (process == null) throw const JsonRpcError('Not started');
+    if (process == null || _closed) throw const JsonRpcError('Not started');
     process.stdin.writeln(jsonEncode(message));
   }
 
   @override
-  Future<void> close() async {
+  Future<void> close() {
+    _closed = true;
+    return _closing ??= _closeImpl();
+  }
+
+  Future<void> _closeImpl() async {
     final process = _process;
+    final childJob = _childJob;
     _process = null;
-    if (process == null) return;
-    // With what it started: `npx` ends as its input does, and may leave the
-    // server it runs.
-    await ProcessTree.stop(
-      process.pid,
-      exited: process.exitCode,
-      ask: () => unawaited(process.stdin.close().catchError((Object _) {})),
-      patience: const Duration(seconds: 2),
+    _childJob = null;
+    if (process == null) {
+      childJob?.terminateAndClose();
+      if (!_messages.isClosed) unawaited(_messages.close());
+      return;
+    }
+    // Snapshot descendants before closing stdin so an MCP launcher (e.g.
+    // `npx` or `cmd.exe`) exiting quickly cannot orphan its `node` server.
+    final snapshot = snapshotProcessTreeSync(process.pid);
+    try {
+      await process.stdin.close();
+    } on Object {
+      // Gone already.
+    }
+    final exited = await process.exitCode.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => -1,
     );
+    childJob?.terminateAndClose();
+    if (exited == -1 || !snapshot.isEmpty) {
+      await killTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        initialSnapshot: snapshot,
+        childJob: childJob,
+      );
+    }
+    if (!_messages.isClosed) unawaited(_messages.close());
   }
 }
 
@@ -135,7 +219,20 @@ class McpUnauthorized implements Exception {
   final Uri? resourceMetadata;
 
   @override
-  String toString() => 'Authentication required for $url';
+  String toString() {
+    final safe = url.pathSegments.length >= 2 && url.pathSegments.first == 'mcp'
+        ? '${url.scheme}://${url.host}${url.hasPort ? ':${url.port}' : ''}'
+              '/mcp/[REDACTED]'
+        : url
+              .replace(
+                userInfo: '',
+                query: url.hasQuery ? '' : null,
+                fragment: null,
+              )
+              .toString()
+              .replaceFirst(RegExp(r'\?$'), '');
+    return 'Authentication required for $safe';
+  }
 }
 
 HttpClient _httpClient(
@@ -143,20 +240,18 @@ HttpClient _httpClient(
   Duration connectionTimeout = const Duration(seconds: 30),
 }) => HttpClient()
   ..connectionTimeout = connectionTimeout
-  ..findProxy = (url) =>
-      HttpClient.findProxyFromEnvironment(url, environment: environment);
+  ..findProxy = (url) {
+    final host = url.host.toLowerCase();
+    if (host == '127.0.0.1' || host == 'localhost' || host == '::1') {
+      return 'DIRECT';
+    }
+    return HttpClient.findProxyFromEnvironment(url, environment: environment);
+  };
 
 Future<void> _drainBounded(
   HttpClientResponse response, {
   Duration timeout = const Duration(seconds: 5),
-}) async {
-  final sub = response.listen(null);
-  try {
-    await sub.asFuture<void>().timeout(timeout);
-  } on TimeoutException {
-    unawaited(sub.cancel().catchError((_) {}));
-  }
-}
+}) => response.drain<void>().timeout(timeout, onTimeout: () {});
 
 Future<String> _readTextBounded(
   HttpClientResponse response, {
@@ -207,8 +302,8 @@ class StreamableHttpTransport extends McpTransport {
     this.environment = const {},
     this.requestTimeout = const Duration(seconds: 60),
     this.streamIdleTimeout = const Duration(seconds: 120),
-    this.toolRequestTimeout = const Duration(milliseconds: 100000000),
-  });
+    Map<String, String> oneShotInitHeaders = const {},
+  }) : _oneShotInitHeaders = Map<String, String>.of(oneShotInitHeaders);
 
   final Uri url;
   final Map<String, String> headers;
@@ -216,7 +311,7 @@ class StreamableHttpTransport extends McpTransport {
   final Map<String, String> environment;
   final Duration requestTimeout;
   final Duration streamIdleTimeout;
-  final Duration toolRequestTimeout;
+  final Map<String, String> _oneShotInitHeaders;
 
   late final HttpClient _client = _httpClient(
     environment,
@@ -241,26 +336,18 @@ class StreamableHttpTransport extends McpTransport {
 
   @override
   Future<void> send(Map<String, Object?> message) async {
-    final timeout = message['method'] == 'tools/call'
-        ? toolRequestTimeout
-        : requestTimeout;
     final watch = Stopwatch()..start();
     Duration remaining() {
-      final left = timeout - watch.elapsed;
+      final left = requestTimeout - watch.elapsed;
       return left > Duration.zero ? left : const Duration(milliseconds: 1);
     }
 
-    // Authenticate before opening a socket: stalled auth must not strand a
-    // request in the shared connection pool.
-    final authHeaders = auth == null
-        ? const <String, String>{}
-        : await auth!().timeout(remaining());
     final HttpClientRequest request;
     try {
       request = await _client.postUrl(url).timeout(remaining());
     } on TimeoutException {
       throw JsonRpcError(
-        'MCP HTTP request to ${url.host} timed out after ${timeout.inSeconds}s',
+        'MCP HTTP request to ${url.host} timed out after ${requestTimeout.inSeconds}s',
       );
     }
     request.headers
@@ -269,7 +356,19 @@ class StreamableHttpTransport extends McpTransport {
     for (final MapEntry(:key, :value) in headers.entries) {
       request.headers.set(key, value);
     }
-    authHeaders.forEach(request.headers.set);
+    if (message['method'] == 'initialize' && _oneShotInitHeaders.isNotEmpty) {
+      for (final MapEntry(:key, :value) in _oneShotInitHeaders.entries) {
+        request.headers.set(key, value);
+      }
+      _oneShotInitHeaders.clear();
+    }
+    if (auth case final auth?) {
+      for (final MapEntry(:key, :value) in (await auth().timeout(
+        remaining(),
+      )).entries) {
+        request.headers.set(key, value);
+      }
+    }
     if (_sessionId case final id?) request.headers.set('mcp-session-id', id);
     if (_protocolVersion case final version?) {
       request.headers.set('mcp-protocol-version', version);
@@ -285,12 +384,12 @@ class StreamableHttpTransport extends McpTransport {
         remaining(),
         onTimeout: () {
           request.abort(TimeoutException('MCP HTTP request timed out'));
-          throw TimeoutException('MCP HTTP request timed out', timeout);
+          throw TimeoutException('MCP HTTP request timed out', requestTimeout);
         },
       );
     } on TimeoutException {
       throw JsonRpcError(
-        'MCP HTTP response from ${url.host} timed out after ${timeout.inSeconds}s',
+        'MCP HTTP response from ${url.host} timed out after ${requestTimeout.inSeconds}s',
       );
     }
     if (response.headers.value('mcp-session-id') case final id?) {
@@ -319,14 +418,7 @@ class StreamableHttpTransport extends McpTransport {
     }
     final type = response.headers.contentType?.mimeType ?? '';
     if (type == 'text/event-stream') {
-      _pumpSseResponse(
-        response,
-        requestId: message['id'],
-        // A tool can legitimately run for a long time before producing its
-        // first (or only) reply. Keep its existing JSON-RPC timeout and detect
-        // disconnects, but don't impose a model-style silence deadline.
-        watchIdle: message['method'] != 'tools/call',
-      );
+      _pumpSseResponse(response, requestId: message['id']);
       return;
     }
     final body = await _readTextBounded(
@@ -349,11 +441,7 @@ class StreamableHttpTransport extends McpTransport {
   /// stream stalls, errors, or closes before delivering a reply for
   /// [requestId], emits a synthetic JSON-RPC error so [JsonRpcPeer] fails
   /// immediately instead of hanging until `MCP_TOOL_TIMEOUT`.
-  void _pumpSseResponse(
-    HttpClientResponse response, {
-    Object? requestId,
-    required bool watchIdle,
-  }) {
+  void _pumpSseResponse(HttpClientResponse response, {Object? requestId}) {
     var answered = false;
     StreamSubscription<SseEvent>? sub;
     Timer? idle;
@@ -386,7 +474,6 @@ class StreamableHttpTransport extends McpTransport {
     }
 
     void arm() {
-      if (!watchIdle) return;
       clearTimer();
       final timer = Timer(streamIdleTimeout, () {
         clearTimer();
@@ -405,8 +492,8 @@ class StreamableHttpTransport extends McpTransport {
         .transform(const SseDecoder())
         .listen(
           (event) {
-            if (event.json case final data? when data['jsonrpc'] == '2.0') {
-              arm();
+            arm();
+            if (event.json case final data?) {
               if (requestId != null &&
                   data['id'] != null &&
                   '${data['id']}' == '$requestId' &&
@@ -476,7 +563,6 @@ class SseTransport extends McpTransport {
     this.auth,
     this.environment = const {},
     this.requestTimeout = const Duration(seconds: 30),
-    this.toolRequestTimeout = const Duration(milliseconds: 100000000),
   });
 
   final Uri url;
@@ -484,7 +570,6 @@ class SseTransport extends McpTransport {
   final HeaderSource? auth;
   final Map<String, String> environment;
   final Duration requestTimeout;
-  final Duration toolRequestTimeout;
 
   late final HttpClient _client = _httpClient(
     environment,
@@ -515,7 +600,6 @@ class SseTransport extends McpTransport {
       return left > Duration.zero ? left : const Duration(milliseconds: 1);
     }
 
-    final requestHeaders = await _headers();
     final HttpClientRequest request;
     try {
       request = await _client.getUrl(url).timeout(remaining());
@@ -525,7 +609,7 @@ class SseTransport extends McpTransport {
       );
     }
     request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
-    for (final MapEntry(:key, :value) in requestHeaders.entries) {
+    for (final MapEntry(:key, :value) in (await _headers()).entries) {
       request.headers.set(key, value);
     }
     final HttpClientResponse response;
@@ -598,26 +682,22 @@ class SseTransport extends McpTransport {
   Future<void> send(Map<String, Object?> message) async {
     final endpoint = _endpoint;
     if (endpoint == null) throw const JsonRpcError('Not connected');
-    final timeout = message['method'] == 'tools/call'
-        ? toolRequestTimeout
-        : requestTimeout;
     final watch = Stopwatch()..start();
     Duration remaining() {
-      final left = timeout - watch.elapsed;
+      final left = requestTimeout - watch.elapsed;
       return left > Duration.zero ? left : const Duration(milliseconds: 1);
     }
 
-    final requestHeaders = await _headers();
     final HttpClientRequest request;
     try {
       request = await _client.postUrl(endpoint).timeout(remaining());
     } on TimeoutException {
       throw JsonRpcError(
-        'MCP SSE POST to ${endpoint.host} timed out after ${timeout.inSeconds}s',
+        'MCP SSE POST to ${endpoint.host} timed out after ${requestTimeout.inSeconds}s',
       );
     }
     request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-    for (final MapEntry(:key, :value) in requestHeaders.entries) {
+    for (final MapEntry(:key, :value) in (await _headers()).entries) {
       request.headers.set(key, value);
     }
     request.add(utf8.encode(jsonEncode(message)));
@@ -627,12 +707,12 @@ class SseTransport extends McpTransport {
         remaining(),
         onTimeout: () {
           request.abort(TimeoutException('MCP SSE POST timed out'));
-          throw TimeoutException('MCP SSE POST timed out', timeout);
+          throw TimeoutException('MCP SSE POST timed out', requestTimeout);
         },
       );
     } on TimeoutException {
       throw JsonRpcError(
-        'MCP SSE POST response from ${endpoint.host} timed out after ${timeout.inSeconds}s',
+        'MCP SSE POST response from ${endpoint.host} timed out after ${requestTimeout.inSeconds}s',
       );
     }
     await _drainBounded(response);

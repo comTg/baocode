@@ -100,8 +100,11 @@ class _LinkedSidePanelRailState extends State<LinkedSidePanelRail> {
       sections: linkedPanelSections(widget.tools),
       onSelect: widget.onSelect,
       terminalLabel: context.l10n.desktopLinkTaskOutput,
-      changes: snapshot.data ?? 0,
-      running: _commands,
+      count: (section) => switch (section) {
+        SidePanelSection.changes => snapshot.data ?? 0,
+        SidePanelSection.terminal => _commands,
+        _ => 0,
+      },
     ),
   );
 }
@@ -431,7 +434,11 @@ class _LinkedTaskLogState extends State<_LinkedTaskLog> {
         _again = false;
         unawaited(_read());
       } else if (mounted && _running && widget.task.output) {
-        _next = Timer(const Duration(seconds: 1), () => unawaited(_read()));
+        _next = Timer(const Duration(seconds: 1), () {
+          // How long it has run, whether or not it printed more.
+          setState(() {});
+          unawaited(_read());
+        });
       }
     }
   }
@@ -454,10 +461,12 @@ class _LinkedTaskLogState extends State<_LinkedTaskLog> {
       children: [
         _LinkedSectionNote(switch (task.status) {
           'running' => l10n.stripRunningElapsed(
-            DateTime.now()
-                .difference(task.startedAt)
-                .inSeconds
-                .clamp(0, 1 << 31),
+            AgentStep.formatDuration(switch (DateTime.now().difference(
+              task.startedAt,
+            )) {
+              final elapsed when !elapsed.isNegative => elapsed,
+              _ => Duration.zero,
+            }, l10n: l10n),
           ),
           'succeeded' => l10n.sidePanelTaskCompleted,
           'failed' => l10n.sidePanelTaskFailed,

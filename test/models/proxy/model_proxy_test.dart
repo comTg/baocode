@@ -180,6 +180,85 @@ void main() {
     expect(upstream.requests, isEmpty);
   });
 
+  test("capMaxTokens caps what was asked over the model's most, and "
+      "brings a thinking budget under it", () {
+    final model = ProviderModel(id: 'm', maxOutputTokens: 2000);
+    // Over it: comes down to the cap, the thinking budget with it, copying
+    // the thinking map so extra fields stay and the original is untouched.
+    final originalThinking = <String, Object?>{
+      'type': 'enabled',
+      'budget_tokens': 3000,
+      'display': 'summarized',
+    };
+    final big = {'max_tokens': 4000, 'thinking': originalThinking};
+    capMaxTokens(big, model);
+    expect(big, {
+      'max_tokens': 2000,
+      'thinking': {
+        'type': 'enabled',
+        'budget_tokens': 1999,
+        'display': 'summarized',
+      },
+    });
+    expect(originalThinking['budget_tokens'], 3000);
+    expect(identical(big['thinking'], originalThinking), isFalse);
+    // A cap of 1024: no thinking within it (the API wants at least 1024
+    // and below the cap, so none is left).
+    final tight = {
+      'max_tokens': 2000,
+      'thinking': {'type': 'enabled', 'budget_tokens': 1500},
+    };
+    capMaxTokens(tight, const ProviderModel(id: 'm', maxOutputTokens: 1024));
+    expect(tight, {
+      'max_tokens': 1024,
+      'thinking': {'type': 'disabled'},
+    });
+    // Under it, or at none: as it came. A probe and a small ask are not
+    // cut.
+    final small = {'max_tokens': 400};
+    capMaxTokens(small, model);
+    expect(small, {'max_tokens': 400});
+    final probe = {'max_tokens': 1};
+    capMaxTokens(probe, model);
+    expect(probe, {'max_tokens': 1});
+    // None asked: the model's own default stands.
+    final none = <String, Object?>{};
+    capMaxTokens(none, model);
+    expect(none, isEmpty);
+    // No cap set: as it came.
+    final uncapped = {'max_tokens': 8000};
+    capMaxTokens(uncapped, const ProviderModel(id: 'm'));
+    expect(uncapped, {'max_tokens': 8000});
+    // Over the cap with a budget under it: the ask comes down, the
+    // budget stays (it is under what it may answer within).
+    final under = {
+      'max_tokens': 4000,
+      'thinking': {'type': 'enabled', 'budget_tokens': 1000},
+    };
+    capMaxTokens(under, model);
+    expect(under, {
+      'max_tokens': 2000,
+      'thinking': {'type': 'enabled', 'budget_tokens': 1000},
+    });
+    final off = {
+      'max_tokens': 4000,
+      'thinking': {'type': 'disabled'},
+    };
+    capMaxTokens(off, model);
+    expect(off, {
+      'max_tokens': 2000,
+      'thinking': {'type': 'disabled'},
+    });
+    // An explicit cap over the model's own: it says the last word.
+    final said = {'max_tokens': 3000};
+    capMaxTokens(said, model, maxOutputTokens: 500);
+    expect(said, {'max_tokens': 500});
+    // A non-positive cap: none, as it came.
+    final zero = {'max_tokens': 3000};
+    capMaxTokens(zero, model, maxOutputTokens: 0);
+    expect(zero, {'max_tokens': 3000});
+  });
+
   test('an image is estimated as one, not as its base64', () {
     Map<String, Object?> screenshot(String data) => {
       'messages': [
@@ -377,6 +456,142 @@ void main() {
     );
   });
 
+  test('suffix-less proxied requests honor output_config.effort and respect '
+      'thinking disabled and explicit suffix priority', () async {
+    upstream.reply = (_) => (
+      200,
+      [
+        'data: {"id":"c","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}',
+        'data: [DONE]',
+      ],
+    );
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'stream': true,
+        'output_config': {'effort': 'high'},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.last.body! as Map)['reasoning_effort'], 'high');
+
+    // Explicit suffix beats output_config.effort.
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5(low)',
+        'stream': true,
+        'output_config': {'effort': 'high'},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.last.body! as Map)['reasoning_effort'], 'low');
+
+    // Explicit thinking.type == 'disabled' suppresses output_config.effort.
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'stream': true,
+        'thinking': {'type': 'disabled'},
+        'output_config': {'effort': 'high'},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(
+      (upstream.requests.last.body! as Map).containsKey('reasoning_effort'),
+      isFalse,
+    );
+
+    // Model with empty effortLevels never receives reasoning_effort.
+    provider = provider.copyWith(
+      models: const [
+        ProviderModel(id: 'gpt-5'),
+        ProviderModel(id: 'no-effort', efforts: []),
+      ],
+    );
+    await post(
+      await messages(),
+      {
+        'model': 'no-effort',
+        'stream': true,
+        'output_config': {'effort': 'high'},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(
+      (upstream.requests.last.body! as Map).containsKey('reasoning_effort'),
+      isFalse,
+    );
+  });
+
+  test('resolveBodyEffort honors thinking budget only when enabled', () {
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'enabled', 'budget_tokens': 4000},
+        },
+        const ['low', 'medium', 'high'],
+        acceptThinkingBudget: false,
+      ),
+      '',
+    );
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'enabled', 'budget_tokens': 4000},
+        },
+        const ['low', 'medium', 'high'],
+        acceptThinkingBudget: true,
+      ),
+      'medium',
+    );
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'adaptive'},
+        },
+        const ['low', 'high'],
+        acceptThinkingBudget: true,
+      ),
+      'high',
+    );
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'disabled'},
+          'output_config': {'effort': 'high'},
+        },
+        const ['low', 'high'],
+        acceptThinkingBudget: true,
+      ),
+      '',
+    );
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'enabled', 'budget_tokens': 4000},
+        },
+        const [],
+        acceptThinkingBudget: true,
+      ),
+      '',
+    );
+  });
+
   test('an upstream\'s error goes back as Anthropic\'s, and is told', () async {
     upstream.reply = (_) => (401, ['{"error":{"message":"bad key"}}']);
     final answer = await post(
@@ -553,6 +768,79 @@ void main() {
     expect(body['max_output_tokens'], 4096);
   });
 
+  test('OpenAI Chat Completions and Responses: a request over the '
+      'model\'s most is capped, a small ask is not', () async {
+    // Chat Completions: capped, a summary ask left as it came.
+    provider = provider.copyWith(
+      models: [const ProviderModel(id: 'gpt-5', maxOutputTokens: 2000)],
+    );
+    upstream.reply = (_) => (200, const []);
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'max_tokens': 4000,
+        'stream': true,
+        'messages': [
+          {'role': 'user', 'content': 'write'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.single.body! as Map)['max_tokens'], 2000);
+    // Responses: the cap reaches `max_output_tokens` the same way.
+    provider = provider.copyWith(protocol: ProviderProtocol.openaiResponses);
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5(low)',
+        'max_tokens': 4096,
+        'stream': true,
+        'messages': [
+          {'role': 'user', 'content': 'summarize'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.last.body! as Map)['max_output_tokens'], 2000);
+    // A summary ask under the cap: not cut.
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5(low)',
+        'max_tokens': 400,
+        'stream': true,
+        'messages': [
+          {'role': 'user', 'content': 'summarize'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.last.body! as Map)['max_output_tokens'], 400);
+  });
+
+  test('a count of tokens is left as it came, over the model\'s most or '
+      'not', () async {
+    provider = provider.copyWith(
+      models: [const ProviderModel(id: 'gpt-5', maxOutputTokens: 2000)],
+    );
+    final answer = await post(
+      await messages('/count_tokens'),
+      {
+        'model': 'gpt-5',
+        'max_tokens': 8000,
+        'system': 'Be brief.',
+        'messages': [
+          {'role': 'user', 'content': 'hello there'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(answer.status, 200);
+    expect((jsonDecode(answer.text) as Map)['input_tokens'], isA<int>());
+    expect(upstream.requests, isEmpty);
+  });
+
   group('Fast mode', () {
     for (final fast in [false, true]) {
       test(
@@ -627,6 +915,160 @@ void main() {
         upstream.requests.single.body! as Map,
         isNot(contains('service_tier')),
       );
+    });
+
+    group('Magpie Messages', () {
+      late FakeUpstream magpieUpstream;
+      late ModelProxy magpieProxy;
+      late ModelProvider magpie;
+      late ModelProvider plainAnthropic;
+
+      setUp(() async {
+        magpieUpstream = await FakeUpstream.start();
+        final origin = Uri.parse(magpieUpstream.base).origin;
+        magpie = ModelProvider(
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: origin,
+          auth: ProviderAuth.bearer,
+          follows: 'magpie',
+          headers: const {'x-model': '{{ANTHROPIC_MODEL}}'},
+          models: const [
+            ProviderModel(id: 'codex/gpt-6.2-astra', fast: true),
+            ProviderModel(id: 'claude/claude-opus-5-5'),
+          ],
+        );
+        plainAnthropic = ModelProvider(
+          id: 'an',
+          name: 'Anthropic',
+          baseUrl: origin,
+          auth: ProviderAuth.apiKey,
+          models: const [ProviderModel(id: 'codex/gpt-6.2-astra', fast: true)],
+        );
+        magpieProxy = ModelProxy(
+          provider: (id) => {'magpie': magpie, 'an': plainAnthropic}[id],
+          key: (_) async => 'magpie-baocode',
+          onError: (_, error) => errors.add(error),
+          findProxy: (_) => 'DIRECT',
+          token: 'tok',
+        );
+      });
+
+      tearDown(() async {
+        await magpieProxy.close();
+        await magpieUpstream.close();
+      });
+
+      Future<Uri> urlFor(String id, [String path = '']) async => Uri.parse(
+        '${(await magpieProxy.endpoint(id)).baseUrl}/v1/messages$path',
+      );
+
+      test('injects speed: fast and strips (;fast) when Fast is on', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"id":"m1"}']);
+        final answer = await post(
+          await urlFor('magpie'),
+          {
+            'model': 'codex/gpt-6.2-astra(;fast)',
+            'max_tokens': 100,
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        expect(answer.status, 200);
+        final sent = magpieUpstream.requests.single;
+        expect(sent.path, '/v1/messages');
+        expect(sent.headers['x-model'], 'codex/gpt-6.2-astra');
+        final body = sent.body! as Map;
+        expect(body['model'], 'codex/gpt-6.2-astra');
+        expect(body['speed'], 'fast');
+      });
+
+      test('omits speed when Fast is off', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"id":"m1"}']);
+        await post(
+          await urlFor('magpie'),
+          {
+            'model': 'codex/gpt-6.2-astra',
+            'max_tokens': 100,
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        final body = magpieUpstream.requests.single.body! as Map;
+        expect(body['model'], 'codex/gpt-6.2-astra');
+        expect(body, isNot(contains('speed')));
+      });
+
+      test('preserves an explicit speed already in the request body', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"id":"m1"}']);
+        await post(
+          await urlFor('magpie'),
+          {
+            'model': 'codex/gpt-6.2-astra(;fast)',
+            'speed': 'standard',
+            'max_tokens': 100,
+            'messages': [],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        final body = magpieUpstream.requests.single.body! as Map;
+        expect(body['model'], 'codex/gpt-6.2-astra');
+        expect(body['speed'], 'standard');
+      });
+
+      test('strips (;fast) without injecting speed on count_tokens', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"input_tokens":12}']);
+        final answer = await post(
+          await urlFor('magpie', '/count_tokens'),
+          {
+            'model': 'codex/gpt-6.2-astra(;fast)',
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        expect(answer.status, 200);
+        final sent = magpieUpstream.requests.single;
+        expect(sent.path, '/v1/messages/count_tokens');
+        final body = sent.body! as Map;
+        expect(body['model'], 'codex/gpt-6.2-astra');
+        expect(body, isNot(contains('speed')));
+      });
+
+      test('does not inject speed for models without priority or non-Magpie '
+          'Anthropic providers', () async {
+        magpieUpstream.reply = (_) => (200, const ['{"id":"m1"}']);
+        await post(
+          await urlFor('magpie'),
+          {
+            'model': 'claude/claude-opus-5-5(;fast)',
+            'max_tokens': 100,
+            'messages': [],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        final noTier = magpieUpstream.requests.last.body! as Map;
+        expect(noTier['model'], 'claude/claude-opus-5-5');
+        expect(noTier, isNot(contains('speed')));
+
+        await post(
+          await urlFor('an'),
+          {
+            'model': 'codex/gpt-6.2-astra(;fast)',
+            'max_tokens': 100,
+            'messages': [],
+          },
+          headers: {'x-api-key': 'tok'},
+        );
+        final nonMagpie = magpieUpstream.requests.last.body! as Map;
+        expect(nonMagpie['model'], 'codex/gpt-6.2-astra');
+        expect(nonMagpie, isNot(contains('speed')));
+      });
     });
   });
 
@@ -869,6 +1311,46 @@ void main() {
 
     Future<Uri> on(String id, [String path = '']) async =>
         Uri.parse('${(await routing.endpoint(id)).baseUrl}/v1/messages$path');
+
+    test('Anthropic\'s API: a request over the model\'s most is capped, '
+        'its thinking budget with it', () async {
+      claude = claude.copyWith(
+        models: [
+          const ProviderModel(id: 'claude-opus-4-5', maxOutputTokens: 2000),
+        ],
+      );
+      const events = [
+        'event: message_stop',
+        'data: {"type":"message_stop"}',
+        '',
+      ];
+      anthropic.reply = (_) => (200, events);
+      final url = await on('an');
+      final answer = await post(
+        url,
+        {
+          'model': 'claude-opus-4-5',
+          'stream': true,
+          'max_tokens': 4000,
+          'thinking': {'type': 'enabled', 'budget_tokens': 3000},
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(answer.status, 200);
+      final sent = anthropic.requests.single;
+      expect(sent.body, {
+        'model': 'claude-opus-4-5',
+        'stream': true,
+        'max_tokens': 2000,
+        'thinking': {'type': 'enabled', 'budget_tokens': 1999},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      });
+    });
 
     test('passes a request to Anthropic\'s API as it came, the key and '
         'its headers set here, and its stream back as it comes', () async {
@@ -1581,6 +2063,7 @@ void main() {
         baseUrl: bareHost,
         models: const [
           ProviderModel(id: 'gemini-3-flash'),
+          ProviderModel(id: 'gemini-capped', maxOutputTokens: 2048),
           ProviderModel(id: 'example/model-demo'),
           ProviderModel(id: 'custom-json', endpointUrl: ''),
         ],
@@ -1881,6 +2364,273 @@ void main() {
       expect(
         geminiSearchSupport.lookup('gm', 'gemini', 'gemini-3-flash'),
         isFalse,
+      );
+    });
+
+    test('caps generationConfig.maxOutputTokens to model maxOutputTokens '
+        'while leaving smaller requests untouched', () async {
+      geminiUpstream.reply = (_) => (
+        200,
+        [
+          'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}',
+          '',
+        ],
+      );
+      final capped = await post(
+        await urlFor('gm'),
+        {
+          'model': 'gemini-capped',
+          'max_tokens': 64000,
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(capped.status, 200);
+      expect(
+        ((geminiUpstream.requests.last.body! as Map)['generationConfig']
+            as Map)['maxOutputTokens'],
+        2048,
+      );
+
+      final small = await post(
+        await urlFor('gm'),
+        {
+          'model': 'gemini-capped',
+          'max_tokens': 256,
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(small.status, 200);
+      expect(
+        ((geminiUpstream.requests.last.body! as Map)['generationConfig']
+            as Map)['maxOutputTokens'],
+        256,
+      );
+    });
+  });
+
+  group('off-thread translation offload', () {
+    late FakeUpstream offloadUpstream;
+    late ModelProxy offloadProxy;
+    late ModelProvider chatProvider;
+    late ModelProvider responsesProvider;
+
+    setUp(() async {
+      offloadUpstream = await FakeUpstream.start();
+      chatProvider = ModelProvider(
+        id: 'chat',
+        name: 'Chat',
+        protocol: ProviderProtocol.openaiChat,
+        baseUrl: offloadUpstream.base,
+        models: const [ProviderModel(id: 'gpt-5')],
+      );
+      responsesProvider = ModelProvider(
+        id: 'resp',
+        name: 'Responses',
+        protocol: ProviderProtocol.openaiResponses,
+        baseUrl: offloadUpstream.base,
+        models: const [ProviderModel(id: 'gpt-5')],
+      );
+      offloadProxy = ModelProxy(
+        provider: (id) => switch (id) {
+          'chat' => chatProvider,
+          'resp' => responsesProvider,
+          _ => null,
+        },
+        key: (_) async => 'sk-test',
+        token: 'tok',
+      );
+    });
+
+    tearDown(() async {
+      await offloadProxy.close();
+      await offloadUpstream.close();
+    });
+
+    Future<Uri> urlFor(String id) async =>
+        Uri.parse('${(await offloadProxy.endpoint(id)).baseUrl}/v1/messages');
+
+    test('offloads large OpenAI Chat and Responses request translation + '
+        'encoding while keeping small requests inline', () async {
+      offloadUpstream.reply = (_) => (
+        200,
+        [
+          jsonEncode({
+            'id': 'chatcmpl-1',
+            'model': 'gpt-5',
+            'choices': [
+              {
+                'index': 0,
+                'message': {'role': 'assistant', 'content': 'short reply'},
+                'finish_reason': 'stop',
+              },
+            ],
+            'usage': {'prompt_tokens': 10, 'completion_tokens': 3},
+          }),
+        ],
+      );
+
+      final chatUrl = await urlFor('chat');
+      final smallRes = await post(
+        chatUrl,
+        {
+          'model': 'gpt-5',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': 'hello'},
+          ],
+          'tools': tools,
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(smallRes.status, 200);
+      expect(offloadProxy.offThreadTranslationCountForTesting, 0);
+
+      // Exceed offThreadThresholdBytes (64 KiB) to trigger Isolate.run for
+      // decode + translate + encode and non-stream response translation.
+      final largeText = 'x' * (ModelProxy.offThreadThresholdBytes + 8192);
+      final largeRes = await post(
+        chatUrl,
+        {
+          'model': 'gpt-5(high)',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': largeText},
+          ],
+          'tools': tools,
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(largeRes.status, 200);
+      expect(
+        offloadProxy.offThreadTranslationCountForTesting,
+        greaterThanOrEqualTo(2),
+      );
+      final sentChat = offloadUpstream.requests.last.body! as Map;
+      expect(sentChat['model'], 'gpt-5');
+      expect(sentChat['reasoning_effort'], 'high');
+      final sentMessages = sentChat['messages'] as List;
+      expect((sentMessages.last as Map)['content'], largeText);
+      final decodedAnswer = jsonDecode(largeRes.text) as Map;
+      expect(
+        ((decodedAnswer['content'] as List).first as Map)['text'],
+        'short reply',
+      );
+
+      // Large OpenAI Responses request + large non-stream response.
+      final bigReplyText = 'r' * (ModelProxy.offThreadThresholdBytes + 4096);
+      offloadUpstream.reply = (_) => (
+        200,
+        [
+          'data: ${jsonEncode({
+            'type': 'response.completed',
+            'response': {
+              'id': 'resp_1',
+              'model': 'gpt-5',
+              'status': 'completed',
+              'output': [
+                {
+                  'type': 'message',
+                  'role': 'assistant',
+                  'content': [
+                    {'type': 'output_text', 'text': bigReplyText},
+                  ],
+                },
+              ],
+              'usage': {'input_tokens': 20, 'output_tokens': 500},
+            },
+          })}',
+          '',
+        ],
+      );
+      final beforeResponses = offloadProxy.offThreadTranslationCountForTesting;
+      final respRes = await post(
+        await urlFor('resp'),
+        {
+          'model': 'gpt-5(medium)',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': largeText},
+          ],
+          'tools': tools,
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(respRes.status, 200);
+      expect(
+        offloadProxy.offThreadTranslationCountForTesting - beforeResponses,
+        greaterThanOrEqualTo(2),
+      );
+      final sentResp = offloadUpstream.requests.last.body! as Map;
+      expect(sentResp['model'], 'gpt-5');
+      expect((sentResp['reasoning'] as Map)['effort'], 'medium');
+      final decodedResp = jsonDecode(respRes.text) as Map;
+      expect(
+        ((decodedResp['content'] as List).first as Map)['text'],
+        bigReplyText,
+      );
+    });
+
+    test('handles 5 concurrent large requests off-thread without slot '
+        'cross-talk', () async {
+      offloadUpstream.reply = (body) {
+        final messages = (body! as Map)['messages'] as List;
+        final content = (messages.last as Map)['content'] as String;
+        final tag = content.substring(0, 12);
+        return (
+          200,
+          [
+            jsonEncode({
+              'id': 'chatcmpl-$tag',
+              'model': 'gpt-5',
+              'choices': [
+                {
+                  'index': 0,
+                  'message': {'role': 'assistant', 'content': 'ack:$tag'},
+                  'finish_reason': 'stop',
+                },
+              ],
+              'usage': {'prompt_tokens': 5, 'completion_tokens': 2},
+            }),
+          ],
+        );
+      };
+
+      final chatUrl = await urlFor('chat');
+      final padding = 'p' * (ModelProxy.offThreadThresholdBytes + 4096);
+      final answers = await Future.wait([
+        for (var i = 0; i < 5; i++)
+          post(
+            chatUrl,
+            {
+              'model': 'gpt-5',
+              'stream': false,
+              'messages': [
+                {'role': 'user', 'content': 'req-tag-000$i:$padding'},
+              ],
+            },
+            headers: {'x-api-key': 'tok'},
+          ),
+      ]);
+
+      for (var i = 0; i < 5; i++) {
+        expect(answers[i].status, 200);
+        final decoded = jsonDecode(answers[i].text) as Map;
+        expect(
+          ((decoded['content'] as List).first as Map)['text'],
+          'ack:req-tag-000$i',
+        );
+      }
+      expect(
+        offloadProxy.offThreadTranslationCountForTesting,
+        greaterThanOrEqualTo(5),
       );
     });
   });

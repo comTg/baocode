@@ -1,4 +1,3 @@
-import '../acp/agy_runtime.dart';
 import '../claude/claude_unavailable.dart';
 import '../files/ide_file.dart';
 import '../git/git_types.dart';
@@ -9,12 +8,16 @@ import 'rpc_peer.dart';
 /// Something the remote host failed at that has no type of its own here:
 /// what it said, and what it was there ([type]).
 class RemoteException implements Exception {
-  const RemoteException(this.message, {this.type});
+  const RemoteException(this.message, {this.type, this.code});
 
   final String message;
 
   /// The failure's type on the remote host (`FileSystemException`, …).
   final String? type;
+
+  /// JSON-RPC error code when returned over the wire (for example
+  /// [RpcError.methodNotFound]), or null when unspecified.
+  final int? code;
 
   @override
   String toString() => message;
@@ -86,18 +89,6 @@ class RpcError {
       'claudeUnavailable',
       {'message': message, 'detail': ?detail},
     ),
-    AgyUnavailable(
-      :final message,
-      :final notInstalled,
-      :final signIn,
-      :final detail,
-    ) =>
-      _typed(error, 'agyUnavailable', {
-        'message': message,
-        if (notInstalled) 'notInstalled': true,
-        if (signIn) 'signIn': true,
-        'detail': ?detail,
-      }),
     LspInstallException(:final message, :final detail) => _typed(
       error,
       'lspInstall',
@@ -109,8 +100,8 @@ class RpcError {
     FormatException(:final message) => _typed(error, 'format', {
       'message': message,
     }),
-    RemoteException(:final message, :final type) => RpcError(
-      internalError,
+    RemoteException(:final message, :final type, :final code) => RpcError(
+      code ?? internalError,
       message,
       data: {'type': 'remote', 'remoteType': ?type},
     ),
@@ -185,19 +176,17 @@ class RpcError {
         text(),
         detail: data['detail'] as String?,
       ),
-      'agyUnavailable' => AgyUnavailable(
-        text(),
-        notInstalled: data['notInstalled'] == true,
-        signIn: data['signIn'] == true,
-        detail: data['detail'] as String?,
-      ),
       'lspInstall' => LspInstallException(
         text(),
         detail: data['detail'] as String?,
       ),
       'reviewUnavailable' => ReviewUnavailable(text()),
       'format' => FormatException(text()),
-      _ => RemoteException(message, type: data['remoteType'] as String?),
+      _ => RemoteException(
+        message,
+        type: data['remoteType'] as String?,
+        code: code,
+      ),
     };
   }
 }

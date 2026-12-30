@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:bao_markdown/bao_markdown.dart';
 
@@ -14,8 +15,12 @@ import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
+import '../../orchestrator/orchestrator_board.dart' show orchestratorModeId;
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
+import '../../theme/thickness_border.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchColors, themeColors;
 import '../chat_keys.dart';
 import '../chat_models.dart';
@@ -31,7 +36,6 @@ import '../panels/plugin_slot_bar.dart';
 import '../widgets/context_meter.dart';
 import '../widgets/hover_builder.dart';
 import 'composer_caret.dart';
-import 'composer_context_menu.dart';
 import 'composer_controller.dart';
 import 'composer_draft.dart';
 import 'composer_embeds.dart';
@@ -40,21 +44,25 @@ import 'composer_images.dart';
 import 'composer_mock_data.dart';
 import 'composer_picker.dart';
 import 'composer_polish.dart';
-import 'composer_surface.dart';
 import 'paste_store.dart';
 import 'pickers_row.dart';
+import 'plugin_account_picker.dart';
 import 'session_model_picker.dart';
 import 'kernel_option_text.dart';
 import 'file_drop.dart';
+import 'session_drop.dart';
 import 'suggestion_menu.dart';
 import '../../ide/ide_hover.dart';
-import '../../ide/ide_dialog.dart';
 import '../../ide/ide_spinning.dart';
 import '../../theme/codicons.dart';
 import '../../ide/file_service.dart'
     show IdeFileService, TransferCancelledException;
 import '../../ide/ide_notifications.dart';
 import '../../ide/transfer_progress.dart';
+import '../../voice/voice_audio_capture.dart' show VoiceCaptureErrorCode;
+import '../../voice/voice_input_controller.dart';
+import '../../voice/voice_runtime.dart';
+import '../../voice/voice_status_strip.dart';
 import 'remote_drops.dart';
 
 /// An open query: a /command's (a slash starting a word), or a mention's
@@ -105,6 +113,8 @@ class ChatComposer extends StatefulWidget {
     this.draft,
     this.openEditor,
     this.hostFiles,
+    this.voiceController,
+    this.voiceHoldDuration = const Duration(milliseconds: 380),
   });
 
   final ChatSession session;
@@ -140,13 +150,20 @@ class ChatComposer extends StatefulWidget {
   /// agent to read (see [RemoteDrops]); null for a local project.
   final IdeFileService? hostFiles;
 
+  /// Optional voice input controller override (defaults to [VoiceRuntime.shared]
+  /// lazily on desktop platforms).
+  final VoiceInputController? voiceController;
+
+  /// Hold duration on Space before voice input activates.
+  final Duration voiceHoldDuration;
+
   @override
   State<ChatComposer> createState() => ChatComposerState();
 }
 
 class ChatComposerState extends State<ChatComposer>
     with ChatKeyTarget
-    implements FileDropDelegate {
+    implements FileDropDelegate, SessionDropDelegate {
   static const _fontSize = 13.5;
   static TextStyle get _textStyle => TextStyle(
     color: AppColors.textPrimary,
@@ -235,11 +252,7 @@ class ChatComposerState extends State<ChatComposer>
 
   Map<int, ImageAttachment> _initialPool() {
     if (widget.draft case final draft? when draft.saved) {
-      return {
-        // A removed original image can still be referred to after reopening.
-        for (final image in draft.originalEditImages) ?image.number: image,
-        for (final image in draft.images) ?image.number: image,
-      };
+      return {for (final image in draft.images) ?image.number: image};
     }
     final pool = <int, ImageAttachment>{};
     var next = widget.session.lastImageNumber + 1;
@@ -396,7 +409,7 @@ class ChatComposerState extends State<ChatComposer>
           ) +
           1,
       currentImageCount: _images.length,
-      maxImages: maxComposerImages,
+      maxImages: _maxImages,
       nextPastedNumber: _nextPastedNumber(),
       nextQuoteNumber: _nextPastedNumber(quoted: true),
       targetRoot: _localRoot,
@@ -425,16 +438,28 @@ class ChatComposerState extends State<ChatComposer>
     return highest + 1;
   }
 
+  /// What the editor started from before any user edit, when opened without
+  /// a previously saved [ChatComposer.draft].
+  String? _initialContent;
+  List<ImageAttachment>? _initialImages;
+
+  /// The content the editor started from, when not restored from a saved
+  /// [ChatComposer.draft].
+  String? get initialContent => _initialContent;
+
+  /// The images the editor started from, when not restored from a saved
+  /// [ChatComposer.draft].
+  List<ImageAttachment>? get initialImages => _initialImages;
+
   @override
   void initState() {
     super.initState();
     _padTrailingTokens();
     _images = _referredImages();
     _hasContent = hasNonWhitespace(_controller.text);
-    if (widget.draft case final draft?
-        when widget.onSubmit != null && !draft.saved) {
-      draft.rememberEditBaseline(_controller.text, _images);
-    }
+    final hasSavedDraft = widget.draft?.saved ?? false;
+    _initialContent = hasSavedDraft ? null : _controller.text;
+    _initialImages = hasSavedDraft ? null : List.of(_images);
     _controller.addListener(_handleEditorChanged);
     _focusNode.addListener(_handleFocusChanged);
     widget.draft?.addListener(_handleDraftChanged);
@@ -453,9 +478,14 @@ class ChatComposerState extends State<ChatComposer>
   void didUpdateWidget(covariant ChatComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.session, widget.session)) {
+      _cancelVoiceInput();
       _stopPolish();
+      if (_ghostAt != null) _editGhost(_removeGhost);
       _closeMenu();
       _dismissedTrigger = null;
+    }
+    if (!identical(oldWidget.voiceController, widget.voiceController)) {
+      _cancelVoiceInput();
     }
     if (!identical(oldWidget.draft, widget.draft)) {
       oldWidget.draft?.removeListener(_handleDraftChanged);
@@ -470,6 +500,7 @@ class ChatComposerState extends State<ChatComposer>
 
   @override
   void dispose() {
+    _cancelVoiceInput(restoreText: false);
     _stopPolish();
     widget.draft?.removeListener(_handleDraftChanged);
     ComposerPolishSetting.changes?.removeListener(_handleSettingsChanged);
@@ -483,7 +514,36 @@ class ChatComposerState extends State<ChatComposer>
 
   void focus() => _focusNode.requestFocus();
 
+  /// Opens or closes the composer's model picker popup.
+  void openModelPicker() => _modelPickerKey.currentState?.toggle();
+
+  /// Inserts `@<name> ` at the start of the composer (without duplicating if
+  /// already present) and focuses the editor.
+  void insertMention(String name) {
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+    final prefix = '@$clean ';
+    final current = _controller.text;
+    if (current.startsWith(prefix)) {
+      _controller.selection = TextSelection.collapsed(offset: current.length);
+    } else {
+      _controller
+        ..breakUndo()
+        ..replace(
+          0,
+          0,
+          prefix,
+          selection: TextSelection.collapsed(offset: prefix.length),
+        )
+        ..breakUndo();
+    }
+    _focusNode.requestFocus();
+  }
+
   // --- Images --------------------------------------------------------------
+
+  /// At most this many per message.
+  static const _maxImages = maxComposerImages;
 
   /// The numbers of the images the text refers to, in its order, with
   /// where each reference is.
@@ -524,7 +584,7 @@ class ChatComposerState extends State<ChatComposer>
     var next =
         math.max(widget.session.lastImageNumber, _pool.keys.fold(0, math.max)) +
         1;
-    var room = maxComposerImages - _images.length;
+    var room = _maxImages - _images.length;
     final numbered = [
       for (final image in prepared)
         image != null && room-- > 0 ? image.withNumber(next++) : null,
@@ -657,7 +717,27 @@ class ChatComposerState extends State<ChatComposer>
   /// them. One edit, undone as one.
   void _insertTags(List<ComposerEmbed> tags, {int? at}) {
     if (tags.isEmpty) return;
-    _controller.insertTags(tags, at: at);
+    final selection = _controller.selection;
+    final end = _controller.length;
+    final start = (at ?? (selection.isValid ? selection.start : end)).clamp(
+      0,
+      end,
+    );
+    final replaced = at == null && selection.isValid
+        ? math.max(0, selection.end - start)
+        : 0;
+    final text = _controller.text;
+    final content = StringBuffer();
+    if (start > 0 && text[start - 1].trim().isNotEmpty) content.write(' ');
+    for (final tag in tags) {
+      content
+        ..write(tag.atom)
+        ..write(' ');
+    }
+    _controller
+      ..breakUndo()
+      ..replace(start, start + replaced, content.toString())
+      ..breakUndo();
     _focusNode.requestFocus();
   }
 
@@ -697,9 +777,12 @@ class ChatComposerState extends State<ChatComposer>
   /// The color theme's colors [_editor] was built with.
   WorkbenchColors? _editorColors;
 
-  /// Whether [_editor] was built as tall as its text: of more than
-  /// [_maxEditorLines] lines it takes all the height it may at once, rather
-  /// than measure them all.
+  /// The placeholder [_editor] was built with.
+  String? _editorPlaceholder;
+
+  /// Whether [_editor] was built with `shrinkWrap: true` (short content up
+  /// to [_maxEditorLines] lines grows to fit; taller content fills max height
+  /// directly so large drafts skip shrink-wrap extent scans).
   bool _editorShrinkWrap = true;
 
   @override
@@ -718,6 +801,10 @@ class ChatComposerState extends State<ChatComposer>
 
   void _handleFocusChanged() {
     if (!_focusNode.hasFocus) {
+      _cancelPendingSpaceHold();
+      if (_voiceSessionOwned && (_attachedVoice?.isListening ?? false)) {
+        _cancelVoiceInput();
+      }
       _closeMenu();
     } else {
       // Focused, the caret in view: an edit's opens scrolled to its end.
@@ -830,9 +917,6 @@ class ChatComposerState extends State<ChatComposer>
     _focusNode.requestFocus();
   }
 
-  // An identifier the draft can keep without retaining a closed editor.
-  final _draftWriter = Object();
-
   /// Keeps what is typed, and where the caret is, in the draft.
   void _saveDraft() {
     if (_takingDraft) return;
@@ -840,7 +924,7 @@ class ChatComposerState extends State<ChatComposer>
       _controller.text,
       _controller.selection,
       _images,
-      by: _draftWriter,
+      by: this,
     );
   }
 
@@ -855,9 +939,7 @@ class ChatComposerState extends State<ChatComposer>
     if (draft != null && draft.pendingCode.isNotEmpty) _takeDraftCode();
     if (draft != null && draft.pendingQuotes.isNotEmpty) _takeDraftQuotes();
     if (draft?.pendingMessage != null) _takeDraftMessage();
-    if (draft == null ||
-        identical(draft.savedBy, _draftWriter) ||
-        !draft.saved) {
+    if (draft == null || identical(draft.savedBy, this) || !draft.saved) {
       return;
     }
     final current = _controller.text;
@@ -964,8 +1046,12 @@ class ChatComposerState extends State<ChatComposer>
   }
 
   void _editorChanged() {
-    // The placeholder of a drag coming and going: not the user's edit.
-    if (_ghosting) return;
+    // The placeholder of a drag coming and going, or streaming voice edits:
+    // not the user's edit.
+    if (_ghosting || _voiceEditing) return;
+    if (_spaceHeld && !_voiceSessionOwned && _isComposing) {
+      _cancelPendingSpaceHold();
+    }
     if (_offloadHugeChange()) return; // Re-entered with the offloaded tag.
     if (_padTrailingTokens()) return; // Re-entered with the fixed text.
     _images = _referredImages();
@@ -1271,6 +1357,278 @@ class ChatComposerState extends State<ChatComposer>
     return true;
   }
 
+  // --- Voice input (long-press Space) -------------------------------------
+
+  VoiceInputController? _attachedVoice;
+  Timer? _spaceHoldTimer;
+  bool _spaceHeld = false;
+  bool _voiceSessionOwned = false;
+  bool _voiceFinishing = false;
+  bool _voiceEditing = false;
+  bool _voiceMutatedText = false;
+  String? _preVoiceText;
+  TextSelection? _preVoiceSelection;
+  int _voiceInsertStart = 0;
+  int _voiceInsertEnd = 0;
+  int _voiceGen = 0;
+
+  bool get _canStartVoiceHold {
+    if (!_focusNode.hasFocus || _isComposing || _polishing) return false;
+    if (_trigger != null || FloatingRegistry.isPopoverOpen) return false;
+    if (widget.voiceController == null && !VoiceRuntime.supported) return false;
+    final kb = HardwareKeyboard.instance;
+    if (kb.isControlPressed ||
+        kb.isAltPressed ||
+        kb.isMetaPressed ||
+        kb.isShiftPressed) {
+      return false;
+    }
+    return true;
+  }
+
+  void _cancelPendingSpaceHold() {
+    _spaceHoldTimer?.cancel();
+    _spaceHoldTimer = null;
+    _spaceHeld = false;
+    if (!_voiceSessionOwned) {
+      _preVoiceText = null;
+      _preVoiceSelection = null;
+    }
+  }
+
+  void _onSpaceLongPress() {
+    _spaceHoldTimer = null;
+    if (!mounted || !_spaceHeld || !_canStartVoiceHold) {
+      _cancelPendingSpaceHold();
+      return;
+    }
+    final preText = _preVoiceText;
+    final preSel = _preVoiceSelection;
+    if (preText == null || preSel == null) {
+      _cancelPendingSpaceHold();
+      return;
+    }
+    final start = preSel.isValid
+        ? preSel.start.clamp(0, preText.length)
+        : preText.length;
+    final end = preSel.isValid
+        ? preSel.end.clamp(start, preText.length)
+        : start;
+    final expectedWithSpace =
+        '${preText.substring(0, start)} ${preText.substring(end)}';
+    final currentText = _controller.text;
+
+    if (currentText == expectedWithSpace) {
+      // Cleanly withdraw the single trigger space inserted on KeyDown.
+      _editVoice(() {
+        _controller.replaceUnrecorded(
+          0,
+          currentText.length,
+          preText,
+          selection: preSel,
+        );
+      });
+    } else if (currentText != preText) {
+      // Text changed unexpectedly before threshold (e.g. IME commit).
+      _cancelPendingSpaceHold();
+      return;
+    }
+
+    final voice = widget.voiceController ?? VoiceRuntime.shared();
+    if (voice == null) {
+      _cancelPendingSpaceHold();
+      return;
+    }
+
+    final gen = ++_voiceGen;
+    _voiceInsertStart = start;
+    _voiceInsertEnd = end;
+    _voiceMutatedText = false;
+    _voiceSessionOwned = true;
+    if (!identical(_attachedVoice, voice)) {
+      _attachedVoice?.removeListener(_handleVoiceChanged);
+      _attachedVoice = voice..addListener(_handleVoiceChanged);
+    }
+    setState(() {});
+    unawaited(_runVoiceStart(voice, gen));
+  }
+
+  Future<void> _runVoiceStart(VoiceInputController voice, int gen) async {
+    final localeTag = mounted
+        ? Localizations.maybeLocaleOf(context)?.toLanguageTag()
+        : null;
+    final started = await voice.start(
+      uiLocaleTag: localeTag,
+      shouldStartRecording: () =>
+          mounted && _voiceSessionOwned && _voiceGen == gen && _spaceHeld,
+    );
+    if (!mounted || !_voiceSessionOwned || _voiceGen != gen) return;
+    if (!started) {
+      final err = voice.lastError;
+      _releaseVoiceOwnership(restoreText: false);
+      if (err != null) _notifyVoiceError(err);
+    }
+  }
+
+  void _handleVoiceChanged() {
+    if (!mounted || !_voiceSessionOwned) return;
+    final voice = _attachedVoice;
+    if (voice == null) return;
+
+    if (voice.isListening || voice.isFinalizing) {
+      _applyStreamingTranscript(voice.transcript);
+    } else if (!_voiceFinishing &&
+        voice.isIdle &&
+        voice.downloadProgress == null) {
+      final err = voice.lastError;
+      _releaseVoiceOwnership(restoreText: _voiceMutatedText);
+      if (err != null) _notifyVoiceError(err);
+    }
+  }
+
+  void _applyStreamingTranscript(VoiceTranscript transcript) {
+    final fullText = transcript.fullText;
+    final start = _voiceInsertStart.clamp(0, _controller.length);
+    final end = _voiceInsertEnd.clamp(start, _controller.length);
+    final stableLen = transcript.stableText.length;
+    final tailLen = transcript.tailText.length;
+    final nextMuted = tailLen > 0
+        ? TextRange(start: start + stableLen, end: start + stableLen + tailLen)
+        : null;
+
+    if (fullText.isNotEmpty || nextMuted != null || end != start) {
+      _voiceMutatedText = true;
+    }
+
+    _editVoice(() {
+      if (_controller.substring(start, end) != fullText) {
+        _controller.replaceUnrecorded(
+          start,
+          end,
+          fullText,
+          selection: TextSelection.collapsed(offset: start + fullText.length),
+        );
+      }
+      _voiceInsertEnd = start + fullText.length;
+      _controller.mutedRange = nextMuted;
+    });
+    _hasContent = hasNonWhitespace(_controller.text);
+    if (_shownOfText() != _shownBuilt && mounted) setState(() {});
+  }
+
+  Future<void> _finishVoiceInput() async {
+    final voice = _attachedVoice;
+    if (!_voiceSessionOwned || _voiceFinishing || voice == null) return;
+    final gen = _voiceGen;
+    final preText = _preVoiceText;
+    final preSel = _preVoiceSelection;
+    final insertStart = _voiceInsertStart;
+    final preEnd = preSel != null && preSel.isValid
+        ? preSel.end.clamp(insertStart, preText?.length ?? insertStart)
+        : insertStart;
+
+    _voiceFinishing = true;
+    final String finalText;
+    try {
+      finalText = await voice.finish();
+    } finally {
+      if (_voiceGen == gen) _voiceFinishing = false;
+    }
+    if (!mounted || !_voiceSessionOwned || _voiceGen != gen) return;
+
+    final err = voice.lastError;
+    _releaseVoiceOwnership(restoreText: true);
+    if (finalText.isNotEmpty) {
+      final len = _controller.length;
+      final s = insertStart.clamp(0, len);
+      final e = preEnd.clamp(s, len);
+      _controller
+        ..breakUndo()
+        ..replace(
+          s,
+          e,
+          finalText,
+          selection: TextSelection.collapsed(offset: s + finalText.length),
+        )
+        ..breakUndo();
+    }
+    if (err != null) _notifyVoiceError(err);
+  }
+
+  void _cancelVoiceInput({bool? restoreText}) {
+    _cancelPendingSpaceHold();
+    final voice = _attachedVoice;
+    final owned = _voiceSessionOwned;
+    final shouldRestore = restoreText ?? _voiceMutatedText;
+    _voiceGen++;
+    if (owned) {
+      _releaseVoiceOwnership(restoreText: shouldRestore);
+      if (voice != null) unawaited(voice.cancel());
+    } else if (voice != null) {
+      voice.removeListener(_handleVoiceChanged);
+      _attachedVoice = null;
+    }
+  }
+
+  void _releaseVoiceOwnership({required bool restoreText}) {
+    final preText = _preVoiceText;
+    final preSel = _preVoiceSelection;
+    _voiceSessionOwned = false;
+    _voiceFinishing = false;
+    _voiceMutatedText = false;
+    _spaceHeld = false;
+    _spaceHoldTimer?.cancel();
+    _spaceHoldTimer = null;
+    _preVoiceText = null;
+    _preVoiceSelection = null;
+    _attachedVoice?.removeListener(_handleVoiceChanged);
+    _attachedVoice = null;
+
+    if (restoreText && mounted && preText != null) {
+      _editVoice(() {
+        _controller.mutedRange = null;
+        if (_controller.text != preText) {
+          _controller.replaceUnrecorded(
+            0,
+            _controller.length,
+            preText,
+            selection: preSel,
+          );
+        } else if (preSel != null) {
+          _controller.selection = preSel;
+        }
+      });
+      _hasContent = hasNonWhitespace(_controller.text);
+      _saveDraft();
+    } else if (mounted) {
+      _editVoice(() => _controller.mutedRange = null);
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _editVoice(VoidCallback edit) {
+    _voiceEditing = true;
+    try {
+      edit();
+    } finally {
+      _voiceEditing = false;
+    }
+  }
+
+  void _notifyVoiceError(VoiceInputError error) {
+    if (!mounted) return;
+    final notifications = IdeNotificationsScope.maybeOf(context);
+    if (notifications == null) return;
+    final l10n = context.l10n;
+    final message = switch (error.captureCode) {
+      VoiceCaptureErrorCode.permissionDenied => l10n.voiceMicPermissionDenied,
+      VoiceCaptureErrorCode.noDevice => l10n.voiceNoMicDevice,
+      VoiceCaptureErrorCode.noAudioBackend => l10n.voiceNoLinuxAudioBackend,
+      _ => l10n.voiceInputFailed(error.message),
+    };
+    notifications.notify(IdeSeverity.error, message);
+  }
+
   // --- Keyboard ------------------------------------------------------------
 
   /// True while dispatching an unmodified Tab key event, so
@@ -1280,6 +1638,67 @@ class ChatComposerState extends State<ChatComposer>
 
   KeyEventResult _handleKey(KeyEvent event) {
     if (event is! KeyUpEvent) _lag.begin('key');
+
+    // Active voice input intercepts Esc (cancel + restore if mutated), Space
+    // release (finish + second-pass), and Space repeats. While downloading with
+    // Space already released, let normal typing pass through without starting a
+    // second Space hold timer that would cancel and restart the download.
+    if (_voiceSessionOwned) {
+      final voice = _attachedVoice;
+      final dictating =
+          (voice?.isListening ?? false) || (voice?.isFinalizing ?? false);
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.escape) {
+        _cancelVoiceInput(restoreText: _voiceMutatedText);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.space) {
+        if (event is KeyUpEvent) {
+          final wasHeld = _spaceHeld;
+          _spaceHeld = false;
+          if (voice?.isListening ?? false) {
+            unawaited(_finishVoiceInput());
+            return KeyEventResult.handled;
+          }
+          if (wasHeld || dictating) {
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        }
+        if (_spaceHeld || dictating) {
+          return KeyEventResult.handled;
+        }
+        // Normal Space press while downloading in background: pass through
+        // directly without falling into the pending Space hold detector below.
+        return KeyEventResult.ignored;
+      }
+      if (dictating) {
+        return KeyEventResult.handled;
+      }
+    }
+
+    // Pending Space long-press (between KeyDown and threshold): short tap
+    // keeps zero latency; repeats are suppressed so only 1 space is withdrawn.
+    if (!_voiceSessionOwned && event.logicalKey == LogicalKeyboardKey.space) {
+      if (event is KeyUpEvent) {
+        if (_spaceHeld) _cancelPendingSpaceHold();
+        return KeyEventResult.ignored;
+      }
+      if (event is KeyRepeatEvent && _spaceHeld) {
+        return KeyEventResult.handled;
+      }
+      if (event is KeyDownEvent && !_spaceHeld && _canStartVoiceHold) {
+        _spaceHeld = true;
+        _preVoiceText = _controller.text;
+        _preVoiceSelection = _controller.selection;
+        _spaceHoldTimer = Timer(widget.voiceHoldDuration, _onSpaceLongPress);
+        // Zero latency: let the normal space character through immediately.
+        return KeyEventResult.ignored;
+      }
+    } else if (!_voiceSessionOwned && _spaceHeld && event is KeyDownEvent) {
+      _cancelPendingSpaceHold();
+    }
+
     if (event is KeyUpEvent || _isComposing) return KeyEventResult.ignored;
     // Run by the window's keybindings (it sees keys first).
     if (ChatKeys.isHandled(event)) return KeyEventResult.handled;
@@ -1359,14 +1778,31 @@ class ChatComposerState extends State<ChatComposer>
   }
 
   @override
-  bool get chatComposing => _isComposing;
+  bool get chatComposing =>
+      _isComposing ||
+      (_voiceSessionOwned &&
+          ((_attachedVoice?.isListening ?? false) ||
+              (_attachedVoice?.isFinalizing ?? false)));
 
-  /// Picks the mode after the one picked, back to the first after the
-  /// last.
+  /// Picks the mode after the one picked, cycling built-in modes plus
+  /// Orchestrator in the main dock composer.
   void _nextMode(KernelChoice modes) {
     final options = modes.options;
+    if (widget.onSubmit != null) {
+      final at = options.indexWhere((o) => o.id == modes.selected.id);
+      modes.onSelected(options[(at + 1) % options.length]);
+      return;
+    }
+    if (widget.session.isOrchestratorMode) {
+      modes.onSelected(options.first);
+      return;
+    }
     final at = options.indexWhere((o) => o.id == modes.selected.id);
-    modes.onSelected(options[(at + 1) % options.length]);
+    if (at >= 0 && at == options.length - 1) {
+      widget.session.enterOrchestratorMode();
+    } else {
+      modes.onSelected(options[(at + 1) % options.length]);
+    }
   }
 
   /// Asks for files (the system's open panel) and puts them in at the
@@ -1391,8 +1827,8 @@ class ChatComposerState extends State<ChatComposer>
   /// The placeholder and the space after it, as they are in the text.
   String _ghost = '';
 
-  /// What the placeholder shows.
-  List<ComposerFile> _ghostFiles = const [];
+  /// What the placeholder shows (files or conversations).
+  ComposerEmbed? _ghostEmbed;
 
   /// The placeholder is being put in or taken out: no edit of the user's
   /// (see [_handleEditorChanged]), and nothing to undo.
@@ -1435,18 +1871,21 @@ class ChatComposerState extends State<ChatComposer>
     _focusNode.requestFocus();
   }
 
-  void _showGhost(Offset position, List<ComposerFile> files) {
+  void _showGhost(Offset position, List<ComposerFile> files) =>
+      _showGhostEmbed(position, ComposerGhostEmbed.of(files));
+
+  void _showGhostEmbed(Offset position, ComposerEmbed embed) {
     if (!mounted) return;
     final at = _dropOffset(position);
-    if (at == _ghostAt && listEquals(files, _ghostFiles)) return;
+    if (at == _ghostAt && embed == _ghostEmbed) return;
     final shown = _ghostAt != null;
     _editGhost(() {
       _removeGhost();
-      final ghost = '${ComposerGhostEmbed.of(files).atom} ';
+      final ghost = '${embed.atom} ';
       _controller.replaceUnrecorded(at, at, ghost);
       _ghostAt = at;
       _ghost = ghost;
-      _ghostFiles = files;
+      _ghostEmbed = embed;
     });
     // The border shows it.
     if (!shown) setState(() {});
@@ -1464,7 +1903,7 @@ class ChatComposerState extends State<ChatComposer>
     final length = _ghost.length;
     _ghostAt = null;
     _ghost = '';
-    _ghostFiles = const [];
+    _ghostEmbed = null;
     _controller.replaceUnrecorded(at, at + length, '');
   }
 
@@ -1475,6 +1914,37 @@ class ChatComposerState extends State<ChatComposer>
     } finally {
       _ghosting = false;
     }
+  }
+
+  @override
+  ChatSession get dropTargetSession => widget.session;
+
+  @override
+  bool sessionDragOver(Offset position, List<ComposerSession> sessions) {
+    if (!mounted || sessions.isEmpty) return false;
+    _showGhostEmbed(position, ComposerGhostEmbed.sessions(sessions));
+    return true;
+  }
+
+  @override
+  void sessionDragLeave() => _hideGhost();
+
+  @override
+  void sessionDrop(Offset position, List<ComposerSession> sessions) {
+    if (!mounted || sessions.isEmpty) return;
+    final at = _ghostAt ?? _dropOffset(position);
+    _hideGhost();
+    insertSessions(sessions, at: at);
+  }
+
+  /// Puts [sessions] in at [at] (in place of the selection when null), each
+  /// as an inline conversation token (`[Session <id>: <title>]`).
+  void insertSessions(List<ComposerSession> sessions, {int? at}) {
+    if (sessions.isEmpty) return;
+    _insertTags([
+      for (final session in sessions)
+        ComposerTokenEmbed.session(session.id, session.title),
+    ], at: at);
   }
 
   @override
@@ -1719,12 +2189,27 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
-  /// The dock's composer shows a stop button while a turn runs; an editing
-  /// composer can always submit (resending stops the running turn).
-  bool get _showsStop =>
+  /// The dock's composer shows a stop button while a turn runs or while
+  /// orchestrator team members are still running after the coordinator turn has
+  /// gone idle; an editing composer can always submit (resending stops the
+  /// running turn).
+  bool get _showsStop {
+    if (widget.onSubmit != null) return false;
+    final session = widget.session;
+    if (session.isStreaming) {
+      return !(session.canQueue && _canSend);
+    }
+    return session.hasRunningOrchestratorMembers && !_canSend;
+  }
+
+  /// While orchestrator members are running and the user is composing a
+  /// message (turning the primary action button into Send), keep a dedicated
+  /// stop button right next to Send so the user can still stop the whole
+  /// orchestrator (with confirmation) at any time.
+  bool get _showsCompanionOrchestratorStop =>
       widget.onSubmit == null &&
-      widget.session.isStreaming &&
-      !(widget.session.canQueue && _canSend);
+      !_showsStop &&
+      widget.session.hasRunningOrchestratorMembers;
 
   /// Emptied: what was in it sent from elsewhere (a suggested reply put
   /// in at a click, sent at a second).
@@ -1765,13 +2250,12 @@ class ChatComposerState extends State<ChatComposer>
       onSubmit(message);
       return;
     }
-    final turn = widget.session.send(
+    widget.session.send(
       message,
       editor: widget.openEditor,
       from: UserPlace.computer,
       fromUser: true,
     );
-    if (turn == null) return;
     _pool = {};
     _controller.clear();
     _leaveHistory();
@@ -1789,9 +2273,13 @@ class ChatComposerState extends State<ChatComposer>
         ? widget.session.replySuggestions.firstOrNull
         : null;
     final colors = themeColors;
+    final placeholder = _resolvePlaceholder(context);
     final shrinkWrap = _controller.lines.lineCount <= _maxEditorLines;
-    if (!identical(colors, _editorColors) || shrinkWrap != _editorShrinkWrap) {
+    if (!identical(colors, _editorColors) ||
+        placeholder != _editorPlaceholder ||
+        shrinkWrap != _editorShrinkWrap) {
       _editorColors = colors;
+      _editorPlaceholder = placeholder;
       _editorShrinkWrap = shrinkWrap;
       _editor = null;
     }
@@ -1817,19 +2305,24 @@ class ChatComposerState extends State<ChatComposer>
       builder: _buildMenu,
       child: FileDropRegion(
         delegate: this,
-        child: DragTarget<StashDragData>(
-          onWillAcceptWithDetails: (details) =>
-              details.data.references.isNotEmpty,
-          onAcceptWithDetails: (details) =>
-              _dropStashes(details.offset, details.data.references),
-          builder: (context, stashes, _) => DragTarget<FileDragData>(
-            onWillAcceptWithDetails: (details) => details.data.files.isNotEmpty,
-            onMove: (details) => _showGhost(details.offset, details.data.files),
-            onLeave: (_) => _hideGhost(),
+        child: SessionDropRegion(
+          delegate: this,
+          child: DragTarget<StashDragData>(
+            onWillAcceptWithDetails: (details) =>
+                details.data.references.isNotEmpty,
             onAcceptWithDetails: (details) =>
-                _dropFiles(details.offset, details.data.files, here: false),
-            builder: (context, candidates, rejected) => _buildBox(
-              focused: focused || _ghostAt != null || stashes.isNotEmpty,
+                _dropStashes(details.offset, details.data.references),
+            builder: (context, stashes, _) => DragTarget<FileDragData>(
+              onWillAcceptWithDetails: (details) =>
+                  details.data.files.isNotEmpty,
+              onMove: (details) =>
+                  _showGhost(details.offset, details.data.files),
+              onLeave: (_) => _hideGhost(),
+              onAcceptWithDetails: (details) =>
+                  _dropFiles(details.offset, details.data.files, here: false),
+              builder: (context, candidates, rejected) => _buildBox(
+                focused: focused || _ghostAt != null || stashes.isNotEmpty,
+              ),
             ),
           ),
         ),
@@ -1886,17 +2379,16 @@ class ChatComposerState extends State<ChatComposer>
       _shownBuilt,
       _editor,
       _polishing,
+      _voiceSessionOwned,
+      _attachedVoice,
       ComposerPolishSetting.current(),
       l10n,
       themeColors,
       _hovers,
       session.kernel,
-      session.started,
-      session.offersHandoff,
       _showsStop,
+      _showsCompanionOrchestratorStop,
       session.health.noModel,
-      session.codexAgentDisabled,
-      session.canSend,
       session.context?.fraction,
       for (final choice in [
         session.kernelChoice,
@@ -1905,6 +2397,9 @@ class ChatComposerState extends State<ChatComposer>
         model,
       ]) ...[choice?.options, choice?.selected],
       session.fallbackModel,
+      session.isOrchestratorMode,
+      session.isOrchestratorSwarmActive,
+      session.runningOrchestratorMemberCount,
       // What the model's label says of its settings (see
       // SessionModelPicker): their lists are made anew each time.
       if (model != null)
@@ -1917,21 +2412,90 @@ class ChatComposerState extends State<ChatComposer>
   }
 
   Widget _buildBox({required bool focused}) {
-    return GestureDetector(
+    final style = ThemeSurfaceStyle.current;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final box = GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: _focusNode.requestFocus,
-      child: ComposerSurface(
+      child: AnimatedContainer(
         key: _boxKey,
-        focused: focused,
+        duration: const Duration(milliseconds: 150),
+        decoration: style == null
+            ? ThicknessBorderDecoration.fromSurface(
+                // The agents window's chat input, editing a sent message too:
+                // the color of every bubble, with a 4-stop vertical thickness
+                // edge; typed into, the edge turns a little towards the
+                // accent. Under the optical theme the frosted surface beneath
+                // it draws both the fill and the edge.
+                color: AppColors.bubbleFill,
+                borderRadius: 12,
+                isDark: isDark,
+                emphasized: focused,
+                tint: focused ? AppColors.accent : null,
+                tintStrength: 0.18,
+              )
+            : null,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ComposerImages(images: _pool, child: _editor!),
+            OpticalRepaintBoundary(
+              enabled: style != null,
+              child: ComposerImages(images: _pool, child: _editor!),
+            ),
             _buildToolbar(),
           ],
         ),
       ),
+    );
+    Widget wrapped;
+    if (style == null) {
+      wrapped = box;
+    } else {
+      const radius = BorderRadius.all(Radius.circular(12));
+      final running =
+          widget.onSubmit == null &&
+          (widget.session.isStreaming ||
+              widget.session.hasRunningOrchestratorMembers);
+      wrapped = OpticalRunningBorder(
+        running: running,
+        focused: focused,
+        borderRadius: radius,
+        child: OpticalHoverRim(
+          scale: SpecularScale.surface,
+          borderRadius: radius,
+          showStaticRim: !running && !focused,
+          staticRimTopColor: style.composerRimTop,
+          staticRimBottomColor: style.composerRimBottom,
+          showInnerTopHighlight: !running,
+          innerTopHighlightColor: focused
+              ? style.composerFocusedInnerHighlight
+              : style.innerTopHighlightColor,
+          outsetShadows: focused && !running
+              ? style.composerFocusedShadows
+              : running
+              ? style.composerRunningShadows
+              : style.composerIdleShadows,
+          child: OpticalFrostedSurface(
+            borderRadius: radius,
+            topColor: style.composerFrostedTop,
+            bottomColor: style.composerFrostedBottom,
+            child: box,
+          ),
+        ),
+      );
+    }
+    if (!_voiceSessionOwned || _attachedVoice == null) return wrapped;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        VoiceStatusStrip(
+          controller: _attachedVoice!,
+          onCancel: _cancelVoiceInput,
+        ),
+        wrapped,
+      ],
     );
   }
 
@@ -2008,16 +2572,83 @@ class ChatComposerState extends State<ChatComposer>
             onPointerDown: _handleClickDown,
             onPointerUp: _handleClickUp,
             onPointerCancel: (_) => _clickDownAt = null,
-            child: ComposerContextMenu(
-              editorKey: _editorKey,
-              controller: _controller,
-              focusNode: _focusNode,
+            child: Listener(
+              onPointerDown: _handleMenuPointerDown,
+              onPointerUp: _handleMenuPointerUp,
+              onPointerCancel: (_) => _menuPressAt = null,
               child: _buildMarkdownEditor(context),
             ),
           ),
         ),
       ),
     );
+  }
+
+  // --- Context menu -------------------------------------------------------
+  //
+  // A right click opens the system's menu, the caret first put at the
+  // click, unless the click is on a selection.
+
+  /// Where a right click went down; null for other presses.
+  Offset? _menuPressAt;
+
+  void _handleMenuPointerDown(PointerDownEvent event) {
+    _menuPressAt =
+        event.kind == PointerDeviceKind.mouse &&
+            event.buttons == kSecondaryMouseButton
+        ? event.position
+        : null;
+  }
+
+  void _handleMenuPointerUp(PointerUpEvent event) {
+    final down = _menuPressAt;
+    _menuPressAt = null;
+    if (down == null || (event.position - down).distance > kTouchSlop) return;
+    final selection = _controller.selection;
+    if (_editorKey.currentState?.offsetAt(event.position) case final at?
+        when selection.isCollapsed ||
+            at < selection.start ||
+            at > selection.end) {
+      _controller.selection = TextSelection.collapsed(offset: at);
+    }
+    _focusNode.requestFocus();
+    SchedulerBinding.instance
+      ..addPostFrameCallback((_) => _showContextMenu(event.position))
+      ..scheduleFrame();
+  }
+
+  Future<void> _showContextMenu(Offset position) async {
+    if (!mounted || !WindowControls.hasNativeMenus) return;
+    final selected = !_controller.selection.isCollapsed;
+    final canPaste = await WindowControls.canPaste();
+    if (!mounted) return;
+    final l10n = context.l10n;
+    final chosen = await WindowControls.showContextMenu(position, [
+      NativeMenuItem('cut', l10n.commonCut, key: 'x', enabled: selected),
+      NativeMenuItem('copy', l10n.commonCopy, key: 'c', enabled: selected),
+      NativeMenuItem('paste', l10n.commonPaste, key: 'v', enabled: canPaste),
+      const NativeMenuItem.separator(),
+      NativeMenuItem(
+        'selectAll',
+        l10n.commonSelectAll,
+        key: 'a',
+        enabled: _controller.length > 0,
+      ),
+    ]);
+    final editor = _editorKey.currentState;
+    if (!mounted || editor == null) return;
+    _focusNode.requestFocus();
+    // As their shortcuts do: the selection stays where it is.
+    switch (chosen) {
+      case 'cut':
+        await editor.copy(cut: true);
+      case 'copy':
+        await editor.copy();
+      case 'paste':
+        await editor.paste();
+      case 'selectAll':
+        _selectAll();
+    }
   }
 
   void _selectAll() => _controller.selection = TextSelection(
@@ -2096,6 +2727,17 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
+  String _resolvePlaceholder(BuildContext context) {
+    final l10n = context.l10n;
+    if (widget.onSubmit == null && widget.session.isOrchestratorMode) {
+      final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
+      return isZh
+          ? '直接描述目标，需指定模型/思考强度/适配器直接在对话里说…'
+          : 'Describe your goal; specify any model, effort, or agent directly in chat…';
+    }
+    return l10n.composerPlaceholder;
+  }
+
   Widget _buildMarkdownEditor(BuildContext context) {
     final colors = themeColors;
     final base = DefaultTextStyle.of(context).style.merge(_textStyle);
@@ -2107,9 +2749,7 @@ class ChatComposerState extends State<ChatComposer>
       scrollController: _scrollController,
       shrinkWrap: _editorShrinkWrap,
       embeds: const ComposerChips(),
-      placeholder: widget.session.codexAgentDisabled
-          ? context.l10n.composerCodexAgentDisabled
-          : context.l10n.composerPlaceholder,
+      placeholder: _resolvePlaceholder(context),
       onKey: _handleKey,
       onPaste: _paste,
       onCopy: _encodeCopy,
@@ -2118,6 +2758,7 @@ class ChatComposerState extends State<ChatComposer>
         text: base,
         selection: AppColors.textSelection,
         caret: colors['editorCursor.foreground'],
+        muted: TextStyle(color: AppColors.textMuted),
         placeholder: TextStyle(
           color: colors['agentsChatInput.placeholderForeground'],
         ),
@@ -2140,64 +2781,12 @@ class ChatComposerState extends State<ChatComposer>
     return session.root;
   }
 
-  Future<void> _pickKernel(
-    ChatSession session,
-    KernelChoice choice,
-    KernelOption option,
-  ) async {
-    if (option.id == session.kernel.id) return;
-    if (session.started) {
-      final previous = session.kernel;
-      final l10n = context.l10n;
-      final picked = await showIdeDialog(
-        context,
-        type: IdeDialogType.question,
-        message: l10n.composerSwitchKernelTitle(option.label),
-        detail: l10n.composerSwitchKernelDetail,
-        buttons: [l10n.composerSwitchKernel],
-      );
-      if (picked != 0 ||
-          !mounted ||
-          widget.session != session ||
-          session.kernel != previous) {
-        return;
-      }
-    }
-    choice.onSelected(option);
-  }
-
-  Future<void> _pickPermission(
-    ChatSession session,
-    ({String id, String label})? scope,
-    KernelChoice choice,
-    KernelOption option,
-  ) async {
-    if (scope != null && option.caution && option.id != choice.selected.id) {
-      final l10n = context.l10n;
-      final picked = await showIdeDialog(
-        context,
-        type: IdeDialogType.warning,
-        message: l10n.composerApprovalTitle(scope.label),
-        detail: l10n.composerApprovalRememberFullAccess,
-        buttons: [l10n.composerApprovalFullAccess],
-      );
-      if (picked != 0 ||
-          !mounted ||
-          widget.session != session ||
-          session.permissionScope != scope) {
-        return;
-      }
-    }
-    choice.onSelected(option);
-  }
-
   Widget _buildToolbar() {
     final session = widget.session;
-    // An inline reply editor always belongs to the original message.
+    // Only the dock's composer picks the kernel, and only until it starts.
     final kernel = widget.onSubmit == null ? session.kernelChoice : null;
     final mode = session.modes;
     final permission = session.permissions;
-    final permissionScope = session.permissionScope;
     final model = session.models;
     final context = session.context;
     final l10n = this.context.l10n;
@@ -2207,8 +2796,12 @@ class ChatComposerState extends State<ChatComposer>
       KernelChoiceKind.permission,
       option,
     );
+    final optical = ThemeSurfaceStyle.current != null;
+    final actionGap = optical ? 6.0 : 2.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+      padding: optical
+          ? const EdgeInsets.fromLTRB(6, 4, 8, 8)
+          : const EdgeInsets.fromLTRB(6, 4, 6, 6),
       child: LayoutBuilder(
         builder: (layoutContext, toolbarConstraints) {
           final slotMaxWidth = toolbarConstraints.hasBoundedWidth
@@ -2238,44 +2831,12 @@ class ChatComposerState extends State<ChatComposer>
                             selected: kernel.selected,
                             tapRegionGroupId: widget.tapRegionGroupId,
                             focusNode: _focusNode,
-                            onSelected: (option) =>
-                                _pickKernel(session, kernel, option),
-                          ),
-                          const SizedBox(width: 2),
-                        ],
-                        if (kernel == null &&
-                            widget.onSubmit == null &&
-                            session.started &&
-                            session.offersHandoff) ...[
-                          IdeHover(
-                            message: l10n.composerSwitchKernelIdle,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                              ),
-                              child: Text(
-                                session.kernel.label,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.textFaint,
-                                ),
-                              ),
-                            ),
+                            onSelected: kernel.onSelected,
                           ),
                           const SizedBox(width: 2),
                         ],
                         if (mode != null) ...[
-                          ComposerPicker(
-                            key: _modePickerKey,
-                            resetScope: session,
-                            options: mode.options,
-                            selected: mode.selected,
-                            emphasized: true,
-                            tooltip: _hovers.mode,
-                            tapRegionGroupId: widget.tapRegionGroupId,
-                            focusNode: _focusNode,
-                            onSelected: mode.onSelected,
-                          ),
+                          _buildModePicker(session, mode, l10n),
                           const SizedBox(width: 2),
                         ],
                         if (permission != null) ...[
@@ -2288,17 +2849,20 @@ class ChatComposerState extends State<ChatComposer>
                             selected: localized(permission.selected),
                             // `context` is the session's here.
                             title: l10n.composerApprovalTitle(
-                              permissionScope?.label ?? session.kernel.label,
+                              session.kernel.label,
                             ),
                             menuWidth: 290,
                             tapRegionGroupId: widget.tapRegionGroupId,
                             focusNode: _focusNode,
-                            onSelected: (option) => _pickPermission(
-                              session,
-                              permissionScope,
-                              permission,
-                              option,
-                            ),
+                            onSelected: permission.onSelected,
+                          ),
+                          const SizedBox(width: 2),
+                        ],
+                        if (widget.onSubmit == null) ...[
+                          PluginAccountPicker(
+                            session: session,
+                            tapRegionGroupId: widget.tapRegionGroupId,
+                            focusNode: _focusNode,
                           ),
                           const SizedBox(width: 2),
                         ],
@@ -2330,7 +2894,7 @@ class ChatComposerState extends State<ChatComposer>
                       ? _cancelPolish
                       : () => unawaited(_polish()),
                 ),
-                const SizedBox(width: 2),
+                SizedBox(width: actionGap),
               ],
               if ((widget.onToggleContextPanel, context) case (
                 final onToggle?,
@@ -2343,20 +2907,89 @@ class ChatComposerState extends State<ChatComposer>
                   tooltip: _hovers.ring,
                   onTap: onToggle,
                 ),
-                const SizedBox(width: 2),
+                SizedBox(width: actionGap),
               ],
-              const SizedBox(width: 2),
+              if (!optical) const SizedBox(width: 2),
+              if (_showsCompanionOrchestratorStop) ...[
+                ComposerSendButton(
+                  streaming: true,
+                  enabled: false,
+                  stopTooltip: l10n.composerStopOrchestrator,
+                  onSend: _submit,
+                  onStop: () => unawaited(stopTurn(this.context, session)),
+                ),
+                SizedBox(width: actionGap),
+              ],
               ComposerSendButton(
                 streaming: _showsStop,
-                enabled:
-                    _canSend && (widget.onSubmit != null || session.canSend),
+                enabled: _canSend,
+                stopTooltip: session.hasRunningOrchestratorMembers
+                    ? l10n.composerStopOrchestrator
+                    : null,
                 onSend: _submit,
-                onStop: () => stopTurn(this.context, session),
+                onStop: () => unawaited(stopTurn(this.context, session)),
               ),
             ],
           );
         },
       ),
+    );
+  }
+
+  KernelOption _orchestratorModeOption(BuildContext context) {
+    final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
+    return KernelOption(
+      orchestratorModeId,
+      'Orchestrator',
+      Codicons.typeHierarchySub,
+      isZh
+          ? '多智能体协作编排，直接描述目标启动团队协作'
+          : 'Multi-agent board orchestration; describe your goal directly',
+    );
+  }
+
+  Widget _buildModePicker(
+    ChatSession session,
+    KernelChoice mode,
+    AppLocalizations l10n,
+  ) {
+    final dock = widget.onSubmit == null;
+    if (!dock) {
+      return ComposerPicker(
+        key: _modePickerKey,
+        resetScope: session,
+        options: mode.options,
+        selected: mode.selected,
+        emphasized: true,
+        tooltip: _hovers.mode,
+        tapRegionGroupId: widget.tapRegionGroupId,
+        focusNode: _focusNode,
+        onSelected: mode.onSelected,
+      );
+    }
+    final inOrch = session.isOrchestratorMode;
+    final orchOption = _orchestratorModeOption(context);
+    final options = [...mode.options, orchOption];
+    final selectedOption = inOrch ? orchOption : mode.selected;
+
+    return ComposerPicker(
+      key: _modePickerKey,
+      resetScope: session,
+      options: options,
+      selected: selectedOption,
+      emphasized: true,
+      pillAccent: inOrch ? AppColors.accent : null,
+      tooltip: _hovers.mode,
+      tapRegionGroupId: widget.tapRegionGroupId,
+      focusNode: _focusNode,
+      onSelected: (option) {
+        if (option.id == orchestratorModeId) {
+          session.enterOrchestratorMode();
+          _focusNode.requestFocus();
+          return;
+        }
+        mode.onSelected(option);
+      },
     );
   }
 }
@@ -2379,6 +3012,7 @@ class _PolishButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colors = themeColors;
+    final optical = ThemeSurfaceStyle.current != null;
     final active = busy || enabled;
     return IdeHover(
       message: busy ? l10n.composerCancelPolish : l10n.composerPolishHint,
@@ -2386,14 +3020,18 @@ class _PolishButton extends StatelessWidget {
         cursor: active ? SystemMouseCursors.click : SystemMouseCursors.basic,
         builder: (context, hovered) => GestureDetector(
           // Keeps the editor's focus.
+          behavior: HitTestBehavior.opaque,
           onTapDown: (_) {},
           onTap: active ? onTap : null,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: 23,
-            height: 22,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
+            enabled: active,
+            width: optical ? 24 : 23,
+            height: optical ? 24 : 22,
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(optical ? 12 : 5),
+            fallbackDecoration: BoxDecoration(
               color: active && hovered
                   ? colors['toolbar.hoverBackground']
                   : Colors.transparent,
@@ -2409,9 +3047,11 @@ class _PolishButton extends StatelessWidget {
                 : Icon(
                     Codicons.sparkle,
                     size: 14,
-                    color: enabled
-                        ? colors['icon.foreground']
-                        : AppColors.textFaint,
+                    color: !enabled
+                        ? AppColors.textFaint
+                        : optical && active && hovered
+                        ? AppColors.textPrimary
+                        : colors['icon.foreground'],
                   ),
           ),
         ),
@@ -2420,20 +3060,27 @@ class _PolishButton extends StatelessWidget {
   }
 }
 
+/// The composer's button: Send, or Stop while [streaming].
 class ComposerSendButton extends StatelessWidget {
   const ComposerSendButton({
     super.key,
-    this.streaming = false,
+    required this.streaming,
     required this.enabled,
     required this.onSend,
-    this.onStop,
+    required this.onStop,
+    this.stopTooltip,
     this.tooltip,
   });
 
   final bool streaming;
   final bool enabled;
   final VoidCallback onSend;
+
+  /// None while it cannot stop just now.
   final VoidCallback? onStop;
+  final String? stopTooltip;
+
+  /// In place of its own.
   final String? tooltip;
 
   @override
@@ -2452,7 +3099,7 @@ class ComposerSendButton extends StatelessWidget {
             tooltip ??
             (streaming
                 ? ChatKeys.titleWithKey(
-                    context.l10n.composerStop,
+                    stopTooltip ?? context.l10n.composerStop,
                     ChatCommandIds.cancel,
                     {...input, ChatContextKeys.requestInProgress: true},
                   )
@@ -2465,18 +3112,49 @@ class ComposerSendButton extends StatelessWidget {
       ),
       child: HoverBuilder(
         cursor: active ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        builder: (context, hovered) => GestureDetector(
-          onTap: streaming ? onStop : (enabled ? onSend : null),
-          child: AnimatedContainer(
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          final stopOptical = style != null && streaming;
+          final sendOptical = style != null && !streaming && enabled;
+          final iconColor = stopOptical
+              ? style.stopButtonForeground
+              : active
+              ? foreground
+              : AppColors.textFaint;
+          Widget button = AnimatedContainer(
             duration: const Duration(milliseconds: 150),
             width: 24,
             height: 24,
             decoration: BoxDecoration(
-              color: !active
+              color: stopOptical
+                  ? style.stopButtonFill
+                  : sendOptical
+                  ? null
+                  : !active
                   ? Colors.transparent
                   : hovered
                   ? colors['button.hoverBackground']
                   : colors['button.background'],
+              gradient: sendOptical
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: hovered
+                          ? [
+                              Color.lerp(
+                                style.sendButtonTop,
+                                Colors.white,
+                                0.08,
+                              )!,
+                              style.sendButtonTop,
+                            ]
+                          : [style.sendButtonTop, style.sendButtonBottom],
+                    )
+                  : null,
+              border: stopOptical
+                  ? Border.all(color: style.stopButtonBorder)
+                  : null,
+              boxShadow: sendOptical ? style.sendButtonShadows : null,
               shape: BoxShape.circle,
             ),
             child: AnimatedSwitcher(
@@ -2489,7 +3167,7 @@ class ComposerSendButton extends StatelessWidget {
                       width: 8,
                       height: 8,
                       decoration: BoxDecoration(
-                        color: foreground,
+                        color: iconColor,
                         borderRadius: BorderRadius.circular(1.5),
                       ),
                     )
@@ -2497,14 +3175,69 @@ class ComposerSendButton extends StatelessWidget {
                       key: const ValueKey('send'),
                       Icons.arrow_upward_rounded,
                       size: 15,
-                      color: active ? foreground : AppColors.textFaint,
+                      color: iconColor,
                     ),
             ),
-          ),
-        ),
+          );
+          if (sendOptical) {
+            button = CustomPaint(
+              foregroundPainter: _CircularTopHighlightPainter(
+                style.sendButtonInnerHighlight,
+              ),
+              child: button,
+            );
+          }
+          if (style != null) {
+            button = OpticalHoverRim(
+              scale: SpecularScale.micro,
+              shape: BoxShape.circle,
+              enabled: active && !themeColors.highContrast,
+              semanticTint: stopOptical
+                  ? style.stopButtonForeground
+                  : colors['button.background'],
+              child: button,
+            );
+          }
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: streaming ? onStop : (enabled ? onSend : null),
+            child: button,
+          );
+        },
       ),
     );
   }
+}
+
+/// Draws a crisp top-arc inner specular highlight (`inset 0 1px 0`) on the
+/// circular primary send button without boxing its full perimeter.
+class _CircularTopHighlightPainter extends CustomPainter {
+  const _CircularTopHighlightPainter(this.color);
+
+  final Color color;
+  static final _paint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.9
+    ..strokeCap = StrokeCap.round;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromLTWH(0.75, 0.75, size.width - 1.5, size.height - 1.5);
+    final shader = LinearGradient(
+      stops: const [0.0, 0.5, 1.0],
+      colors: [const Color(0x00FFFFFF), color, const Color(0x00FFFFFF)],
+    ).createShader(rect);
+    _paint.shader = shader;
+    try {
+      canvas.drawArc(rect, -math.pi * 0.82, math.pi * 0.64, false, _paint);
+    } finally {
+      _paint.shader = null;
+      shader.dispose();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CircularTopHighlightPainter old) => old.color != color;
 }
 
 typedef _ShownOfText = ({

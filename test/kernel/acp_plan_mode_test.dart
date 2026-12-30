@@ -7,12 +7,13 @@ import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/transcript.dart';
-import 'package:baocode/models/model_provider.dart'
-    show ModelProvider, modelRef;
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
+
+import 'fake_antigravity_plugin_manager.dart';
 
 class _FakeTransport implements ClaudeCodeTransport {
   final StreamController<Map<String, Object?>> _out =
@@ -159,20 +160,16 @@ void main() {
     create: (_) => throw UnimplementedError(),
   );
 
-  ModelProviders providersWithAgy() => ModelProviders.memory(
-    providers: [
-      ModelProvider.fromJson({
-        'id': 'ag',
-        'name': 'Antigravity',
-        'protocol': 'antigravity-cli',
-        'models': [
-          {'id': 'gemini-4-neon'},
-        ],
-      })!,
-    ],
-  );
+  ModelProviders providersWithAgy() => ModelProviders.memory();
 
-  final agyModel = modelRef('ag', 'gemini-4-neon');
+  final agyModel = pluginModelRef('antigravity', 'gemini-4-neon');
+
+  late KernelPluginManager? previousPlugins;
+  setUp(() {
+    previousPlugins = KernelPluginManager.current;
+    KernelPluginManager.current = FakeAntigravityPluginManager();
+  });
+  tearDown(() => KernelPluginManager.current = previousPlugins);
 
   group('ClaudeTranslator.isPlanPath', () {
     test('recognizes Claude Code plans directories across platforms', () {
@@ -639,7 +636,7 @@ void main() {
       kernel.prepare();
       await pumpEventQueue();
 
-      expect(launches.single.agy, isTrue);
+      expect(launches.single.pluginId, 'antigravity');
       expect(launches.single.permissionMode, 'default');
       expect(
         transports.single.requests('set_permission_mode').map((r) => r['mode']),
@@ -768,7 +765,7 @@ void main() {
 
       kernel.prepare();
       await pumpEventQueue();
-      expect(launches.single.permissionMode, 'acceptEdits');
+      expect(launches.single.permissionMode, 'bypassPermissions');
       expect(transport.requests('set_permission_mode').map((r) => r['mode']), [
         'plan',
       ]);
@@ -799,7 +796,7 @@ void main() {
       expect(kernel.permission.selected, 'bypassPermissions');
       expect(transport.requests('set_permission_mode').map((r) => r['mode']), [
         'plan',
-        'acceptEdits',
+        'bypassPermissions',
       ]);
 
       kernel.send(const KernelTurn(id: 'u-start', text: 'Carry out the plan'));
@@ -888,8 +885,8 @@ void main() {
       kernel.send(const KernelTurn(id: 'u2', text: 'Start building'));
       await pumpEventQueue();
 
-      expect(launches.single.agy, isTrue);
-      expect(launches.single.permissionMode, 'acceptEdits');
+      expect(launches.single.pluginId, 'antigravity');
+      expect(launches.single.permissionMode, 'bypassPermissions');
       expect(transport.requests('set_permission_mode'), isEmpty);
       final content =
           (transport.users.single['message'] as Map)['content'] as List;
@@ -963,7 +960,7 @@ void main() {
       expect(kernel.permission.selected, 'bypassPermissions');
       expect(transport.requests('set_permission_mode').map((r) => r['mode']), [
         'plan',
-        'acceptEdits',
+        'bypassPermissions',
       ]);
       final content =
           (transport.users.last['message'] as Map)['content'] as List;

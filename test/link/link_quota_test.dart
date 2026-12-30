@@ -2,19 +2,21 @@ import 'dart:convert';
 
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart'
-    show KernelChoiceKind, KernelContext;
-import 'package:baocode/kernel/qoder/qoder_balance.dart';
+    show KernelCapability, KernelChoiceKind, KernelContext;
+import 'package:baocode/kernel/kernel_types.dart' show KernelOption;
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/link/link_quota.dart';
 import 'package:baocode/models/antigravity/antigravity_api.dart';
 import 'package:baocode/models/codex/codex_service.dart';
 import 'package:baocode/models/codex/codex_usage.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
+import 'package:flutter/material.dart' show ChangeNotifier, Icons, Listenable;
 import 'package:flutter_test/flutter_test.dart';
 
 class _Session extends ChatSession {
   _Session(this.model, {String? cwd})
-    : super(historyCount: 0, kernelContext: KernelContext(cwd: cwd));
+    : super(kernelContext: KernelContext(cwd: cwd), historyCount: 0);
 
   final String model;
 
@@ -77,59 +79,6 @@ class _Accounts extends CodexService {
 }
 
 void main() {
-  test(
-    'Qoder data is only shared with desktops for a project on the host',
-    () async {
-      final providers = ModelProviders.memory(
-        providers: const [
-          ModelProvider(
-            id: 'q',
-            name: 'Qoder',
-            protocol: ProviderProtocol.qoder,
-            models: [ProviderModel(id: 'flash')],
-          ),
-        ],
-      );
-      final accounts = _Accounts();
-      var queries = 0;
-      final qoder = QoderBalanceService((_) async {
-        queries++;
-        return const QoderAccountSnapshot(
-          balance: QoderBalance(plan: 0),
-          modelFactors: {'flash': 0.5},
-        );
-      });
-      final model = modelRef('q', 'flash');
-      final local = _Session(model, cwd: '/project');
-      final ssh = _Session(model, cwd: 'ssh://another-host/project');
-      addTearDown(providers.dispose);
-      addTearDown(accounts.dispose);
-      addTearDown(qoder.dispose);
-      addTearDown(local.dispose);
-      addTearDown(ssh.dispose);
-      final quota = LinkQuota(
-        providers: providers,
-        codex: accounts,
-        qoder: qoder,
-      );
-
-      await quota.refresh(local);
-      await quota.refresh(ssh, includeQoder: true);
-      expect(queries, 0);
-      await quota.refresh(local, includeQoder: true);
-      expect(queries, 1);
-      expect(quota.modelFactor(local, model), 0.5);
-      expect(quota.modelFactor(ssh, model), isNull);
-      expect(quota.of(ssh, includeQoder: true), isNull);
-      expect(quota.of(local), isNull);
-      expect(quota.of(local, includeQoder: true), {
-        'qoder': 'qoder-acp',
-        'rounds': 0,
-        'balance': {'plan': 0},
-      });
-    },
-  );
-
   test("Antigravity's, as the phone reads it: the model's pool", () {
     const a = ProviderAccount(id: 'a@x', email: 'a@x');
     const b = ProviderAccount(id: 'b@x', email: 'b@x');
@@ -224,4 +173,425 @@ void main() {
       {'minutes': 300, 'name': 'Claude & GPT', 'left': 100},
     ]);
   });
+
+  test(
+    'plugin model: quota pools, masked account, remote host scope, and refresh',
+    () async {
+      final fetchedAt = DateTime.utc(2026, 12, 8, 3, 12);
+      final reset5h = DateTime.utc(2026, 12, 8, 4, 34, 18);
+      final resetWeekly = DateTime.utc(2026, 12, 12, 22, 36, 33);
+      final providers = ModelProviders.memory();
+      final plugins = _FakePluginLinkManager(
+        records: [
+          InstalledPluginRecord(
+            id: 'antigravity',
+            name: '@baocode/kernel-antigravity',
+            version: '1.0.0',
+            source: 'bundled:antigravity',
+            enabled: true,
+            installedAt: DateTime.utc(2026),
+            manifest: const KernelPluginManifest(
+              id: 'antigravity',
+              name: '@baocode/kernel-antigravity',
+              version: '1.0.0',
+              label: 'Antigravity',
+              description: 'Antigravity plugin',
+              entry: 'src/index.ts',
+              capabilities: {KernelCapability.quota},
+            ),
+          ),
+        ],
+        cachedModels: const {
+          'antigravity': [
+            KernelOption('gemini-4-neon', 'Gemini 4 Neon', Icons.hub, ''),
+            KernelOption(
+              'gemini-pro-orchestrator-neon',
+              'Orchestrator (Neon)',
+              Icons.hub,
+              '',
+            ),
+            KernelOption('claude-opus-5-5', 'Claude Opus 5.5', Icons.hub, ''),
+          ],
+        },
+        nextQuota: PluginQuotaSnapshot(
+          account: 'alice.smith@gmail.com',
+          updatedAt: fetchedAt.millisecondsSinceEpoch,
+          groups: [
+            PluginQuotaGroup(
+              name: const LocalizedText.plain('Gemini Models'),
+              description: const LocalizedText.plain(
+                'Models within this group: Gemini 4 Neon, Orchestrator (Neon)',
+              ),
+              buckets: [
+                PluginQuotaBucket(
+                  id: 'gemini-5h',
+                  window: '5h',
+                  name: const LocalizedText.plain('Five Hour Limit Remaining'),
+                  remainingFraction: 0.68,
+                  resetTime: reset5h.toIso8601String(),
+                ),
+                PluginQuotaBucket(
+                  id: 'gemini-weekly',
+                  window: 'weekly',
+                  name: const LocalizedText.plain('Weekly Limit Remaining'),
+                  remainingFraction: 0.65,
+                  resetTime: resetWeekly.toIso8601String(),
+                ),
+              ],
+            ),
+            const PluginQuotaGroup(
+              name: LocalizedText.plain('Claude and GPT models'),
+              description: LocalizedText.plain(
+                'Models within this group: Claude Opus 5.5',
+              ),
+              buckets: [
+                PluginQuotaBucket(
+                  id: '3p-5h',
+                  window: '5h',
+                  name: LocalizedText.plain('Five Hour Limit Remaining'),
+                  remainingFraction: 1.0,
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      final quota = LinkQuota(
+        providers: providers,
+        codex: _Accounts(),
+        plugins: () => plugins,
+      );
+      var notifications = 0;
+      quota.changes.addListener(() => notifications++);
+
+      final geminiSession = _Session(
+        pluginModelRef('antigravity', 'gemini-4-neon'),
+        cwd: 'ssh://dev/repo',
+      );
+      await quota.refresh(geminiSession);
+      await pumpEventQueue();
+      expect(plugins.quotaCalls, [
+        (id: 'antigravity', force: true, host: null),
+      ]);
+      expect(notifications, greaterThanOrEqualTo(1));
+
+      final gemini = quota.of(geminiSession)!;
+      expect(gemini['provider'], 'Antigravity');
+      expect(gemini['accounts'], [
+        {
+          'name': 'al***th@gmail.com',
+          'at': fetchedAt.millisecondsSinceEpoch,
+          'windows': [
+            {
+              'minutes': 300,
+              'name': 'Gemini',
+              'left': 68,
+              'resets': reset5h.millisecondsSinceEpoch,
+            },
+            {
+              'minutes': 10080,
+              'name': 'Gemini',
+              'left': 65,
+              'resets': resetWeekly.millisecondsSinceEpoch,
+            },
+          ],
+        },
+      ]);
+      expect(jsonDecode(jsonEncode(gemini)), gemini);
+
+      // Orchestrator matches Gemini via group description.
+      final orch = quota.of(
+        _Session(
+          pluginModelRef('antigravity', 'gemini-pro-orchestrator-neon'),
+          cwd: 'ssh://dev/repo',
+        ),
+      )!;
+      expect(((orch['accounts']! as List).single as Map)['windows'], [
+        {
+          'minutes': 300,
+          'name': 'Gemini',
+          'left': 68,
+          'resets': reset5h.millisecondsSinceEpoch,
+        },
+        {
+          'minutes': 10080,
+          'name': 'Gemini',
+          'left': 65,
+          'resets': resetWeekly.millisecondsSinceEpoch,
+        },
+      ]);
+
+      // Claude & GPT model receives its own pool without epoch-0 resets.
+      final claude = quota.of(
+        _Session(
+          pluginModelRef('antigravity', 'claude-opus-5-5'),
+          cwd: 'ssh://dev/repo',
+        ),
+      )!;
+      expect(((claude['accounts']! as List).single as Map)['windows'], [
+        {'minutes': 300, 'name': 'Claude & GPT', 'left': 100},
+      ]);
+
+      final unknown = quota.of(
+        _Session(
+          pluginModelRef('antigravity', 'unknown-model'),
+          cwd: 'ssh://dev/repo',
+        ),
+      )!;
+      expect(unknown, isNot(contains('back')));
+      expect(
+        ((unknown['accounts']! as List).single as Map)['windows'],
+        isEmpty,
+      );
+
+      // Local host shares the same cached local plugin quota snapshot.
+      final local = quota.of(
+        _Session(pluginModelRef('antigravity', 'gemini-4-neon')),
+      )!;
+      expect(((local['accounts']! as List).single as Map)['windows'], [
+        {
+          'minutes': 300,
+          'name': 'Gemini',
+          'left': 68,
+          'resets': reset5h.millisecondsSinceEpoch,
+        },
+        {
+          'minutes': 10080,
+          'name': 'Gemini',
+          'left': 65,
+          'resets': resetWeekly.millisecondsSinceEpoch,
+        },
+      ]);
+
+      // Non-quota plugin returns null.
+      expect(quota.of(_Session(pluginModelRef('codex', 'o3'))), isNull);
+    },
+  );
+
+  test(
+    'Multi-account plugin exports all accounts to phone and refreshes accounts',
+    () async {
+      final now = DateTime.now();
+      final reset5h = now.add(const Duration(hours: 2));
+      final manager = _FakePluginLinkManager(
+        records: [
+          InstalledPluginRecord(
+            id: 'antigravity',
+            name: '@baocode/kernel-antigravity',
+            version: '0.2.0',
+            source: 'bundled:antigravity',
+            enabled: true,
+            installedAt: now,
+            manifest: const KernelPluginManifest(
+              id: 'antigravity',
+              name: '@baocode/kernel-antigravity',
+              version: '0.2.0',
+              label: 'Antigravity',
+              description: 'Antigravity CLI',
+              entry: 'index.js',
+              capabilities: {KernelCapability.accounts},
+            ),
+          ),
+        ],
+        nextQuota: const PluginQuotaSnapshot(),
+        nextAccounts: PluginAccountsSnapshot(
+          activeAccountId: 'a1',
+          balanceStrategy: 'round-robin',
+          accounts: [
+            PluginAccountInfo(
+              id: 'a1',
+              label: 'Antigravity大王',
+              plan: 'Ultra',
+              enabled: true,
+              active: true,
+              quotaGroups: [
+                PluginQuotaGroup(
+                  name: const LocalizedText.plain('Gemini'),
+                  buckets: [
+                    PluginQuotaBucket(
+                      id: 'g5',
+                      window: '5h',
+                      name: const LocalizedText.plain('5h'),
+                      remainingFraction: 0.86,
+                      resetTime: reset5h.toUtc().toIso8601String(),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            PluginAccountInfo(
+              id: 'a2',
+              label: 'Antigravity小王',
+              plan: 'Pro',
+              enabled: true,
+              active: false,
+              quotaGroups: [
+                PluginQuotaGroup(
+                  name: const LocalizedText.plain('Gemini'),
+                  buckets: [
+                    PluginQuotaBucket(
+                      id: 'g5',
+                      window: '5h',
+                      name: const LocalizedText.plain('5h'),
+                      remainingFraction: 1.0,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      final quota = LinkQuota(
+        providers: ModelProviders.memory(providers: const []),
+        codex: _Accounts(),
+        plugins: () => manager,
+      );
+      final session = _Session(pluginModelRef('antigravity', 'gemini-4-neon'));
+
+      await quota.refresh(session, force: true);
+      expect(manager.accountRefreshCalls, [
+        (id: 'antigravity', refresh: true, host: null),
+      ]);
+      expect(manager.quotaCalls, isEmpty);
+
+      final payload = quota.of(session)!;
+      expect(payload['provider'], 'Antigravity');
+      final accounts = payload['accounts']! as List;
+      expect(accounts, hasLength(2));
+      expect((accounts[0] as Map)['name'], 'Antigravity大王');
+      expect((accounts[0] as Map)['current'], isTrue);
+      expect((accounts[1] as Map)['name'], 'Antigravity小王');
+      expect(jsonDecode(jsonEncode(payload)), payload);
+    },
+  );
+}
+
+class _FakePluginLinkManager extends KernelPluginManager {
+  _FakePluginLinkManager({
+    required this.records,
+    required this.nextQuota,
+    this.nextAccounts,
+    this.cachedModels = const {},
+  });
+
+  final List<InstalledPluginRecord> records;
+  final Map<String, List<KernelOption>> cachedModels;
+  final PluginQuotaSnapshot nextQuota;
+  final PluginAccountsSnapshot? nextAccounts;
+  final Map<String, PluginQuotaSnapshot> _quotas = {};
+  final Map<String, PluginAccountsSnapshot> _accounts = {};
+  final _quotaNotifier = ChangeNotifier();
+  final List<({String id, bool force, String? host})> quotaCalls = [];
+  final List<({String id, bool refresh, String? host})> accountRefreshCalls =
+      [];
+
+  String _key(String id, String? host) => '$id\u0000${host ?? ''}';
+
+  @override
+  Listenable get quotaChanges => _quotaNotifier;
+
+  @override
+  PluginQuotaSnapshot? quotaOf(String id, {String? host}) =>
+      _quotas[_key(id, host)];
+
+  @override
+  PluginAccountsSnapshot? accountsOf(String id, {String? host}) =>
+      _accounts[_key(id, host)];
+
+  @override
+  List<KernelOption> cachedModelsOf(String pluginId, {String? host}) =>
+      cachedModels[pluginId] ?? const [];
+
+  @override
+  Future<PluginAccountsSnapshot?> refreshPluginAccounts(
+    String id, {
+    bool refresh = false,
+    String? host,
+  }) async {
+    accountRefreshCalls.add((id: id, refresh: refresh, host: host));
+    if (nextAccounts != null) {
+      _accounts[_key(id, host)] = nextAccounts!;
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      _quotaNotifier.notifyListeners();
+    }
+    return nextAccounts;
+  }
+
+  @override
+  Future<PluginQuotaSnapshot?> refreshPluginQuota(
+    String id, {
+    bool force = false,
+    String? host,
+  }) async {
+    quotaCalls.add((id: id, force: force, host: host));
+    _quotas[_key(id, host)] = nextQuota;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    _quotaNotifier.notifyListeners();
+    return nextQuota;
+  }
+
+  @override
+  List<InstalledPluginRecord> get installed => records;
+
+  @override
+  List<CatalogEntry> get catalog => const [];
+
+  @override
+  Map<String, PluginCliProbe> get cliProbes => const {};
+
+  @override
+  bool get initialized => true;
+
+  @override
+  BunRuntime get bun => BunRuntime.instance;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<InstalledPluginRecord> install(
+    PluginSource source, {
+    void Function(String stage, double? progress)? onProgress,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<InstalledPluginRecord> update(
+    String id, {
+    void Function(String stage, double? progress)? onProgress,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<void> uninstall(String id, {bool deleteData = false}) async {}
+
+  @override
+  Future<void> setEnabled(String id, bool enabled) async {}
+
+  @override
+  Future<void> reload(String id) async {}
+
+  @override
+  Map<String, Object?> configOf(String id) => const {};
+
+  @override
+  Future<Map<String, String>> secretsOf(String id) async => const {};
+
+  @override
+  Future<void> updateConfig(String id, Map<String, Object?> values) async {}
+
+  @override
+  Future<PluginHealthCheck> checkHealth(String id) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> probeClis() async {}
+
+  @override
+  Future<String> readLogs(String id) async => '';
+
+  @override
+  String? installDirOf(String id) => null;
+
+  @override
+  Future<void> disposeAll() async {}
 }

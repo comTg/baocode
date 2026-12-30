@@ -11,6 +11,7 @@ import '../config/memory.dart';
 import '../config/output_styles.dart';
 import '../config/settings.dart';
 import '../hooks/hooks.dart';
+import '../mcp/mcp_bridge.dart';
 import '../prompts/system_prompt.dart';
 import '../prompts/task_prompts.dart';
 import '../tools/file_state.dart';
@@ -145,13 +146,10 @@ const builtInCommands = [
 
 /// A message of the user's, sent and not yet taken up.
 class _Queued {
-  _Queued(this.message, {this.fromHost = false})
+  _Queued(this.message)
     : uuid = asString(message['uuid']) ?? newUuid(),
       priority = asString(message['priority']) ?? 'later';
 
-  /// Only these can be withdrawn by the host. A scheduled prompt is read
-  /// as the user's, but its UUID is local to this engine.
-  final bool fromHost;
   final Map<String, Object?> message;
   final String uuid;
 
@@ -198,7 +196,6 @@ class _Queued {
 
 /// A turn under way.
 class _Turn {
-  bool failed = false;
   final CancelToken cancel = CancelToken();
   final DateTime started = DateTime.now();
 }
@@ -253,6 +250,7 @@ class AgentEngine {
   Future<void> _start() async {
     _promptSuggestions = options.promptSuggestions;
     await session.context.load();
+    if (_closed) return;
     final branch = session.context.git?.branch;
     final resume = options.resume;
     if (resume != null) {
@@ -279,6 +277,7 @@ class AgentEngine {
         gitBranch: branch,
       );
     }
+    if (_closed) return;
     _mcpReady = session.mcp.start().catchError((Object _) {});
     session.scheduler.load();
     for (final file in session.memory) {
@@ -310,6 +309,10 @@ class AgentEngine {
   Future<void> get done => _done.future;
 
   /// Ends the session: the turn stopped, the tasks and servers too.
+  ///
+  /// Starts tearing down MCP transports and child shell tasks immediately in
+  /// parallel with any bounded `sessionEnd` hook so slow startup/hooks can
+  /// never delay cleanup past [AgentIsolate.close]'s isolate-kill watchdog.
   Future<void> close() async {
     if (_closed) return _done.future;
     _closed = true;
@@ -320,19 +323,25 @@ class AgentEngine {
       }
     }
     _pending.clear();
-    try {
-      await _ready.timeout(const Duration(seconds: 5));
-      if (session.hooks.has(HookEvent.sessionEnd)) {
-        await session.hooks
-            .run(HookEvent.sessionEnd, {'reason': 'other'})
-            .timeout(const Duration(seconds: 10));
-      }
-    } on Object {
-      // Ending all the same.
-    }
     session.scheduler.dispose();
-    await session.tasks.stopAll().catchError((Object _) {});
-    await session.mcp.close().catchError((Object _) {});
+    final mcpClose = session.mcp.close().catchError((Object _) {});
+    final tasksClose = session.tasks.stopAll().catchError((Object _) {});
+    final hooksClose = () async {
+      try {
+        await _ready.timeout(const Duration(seconds: 2));
+        if (session.hooks.has(HookEvent.sessionEnd)) {
+          await session.hooks
+              .run(HookEvent.sessionEnd, {'reason': 'other'})
+              .timeout(const Duration(seconds: 5));
+        }
+      } on Object {
+        // Ending all the same.
+      }
+    }();
+    await Future.wait([mcpClose, tasksClose, hooksClose]);
+    // Fast non-blocking re-sweep in case `_start()` raced just before `_closed`
+    // was observed, without risking a second 3s in-flight wait.
+    await session.mcp.close(waitInFlight: false).catchError((Object _) {});
     _done.complete();
   }
 
@@ -343,7 +352,7 @@ class AgentEngine {
     if (_closed) return;
     switch (message['type']) {
       case 'user':
-        final queued = _Queued(message, fromHost: true);
+        final queued = _Queued(message);
         _enqueue(queued);
         // To be taken up at once: the turn running stops for it.
         if (queued.priority == 'now') _interrupt();
@@ -468,13 +477,22 @@ class AgentEngine {
         return const {};
       case 'apply_flag_settings':
         final settings = asMap(request['settings']);
-        session.settings.applyFlag(settings);
+        final hasPerms = settings.containsKey('permissions');
+        final hasServers = settings.containsKey(McpBridge.disabledServersKey);
+        final applied = (hasPerms && !hasServers)
+            ? {...settings, McpBridge.disabledServersKey: const <String>[]}
+            : settings;
+        session.settings.applyFlag(applied);
         session.reloadSettings();
         if (settings.containsKey('effortLevel')) {
           session.effort = asText(settings['effortLevel']);
         }
         if (settings.containsKey('model')) {
           await _switchModel(asText(settings['model']) ?? session.model);
+        }
+        if (hasPerms || hasServers) {
+          await _mcpReady;
+          await session.mcp.syncFlagDisabled();
         }
         session.hooks.notify(HookEvent.configChange, {
           'source': SettingsSource.flag.wire,
@@ -500,7 +518,6 @@ class AgentEngine {
           'command_uuid': uuid,
           'state': 'cancelled',
         });
-        _pump(waitForHost: true);
         return {'cancelled': true};
       case 'rewind_conversation':
         return _rewindConversation(request);
@@ -800,15 +817,13 @@ class AgentEngine {
 
   void _enqueue(_Queued queued) {
     _queue.add(queued);
-    _pump(waitForHost: !queued.fromHost);
+    _pump();
   }
 
   /// Starts the next turn, if none runs: the messages waiting, together
-  /// (a command alone). After an error, a background notification or a
-  /// partial withdrawal must not take up the host's remaining messages.
-  void _pump({required bool waitForHost}) {
+  /// (a command alone).
+  void _pump() {
     if (_turn != null || _closed || _queue.isEmpty) return;
-    if (waitForHost && _queue.any((q) => q.fromHost)) return;
     final batch = <_Queued>[];
     if (_queue.first.command != null && options.slashCommands) {
       batch.add(_queue.removeAt(0));
@@ -927,9 +942,7 @@ class AgentEngine {
     } finally {
       _turn = null;
       _state('idle');
-      // A failed request leaves the host a chance to withdraw pending user
-      // messages. A deliberate interrupt (Send Now) still hands off at once.
-      _pump(waitForHost: turn.failed);
+      _pump();
     }
   }
 
@@ -1023,7 +1036,6 @@ class AgentEngine {
       _ => 'success',
     };
     final error = result.reason == 'error';
-    turn.failed = error || result.reason == 'max_turns';
     session.emit({
       'type': 'result',
       'subtype': subtype,

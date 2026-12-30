@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/ide/file_service.dart' show IdeFileListing;
 import 'package:baocode/ide/ide_explorer.dart';
-import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_list.dart';
 import 'package:baocode/ide/ide_quick_open.dart';
 import 'package:baocode/ide/ide_status_bar.dart';
@@ -181,8 +180,8 @@ void main() {
     expect(added, 1);
   });
 
-  testWidgets('Source Control shows changes for the workspace repository '
-      'picked in the Git log', (tester) async {
+  testWidgets('Source Control lists each folder\'s repository, and shows '
+      'the one picked', (tester) async {
     final site = FakeGit(inRoot('site'))
       ..status = '## main\x00 M index.html\x00';
     final api = FakeGit(inRoot('api'))
@@ -201,26 +200,50 @@ void main() {
 
     await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
     await tester.pumpAndSettle();
-    // Local changes and the status bar follow the repository picked in the
-    // Git log, not all repositories at once.
+    // Each under its header in the local changes (#76), with its branch
+    // (the status bar's the one shown), listing the picked repository alone
+    // (#1316).
+    expect(find.text('Repositories'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey('r:${inRoot('site')}')),
+        matching: find.textContaining(
+          RegExp('^site\\s+main\$'),
+          findRichText: true,
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(ValueKey('r:${inRoot('api')}')), findsNothing);
     expect(_statusBar('main'), findsOneWidget);
     expect(find.text('index.html'), findsWidgets);
     expect(find.text('new.go'), findsNothing);
 
-    await tester.tap(
-      find.byWidgetPredicate(
-        (widget) => widget is IdeHover && widget.message == 'Repository',
-      ),
+    // Picking the other repository shows its changes and branch alone.
+    final workspace = tester
+        .state<IdeWorkbenchState>(find.byType(IdeWorkbench))
+        .widget
+        .workspace;
+    workspace.selectRepository(
+      workspace.repositories
+          .firstWhere((r) => r.$2.service.root == inRoot('api'))
+          .$2,
     );
     await tester.pumpAndSettle();
-    expect(find.text('site  (1)'), findsOneWidget);
-    await tester.tap(find.text('api  (2)'));
-    await tester.pumpAndSettle();
-    expect(find.text('api'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey('r:${inRoot('api')}')),
+        matching: find.textContaining(
+          RegExp('^api\\s+dev\$'),
+          findRichText: true,
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(ValueKey('r:${inRoot('site')}')), findsNothing);
+    expect(find.text('new.go'), findsOneWidget);
     expect(_statusBar('dev'), findsOneWidget);
     expect(_statusBar('main'), findsNothing);
-    expect(find.text('index.html'), findsNothing);
-    expect(find.text('new.go'), findsOneWidget);
   });
 
   testWidgets('Source Control picks the Git repository when earlier workspace '

@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/icons/project_icon.dart';
@@ -7,7 +8,6 @@ import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/remote/remote_files.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/codicons.dart';
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 
@@ -61,18 +61,14 @@ void main() {
     expect(inSidebar(find.text('This Computer')), findsNothing);
   });
 
-  testWidgets('a project is opened from under New Chat, on this machine or '
-      'the host listed', (tester) async {
+  testWidgets('Open Project row is not shown in the sidebar', (tester) async {
     final workspace = await pumpLoaded(tester);
-    double top(String label) =>
-        tester.getTopLeft(inSidebar(find.text(label)).first).dy;
-    expect(top('Open Project'), greaterThan(top('New Chat')));
-    expect(top('Open Project'), lessThan(top('Search')));
+    expect(inSidebar(find.text('Open Project')), findsNothing);
 
     workspace.addSshHost('box');
     workspace.sidebarHost = 'box';
     await tester.pump();
-    expect(inSidebar(find.text('Open Project')), findsOneWidget);
+    expect(inSidebar(find.text('Open Project')), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('a folder opened on a host: the sidebar lists that host, and '
@@ -173,44 +169,64 @@ void main() {
     expect(inSidebar(find.text('This Computer')), findsNothing);
   });
 
-  testWidgets(
-    'narrow shortcuts keep the active host and offer overflow in the menu',
-    (tester) async {
-      final workspace = Workspace(kernels: [claude]);
-      addTearDown(workspace.dispose);
-      for (final name in [
-        'one',
-        'two',
-        'three',
-        'a-long-name-for-the-selected-host',
-      ]) {
-        workspace.addSshHost(name);
-        workspace.setFavoriteHost('ssh:$name', true);
-      }
-      workspace.sidebarHost = workspace.sshHosts.last;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SizedBox(
-              width: 200,
-              child: Sidebar(workspace: workspace, onCollapse: () {}),
-            ),
+  testWidgets('narrow shortcuts keep the active host and offer overflow in '
+      'the menu', (tester) async {
+    final workspace = Workspace(kernels: [claude]);
+    addTearDown(workspace.dispose);
+    for (final name in [
+      'one',
+      'two',
+      'three',
+      'a-long-name-for-the-selected-host',
+    ]) {
+      workspace.addSshHost(name);
+      workspace.setFavoriteHost('ssh:$name', true);
+    }
+    workspace.sidebarHost = workspace.sshHosts.last;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 200,
+            child: Sidebar(workspace: workspace, onCollapse: () {}),
           ),
         ),
-      );
-      expect(inSidebar(find.text(workspace.sidebarHost!)), findsOneWidget);
-      expect(inSidebar(find.text('one')), findsNothing);
-      await tester.tap(
-        inSidebar(find.byIcon(Icons.keyboard_arrow_down_rounded)).first,
-      );
-      await tester.pumpAndSettle();
-      expect(find.byIcon(Codicons.starFull), findsNWidgets(4));
-      await tester.tap(find.text('one'));
-      await tester.pumpAndSettle();
-      expect(workspace.sidebarHost, 'one');
-      expect(inSidebar(find.text('one')), findsOneWidget);
-    },
-  );
+      ),
+    );
+    // The starred ones are tabs, with no computer paired.
+    expect(inSidebar(find.bySemanticsLabel('This Computer')), findsOneWidget);
+    expect(inSidebar(find.text(workspace.sidebarHost!)), findsOneWidget);
+    expect(inSidebar(find.text('one')), findsNothing);
+    await tester.tap(
+      inSidebar(find.byIcon(Icons.keyboard_arrow_down_rounded)).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Codicons.starFull), findsNWidgets(4));
+    await tester.tap(find.text('one'));
+    await tester.pumpAndSettle();
+    expect(workspace.sidebarHost, 'one');
+    expect(inSidebar(find.text('one')), findsOneWidget);
+  });
+
+  testWidgets('more hosts than the window is tall scroll in the menu', (
+    tester,
+  ) async {
+    final workspace = await pumpLoaded(tester);
+    for (var i = 1; i <= 30; i++) {
+      workspace.addSshHost('host-$i');
+    }
+    tester.view.physicalSize = const Size(1400, 500);
+    await tester.pump();
+    await tester.tap(inSidebar(find.text('This Computer')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final last = find.text('host-30');
+    await tester.ensureVisible(last);
+    await tester.pumpAndSettle();
+    await tester.tap(last);
+    await tester.pumpAndSettle();
+    expect(workspace.sidebarHost, 'host-30');
+  });
 
   testWidgets("a host's connection edited from its menu, kept between "
       "runs; not one of ~/.ssh/config's", (tester) async {
@@ -267,7 +283,7 @@ void main() {
     expect(workspace.sidebarAllHosts, isTrue);
     expect(workspace.sidebarHost, isNull);
     expect(inSidebar(find.text('All')), findsWidgets);
-    expect(inSidebar(find.text('project · This Computer')), findsOneWidget);
+    expect(inSidebar(find.text('project')), findsOneWidget);
     expect(inSidebar(find.text('app · dev')), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());

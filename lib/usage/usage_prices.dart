@@ -338,7 +338,6 @@ class ModelPrice {
     this.geo = const {},
     this.multiplier = 1,
     this.perCall = 0,
-    this.actual = false,
     this.tools = const {},
     this.from,
   });
@@ -376,11 +375,6 @@ class ModelPrice {
   /// What each call costs besides its tokens, answered or not.
   final double perCall;
 
-  /// Whether [perCall] is an amount the call actually came to (Qoder's
-  /// reported Credits, Grok Build's reported USD), charged even for a
-  /// cancelled or failed call.
-  final bool actual;
-
   /// What each use of the upstream's tools costs ([UsageCall.serverTools]:
   /// `web_search`), besides the tokens.
   final Map<String, double> tools;
@@ -407,14 +401,11 @@ class ModelPrice {
     }
     final window = schedule?.windowAt(call.at);
     var fees = 0.0;
-    if (actual) {
-      fees = perCall;
-    } else if (!call.failed && !call.cancelled) {
+    if (!call.failed && !call.cancelled) {
       fees = perCall;
       for (final MapEntry(:key, :value) in call.serverTools.entries) {
         fees += (tools[key] ?? 0) * value;
       }
-      fees *= multiplier;
     }
     return (
       tier: tier,
@@ -424,7 +415,7 @@ class ModelPrice {
       service: serviceTiers[call.serviceTier] ?? 1,
       geo: geo[call.geo] ?? 1,
       multiplier: multiplier,
-      fees: fees,
+      fees: fees * multiplier,
     );
   }
 
@@ -471,7 +462,6 @@ class ModelPrice {
       geo.isNotEmpty ||
       multiplier != 1 ||
       perCall > 0 ||
-      actual ||
       tools.isNotEmpty ||
       fast != 1;
 
@@ -499,7 +489,6 @@ class ModelPrice {
     geo: geo,
     multiplier: multiplier,
     perCall: perCall,
-    actual: actual,
     tools: tools,
     from: from,
   );
@@ -525,7 +514,6 @@ class ModelPrice {
     perCall: multiplier == 0
         ? perCall
         : perCall + rate.perCall / (multiplier * rate.multiplier),
-    actual: actual,
     tools: tools,
     from: from,
   );
@@ -714,6 +702,24 @@ class UsageCost {
     (parts[price.currency] ??= UsageCostParts()).addAll(of);
   }
 
+  /// Adds an upstream-reported flat cost without a per-token price breakdown.
+  void addReported(String currency, double amount) {
+    add(currency, amount);
+    (parts[currency] ??= UsageCostParts()).fees += amount;
+  }
+
+  /// Adds [call]: its explicit [UsageCall.costUsd] when positive, else at
+  /// [price] if given, else counted as [unpriced] when it used tokens.
+  void addMeasured(UsageCall call, ModelPrice? price) {
+    if (call.costUsd case final usd? when usd > 0) {
+      addReported('USD', usd);
+    } else if (price != null) {
+      addCall(call, price);
+    } else if (call.total > 0) {
+      unpriced++;
+    }
+  }
+
   void addAll(UsageCost other) {
     for (final MapEntry(:key, :value) in other.byCurrency.entries) {
       add(key, value);
@@ -760,10 +766,6 @@ class UsagePrices extends ChangeNotifier {
        _rates = {...?rates};
 
   static UsagePrices current = UsagePrices();
-
-  /// Another once a price or a rate changed.
-  int get version => _version;
-  int _version = 0;
 
   static const settingKey = 'usage.prices';
   static const ratesKey = 'usage.upstreamRates';
@@ -825,6 +827,22 @@ class UsagePrices extends ChangeNotifier {
         null => null,
       };
 
+  /// Strips internal `@plugin:<id>/` routing prefixes and `[1m]` / `-YYYYMMDD`
+  /// suffixes so user-configured or wildcard prices match normalized models
+  /// consistently across providers.
+  static String canonicalModelId(String raw) {
+    var value = raw.trim();
+    if (value.startsWith('@plugin:')) {
+      final slash = value.indexOf('/');
+      if (slash >= 0 && slash + 1 < value.length) {
+        value = value.substring(slash + 1).trim();
+      }
+    }
+    return value
+        .replaceFirst(RegExp(r'\[[^\]]*\]$'), '')
+        .replaceFirst(RegExp(r'-\d{8}$'), '');
+  }
+
   /// What [of] works [model]'s price on [upstream] out from: its own, or
   /// another's with the upstream's [rate] (none: as it is); and the key it
   /// is kept by (none: Anthropic's, built in).
@@ -837,51 +855,64 @@ class UsagePrices extends ChangeNotifier {
     if (_pick(_prices[own], at) case final price?) {
       return (price: price, rate: null, key: own);
     }
+    final canonical = canonicalModelId(model);
+    if (canonical != model) {
+      final ownCanonical = key(upstream, canonical);
+      if (_pick(_prices[ownCanonical], at) case final price?) {
+        return (price: price, rate: null, key: ownCanonical);
+      }
+    }
     final rate = _rates[upstream];
     final any = key(null, model);
     if (_pick(_prices[any], at) case final price?) {
       return (price: price, rate: rate, key: any);
     }
+    if (canonical != model) {
+      final anyCanonical = key(null, canonical);
+      if (_pick(_prices[anyCanonical], at) case final price?) {
+        return (price: price, rate: rate, key: anyCanonical);
+      }
+    }
     if (upstream == ClaudePrices.upstream || rate != null) {
-      if (ClaudePrices.of(model) case final price?) {
+      if (ClaudePrices.of(canonical) case final price?) {
         return (price: price, rate: rate, key: null);
       }
     }
     return null;
   }
 
-  ModelPrice? priceOf(UsageCall call) {
-    if (call.qoderCredits case final credits?
-        when credits.isFinite && credits >= 0) {
-      return ModelPrice(
-        input: 0,
-        output: 0,
-        currency: 'Credits',
-        perCall: credits,
-        actual: true,
-      );
+  ModelPrice? priceOf(UsageCall call) =>
+      of(call.provider, call.model, at: call.at);
+
+  /// Whether [of] for ([upstream], [model]) returns the same [ModelPrice] for
+  /// every timestamp (at most one price version configured for both the
+  /// upstream-specific key and the wildcard key).
+  bool isTimeInvariant(String upstream, String model) {
+    final canonical = canonicalModelId(model);
+    return (_prices[key(upstream, model)]?.length ?? 0) <= 1 &&
+        (_prices[key(null, model)]?.length ?? 0) <= 1 &&
+        (canonical == model ||
+            ((_prices[key(upstream, canonical)]?.length ?? 0) <= 1 &&
+                (_prices[key(null, canonical)]?.length ?? 0) <= 1));
+  }
+
+  /// What [call] cost: its explicit upstream-reported [UsageCall.costUsd] when
+  /// positive, else priced from [priceOf]; null when unpriced.
+  ({double amount, String currency})? callCost(UsageCall call) {
+    if (call.costUsd case final usd? when usd > 0) {
+      return (amount: usd, currency: 'USD');
     }
-    if (call.reportedUsd case final usd? when usd.isFinite && usd >= 0) {
-      return ModelPrice(
-        input: 0,
-        output: 0,
-        currency: 'USD',
-        perCall: usd,
-        actual: true,
-      );
+    if (priceOf(call) case final price?) {
+      return (amount: price.cost(call), currency: price.currency);
     }
-    return of(call.provider, call.model, at: call.at);
+    return null;
   }
 
   /// What [calls] cost, by currency.
   UsageCost costOf(Iterable<UsageCall> calls) {
     final cost = UsageCost();
     for (final call in calls) {
-      if (priceOf(call) case final price?) {
-        cost.addCall(call, price);
-      } else if (call.total > 0) {
-        cost.unpriced++;
-      }
+      cost.addMeasured(call, priceOf(call));
     }
     return cost;
   }
@@ -903,7 +934,6 @@ class UsagePrices extends ChangeNotifier {
     }
     _prices = prices;
     _rates = rates;
-    _version++;
     notifyListeners();
   }
 
@@ -1011,7 +1041,6 @@ class UsagePrices extends ChangeNotifier {
     final ratesChanged = !mapEquals(rates, _rates);
     _prices = prices;
     _rates = rates;
-    _version++;
     notifyListeners();
     final settings = _settings;
     if (settings == null) return;
@@ -1039,24 +1068,13 @@ class UsagePrices extends ChangeNotifier {
   /// [amount] in [currency]: $1.23, ¥4.56, 7.89 EUR; small amounts with
   /// more digits.
   static String money(double amount, String currency) {
-    final digits = switch (currency) {
-      'Credits' =>
-        amount == 0
-            ? 2
-            : amount < 0.01
-            ? 6
-            : amount < 1
-            ? 4
-            : 2,
-      _ =>
-        amount == 0
-            ? 2
-            : amount < 0.01
-            ? 4
-            : amount < 1
-            ? 3
-            : 2,
-    };
+    final digits = amount == 0
+        ? 2
+        : amount < 0.01
+        ? 4
+        : amount < 1
+        ? 3
+        : 2;
     final number = amount.toStringAsFixed(digits);
     return switch (currency) {
       'USD' => '\$$number',

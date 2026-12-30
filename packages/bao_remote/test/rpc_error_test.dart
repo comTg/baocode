@@ -1,4 +1,3 @@
-import 'package:bao_remote/acp.dart';
 import 'package:bao_remote/git.dart';
 import 'package:bao_remote/protocol.dart';
 import 'package:test/test.dart';
@@ -49,22 +48,14 @@ void main() {
       expect(thrown, isNot(isA<IdeGitUnavailableException>()));
     });
 
-    test('AgyUnavailable keeps its message and flags', () {
-      final thrown = acrossTheWire(
-        const AgyUnavailable(
-          'Sign in required',
-          notInstalled: true,
-          signIn: true,
-          detail: 'No cached token',
-        ),
-      );
+    test('methodNotFound preserves JSON-RPC code on RemoteException', () {
+      final thrown = RpcError.fromJson(
+        const RpcError(RpcError.methodNotFound, 'No such method: x').toJson(),
+      ).toException();
 
-      expect(thrown, isA<AgyUnavailable>());
-      final error = thrown as AgyUnavailable;
-      expect(error.message, 'Sign in required');
-      expect(error.notInstalled, isTrue);
-      expect(error.signIn, isTrue);
-      expect(error.detail, 'No cached token');
+      expect(thrown, isA<RemoteException>());
+      expect((thrown as RemoteException).code, RpcError.methodNotFound);
+      expect(thrown.message, 'No such method: x');
     });
   });
 }

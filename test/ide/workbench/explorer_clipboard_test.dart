@@ -227,10 +227,10 @@ void main() {
       'Downloading files... 0/1 0%',
     );
     gate.complete();
-    await settle(
-      tester,
-      () => held.isNotEmpty && notifications.notifications.isEmpty,
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 200)),
     );
+    await tester.pump();
     expect(notifications.notifications, isEmpty);
     expect(p.basename(held.single), 'README.md');
     expect(File(held.single).readAsStringSync(), 'r');
@@ -330,13 +330,11 @@ void main() {
     // Not this machine's yet: the window only watches.
     expect(calls.single.method, 'armFileDrag');
     expect(calls.single.arguments, {'paths': null});
-    await tester.runAsync(
-      () => FileDrops.handle(const MethodCall('dragOut', {'began': false})),
-    );
-    await settle(
-      tester,
-      () => calls.any((call) => call.method == 'startFileDrag'),
-    );
+    await tester.runAsync(() async {
+      await FileDrops.handle(const MethodCall('dragOut', {'began': false}));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
+    await tester.pump();
     final drag = calls.singleWhere((call) => call.method == 'startFileDrag');
     final paths = ((drag.arguments as Map)['paths'] as List).cast<String>();
     expect(p.basename(paths.single), 'README.md');

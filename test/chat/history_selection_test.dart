@@ -8,6 +8,7 @@ import 'package:baocode/chat/chat_find.dart' show ChatFindMarks;
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/chat_word_wrap.dart';
 import 'package:baocode/chat/selection/chat_selection.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/widgets/code_citation.dart';
@@ -779,6 +780,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final feed = _Feed([
       const UserMessageItem(text: 'Lists'),
       AssistantTextItem(
@@ -825,6 +827,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(700, 1600);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final long = List.filled(40, 'word').join(' ');
     // Its blank lines in the first of its paragraphs (40 lines each) and
     // across into the second.
@@ -900,6 +903,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(700, 1200);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
 
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -1084,6 +1088,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final reply = [
       for (var i = 0; i < 400; i++) 'Paragraph $i of the reply, some words.',
     ].join('\n\n');
@@ -1149,6 +1154,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     // Rows of very different heights: their extents, estimated before
     // they are laid out, are corrected as they are.
     final feed = _Feed([
@@ -1219,6 +1225,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final feed = _Feed([
       for (var i = 0; i < 60; i++) ...[
         UserMessageItem(text: 'Question $i'),
@@ -1311,6 +1318,7 @@ void main() {
         copied: 'see [Image #1] and [Pasted text] here',
         join: '\n',
         placeholders: ['[Image #1]', '[Pasted text]'],
+        ignored: {},
       ),
     ]);
     expect(
@@ -1329,6 +1337,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final items = <ChatItem>[
       for (var i = 0; i < 20; i++) ...[
         UserMessageItem(text: 'Question $i'),
@@ -1383,6 +1392,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final long = [
       for (var i = 0; i < 12; i++) 'Step $i of the work, done and told.',
     ].join('\n\n');
@@ -1470,6 +1480,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final items = <ChatItem>[
       const UserMessageItem(text: 'Question'),
       const AssistantTextItem('A first part of the answer.'),
@@ -1514,6 +1525,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     const wideTable =
         'Before the table.\n\n'
         '| Column A | Column B | Column C | Column D | Column E |\n'
@@ -1608,6 +1620,7 @@ void main() {
         ..devicePixelRatio = 1
         ..physicalSize = const Size(900, 700);
       addTearDown(tester.view.reset);
+      addTearDown(ChatWordWrap.reset);
       final longLine = List.generate(30, (i) => 'segment_$i').join(' + ');
       final feed = _Feed([
         const UserMessageItem(text: 'Show wide code'),
@@ -1673,6 +1686,7 @@ void main() {
         ..devicePixelRatio = 1
         ..physicalSize = const Size(900, 700);
       addTearDown(tester.view.reset);
+      addTearDown(ChatWordWrap.reset);
       final feed = _Feed([
         const UserMessageItem(text: 'Run command'),
         TerminalItem(
@@ -1860,23 +1874,29 @@ void main() {
     // Within a line: over the characters selected, in their middle (within
     // a character of it: the selection ends at characters' edges).
     final drag = await tester.startGesture(
-      at(top, 2),
+      at(top, 200),
       kind: PointerDeviceKind.mouse,
     );
     await tester.pump();
-    await drag.moveTo(at(top, 120));
+    await drag.moveTo(at(top, 320));
     await tester.pumpAndSettle();
     var rect = tester.getRect(bar);
     expect(rect.bottom, lessThanOrEqualTo(firstLine));
-    expect(rect.center.dx, closeTo((at(top, 2).dx + at(top, 120).dx) / 2, 16));
+    expect(
+      rect.center.dx,
+      closeTo((at(top, 200).dx + at(top, 320).dx) / 2, 16),
+    );
 
     // Further along the line: in the middle again in the frame the
     // selection is, not one behind it, there at once (it only comes and
     // goes softly).
-    await drag.moveTo(at(top, 240));
+    await drag.moveTo(at(top, 440));
     await tester.pump();
     rect = tester.getRect(bar);
-    expect(rect.center.dx, closeTo((at(top, 2).dx + at(top, 240).dx) / 2, 16));
+    expect(
+      rect.center.dx,
+      closeTo((at(top, 200).dx + at(top, 440).dx) / 2, 16),
+    );
     await tester.pumpAndSettle();
     expect(tester.getRect(bar), rect);
 
@@ -2030,6 +2050,113 @@ void main() {
     await drag.up();
     await tester.pumpAndSettle();
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('selection bubble and context menu offer Open when a URL is '
+      'selected, and hide it for non-URL selections', (tester) async {
+    final opened = <Uri>[];
+    const line = "fetch('https://models.dev/logos/' + p)";
+    final feed = _Feed([
+      const UserMessageItem(text: 'Show the fetch line'),
+      const AssistantTextItem('```js\n$line\n```'),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: ChatHistoryView(
+            feed: feed,
+            onQuote: (_) {},
+            onOpenLink: opened.add,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText && widget.text.toPlainText().contains(line),
+      ),
+    );
+    final plain = paragraph.text.toPlainText();
+    final urlStart = plain.indexOf('https://models.dev/logos');
+    final urlEnd = urlStart + 'https://models.dev/logos'.length;
+    final lineEnd = plain.indexOf(line) + line.length;
+
+    Offset atChar(int index, {required bool leftEdge}) {
+      final boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: index, extentOffset: index + 1),
+      );
+      final box = boxes.first;
+      return paragraph.localToGlobal(
+        Offset(
+          leftEdge ? box.left + 0.5 : box.right - 0.5,
+          (box.top + box.bottom) / 2,
+        ),
+      );
+    }
+
+    final openButton = find.descendant(
+      of: find.byType(SelectionBubble),
+      matching: find.text('Open'),
+    );
+
+    // Drag across only "fetch" first: bubble shows without Open.
+    final drag = await tester.startGesture(
+      atChar(urlStart, leftEdge: true),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await drag.moveTo(atChar(urlStart + 4, leftEdge: false));
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectionBubble), findsOneWidget);
+    expect(openButton, findsNothing);
+
+    // Continue dragging to the end of the URL: Open is deferred during active
+    // drag, then appears once the drag holds still.
+    await drag.moveTo(atChar(urlEnd - 1, leftEdge: false));
+    await tester.pump();
+    expect(openButton, findsNothing);
+    await tester.pump(const Duration(milliseconds: 160));
+    await tester.pumpAndSettle();
+    expect(openButton, findsOneWidget);
+
+    // Extend past the URL into JS code: Open disappears immediately.
+    await drag.moveTo(atChar(lineEnd - 1, leftEdge: false));
+    await tester.pumpAndSettle();
+    expect(openButton, findsNothing);
+
+    // Drag back to the URL and release: Open returns immediately on pointer up.
+    await drag.moveTo(atChar(urlEnd - 1, leftEdge: false));
+    await tester.pump();
+    expect(openButton, findsNothing);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(openButton, findsOneWidget);
+
+    // Tapping Open in the selection bubble opens the parsed URI and hides the bar.
+    await tester.tap(openButton);
+    await tester.pumpAndSettle();
+    expect(opened, [Uri.parse('https://models.dev/logos')]);
+    expect(find.byType(SelectionBubble), findsNothing);
+
+    // Right-clicking the selected URL shows Open in the context menu too.
+    await tester.tapAt(
+      atChar(urlStart + 8, leftEdge: true),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Open'), findsOneWidget);
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(opened, [
+      Uri.parse('https://models.dev/logos'),
+      Uri.parse('https://models.dev/logos'),
+    ]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 }
 
 /// A piece of text, in a box of its own.
@@ -2043,6 +2170,9 @@ class _Piece implements ChatTextLeaf {
 
   @override
   final String text;
+
+  @override
+  Set<int> get ignoredOffsets => const {};
 
   @override
   String copyOf(int start, int end) => text.substring(start, end);

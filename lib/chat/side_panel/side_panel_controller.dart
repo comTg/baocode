@@ -76,6 +76,7 @@ enum SidePanelSection {
   changes,
   terminal,
   usage,
+  orchestrator,
   plan,
 
   /// An SSH project's ports forwarded (see PortsView).
@@ -161,6 +162,7 @@ class SidePanelTabs {
     SidePanelSection.changes => activeDiff,
     SidePanelSection.terminal ||
     SidePanelSection.usage ||
+    SidePanelSection.orchestrator ||
     SidePanelSection.ports => null,
     SidePanelSection.plan => plan,
   };
@@ -190,7 +192,16 @@ class AgentSidePanel extends ChangeNotifier {
   bool _changed = false;
 
   void _read(Map<String, Object?>? state) {
-    if (state?['shown'] case final bool shown) _shown = shown;
+    if (state?['shown'] case final bool shown) {
+      _shown = shown;
+      _restoreShownPending = shown;
+      if (shown) {
+        if (_pane case final pane?) {
+          _restoreShownPending = false;
+          _shownIn[pane] ??= true;
+        }
+      }
+    }
     if (state?['width'] case final num width) {
       _width = width.toDouble().clamp(minWidth, maxWidth);
     }
@@ -345,35 +356,65 @@ class AgentSidePanel extends ChangeNotifier {
   bool get hasFocus =>
       focusNode.hasFocus || _focusNodes.values.any((node) => node.hasFocus);
 
-  /// The conversation of the focused pane, of agents side by side, each
-  /// with a panel of its own: [show], [hide] and what opens a page or a tab
-  /// in it are its, or the conversation's they name. None (or none given):
-  /// the window's one panel, [shown].
+  /// The active conversation whose [_shownIn] entry [show], [hide], [isShown]
+  /// and tab/page opening operate on (single-pane or focused split pane).
+  /// None: the standalone window panel, [_shown].
   Object? Function()? pane;
+
+  /// Whether [pane] drives a single window-level view (rather than one view
+  /// per side-by-side pane): changes to [pane] are also kept as `'shown'` in
+  /// [toJson], and [givenWay] reads the window's layout state.
+  bool Function()? singlePane;
 
   Object? get _pane => pane?.call();
 
-  /// Each pane's panel shown or not, by its conversation: as it was left
-  /// there, hidden until asked for there.
+  /// Whether a restored `'shown': true` state still waits to seed the first
+  /// active conversation once one exists.
+  bool _restoreShownPending = false;
+
+  /// Each conversation's panel shown or not: hidden until asked for there.
   final Expando<bool> _shownIn = Expando();
 
-  /// Whether [conversation]'s pane has its panel shown, of agents side by
-  /// side.
-  bool shownIn(Object conversation) => _shownIn[conversation] ?? false;
-
-  /// Shown, or hidden, beside [conversation]'s pane.
-  void setShownIn(Object conversation, bool shown) {
-    if (shown) {
-      _asks += 1;
-      _asksIn[conversation] = asksIn(conversation) + 1;
-      _listAway = false;
-    }
-    if (shownIn(conversation) == shown && !shown) return;
-    _shownIn[conversation] = shown;
+  /// Seeds a restored `'shown': true` state onto [conversation] once, if it
+  /// was read before a conversation became active.
+  void applyRestoredShown(Object conversation) {
+    if (!_restoreShownPending) return;
+    _restoreShownPending = false;
+    if (_shownIn[conversation] != null) return;
+    _shownIn[conversation] = true;
     notifyListeners();
   }
 
-  /// The tabs open for [conversation] (its session).
+  /// Whether [conversation]'s pane has its panel shown.
+  bool shownIn(Object conversation) => _shownIn[conversation] ?? false;
+
+  /// Shown, or hidden, for [conversation].
+  void setShownIn(
+    Object conversation,
+    bool shown, {
+    bool resetListAway = true,
+  }) {
+    final isActive = identical(conversation, _pane);
+    if (isActive) _restoreShownPending = false;
+    final keeps = isActive && (singlePane?.call() ?? false);
+    if (shown) {
+      _asks += 1;
+      _asksIn[conversation] = asksIn(conversation) + 1;
+      if (resetListAway) _listAway = false;
+    }
+    if (shownIn(conversation) == shown && !shown) return;
+    _shownIn[conversation] = shown;
+    final saved = keeps && _shown != shown;
+    if (saved) {
+      _shown = shown;
+      _changed = true;
+    }
+    notifyListeners();
+    if (saved) onSave?.call();
+  }
+
+  /// The tabs open for [conversation] (its session), first on
+  /// [initialSection].
   SidePanelTabs tabsOf(
     Object conversation, {
     SidePanelSection initialSection = SidePanelSection.changes,
@@ -394,7 +435,7 @@ class AgentSidePanel extends ChangeNotifier {
 
   /// The tree of the project in [root], read with [files]; a multi-folder
   /// workspace's [roots] at its top (see [setRoots] as they change). Kept
-  /// by [key] (another machine's project: its own, though the same path
+  /// by [key] (another computer's project: its own, though the same path
   /// here), [root] by default.
   IdeExplorerController explorerOf(
     String root,
@@ -549,7 +590,8 @@ class AgentSidePanel extends ChangeNotifier {
 
   /// [gaveWay] the focused pane's, of agents side by side, else the
   /// window's: what [show] and [hide] are for.
-  bool get givenWay => gaveWay(_pane);
+  bool get givenWay =>
+      (singlePane?.call() ?? false) ? gaveWay() : gaveWay(_pane);
 
   /// As AgentSidePanelArea lays it out.
   void setGaveWay(Object? conversation, bool gaveWay) {
@@ -598,6 +640,41 @@ class AgentSidePanel extends ChangeNotifier {
   void showSection(Object conversation, SidePanelSection section) {
     tabsOf(conversation).section = section;
     _showFor(conversation);
+  }
+
+  /// Resolves the section currently shown for [conversation], normalizing
+  /// [SidePanelTabs.section] back to [SidePanelSection.changes] whenever the
+  /// dynamic orchestrator section is no longer [orchestratorAvailable].
+  SidePanelSection effectiveSection(
+    Object conversation, {
+    required bool orchestratorAvailable,
+  }) {
+    final tabs = tabsOf(conversation);
+    if (!orchestratorAvailable &&
+        tabs.section == SidePanelSection.orchestrator) {
+      tabs.section = SidePanelSection.changes;
+    }
+    return tabs.shown;
+  }
+
+  /// Opens [section] for [conversation] (asking for the panel again if it is
+  /// hidden, gave way, or showing another section), or hides the panel if
+  /// [section] is already visible ([currentlyShown]).
+  void toggleSection(
+    Object conversation,
+    SidePanelSection section, {
+    required bool currentlyShown,
+    bool orchestratorAvailable = true,
+  }) {
+    final current = effectiveSection(
+      conversation,
+      orchestratorAvailable: orchestratorAvailable,
+    );
+    if (currentlyShown && current == section) {
+      hideFor(conversation);
+    } else {
+      showSection(conversation, section);
+    }
   }
 
   /// Shows [id] on the terminal page: a terminal (its instance), or a
@@ -743,7 +820,9 @@ class AgentSidePanel extends ChangeNotifier {
   /// Shown, as a page or tab asked for in it: for [conversation], beside
   /// its pane where it is one of agents side by side.
   void _showAsked(Object conversation) {
-    if (_pane != null) return setShownIn(conversation, true);
+    if (_pane != null) {
+      return setShownIn(conversation, true, resetListAway: false);
+    }
     _asks += 1;
     if (!_shown) {
       _shown = true;
@@ -884,9 +963,13 @@ class AgentSidePanel extends ChangeNotifier {
 
   /// Closes the tab in front of [conversation]'s page shown, as Close
   /// Editor; hides the panel where the page has none.
-  void closeCurrent(Object conversation) {
+  void closeCurrent(Object conversation, {bool orchestratorAvailable = true}) {
     final tabs = tabsOf(conversation);
-    switch (tabs.section) {
+    final section = effectiveSection(
+      conversation,
+      orchestratorAvailable: orchestratorAvailable,
+    );
+    switch (section) {
       case SidePanelSection.files ||
           SidePanelSection.changes ||
           SidePanelSection.plan:
@@ -894,6 +977,7 @@ class AgentSidePanel extends ChangeNotifier {
       // Its tabs are the terminals themselves, killed by their own Close.
       case SidePanelSection.terminal ||
           SidePanelSection.usage ||
+          SidePanelSection.orchestrator ||
           SidePanelSection.ports:
         break;
     }

@@ -1,6 +1,30 @@
 part of 'sidebar.dart';
 
+// Switching the list between this computer, the SSH hosts and the computers
+// linked to, and the starred ones kept at hand. Nothing of the linked
+// computers' shows while none is linked.
+
 extension _HostShortcuts on _SidebarState {
+  bool get _hasDevices => widget.linkedDesktop?.hosts.isNotEmpty ?? false;
+
+  /// Whether the list has everything: this computer's, the SSH hosts' and the
+  /// linked computers'.
+  bool get _allHosts =>
+      _workspace.sidebarAllHosts ||
+      (_hasDevices && _workspace.sidebarAllSelected);
+
+  /// Whether a starred SSH host or computer is there to show (see
+  /// [_favoriteTargets]).
+  bool get _hasShortcuts {
+    final keys = _workspace.favoriteHosts;
+    if (keys.isEmpty) return false;
+    return _workspace.sshHosts.any((host) => keys.contains('ssh:$host')) ||
+        (widget.linkedDesktop?.hosts.any(
+              (host) => keys.contains('desktop:${host.id}'),
+            ) ??
+            false);
+  }
+
   void _selectAllHosts() {
     _workspace.sidebarAllHosts = true;
     widget.linkedDesktop?.showAllHosts();
@@ -45,11 +69,11 @@ extension _HostShortcuts on _SidebarState {
     );
   }
 
-  /// Resolve against the devices available here. A paired desktop may not
-  /// have been restored yet, or may be unavailable in this window.
+  /// The starred ones there are, in the order starred: a computer may not be
+  /// restored yet, or a window may have none.
   List<_HostButton> _favoriteTargets(SidebarMenuState menu) {
+    if (!_hasShortcuts) return const [];
     final keys = _workspace.favoriteHosts;
-    if (keys.isEmpty) return const [];
     final link = widget.linkedDesktop;
     final filtered = link?.filteredHost;
     final choices = <String, _HostButton>{};
@@ -68,34 +92,23 @@ extension _HostShortcuts on _SidebarState {
         },
       );
     }
-    if (link != null && widget.onConnectDesktop != null) {
-      for (final host in link.hosts) {
-        final key = 'desktop:${host.id}';
-        if (!keys.contains(key)) continue;
-        final connected = link.isConnected(host.id);
-        final status = connected
-            ? context.l10n.sidebarHostConnected
-            : context.l10n.sidebarHostIdle;
-        choices[key] = _HostButton(
-          label: host.name,
-          hint: '${host.name} · $status',
-          leading: Container(
-            width: 5,
-            height: 5,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: connected
-                  ? themeColors['charts.green']
-                  : AppColors.textFaint,
-            ),
-          ),
-          selected: filtered?.id == host.id,
-          onTap: () {
-            menu.close();
-            _selectDesktop(host.id);
-          },
-        );
-      }
+    for (final host in link?.hosts ?? const <LinkedDesktop>[]) {
+      final key = 'desktop:${host.id}';
+      if (!keys.contains(key)) continue;
+      final connected = link!.isConnected(host.id);
+      final status = connected
+          ? context.l10n.sidebarHostConnected
+          : context.l10n.sidebarHostIdle;
+      choices[key] = _HostButton(
+        label: host.name,
+        hint: '${host.name} · $status',
+        leading: _LinkedDot(connected),
+        selected: filtered?.id == host.id,
+        onTap: () {
+          menu.close();
+          _selectDesktop(host.id);
+        },
+      );
     }
     return [for (final key in keys) ?choices[key]];
   }
@@ -107,7 +120,7 @@ extension _HostShortcuts on _SidebarState {
     ThreadStatus? attention,
   ) {
     final l10n = context.l10n;
-    final local = widget.linkedDesktop?.filteredHost == null;
+    final local = _filteredDesktop == null;
     final all = local && _allHosts;
     final here = local && !all && _workspace.sidebarHost == null;
     final selected = favorites.where((button) => button.selected).firstOrNull;
@@ -138,9 +151,10 @@ extension _HostShortcuts on _SidebarState {
     }
 
     return IntrinsicWidth(
-      child: Container(
+      child: OpticalControlSurface.segmentedTrack(
+        borderRadius: BorderRadius.circular(7),
         padding: const EdgeInsets.all(2),
-        decoration: BoxDecoration(
+        fallbackDecoration: BoxDecoration(
           color: AppColors.text.withValues(alpha: 0.055),
           borderRadius: BorderRadius.circular(7),
         ),
@@ -200,6 +214,7 @@ class _HostButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = selected ? AppColors.text : AppColors.textMuted;
+    final radius = BorderRadius.circular(5);
     return IdeHover(
       message: hint ?? label,
       excludeFromSemantics: true,
@@ -214,77 +229,38 @@ class _HostButton extends StatelessWidget {
           builder: (context, hovered) => GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: Container(
-              height: 20,
-              constraints: const BoxConstraints(maxWidth: 100),
-              padding: EdgeInsets.symmetric(
-                horizontal: icon != null
-                    ? 3
-                    : leading == null
-                    ? 6
-                    : 5,
-              ),
-              decoration: BoxDecoration(
-                color: selected
-                    ? AppColors.code
-                    : hovered
-                    ? AppColors.hover
-                    : null,
-                borderRadius: BorderRadius.circular(5),
-                boxShadow: selected
-                    ? const [
-                        BoxShadow(
-                          color: Color(0x18000000),
-                          blurRadius: 2,
-                          offset: Offset(0, 1),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (leading case final dot?) ...[
-                    dot,
-                    const SizedBox(width: 4),
-                  ],
-                  if (icon case final glyph?)
-                    Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        Icon(glyph, size: 14, color: color),
-                        if (attention != null)
-                          Positioned(
-                            top: -1,
-                            right: -1,
-                            child: Icon(
-                              Codicons.circleFilled,
-                              size: 6,
-                              color: attention == ThreadStatus.needsInput
-                                  ? StatusIndicator.needsInputColor
-                                  : AppColors.accent,
-                            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints.tightFor(height: 20)
+                  .copyWith(maxWidth: 100),
+              child: OpticalControlSurface.segmentedItem(
+                selected: selected,
+                hovered: hovered,
+                borderRadius: radius,
+                padding: EdgeInsets.symmetric(
+                  horizontal: icon != null
+                      ? 3
+                      : leading == null
+                      ? 6
+                      : 5,
+                ),
+                fallbackDecoration: BoxDecoration(
+                  color: selected
+                      ? AppColors.code
+                      : hovered
+                      ? AppColors.hover
+                      : null,
+                  borderRadius: radius,
+                  boxShadow: selected
+                      ? const [
+                          BoxShadow(
+                            color: Color(0x18000000),
+                            blurRadius: 2,
+                            offset: Offset(0, 1),
                           ),
-                      ],
-                    )
-                  else
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: color,
-                          fontSize: 11.5,
-                          height: 1.15,
-                          leadingDistribution: TextLeadingDistribution.even,
-                          // A weight change also changes the width of the tab.
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                ],
+                        ]
+                      : null,
+                ),
+                child: _buildContent(color),
               ),
             ),
           ),
@@ -292,4 +268,64 @@ class _HostButton extends StatelessWidget {
       ),
     );
   }
+
+  Widget _buildContent(Color color) => Row(
+    mainAxisSize: MainAxisSize.min,
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      if (leading case final dot?) ...[dot, const SizedBox(width: 4)],
+      if (icon case final glyph?)
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Icon(glyph, size: 14, color: color),
+            if (attention != null)
+              Positioned(
+                top: -1,
+                right: -1,
+                child: Icon(
+                  Codicons.circleFilled,
+                  size: 6,
+                  color: attention == ThreadStatus.needsInput
+                      ? StatusIndicator.needsInputColor
+                      : AppColors.accent,
+                ),
+              ),
+          ],
+        )
+      else
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: color,
+              fontSize: 11.5,
+              height: 1.15,
+              leadingDistribution: TextLeadingDistribution.even,
+              // A weight change also changes the width of the tab.
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+    ],
+  );
+}
+
+/// Whether a linked computer is connected to, beside its name.
+class _LinkedDot extends StatelessWidget {
+  const _LinkedDot(this.connected);
+
+  final bool connected;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 6,
+    height: 6,
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      color: connected ? themeColors['charts.green'] : AppColors.textFaint,
+    ),
+  );
 }

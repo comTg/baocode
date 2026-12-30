@@ -97,9 +97,6 @@ class _Host implements SessionLinkHost {
   @override
   void open(String id) {}
 
-  @override
-  Future<void> stop(BuildContext context, String id) async {}
-
   List<HandedConversation> get handed => [
     for (final id in _titles.keys)
       HandedConversation(
@@ -107,6 +104,7 @@ class _Host implements SessionLinkHost {
         title: _titles[id]!,
         status: _statuses[id]!,
         model: _models[id],
+        detail: id == 's-docs' ? '编辑 docs/api.md' : null,
       ),
   ];
 

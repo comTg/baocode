@@ -2,12 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart'
+    show withUsageScopeHeaders;
+import 'package:baocode/models/launch_environment.dart'
+    show ClaudeModelVariables;
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:baocode/models/proxy/watched_socket.dart';
 import 'package:baocode/usage/usage_capture.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_record.dart';
+import 'package:baocode/usage/usage_trace.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// An upstream on this machine (never a real API): answers with [reply],
@@ -502,5 +507,169 @@ void main() {
     await _post(await url('gw'), request(), {'authorization': 'Bearer tok'});
     ledger.flush();
     expect(storage.lines, isEmpty);
+  });
+
+  test(
+    'carries non-ASCII UsageScope through ModelProxy without leaking '
+    'internal headers upstream, and skips injection for direct upstreams',
+    () async {
+      upstream.reply = () => (
+        200,
+        [
+          'event: message_start',
+          'data: {"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":15,"output_tokens":1}}}',
+          '',
+          'event: message_delta',
+          'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}',
+          '',
+          'event: message_stop',
+          'data: {"type":"message_stop"}',
+        ],
+      );
+      final proxyUrl = await url('relay');
+      final proxyBase = proxyUrl.toString().replaceFirst('/v1/messages', '');
+      final proxiedEnv = withUsageScopeHeaders(
+        {
+          ClaudeModelVariables.baseUrl: proxyBase,
+          ClaudeModelVariables.customHeadersVariable: 'X-Team: core',
+        },
+        providerId: 'relay',
+        parentSessionId: 'coord-zh\r\nX-Bad: 1',
+        sessionId: session,
+        workerName: '调研员-GPT-M2',
+      );
+      final injectedHeaders = <String, String>{};
+      for (final line
+          in proxiedEnv[ClaudeModelVariables.customHeadersVariable]!.split(
+            '\n',
+          )) {
+        final colon = line.indexOf(':');
+        injectedHeaders[line.substring(0, colon).trim()] = line
+            .substring(colon + 1)
+            .trim();
+      }
+      expect(injectedHeaders[UsageHeaders.parentSession], 'coord-zhX-Bad: 1');
+      expect(
+        RegExp(r'^[\x20-\x7E]+$')
+            .hasMatch(injectedHeaders[UsageHeaders.usageScope]!),
+        isTrue,
+      );
+
+      final status = await _post(proxyUrl, request(model: 'claude-x'), {
+        'x-api-key': 'tok',
+        ...injectedHeaders,
+      });
+      expect(status, 200);
+      final seen = upstream.headers.single;
+      expect(seen.containsKey(UsageHeaders.usageScope), isFalse);
+      expect(seen.containsKey(UsageHeaders.parentSession), isFalse);
+
+      ledger.flush();
+      final call = (await ledger.ofSession(session)).single;
+      expect(call.parentSessionId, 'coord-zhX-Bad: 1');
+      expect(call.workerId, session);
+      expect(call.workerName, '调研员-GPT-M2');
+
+      // Direct non-proxy upstream never receives internal attribution headers.
+      final directEnv = {
+        ClaudeModelVariables.baseUrl: 'https://api.example.com',
+        ClaudeModelVariables.customHeadersVariable: 'X-Team: core',
+      };
+      final afterDirect = withUsageScopeHeaders(
+        directEnv,
+        providerId: 'relay',
+        parentSessionId: 'coord-zh',
+        sessionId: session,
+        workerName: '调研员-GPT-M2',
+      );
+      expect(
+        afterDirect[ClaudeModelVariables.customHeadersVariable],
+        'X-Team: core',
+      );
+      expect(
+        afterDirect[ClaudeModelVariables.customHeadersVariable],
+        isNot(contains(UsageHeaders.parentSession)),
+      );
+      expect(
+        afterDirect[ClaudeModelVariables.customHeadersVariable],
+        isNot(contains(UsageHeaders.usageScope)),
+      );
+    },
+  );
+
+  test('streams large (>256 KB) requests with tool-name mapping after '
+      'releasing request body, both with trace off and trace capped', () async {
+    final longTool = 'mcp__very_long_namespace_${'segment_' * 8}action';
+    Map<String, Object?> largeRequest(int padBytes) => {
+      'model': 'gpt-5(high)',
+      'stream': true,
+      'metadata': {
+        'user_id': jsonEncode({'session_id': session}),
+      },
+      'tools': [
+        {
+          'name': longTool,
+          'input_schema': {'type': 'object'},
+        },
+      ],
+      'messages': [
+        {'role': 'user', 'content': 'p' * padBytes},
+      ],
+    };
+
+    // 1) Trace OFF + >256 KB (off-thread isolate decode & JsonUtf8Encoder path)
+    //    verifies OpenAI Chat streaming still maps tool names back cleanly.
+    ledger.trace = false;
+    upstream.reply = () => (
+      200,
+      [
+        'data: {"id":"c1","model":"gpt-5","choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"${longTool.toUpperCase()}","arguments":"{\\"k\\":1}"}}]}}]}',
+        'data: {"id":"c1","model":"gpt-5","choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":5}}',
+        'data: [DONE]',
+      ],
+    );
+    final offStatus = await _post(await url('gw'), largeRequest(300 * 1024), {
+      'authorization': 'Bearer tok',
+    });
+    expect(offStatus, 200);
+    ledger.flush();
+    final offCall = (await ledger.ofSession(session)).last;
+    expect(offCall.toolCalls, {longTool: 1});
+    expect(offCall.traceId, isNull);
+
+    // 2) Trace ON + >2 MiB request verifies trace caps request/sent while
+    //    preserving response legs and original length.
+    ledger.trace = true;
+    upstream.reply = () => (
+      200,
+      [
+        'data: {"id":"c2","model":"gpt-5","choices":[{"delta":{"role":"assistant","content":"ok"}}]}',
+        'data: {"id":"c2","model":"gpt-5","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":200,"completion_tokens":2}}',
+        'data: [DONE]',
+      ],
+    );
+    final bigPayload = largeRequest(UsageTraceMessage.maxBody + 64 * 1024);
+    final onStatus = await _post(await url('gw'), bigPayload, {
+      'authorization': 'Bearer tok',
+    });
+    expect(onStatus, 200);
+    ledger.flush();
+    final tracedCall = (await ledger.ofSession(session)).last;
+    expect(tracedCall.traceId, isNotNull);
+    final trace = await ledger.traceOf(tracedCall);
+    expect(trace, isNotNull);
+    expect(trace!.request!.truncated, isTrue);
+    expect(trace.request!.length, greaterThan(UsageTraceMessage.maxBody));
+    expect(trace.request!.body, endsWith(UsageTraceMessage.truncationMarker));
+    expect(trace.sent.single.truncated, isTrue);
+    expect(
+      trace.sent.single.body,
+      endsWith(UsageTraceMessage.truncationMarker),
+    );
+    // Response leg must NOT be starved by oversized request/sent legs.
+    expect(trace.received.single.truncated, isFalse);
+    expect(trace.received.single.body, contains('"content":"ok"'));
+    expect(trace.answer!.truncated, isFalse);
+    expect(trace.answer!.body, contains('"text":"ok"'));
   });
 }

@@ -5,7 +5,9 @@ import 'dart:ui' as ui;
 import '../../images/jpeg_images.dart';
 import '../chat_models.dart';
 
-/// The API takes 100 images a request on 200K-context models (600 on others).
+/// At most this many per message: the API takes 100 a request on its
+/// 200K-context models (600 on the others), each made small enough
+/// ([prepareImage]) for its limit on requests of over 20.
 const maxComposerImages = 100;
 
 /// Images as models take them: PNG, JPEG, GIF or WebP, a few megabytes at

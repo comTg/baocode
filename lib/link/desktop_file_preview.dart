@@ -14,7 +14,9 @@ import '../remote/remote_services.dart' show RemoteIdeFileService;
 const _missing = LinkRemoteException(LinkErrors.notFound, 'No file');
 
 /// As the phone's file operations: a path relative to the project's folders
-/// is looked for in them, a full path is any file of the machine.
+/// is looked for in them, a full path is any file of the machine. Never one
+/// [sensitive] (a key, a credential, BaoCode's own state), as it is named or
+/// with its links followed.
 Future<Map<String, Object?>> desktopFilePreview({
   required IdeFileService files,
   required p.Context paths,
@@ -22,8 +24,9 @@ Future<Map<String, Object?>> desktopFilePreview({
   required String path,
   required bool stat,
   required Future<String> Function(Uint8List) encodeImage,
+  required bool Function(String path) sensitive,
 }) async {
-  final file = await _find(files, paths, roots, path);
+  final file = await _find(files, paths, roots, path, sensitive);
   if (stat) return const {'exists': true};
 
   final imageType = switch (paths.extension(file.path).toLowerCase()) {
@@ -122,6 +125,7 @@ Future<({String path, String resolved, _Access access})> _find(
   p.Context paths,
   List<(String name, String root)> roots,
   String path,
+  bool Function(String path) sensitive,
 ) async {
   if (path.isEmpty) throw _missing;
   path = normalizeLocalShellPath(path, paths: paths);
@@ -191,8 +195,11 @@ Future<({String path, String resolved, _Access access})> _find(
   }
 
   for (final candidate in candidates) {
+    if (sensitive(candidate)) continue;
     final resolved = await access.canonical(candidate);
-    if (resolved != null && await access.isType(resolved, directory: false)) {
+    if (resolved != null &&
+        !sensitive(resolved) &&
+        await access.isType(resolved, directory: false)) {
       return (path: candidate, resolved: resolved, access: access);
     }
   }

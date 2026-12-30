@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/todo_board.dart';
 import 'package:baocode/link/chat_codec.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -15,6 +16,41 @@ void main() {
     mediaType: 'image/png',
     name: 'cat.png',
   );
+
+  test('a plan reaches the phone as the desktop reads it', () {
+    final sent = <ToolCallItem>[
+      const ToolCallItem(
+        kind: ToolKind.todo,
+        tool: 'TaskCreate',
+        target: 'Ship it',
+        input: {'subject': 'Ship it', 'description': 'not sent'},
+        output: 'Task #1 created successfully: Ship it',
+      ),
+      const ToolCallItem(
+        kind: ToolKind.todo,
+        tool: 'TaskCreate',
+        target: 'Tag it',
+        input: {'subject': 'Tag it'},
+        output: 'Task #2 created successfully: Tag it',
+      ),
+      const ToolCallItem(
+        kind: ToolKind.todo,
+        tool: 'TaskUpdate',
+        target: 'Ship it',
+        input: {'taskId': '1', 'status': 'completed'},
+        output: 'Updated task #1 status',
+      ),
+    ];
+    final received = [for (final item in sent) roundTrip(item)];
+    expect(received.last.input, {'taskId': '1', 'status': 'completed'});
+    for (final items in [sent, received]) {
+      final board = todoBoardOf(items.length, (i) => items[i], running: true)!;
+      expect(board.items, [
+        (content: 'Ship it', status: 'completed'),
+        (content: 'Tag it', status: 'pending'),
+      ]);
+    }
+  });
 
   test('a tool\'s pictures go to the phone', () {
     final made = roundTrip(
@@ -96,45 +132,22 @@ void main() {
     // What it does, not where: the address is the step's target already.
     expect(step.input, {'url': ''});
 
-    final encoded = ChatCodec.encode(
-      const UserMessageItem(
-        text: 'go',
-        usage: TurnUsage(
-          inputTokens: 10,
-          outputTokens: 5,
-          costUsd: 0.5,
-          qoderCredits: 0.039638837942857136,
-        ),
-      ),
-    );
     final prompt =
-        ChatCodec.decode(jsonDecode(jsonEncode(encoded)))! as UserMessageItem;
+        ChatCodec.decode(
+              ChatCodec.encode(
+                const UserMessageItem(
+                  text: 'go',
+                  usage: TurnUsage(
+                    inputTokens: 10,
+                    outputTokens: 5,
+                    costUsd: 0.5,
+                  ),
+                ),
+              ),
+            )!
+            as UserMessageItem;
     expect(prompt.usage?.totalTokens, 15);
     expect(prompt.usage?.costUsd, 0.5);
-    expect(prompt.usage?.qoderCredits, closeTo(0.039638837942857136, 1e-15));
-    final usage = Map<String, Object?>.from(encoded['usage']! as Map);
-    expect(usage['credits'], closeTo(0.039638837942857136, 1e-15));
-    // Older peers' records carry no credits: read as none.
-    final older = {...encoded, 'usage': usage..remove('credits')};
-    expect(
-      (ChatCodec.decode(older)! as UserMessageItem).usage?.qoderCredits,
-      isNull,
-    );
-    final zeroEncoded = ChatCodec.encode(
-      const UserMessageItem(
-        text: 'free',
-        usage: TurnUsage(inputTokens: 10, outputTokens: 5, qoderCredits: 0),
-      ),
-    );
-    final zeroUsage = Map<String, Object?>.from(zeroEncoded['usage']! as Map);
-    expect(zeroUsage['credits'], 0);
-    expect(
-      (ChatCodec.decode(jsonDecode(jsonEncode(zeroEncoded)))!
-              as UserMessageItem)
-          .usage
-          ?.qoderCredits,
-      0,
-    );
     final sent = DateTime(2026, 10, 29, 14, 5);
     expect(
       (ChatCodec.decode(
@@ -198,6 +211,25 @@ void main() {
     expect(item.toKernel, 'antigravity-acp');
     expect(item.fromName, 'Claude Code');
     expect(item.toName, 'Antigravity ACP');
+    expect(item.account, isNull);
+
+    final acct =
+        ChatCodec.decode(
+              jsonDecode(
+                jsonEncode(
+                  ChatCodec.encode(
+                    const KernelSwitchItem(
+                      fromKernel: 'antigravity-acp',
+                      toKernel: 'antigravity-acp',
+                      account: 'al***th@gmail.com',
+                    ),
+                  ),
+                ),
+              ),
+            )!
+            as KernelSwitchItem;
+    expect(acct.isAccountSwitch, isTrue);
+    expect(acct.account, 'al***th@gmail.com');
   });
 
   test('conversations handed work go by the ids the phone knows', () {

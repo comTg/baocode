@@ -111,6 +111,7 @@ class EditorPart extends StatelessWidget {
                     unawaited(editors.select(doc, focusEditor: true)),
                 onClose: (doc) => unawaited(editors.close(doc)),
                 onAction: editors.tabAction,
+                onDoubleTap: (doc) => editors.pin(doc),
                 onMove: workspace.moveDocument,
                 local: local,
                 markdownPreview:
@@ -124,7 +125,8 @@ class EditorPart extends StatelessWidget {
                     ? null
                     : ExtensionPageTab(service: extensions),
                 actions: switch (options.agentEdits) {
-                  final edits? when !pageShown && active != null =>
+                  final edits?
+                      when !pageShown && active != null && !active.readOnly =>
                     ListenableBuilder(
                       listenable: edits,
                       builder: (context, _) => switch (edits.of(active.path)) {
@@ -141,15 +143,20 @@ class EditorPart extends StatelessWidget {
               ),
               // On the card, under the tabs.
               if (dockedToolbar) DebugToolbar(service: debug),
-              if (!pageShown && active != null && !active.isUntitled)
+              if (!pageShown &&
+                  active != null &&
+                  !active.isUntitled &&
+                  active.virtualDocument == null)
                 ListenableBuilder(
                   listenable: Listenable.merge([editors.caret, language]),
                   builder: (context, _) => IdeBreadcrumbs(
-                    root: workspace.root,
+                    root: active.isLocal ? '' : workspace.root,
                     path: active.path,
-                    onReveal: services.get<ExplorerService>().reveal,
-                    symbols: language.symbolPath,
-                    onSymbol: language.revealSymbol,
+                    onReveal: active.isLocal
+                        ? (_) {}
+                        : services.get<ExplorerService>().reveal,
+                    symbols: active.isLocal ? const [] : language.symbolPath,
+                    onSymbol: active.isLocal ? null : language.revealSymbol,
                   ),
                 ),
             ],
@@ -247,6 +254,7 @@ class EditorPart extends StatelessWidget {
                                       .resolveEditorKey,
                                   onPaste: markdown.pasteInEditor,
                                   formatOnSave: config.formatOnSave,
+                                  todoTags: config.todoTags,
                                   debug: debug,
                                   agentEdits: options.agentEdits,
                                 ),

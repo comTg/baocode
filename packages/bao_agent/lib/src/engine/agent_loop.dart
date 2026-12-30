@@ -379,7 +379,7 @@ class AgentLoop {
 
   int _maxTokens(ModelInfo info) {
     final env = asInt(session.environment['CLAUDE_CODE_MAX_OUTPUT_TOKENS']);
-    final asked = env ?? (info.known ? info.defaultMaxTokens : 32000);
+    final asked = env ?? info.defaultMaxTokens;
     final capped = _maxOutput[model];
     return capped != null && capped < asked ? capped : asked;
   }
@@ -418,7 +418,7 @@ class AgentLoop {
           }
         case ThinkingStyle.none:
           // A provider's model: only what the user turned on.
-          if (!info.known && thinkingOn == true) {
+          if (!info.known && thinkingOn == true && maxTokens > 1024) {
             out['thinking'] = {
               'type': 'enabled',
               'budget_tokens': (maxTokens ~/ 2).clamp(1024, 16000),
@@ -539,30 +539,32 @@ class AgentLoop {
     }
   }
 
-  /// Tells the model of plan mode with the last message. Added after the
-  /// cache is marked: the reminder is gone from it next turn, and a cache
-  /// ending on it would never be read.
+  /// Tells the model of plan mode (or that it just left plan mode) with the
+  /// last message. Added after the cache is marked: the reminder is gone from
+  /// it next turn, and a cache ending on it would never be read.
   void _addPlanReminder(List<Map<String, Object?>> conversation) {
-    if (conversation.isEmpty) return;
-    if (isMain && session.permissionMode == 'plan') {
-      final last = conversation.last;
-      if (last['role'] != 'assistant') {
-        final path = session.planFilePath;
-        conversation[conversation.length - 1] = {
-          ...last,
-          'content': [
-            ..._asBlocks(last['content']),
-            {
-              'type': 'text',
-              'text': planModeReminder(
-                planFile: path,
-                exists: session.planExists,
-              ),
-            },
-          ],
-        };
-      }
+    if (conversation.isEmpty || !isMain) return;
+    final last = conversation.last;
+    if (last['role'] == 'assistant') return;
+    final String? reminder;
+    if (session.permissionMode == 'plan') {
+      reminder = planModeReminder(
+        planFile: session.planFilePath,
+        exists: session.planExists,
+      );
+    } else if (session.wasInPlan) {
+      reminder = planExitedReminder(session.planFilePath);
+    } else {
+      reminder = null;
     }
+    if (reminder == null) return;
+    conversation[conversation.length - 1] = {
+      ...last,
+      'content': [
+        ..._asBlocks(last['content']),
+        {'type': 'text', 'text': reminder},
+      ],
+    };
   }
 
   static List<Map<String, Object?>> _asBlocks(Object? content) =>
@@ -603,9 +605,13 @@ class AgentLoop {
     var attempts = 0;
     while (true) {
       attempts++;
+      final injectPlanExited =
+          isMain && session.permissionMode != 'plan' && session.wasInPlan;
       final request = buildRequest();
       try {
-        return await _stream(request, cancel);
+        final answer = await _stream(request, cancel);
+        if (injectPlanExited) session.wasInPlan = false;
+        return answer;
       } on ApiError catch (error) {
         // A model the provider does not have (a subagent's `haiku`): the
         // session's own.

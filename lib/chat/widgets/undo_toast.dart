@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'hover_builder.dart';
 
@@ -17,6 +19,35 @@ void showUndoToast(
   String message, {
   required VoidCallback onUndo,
   required Duration shown,
+  Object? tapRegionGroupId,
+}) => _insertToast(
+  context,
+  message,
+  onUndo: onUndo,
+  shown: shown,
+  tapRegionGroupId: tapRegionGroupId,
+);
+
+/// A brief notice at the bottom of the window without an action button;
+/// replaces any toast currently showing and fades out after [shown].
+void showNoticeToast(
+  BuildContext context,
+  String message, {
+  Duration shown = const Duration(seconds: 3),
+  Object? tapRegionGroupId,
+}) => _insertToast(
+  context,
+  message,
+  shown: shown,
+  tapRegionGroupId: tapRegionGroupId,
+);
+
+void _insertToast(
+  BuildContext context,
+  String message, {
+  VoidCallback? onUndo,
+  required Duration shown,
+  Object? tapRegionGroupId,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
@@ -37,6 +68,7 @@ void showUndoToast(
       onUndo: onUndo,
       shown: shown,
       onDone: remove,
+      tapRegionGroupId: tapRegionGroupId,
     ),
   );
   _UndoToast.current = remove;
@@ -46,18 +78,20 @@ void showUndoToast(
 class _UndoToast extends StatefulWidget {
   const _UndoToast({
     required this.message,
-    required this.onUndo,
+    this.onUndo,
     required this.shown,
     required this.onDone,
+    this.tapRegionGroupId,
   });
 
   /// Takes the one showing away.
   static VoidCallback? current;
 
   final String message;
-  final VoidCallback onUndo;
+  final VoidCallback? onUndo;
   final Duration shown;
   final VoidCallback onDone;
+  final Object? tapRegionGroupId;
 
   @override
   State<_UndoToast> createState() => _UndoToastState();
@@ -90,7 +124,7 @@ class _UndoToastState extends State<_UndoToast>
 
   void _undo() {
     if (_going) return;
-    widget.onUndo();
+    widget.onUndo?.call();
     unawaited(_go());
   }
 
@@ -110,6 +144,78 @@ class _UndoToastState extends State<_UndoToast>
       fontSize: 12.5,
       decoration: TextDecoration.none,
     );
+    final hasUndo = widget.onUndo != null;
+    Widget surface = OpticalDialogSurface.wrap(
+      constraints: const BoxConstraints(maxWidth: 360),
+      padding: hasUndo
+          ? const EdgeInsets.fromLTRB(14, 4, 4, 4)
+          : const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      borderRadius: BorderRadius.circular(8),
+      showTopHighlight: false,
+      showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
+      fallbackDecoration: BoxDecoration(
+        color: colors['menu.background'],
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors['menu.border']),
+        boxShadow: [
+          BoxShadow(
+            color: colors['widget.shadow'],
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                widget.message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            if (hasUndo) ...[
+              const SizedBox(width: 10),
+              HoverBuilder(
+                cursor: SystemMouseCursors.click,
+                builder: (context, hovered) => GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _undo,
+                  child: OpticalControlSurface(
+                    tier: OpticalControlTier.row,
+                    hovered: hovered,
+                    height: 26,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    alignment: Alignment.center,
+                    borderRadius: BorderRadius.circular(5),
+                    fallbackDecoration: BoxDecoration(
+                      color: hovered ? AppColors.hover : Colors.transparent,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      context.l10n.commonUndo,
+                      style: style.copyWith(
+                        color: AppColors.accent,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (widget.tapRegionGroupId case final groupId?) {
+      surface = TapRegion(groupId: groupId, child: surface);
+    }
+
     // At the bottom left, over the sidebar it is deleted from (above its
     // settings): clear of the conversation's input.
     return Positioned(
@@ -124,63 +230,7 @@ class _UndoToastState extends State<_UndoToast>
               begin: const Offset(0, 0.3),
               end: Offset.zero,
             ).animate(curved),
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 360),
-              padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
-              decoration: BoxDecoration(
-                color: colors['menu.background'],
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: colors['menu.border']),
-                boxShadow: [
-                  BoxShadow(
-                    color: colors['widget.shadow'],
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        widget.message,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    HoverBuilder(
-                      cursor: SystemMouseCursors.click,
-                      builder: (context, hovered) => GestureDetector(
-                        onTap: _undo,
-                        child: Container(
-                          height: 26,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: hovered
-                                ? AppColors.hover
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(5),
-                          ),
-                          child: Text(
-                            context.l10n.commonUndo,
-                            style: style.copyWith(
-                              color: AppColors.accent,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            child: surface,
           ),
         ),
       ),

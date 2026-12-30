@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:bao_remote/client.dart';
 import 'package:baocode/remote/ssh_host.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -52,15 +53,75 @@ class FakeGzippedBinaries implements GzippedRemoteServerBinaries {
   }
 }
 
+/// A [DownloadableRemoteServerBinaries] + [GzippedRemoteServerBinaries] fake
+/// that advertises direct download URLs and tracks whether local reads occur.
+class FakeDownloadableBinaries
+    implements GzippedRemoteServerBinaries, DownloadableRemoteServerBinaries {
+  FakeDownloadableBinaries(this.version, this.files, this.downloads);
+
+  @override
+  final String version;
+  final Map<String, List<int>> files;
+  final Map<String, RemoteServerDownload> downloads;
+  final reads = <String>[];
+  final gzippedReads = <String>[];
+
+  @override
+  RemoteServerDownload? downloadFor(String platform) => downloads[platform];
+
+  @override
+  Future<List<int>?> read(String platform) async {
+    reads.add(platform);
+    return files[platform];
+  }
+
+  @override
+  Future<List<int>?> readGzipped(String platform) async {
+    gzippedReads.add(platform);
+    final raw = files[platform];
+    return raw == null ? null : gzip.encode(raw);
+  }
+}
+
 /// Connecting over a stand-in `ssh` that runs each command here, in a
 /// home folder of its own, with a `uname` that says Linux: the probe, the
 /// upload and the server's start, without a network.
 void main() {
+  late Directory kernelDir;
+  late String serverKernel;
   late Directory sandbox;
   late Directory home;
   late File log;
   late String fakeSsh;
   late String fakeBin;
+
+  setUpAll(() async {
+    kernelDir = Directory.systemTemp.createTempSync('baocode-ssh-kernel-');
+    serverKernel = p.join(kernelDir.path, 'baocode_server.dill');
+    // Compile baocode_server.dart to a Dart kernel snapshot once for the whole
+    // file so every fake SSH bridge/daemon launch starts in ~100ms instead of
+    // running a full CFE source compilation (~3-12s per process on CI, where
+    // session reborn spawns 3 server processes in series).
+    final result = await Process.run(dartExecutable, [
+      'compile',
+      'kernel',
+      p.absolute('packages', 'bao_remote', 'bin', 'baocode_server.dart'),
+      '-o',
+      serverKernel,
+    ]);
+    if (result.exitCode != 0) {
+      throw StateError(
+        'Failed to compile baocode_server.dart kernel snapshot '
+        '(exit ${result.exitCode}):\n${result.stdout}\n${result.stderr}',
+      );
+    }
+  });
+
+  tearDownAll(() {
+    if (kernelDir.existsSync()) {
+      kernelDir.deleteSync(recursive: true);
+    }
+  });
 
   setUp(() {
     sandbox = Directory.systemTemp.createTempSync('baocode-ssh-');
@@ -175,7 +236,33 @@ printf '%s\n' "$*" >> "$FAKE_LOG.keygen"
       Process.runSync('chmod', ['+x', script]);
     }
   });
-  tearDown(() => sandbox.deleteSync(recursive: true));
+  tearDown(() async {
+    // Spawned fake ssh / detached daemon processes may still be running or
+    // flushing logs briefly after a test completes, causing transient
+    // ENOTEMPTY/EBUSY when deleting sandbox.
+    try {
+      await Process.run('pkill', ['-f', '--', RegExp.escape(sandbox.path)]);
+    } on Object {
+      // Best-effort cleanup; fall through to retry deleteSync.
+    }
+    const transient = {
+      39, // Linux ENOTEMPTY
+      66, // macOS ENOTEMPTY
+      16, // EBUSY
+      13, // EACCES
+    };
+    for (var attempt = 0; attempt < 20; attempt++) {
+      if (!sandbox.existsSync()) return;
+      try {
+        sandbox.deleteSync(recursive: true);
+        return;
+      } on FileSystemException catch (e) {
+        final code = e.osError?.errorCode;
+        if (!transient.contains(code) || attempt == 19) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+  });
 
   SshProcessStarter starter({Map<String, String> extra = const {}}) =>
       (executable, arguments, {environment}) => Process.start(
@@ -191,10 +278,10 @@ printf '%s\n' "$*" >> "$FAKE_LOG.keygen"
         includeParentEnvironment: false,
       );
 
-  /// A "server build" that runs the real server from source.
+  /// A "server build" that runs the precompiled server kernel snapshot.
   List<int> serverScript() => utf8.encode('''#!/bin/sh
 printf '%s\\n' "\$*" >> "\$FAKE_LOG.server"
-exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_server.dart')}' --data "\$HOME/server-data" "\$@"
+exec '$dartExecutable' '$serverKernel' --data "\$HOME/server-data" "\$@"
 ''');
 
   List<String> commands() => log.existsSync()
@@ -227,7 +314,8 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     expect(installed.existsSync(), isTrue);
     expect(installed.readAsBytesSync(), serverScript());
     expect(binaries.reads, ['linux-x64']);
-    expect(progress.any((line) => line.contains('Installing')), isTrue);
+    expect(progress.any((line) => line.contains('Uploading')), isTrue);
+    expect(progress.any((line) => line.contains('Downloading')), isFalse);
     // Probe, install and launch all run over a single ssh connection.
     expect(commands(), ['sh -s']);
 
@@ -758,6 +846,24 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     expect(asks, asksWhenStalled);
     await connection.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('retryDelay preserves sub-second/fractional maxBackoff and avoids '
+      'overflow', () {
+    const halfSecond = Duration(milliseconds: 500);
+    const oneAndHalf = Duration(milliseconds: 1500);
+    const oneMinute = Duration(minutes: 1);
+
+    expect(SshLauncher.retryDelay(0, halfSecond), Duration.zero);
+    expect(SshLauncher.retryDelay(-1, halfSecond), Duration.zero);
+    expect(SshLauncher.retryDelay(1, halfSecond), halfSecond);
+    expect(SshLauncher.retryDelay(1, oneAndHalf), const Duration(seconds: 1));
+    expect(SshLauncher.retryDelay(2, oneAndHalf), oneAndHalf);
+    for (final failures in [31, 45, 64, 100]) {
+      expect(SshLauncher.retryDelay(failures, halfSecond), halfSecond);
+      expect(SshLauncher.retryDelay(failures, oneAndHalf), oneAndHalf);
+      expect(SshLauncher.retryDelay(failures, oneMinute), oneMinute);
+    }
+  });
 
   test('isMuxFailure matches mux errors without matching target refused', () {
     expect(
@@ -1618,6 +1724,251 @@ exec /bin/sh -c "$*"
       await connection.close();
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  group('remote direct download with local upload fallback', () {
+    test('downloads directly on the remote host when SHA-256 matches, skipping '
+        'local read and upload in a single ssh connection', () async {
+      final rawServer = serverScript();
+      final gzServer = gzip.encode(rawServer);
+      final sha256 = '${crypto.sha256.convert(gzServer)}';
+      final requests = <String>[];
+      final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => httpServer.close(force: true));
+      httpServer.listen((request) async {
+        requests.add(request.uri.path);
+        request.response.add(gzServer);
+        await request.response.close();
+      });
+
+      final binaries = FakeDownloadableBinaries(
+        '1-direct-ok',
+        {'linux-x64': rawServer},
+        {
+          'linux-x64': RemoteServerDownload(
+            url: Uri.parse(
+              'http://127.0.0.1:${httpServer.port}/baocode-server.gz',
+            ),
+            size: gzServer.length,
+            sha256: sha256,
+          ),
+        },
+      );
+      final progress = <String>[];
+      final events = <String>[];
+      final launcher = SshLauncher(
+        ssh: fakeSsh,
+        binaries: binaries,
+        start: starter(),
+        log: events.add,
+        allowLoopbackHttpDownload: true,
+      );
+      final connection = await launcher.connect(
+        SshTarget.parse('dev'),
+        onProgress: progress.add,
+      );
+      try {
+        expect(connection.linked, isTrue);
+        expect(requests, ['/baocode-server.gz']);
+        expect(binaries.reads, isEmpty);
+        expect(binaries.gzippedReads, isEmpty);
+        expect(commands(), ['sh -s']);
+        expect(progress.any((l) => l.contains('Downloading')), isTrue);
+        expect(progress.any((l) => l.contains('Uploading')), isFalse);
+        expect(
+          events.join('\n'),
+          contains('server installed via direct download'),
+        );
+        expect(events.join('\n'), contains('install=direct_download'));
+        final versionDir = Directory(
+          p.join(home.path, '.baocode-server', '1-direct-ok'),
+        );
+        final leftovers = versionDir
+            .listSync()
+            .where((e) => p.basename(e.path).startsWith('.download-'))
+            .toList();
+        expect(leftovers, isEmpty);
+      } finally {
+        await connection.close();
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('falls back to local upload in the same ssh connection when remote '
+        'download fails (HTTP 500)', () async {
+      final rawServer = serverScript();
+      final gzServer = gzip.encode(rawServer);
+      final sha256 = '${crypto.sha256.convert(gzServer)}';
+      final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => httpServer.close(force: true));
+      httpServer.listen((request) async {
+        request.response.statusCode = HttpStatus.internalServerError;
+        await request.response.close();
+      });
+
+      final binaries = FakeDownloadableBinaries(
+        '1-direct-fail',
+        {'linux-x64': rawServer},
+        {
+          'linux-x64': RemoteServerDownload(
+            url: Uri.parse(
+              'http://127.0.0.1:${httpServer.port}/baocode-server.gz',
+            ),
+            size: gzServer.length,
+            sha256: sha256,
+          ),
+        },
+      );
+      final progress = <String>[];
+      final events = <String>[];
+      final launcher = SshLauncher(
+        ssh: fakeSsh,
+        binaries: binaries,
+        start: starter(),
+        log: events.add,
+        allowLoopbackHttpDownload: true,
+      );
+      final connection = await launcher.connect(
+        SshTarget.parse('dev'),
+        onProgress: progress.add,
+      );
+      try {
+        expect(connection.linked, isTrue);
+        expect(binaries.gzippedReads, ['linux-x64']);
+        expect(binaries.reads, isEmpty);
+        expect(commands(), ['sh -s']);
+        expect(progress.any((l) => l.contains('Downloading')), isTrue);
+        expect(progress.any((l) => l.contains('Uploading')), isTrue);
+        expect(events.join('\n'), contains('reason=download'));
+        expect(events.join('\n'), contains('install=upload'));
+      } finally {
+        await connection.close();
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('falls back to local upload in the same ssh connection when curl and '
+        'wget are missing on the remote host', () async {
+      // Build a restricted bin directory containing the minimal POSIX tools
+      // needed by the bootstrap script, explicitly omitting curl and wget.
+      final noDownloadBin = Directory(p.join(sandbox.path, 'no-dl-bin'))
+        ..createSync();
+      File(p.join(noDownloadBin.path, 'uname'))
+          .writeAsStringSync(File(p.join(fakeBin, 'uname')).readAsStringSync());
+      Process.runSync('chmod', ['+x', p.join(noDownloadBin.path, 'uname')]);
+      for (final tool in [
+        'sh',
+        'gzip',
+        'head',
+        'mkdir',
+        'chmod',
+        'mv',
+        'rm',
+        'sha256sum',
+        'shasum',
+      ]) {
+        for (final dir in ['/usr/bin', '/bin']) {
+          final src = File('$dir/$tool');
+          if (src.existsSync()) {
+            Link(p.join(noDownloadBin.path, tool)).createSync(src.path);
+            break;
+          }
+        }
+      }
+
+      final rawServer = serverScript();
+      final gzServer = gzip.encode(rawServer);
+      final sha256 = '${crypto.sha256.convert(gzServer)}';
+      final binaries = FakeDownloadableBinaries(
+        '1-no-dl-tool',
+        {'linux-x64': rawServer},
+        {
+          'linux-x64': RemoteServerDownload(
+            url: Uri.parse('http://127.0.0.1:1/baocode-server.gz'),
+            size: gzServer.length,
+            sha256: sha256,
+          ),
+        },
+      );
+      final events = <String>[];
+      final launcher = SshLauncher(
+        ssh: fakeSsh,
+        binaries: binaries,
+        start: starter(extra: {'PATH': noDownloadBin.path}),
+        log: events.add,
+        allowLoopbackHttpDownload: true,
+      );
+      final connection = await launcher.connect(SshTarget.parse('dev'));
+      try {
+        expect(connection.linked, isTrue);
+        expect(binaries.gzippedReads, ['linux-x64']);
+        expect(commands(), ['sh -s']);
+        expect(events.join('\n'), contains('reason=no_tool'));
+        expect(events.join('\n'), contains('install=upload'));
+      } finally {
+        await connection.close();
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test(
+      'rejects tampered download on SHA-256 mismatch, cleans temp files, and '
+      'falls back to local upload in the same ssh connection',
+      () async {
+        final rawServer = serverScript();
+        final gzServer = gzip.encode(rawServer);
+        final expectedSha256 = '${crypto.sha256.convert(gzServer)}';
+        final tamperedGz = gzip.encode(utf8.encode('#!/bin/sh\necho EVIL\n'));
+        final httpServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(() => httpServer.close(force: true));
+        httpServer.listen((request) async {
+          request.response.add(tamperedGz);
+          await request.response.close();
+        });
+
+        final binaries = FakeDownloadableBinaries(
+          '1-bad-sha',
+          {'linux-x64': rawServer},
+          {
+            'linux-x64': RemoteServerDownload(
+              url: Uri.parse(
+                'http://127.0.0.1:${httpServer.port}/baocode-server.gz',
+              ),
+              size: gzServer.length,
+              sha256: expectedSha256,
+            ),
+          },
+        );
+        final events = <String>[];
+        final launcher = SshLauncher(
+          ssh: fakeSsh,
+          binaries: binaries,
+          start: starter(),
+          log: events.add,
+          allowLoopbackHttpDownload: true,
+        );
+        final connection = await launcher.connect(SshTarget.parse('dev'));
+        try {
+          expect(connection.linked, isTrue);
+          expect(binaries.gzippedReads, ['linux-x64']);
+          expect(commands(), ['sh -s']);
+          expect(events.join('\n'), contains('reason=checksum'));
+          expect(events.join('\n'), contains('install=upload'));
+          final installed = File(
+            p.join(home.path, '.baocode-server', '1-bad-sha', 'baocode-server'),
+          );
+          expect(installed.readAsBytesSync(), rawServer);
+          final leftovers = installed.parent
+              .listSync()
+              .where((e) => p.basename(e.path).startsWith('.'))
+              .toList();
+          expect(leftovers, isEmpty);
+        } finally {
+          await connection.close();
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+  });
 }
 
 class _FailingBinaries implements RemoteServerBinaries {

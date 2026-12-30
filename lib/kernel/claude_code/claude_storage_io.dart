@@ -4,8 +4,8 @@ import 'package:bao_remote/local.dart';
 import 'package:path/path.dart' as p;
 
 import '../../platform/data_dir.dart';
-import '../antigravity/agy_transport_io.dart';
 import '../agent_kernel.dart';
+import '../plugins/kernel_plugin_manager.dart' show KernelPluginManager;
 
 /// Claude Code's own record of its sessions on this machine (see
 /// [ClaudeSessions]).
@@ -35,17 +35,45 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
 
   @override
   Future<void> delete(String id) async {
-    // What Antigravity kept of it, if it ran there: its process ended,
-    // its files gone with the conversation's.
-    try {
-      await AgyTransport.forget(
-        id,
-        configDir ?? await ClaudeEnvironment.configDir(),
-      );
-    } on Object {
-      // The conversation goes all the same.
+    final sessions = _sessions;
+    // What any plugin (e.g. Antigravity) kept of it, if it ran there: its
+    // process ended and its backend session files gone with the conversation's.
+    final manager = KernelPluginManager.current;
+    if (manager != null) {
+      try {
+        final linked = await sessions.linkedPluginSessions(id);
+        await forgetLinkedPlugins(manager, id, linked);
+      } on Object {
+        // The conversation goes all the same.
+      }
     }
-    await _sessions.delete(id);
+    await sessions.delete(id);
+  }
+
+  /// Tells each plugin recorded in [linked] to drop backend state for
+  /// [sessionId]. Errors are ignored per session so one failing plugin does not
+  /// skip the rest or fail conversation deletion.
+  static Future<void> forgetLinkedPlugins(
+    KernelPluginManager manager,
+    String sessionId,
+    Map<String, Iterable<String>> linked, {
+    String? cwd,
+  }) async {
+    for (final MapEntry(key: pluginId, value: remoteIds) in linked.entries) {
+      for (final remoteId in remoteIds) {
+        if (remoteId.isEmpty) continue;
+        try {
+          await manager.forgetSession(
+            pluginId,
+            sessionId: sessionId,
+            remoteSessionId: remoteId,
+            cwd: cwd,
+          );
+        } on Object {
+          // Best-effort cleanup.
+        }
+      }
+    }
   }
 
   @override
@@ -100,6 +128,7 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
             updatedAt: session.updatedAt,
             cwd: cwd,
             path: session.path,
+            lastUserMessage: session.lastPrompt,
           ),
     ];
   }
@@ -124,17 +153,12 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
   );
 
   /// The session's conversation along the branch it ended on.
-  static Future<List<Map<String, Object?>>> read(SessionRecord session) {
-    final path = session.path;
-    if (path == null) return Future.value(const []);
+  static Future<List<Map<String, Object?>>> read(SessionRecord session) async {
+    final path =
+        session.path ??
+        await ClaudeSessions.findFile(session.id, cwd: session.cwd);
+    if (path == null) return const [];
     return ClaudeSessions.read(path);
-  }
-
-  /// Its calls and what their results come to (see [ClaudeSessions.outline]).
-  static Future<List<Map<String, Object?>>> outline(SessionRecord session) {
-    final path = session.path;
-    if (path == null) return Future.value(const []);
-    return ClaudeSessions.outline(path, indexDir: indexCacheDir);
   }
 
   /// Where per-session `.idx.gz` turn indexes are kept on this machine.
@@ -147,9 +171,11 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
     required int turns,
     String? before,
     String? until,
-  }) {
-    final path = session.path;
-    if (path == null) return Future.value(const ClaudeHistoryPage([]));
+  }) async {
+    final path =
+        session.path ??
+        await ClaudeSessions.findFile(session.id, cwd: session.cwd);
+    if (path == null) return const ClaudeHistoryPage([]);
     return ClaudeSessions.readPage(
       path,
       turns: turns,
@@ -166,9 +192,11 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
     String patternSource, {
     required bool caseSensitive,
     String? before,
-  }) {
-    final path = session.path;
-    if (path == null) return Future.value(const []);
+  }) async {
+    final path =
+        session.path ??
+        await ClaudeSessions.findFile(session.id, cwd: session.cwd);
+    if (path == null) return const [];
     return ClaudeSessions.searchEarlier(
       path,
       patternSource,
@@ -193,6 +221,7 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
           updatedAt: session.updatedAt,
           cwd: location?.call(session.cwd) ?? session.cwd,
           path: session.path,
+          lastUserMessage: session.lastPrompt,
         ),
     ],
   );

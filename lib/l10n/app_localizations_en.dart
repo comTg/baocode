@@ -1643,6 +1643,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'changes': 'Checked the changes of',
       'list': 'Listed the conversations',
       'models': 'Checked the models',
+      'merge': 'Merged',
       'other': 'Coordinated',
     });
     return '$_temp0';
@@ -1659,6 +1660,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'changes': 'Checking the changes of',
       'list': 'Listing the conversations',
       'models': 'Checking the models',
+      'merge': 'Merging',
       'other': 'Coordinating',
     });
     return '$_temp0';
@@ -1858,6 +1860,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarGroupingProject => 'Project';
 
   @override
+  String get sidebarFolderTree => 'Folder tree';
+
+  @override
   String get sidebarGroupingDate => 'Date';
 
   @override
@@ -1943,6 +1948,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarRunning => 'Running';
 
   @override
+  String get sidebarBackgroundCommand => 'Background command running';
+
+  @override
   String get sidebarUnread => 'Unread';
 
   @override
@@ -1974,7 +1982,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarExpandAll => 'Expand All';
 
   @override
-  String get sidebarAttentionTitle => 'Recent attention';
+  String get sidebarAttentionTitle => 'Priority';
 
   @override
   String get sidebarAttentionNeedsYou => 'Needs attention';
@@ -1999,6 +2007,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarAttentionNewReply => 'New reply';
+
+  @override
+  String get sidebarAttentionSearchPlaceholder => 'Search conversations…';
+
+  @override
+  String get sidebarAttentionFilterAll => 'All';
+
+  @override
+  String get sidebarAttentionNoMatch => 'No matching conversations';
 
   @override
   String get sidebarNoMatchingAgents => 'No matching agents';
@@ -2243,6 +2260,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get iconPickerUploaded => 'Uploaded';
 
   @override
+  String get iconPickerFoundInProject => 'Found in this project';
+
+  @override
   String get iconPickerDeleteFromLibrary => 'Delete from Library';
 
   @override
@@ -2467,6 +2487,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolEdited => 'Edited';
 
   @override
+  String get toolEditFailed => 'Edit failed';
+
+  @override
+  String get toolEditDenied => 'Edit denied';
+
+  @override
+  String get toolWriting => 'Writing';
+
+  @override
+  String get toolWrote => 'Wrote';
+
+  @override
+  String get toolWriteFailed => 'Write failed';
+
+  @override
+  String get toolWriteDenied => 'Write denied';
+
+  @override
   String get toolRunning => 'Running';
 
   @override
@@ -2494,6 +2532,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get todoAllDone => 'All done';
+
+  @override
+  String get todoBoardExpand => 'Show the plan';
+
+  @override
+  String get todoBoardCollapse => 'Hide the plan';
 
   @override
   String get todoNone => 'List empty';
@@ -2678,6 +2722,108 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolAccessedMcpResource => 'Accessed MCP resource';
 
   @override
+  String get toolCheckingSwarmStatus => 'Checking swarm status';
+
+  @override
+  String get toolCheckedSwarmStatus => 'Checked swarm status';
+
+  @override
+  String get toolAddingSwarmWorker => 'Adding swarm worker';
+
+  @override
+  String get toolAddedSwarmWorker => 'Added swarm worker';
+
+  @override
+  String get toolRemovingSwarmWorker => 'Removing swarm worker';
+
+  @override
+  String get toolRemovedSwarmWorker => 'Removed swarm worker';
+
+  @override
+  String get toolSwitchingWorkerModel => 'Switching worker model';
+
+  @override
+  String get toolSwitchedWorkerModel => 'Switched worker model';
+
+  @override
+  String get toolListingSwarmModels => 'Listing swarm models';
+
+  @override
+  String get toolListedSwarmModels => 'Listed swarm models';
+
+  @override
+  String get toolNamingSwarm => 'Naming swarm';
+
+  @override
+  String get toolNamedSwarm => 'Named swarm';
+
+  @override
+  String get toolUpdatingSwarmChannel => 'Updating swarm channel';
+
+  @override
+  String get toolUpdatedSwarmChannel => 'Updated swarm channel';
+
+  @override
+  String get toolRunningSwarm => 'Running swarm';
+
+  @override
+  String get toolSwarm => 'Swarm';
+
+  @override
+  String get toolReadingSwarmBoard => 'Reading swarm board';
+
+  @override
+  String get toolReadSwarmBoard => 'Read swarm board';
+
+  @override
+  String get toolWaitingSwarmBoard => 'Waiting on swarm board';
+
+  @override
+  String get toolWaitedSwarmBoard => 'Waited on swarm board';
+
+  @override
+  String get toolReadingBoard => 'Reading board';
+
+  @override
+  String get toolReadBoard => 'Read board';
+
+  @override
+  String get toolCheckingTeamStatus => 'Checking team status';
+
+  @override
+  String get toolCheckedTeamStatus => 'Checked team status';
+
+  @override
+  String get toolNamingBoard => 'Naming board';
+
+  @override
+  String get toolNamedBoard => 'Named board';
+
+  @override
+  String get toolPausingMember => 'Pausing';
+
+  @override
+  String get toolPausedMember => 'Paused';
+
+  @override
+  String get toolResumingMember => 'Resuming';
+
+  @override
+  String get toolResumedMember => 'Resumed';
+
+  @override
+  String get toolStoppingWorker => 'Stopping worker';
+
+  @override
+  String get toolStoppedWorker => 'Stopped worker';
+
+  @override
+  String get toolManagingTeam => 'Managing team';
+
+  @override
+  String get toolManagedTeam => 'Managed team';
+
+  @override
   String get goalAdopt => 'Set as goal';
 
   @override
@@ -2758,6 +2904,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatQuoteAside => 'By the Way';
+
+  @override
+  String get chatOpenLink => 'Open';
+
+  @override
+  String get chatCopyAsImageFailed => 'Could not copy selection as an image.';
 
   @override
   String pastedTextGone(String path) {
@@ -2851,6 +3003,17 @@ class AppLocalizationsEn extends AppLocalizations {
       locale: localeName,
       other: 'used $count tools',
       one: 'used 1 tool',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stepsMessaged(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'exchanged $count messages',
+      one: 'exchanged 1 message',
     );
     return '$_temp0';
   }
@@ -3020,28 +3183,31 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get composerSwitchKernel => 'Switch';
-
-  @override
-  String composerSwitchKernelTitle(String target) {
-    return 'Switch to $target?';
+  String noticeKernelSwitch(String from, String to) {
+    return 'Context moved losslessly from $from to $to';
   }
 
   @override
-  String get composerSwitchKernelDetail =>
-      'Your history and draft stay here. Your next message will include recent conversation from the other agent.';
+  String noticeAccountSwitch(String target, String account) {
+    return '$target account switched to $account';
+  }
 
   @override
-  String get composerSwitchKernelIdle =>
-      'Switch agents when the conversation is idle.';
-
-  @override
-  String noticeKernelSwitch(String target) {
-    return 'Context seamlessly handed off to $target';
+  String noticeAccountSwitchUnknown(String target) {
+    return '$target account switched';
   }
 
   @override
   String get activityPlanning => 'Planning next move';
+
+  @override
+  String get activityRetrying => 'Retrying request';
+
+  @override
+  String get activityRunningTool => 'Running tool';
+
+  @override
+  String get activityWaitingSubagent => 'Waiting for subagent';
 
   @override
   String get activityMusings =>
@@ -3115,10 +3281,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Plan, search, build anything  ·  drop or paste files  / for commands';
 
   @override
-  String get composerCodexAgentDisabled =>
-      'Enable Codex Agent in Settings → General to continue this chat.';
-
-  @override
   String composerApprovalTitle(String agent) {
     return 'How should $agent get approval?';
   }
@@ -3158,39 +3320,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'No checks: edits and commands run without asking';
 
   @override
-  String get composerApprovalRememberFullAccess =>
-      'Edits and commands can run without asking. New and resumed conversations with this agent will use this mode until you switch back to asking for approval.';
-
-  @override
-  String get codexApprovalOnRequest => 'Ask on request';
-
-  @override
-  String get codexApprovalOnRequestDetail =>
-      'Work in the sandbox and ask when more access is needed';
-
-  @override
-  String get codexApprovalUntrusted => 'Ask for untrusted commands';
-
-  @override
-  String get codexApprovalUntrustedDetail =>
-      'Only trusted commands run without asking';
-
-  @override
-  String get codexApprovalAutoDetail =>
-      'Have Codex review supported approval requests';
-
-  @override
-  String get codexApprovalSandboxOnly => 'Sandbox only';
-
-  @override
-  String get codexApprovalSandboxOnlyDetail =>
-      'Run within the sandbox without requesting more access';
-
-  @override
-  String get codexApprovalFullAccessDetail =>
-      'Run outside the sandbox without asking';
-
-  @override
   String get composerContextUsage => 'Context usage';
 
   @override
@@ -3214,8 +3343,8 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String stripRunningElapsed(int seconds) {
-    return 'Running · ${seconds}s';
+  String stripRunningElapsed(String elapsed) {
+    return 'Running · $elapsed';
   }
 
   @override
@@ -3227,16 +3356,6 @@ class AppLocalizationsEn extends AppLocalizations {
       one: '1 file changed',
     );
     return '$_temp0';
-  }
-
-  @override
-  String stripHandedWaiting(int count) {
-    return '$count waiting on you';
-  }
-
-  @override
-  String stripHandedRunning(int count) {
-    return '$count working';
   }
 
   @override
@@ -3262,10 +3381,37 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count sub-conversations',
+      one: '1 sub-conversation',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count waiting';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count working';
+  }
+
+  @override
+  String get stripArchiveFinished => 'Archive Finished';
+
+  @override
   String get stripUndoAll => 'Undo all';
 
   @override
   String get stripKeepAll => 'Keep all';
+
+  @override
+  String get stripAlwaysAccept => 'Always accept';
 
   @override
   String get stripKeep => 'Keep';
@@ -3402,6 +3548,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String healthFolderGone(String folder) {
     return 'The project folder is gone: $folder';
+  }
+
+  @override
+  String healthPluginMissing(String name) {
+    return 'The $name plugin is not installed yet';
   }
 
   @override
@@ -3547,29 +3698,7 @@ class AppLocalizationsEn extends AppLocalizations {
       other: '$count queued',
       one: '1 queued',
     );
-    return '$_temp0';
-  }
-
-  @override
-  String queuedMessagesAfterTurn(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count queued',
-      one: '1 queued',
-    );
     return '$_temp0 · sent when the agent is done';
-  }
-
-  @override
-  String queuedMessagesDuringTurn(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count queued',
-      one: '1 queued',
-    );
-    return '$_temp0 · joins the current task';
   }
 
   @override
@@ -3653,6 +3782,48 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get stopConfirmStop => 'Stop';
+
+  @override
+  String get stopConfirmOrchestratorMessage =>
+      'Stop all running orchestrator members?';
+
+  @override
+  String stopConfirmOrchestratorDetail(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count orchestrator members are still running. You can resume them later.',
+      one: '1 orchestrator member is still running. You can resume it later.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      orchestratorCount,
+      locale: localeName,
+      other: '$orchestratorCount orchestrator members',
+      one: '1 orchestrator member',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      backgroundCount,
+      locale: localeName,
+      other: '$backgroundCount background tasks',
+      one: '1 background task',
+    );
+    return '$_temp0 and $_temp1 will stop too.';
+  }
+
+  @override
+  String get stopConfirmOrchestratorStop => 'Stop All';
+
+  @override
+  String get composerStopOrchestrator => 'Stop all orchestrator members';
 
   @override
   String get tabClose => 'Close';
@@ -3811,6 +3982,22 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String explorerCannotReadFolder(String error) {
     return 'Cannot read folder: $error';
+  }
+
+  @override
+  String get explorerSymbolicLink => 'Symbolic link';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return 'Symbolic link → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => 'Broken symbolic link';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return 'Broken symbolic link → $target';
   }
 
   @override
@@ -4309,6 +4496,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get themeSelectPlaceholder => 'Select Color Theme';
 
   @override
+  String get themeObsidianIndigo => 'Obsidian Indigo (Beta)';
+
+  @override
   String get dateNow => 'now';
 
   @override
@@ -4470,6 +4660,45 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get commonRefresh => 'Refresh';
+
+  @override
+  String get scmRefreshCurrentRepository => 'Refresh Current Repository Status';
+
+  @override
+  String get scmRescanProjectRepositories => 'Rescan Project Repositories';
+
+  @override
+  String get scmRescanningProjectRepositories =>
+      'Scanning project repositories…';
+
+  @override
+  String get scmRescanProjectRepositoriesTooltip =>
+      'Find Git repositories in the open project folders and update the repository list.';
+
+  @override
+  String scmRescanRepositoriesFound(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Found $count new repositories.',
+      one: 'Found 1 new repository.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get scmRescanRepositoriesUpToDate => 'Repository list is up to date.';
+
+  @override
+  String get scmRescanRepositoriesUpdated => 'Repository list updated.';
+
+  @override
+  String get scmRescanRepositoriesNone => 'No Git repositories found.';
+
+  @override
+  String scmRescanRepositoriesFailed(String error) {
+    return 'Could not rescan project repositories: $error';
+  }
 
   @override
   String get commonMoreActions => 'More Actions...';
@@ -5370,6 +5599,15 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String langSourceReadFailed(String name) {
+    return 'Cannot read library source \'$name\'.';
+  }
+
+  @override
+  String get langSourceUnavailable =>
+      'No source or decompiled content is available.';
+
+  @override
   String get langNavigationUnavailable =>
       'No language server is available for code navigation in this file.';
 
@@ -5795,12 +6033,12 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String workspaceCovered(int count) {
+  String workspacePaneConversations(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count conversations under this one',
-      one: '1 conversation under this one',
+      other: '$count conversations in this pane',
+      one: '1 conversation in this pane',
     );
     return '$_temp0';
   }
@@ -6492,6 +6730,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)';
 
   @override
+  String get editorPreviewSetting => 'Preview editors';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      'Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)';
+
+  @override
   String get gitAutoFetchSetting => 'Git auto-fetch';
 
   @override
@@ -6736,6 +6981,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get menuMore => 'More…';
+
+  @override
+  String get sidebarPlugins => 'Plugins';
 
   @override
   String get sidebarSearch => 'Search';
@@ -7340,45 +7588,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get quotaBarRefresh => 'Refresh Quota Data';
 
   @override
-  String get qoderUsagePlan => 'Plan';
-
-  @override
-  String get qoderUsageAddOn => 'Add-on';
-
-  @override
-  String get qoderUsageOrganization => 'Shared organization quota';
-
-  @override
-  String qoderUsageCredits(String bucket, String amount) {
-    return '$bucket: $amount Credits left';
-  }
-
-  @override
-  String get qoderUsageLoading => 'Checking Credits…';
-
-  @override
-  String get qoderUsageExceeded => 'Account quota exhausted';
-
-  @override
-  String qoderUsageRounds(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count rounds',
-      one: '1 round',
-    );
-    return 'This chat: $_temp0';
-  }
-
-  @override
-  String get qoderUsageRoundsUnavailable => 'Chat rounds unavailable';
-
-  @override
-  String qoderUsageFactor(String factor) {
-    return 'Credits reference: $factor×. Actual charges depend on the model and usage.';
-  }
-
-  @override
   String modelsQuotaResetsIn(String time) {
     return 'resets in $time';
   }
@@ -7528,210 +7737,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String modelsApiKeyError(String error) {
     return 'The key could not be kept: $error';
   }
-
-  @override
-  String qoderProtocolDescription(String cli, String tokenVariable) {
-    return 'For local projects on the machine running BaoCode Desktop, not SSH remote projects. Install the official $cli CLI there and run $cli login, or set $tokenVariable in the BaoCode process environment. Fetch models from the upstream, then use Test in a model’s menu to verify.';
-  }
-
-  @override
-  String qoderDesktopOnly(String protocol) {
-    return '$protocol is available only in BaoCode Desktop for local projects, not SSH remote projects.';
-  }
-
-  @override
-  String get qoderSwitchProtocolConfirm => 'Switch upstream protocol?';
-
-  @override
-  String get qoderSwitchProtocolDetail =>
-      'This clears this upstream’s model list and role assignments.';
-
-  @override
-  String get qoderSwitchProtocol => 'Switch Protocol';
-
-  @override
-  String qoderNoModels(String edition) {
-    return 'No models yet. Fetch them from the $edition CLI.';
-  }
-
-  @override
-  String get qoderDefaultModelHint =>
-      'Use the CLI default if no model catalog is available. Test the model after adding it to verify the CLI and sign-in.';
-
-  @override
-  String grokProtocolDescription(String cli, String login) {
-    return 'For local projects on the machine running BaoCode Desktop, not SSH remote projects. Install the official $cli CLI there and sign in with $login. Fetch models from the upstream, then use Test in a model’s menu to verify.';
-  }
-
-  @override
-  String grokDesktopOnly(String protocol) {
-    return '$protocol is available only in BaoCode Desktop for local projects, not SSH remote projects.';
-  }
-
-  @override
-  String grokNoModels(String edition) {
-    return 'No models yet. Fetch them from the $edition CLI.';
-  }
-
-  @override
-  String get agyCli => 'Antigravity ACP';
-
-  @override
-  String get agyProtocolDescription =>
-      'BaoCode drives the Antigravity CLI on this machine over ACP, the Agent Client Protocol: not through the local proxy.';
-
-  @override
-  String get agyCliDescription =>
-      'Google\'s own Antigravity CLI, which BaoCode installs and keeps up to date. BaoCode talks to it only over its official ACP, entirely within Google\'s ACP policy: no risk of an account ban.';
-
-  @override
-  String agyVersion(String version) {
-    return 'Version $version';
-  }
-
-  @override
-  String get agyNotInstalled => 'Not installed';
-
-  @override
-  String agyUpdateAvailable(String version) {
-    return 'Version $version is out';
-  }
-
-  @override
-  String get agyInstall => 'Install';
-
-  @override
-  String get agyUpdate => 'Update';
-
-  @override
-  String agyInstalling(int percent) {
-    return 'Installing… $percent%';
-  }
-
-  @override
-  String get agyAccount => 'Google Account';
-
-  @override
-  String get agyAccountDescription =>
-      'Signing in opens the browser. The sign-in is the terminal\'s agy\'s too: signing out signs it out as well.';
-
-  @override
-  String get agySignIn => 'Sign In';
-
-  @override
-  String get agySignOut => 'Sign Out';
-
-  @override
-  String get agySigningIn => 'Waiting for the browser…';
-
-  @override
-  String get agyCheckingAccount => 'Checking account…';
-
-  @override
-  String agySignedIn(int count) {
-    return 'Signed in: $count models';
-  }
-
-  @override
-  String agySignedInAs(String account, int count) {
-    return 'Signed in as $account · $count models';
-  }
-
-  @override
-  String get agyNotSignedIn => 'Not signed in';
-
-  @override
-  String agyRemoteInstallTitle(String host) {
-    return 'Install Antigravity CLI on $host';
-  }
-
-  @override
-  String agyRemoteInstallHint(String host) {
-    return 'Antigravity CLI was not found on $host (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.';
-  }
-
-  @override
-  String agyRemoteInstallingTitle(String host) {
-    return 'Installing Antigravity CLI on $host';
-  }
-
-  @override
-  String agyRemoteInstallProbing(String host) {
-    return 'Checking direct connection from $host…';
-  }
-
-  @override
-  String agyRemoteInstallDirect(String host) {
-    return 'Downloading directly on $host…';
-  }
-
-  @override
-  String agyRemoteInstallDirectProgress(String host, int percent) {
-    return 'Downloading directly on $host… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallLocal(String host) {
-    return '$host could not reach Google directly. Downloading on this machine…';
-  }
-
-  @override
-  String agyRemoteInstallLocalProgress(String host, int percent) {
-    return '$host could not reach Google directly. Downloading on this machine… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallUploading(String host, int percent) {
-    return 'Transferring Antigravity CLI to $host… $percent%';
-  }
-
-  @override
-  String agyRemoteSignInTitle(String host) {
-    return 'Sign in to Antigravity on $host';
-  }
-
-  @override
-  String agyRemoteSignInPrompt(String host) {
-    return 'Antigravity CLI on $host is not signed in yet. Open Google sign-in in your browser to continue.';
-  }
-
-  @override
-  String get agyRemoteSignInPreparing => 'Preparing Google sign-in link…';
-
-  @override
-  String get agyRemoteSignInWaitingBrowser =>
-      'Google sign-in has been opened in your browser. Waiting for authorization to finish…';
-
-  @override
-  String get agyRemoteSignInPasteHint =>
-      'Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.';
-
-  @override
-  String get agyRemoteSignInStart => 'Sign In in Browser';
-
-  @override
-  String get agyRemoteOpenLink => 'Open Link';
-
-  @override
-  String get agyRemoteCopyLink => 'Copy Link';
-
-  @override
-  String get agyRemoteLinkCopied => 'Copied';
-
-  @override
-  String get agyRemoteCodePlaceholder =>
-      'Paste authorization code or callback URL';
-
-  @override
-  String get agyRemoteCodeSubmit => 'Finish Sign In';
-
-  @override
-  String agyRemoteErrorTitle(String host) {
-    return 'Antigravity on $host is unavailable';
-  }
-
-  @override
-  String get agyRemoteRetry => 'Retry';
 
   @override
   String get modelsTest => 'Test Connection';
@@ -8039,6 +8044,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelsContextInvalid => 'A number of tokens, e.g. 200K.';
 
   @override
+  String get modelsMaxOutputTokens => 'Max Output Tokens';
+
+  @override
+  String get modelsMaxOutputTokensHint =>
+      'Tokens, e.g. 64K; default when empty';
+
+  @override
+  String get modelsMaxOutputInvalid => 'A number of tokens, e.g. 64K.';
+
+  @override
+  String modelsMaxOutputBadge(String tokens) {
+    return 'Out $tokens';
+  }
+
+  @override
   String get modelsEffortOptions => 'Thinking Efforts';
 
   @override
@@ -8244,7 +8264,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String updateManual(String reason) {
-    return 'BaoCode can\'t update itself here ($reason). Download the new version from GitHub Releases.';
+    return 'BaoCode can\'t update itself here ($reason). Download the new version from baocode.dev.';
   }
 
   @override
@@ -8415,6 +8435,30 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String appearanceSettingsColorThemeLabel(String theme) {
     return 'Color theme: $theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredLightTheme => 'Preferred Light Theme';
+
+  @override
+  String get appearanceSettingsPreferredLightThemeDescription =>
+      'Used in Auto mode when your system is in light appearance.';
+
+  @override
+  String appearanceSettingsPreferredLightThemeLabel(String theme) {
+    return 'Preferred light theme: $theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredDarkTheme => 'Preferred Dark Theme';
+
+  @override
+  String get appearanceSettingsPreferredDarkThemeDescription =>
+      'Used in Auto mode when your system is in dark appearance.';
+
+  @override
+  String appearanceSettingsPreferredDarkThemeLabel(String theme) {
+    return 'Preferred dark theme: $theme';
   }
 
   @override
@@ -8684,6 +8728,36 @@ class AppLocalizationsEn extends AppLocalizations {
   String get minimapSideRight => 'Right';
 
   @override
+  String get minimapMarkMessage => 'Mark for review';
+
+  @override
+  String get minimapUnmarkMessage => 'Unmark';
+
+  @override
+  String get appearanceSettingsMarkedMessageHue => 'Marked Message Colour';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      'The colour of messages marked for review on the minimap, turned from the theme\'s accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return 'Marked message colour: $hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => 'Split complementary (150°)';
+
+  @override
+  String get markedMessageHueComplementary => 'Complementary (180°)';
+
+  @override
+  String get markedMessageHueTriadic => 'Triadic (120°)';
+
+  @override
+  String get markedMessageHueTetradic => 'Tetradic (90°)';
+
+  @override
   String get appearanceSettingsCodeFont => 'Code Font';
 
   @override
@@ -8947,31 +9021,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String remoteUploadingClaude(String host, int percent) {
     return 'Sending Claude Code to $host… $percent%';
-  }
-
-  @override
-  String remoteStatusInstallingAgy(String kind, String host, int percent) {
-    return '$kind: $host (installing Antigravity CLI $percent%)';
-  }
-
-  @override
-  String remoteStatusInstallingAgyUnsized(String kind, String host) {
-    return '$kind: $host (installing Antigravity CLI...)';
-  }
-
-  @override
-  String remoteInstallingAgy(String host) {
-    return 'Installing Antigravity CLI on $host…';
-  }
-
-  @override
-  String remoteInstallingAgyProgress(String host, int percent) {
-    return 'Installing Antigravity CLI on $host… $percent%';
-  }
-
-  @override
-  String remoteUploadingAgy(String host, int percent) {
-    return 'Sending Antigravity CLI to $host… $percent%';
   }
 
   @override
@@ -9680,13 +9729,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarThisMachine => 'This Computer';
 
   @override
-  String get sidebarSwitchHost => 'Switch computers or SSH hosts';
-
-  @override
-  String get sidebarFavoriteHost => 'Add to Favorites';
-
-  @override
-  String get sidebarUnfavoriteHost => 'Remove from Favorites';
+  String get sidebarSwitchHost => 'Switch between this computer and SSH hosts';
 
   @override
   String get sidebarAddSshHost => 'Add SSH Host...';
@@ -10776,6 +10819,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashSortManual => 'Custom (drag to order)';
 
   @override
+  String get stashGroupingDefault => 'Default';
+
+  @override
   String get stashSortUpdated => 'Last edited';
 
   @override
@@ -11512,7 +11558,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh remote server host jump bastion key password core skills';
+      'ssh remote server host jump bastion key password core skills model models claude';
 
   @override
   String get sshSettingsDescription =>
@@ -11548,6 +11594,21 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get sshSettingsDisconnectDetail =>
       'The conversations and terminals running there end.';
+
+  @override
+  String get sshCliAutoChannel => 'Auto-Update Channel';
+
+  @override
+  String get sshCliUpdates => 'CLI Updates';
+
+  @override
+  String get sshCliOnlyStable => 'Only Stable';
+
+  @override
+  String get sshCliAlwaysLatest => 'Always Latest';
+
+  @override
+  String get sshCliCurrent => 'Up to date';
 
   @override
   String sshSettingsCore(String core) {
@@ -12269,11 +12330,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashNewsMarked => 'Marked as unread';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news (not about you)';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -12283,9 +12339,6 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => 'Any updates';
 
   @override
   String get stashMarkSeen => 'Mark as Read';
@@ -13602,43 +13655,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get gitCloneCommand => 'Clone Repository…';
 
   @override
-  String get gitReviewWithAi => 'Review Changes with AI';
-
-  @override
-  String get gitReviewStop => 'Stop the Review';
-
-  @override
-  String get gitReviewBeforeCommit => 'Review with AI Before Committing';
-
-  @override
-  String get gitReviewRunning => 'Reviewing the changes…';
-
-  @override
-  String get gitReviewClean => 'No problems found';
-
-  @override
-  String gitReviewFound(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count problems found',
-      one: '1 problem found',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String get gitReviewCommitAnyway => 'Commit Anyway';
-
-  @override
-  String get gitReviewCommitAndPushAnyway => 'Commit and Push Anyway';
-
-  @override
-  String gitReviewFailed(String error) {
-    return 'Could not review the changes: $error';
-  }
-
-  @override
   String get gitAskAiCommit => 'Ask AI About This Commit';
 
   @override
@@ -13782,7 +13798,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get ustatKeywords =>
-      'usage statistics tokens cache calls cost dashboard upstream model';
+      'usage statistics tokens cache calls cost dashboard upstream model raw content';
 
   @override
   String get ustatAll => 'All';
@@ -14265,6 +14281,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get autoResetCreditsToggle => 'Auto-Use Reset Credits';
 
   @override
+  String get modelsUseCreditsAfterFiveHours =>
+      'Use Extra Credits After Five-Hour Limit';
+
+  @override
+  String get modelsUseCreditsAfterFiveHoursDescription =>
+      'When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.';
+
+  @override
   String modelsResetCredits(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -14535,20 +14559,20 @@ class AppLocalizationsEn extends AppLocalizations {
       'Count Claude Code\'s requests beside the conversation (suggesting the next prompt, naming the conversation, summing up a web page) in the charts and totals. They are kept either way.';
 
   @override
-  String get ustatTrace => 'Debug capture';
+  String get ustatTrace => 'Raw content';
 
   @override
   String get ustatTraceDescription =>
-      'Also keep every request to a custom upstream whole: as Claude Code sent it, as it went to the upstream, the upstream\'s raw answer and what went back; of Claude Code\'s own models, only their answers. Keys are masked. Takes a lot of space: turn it off when done.';
+      'Keep the raw content of each request: for custom upstreams, the original request, what was sent upstream, the upstream\'s raw response, and what went back; for Claude Code\'s own models, only their answers. Keys are masked. Uses noticeable disk space; clear below or turn off anytime.';
 
   @override
-  String get ustatTraceTitle => 'Raw exchange';
+  String get ustatTraceTitle => 'Raw content';
 
   @override
   String get ustatTraceLoading => 'Reading…';
 
   @override
-  String get ustatTraceGone => 'The raw exchange was cleared.';
+  String get ustatTraceGone => 'The raw content was cleared.';
 
   @override
   String get ustatTraceNone =>
@@ -14607,15 +14631,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String ustatSpaceTraces(String size, int count) {
-    return '; raw exchanges $size ($count)';
+    return '; raw content $size ($count)';
   }
 
   @override
-  String get ustatClearTraces => 'Clear the raw exchanges only';
+  String get ustatClearTraces => 'Clear raw content only';
 
   @override
   String get ustatClearTracesDetail =>
-      'The calls stay; their raw requests and answers are deleted from this computer.';
+      'The calls stay; their raw content is deleted from this computer.';
 
   @override
   String get ustatColumnTotal => 'Total';
@@ -14885,6 +14909,17 @@ class AppLocalizationsEn extends AppLocalizations {
       'Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.';
 
   @override
+  String get remoteBuiltinModels => 'Show Remote Claude Code Models';
+
+  @override
+  String get remoteBuiltinModelsDetail =>
+      'Offer the server’s own Claude Code models in the model picker when its core uses Claude Code CLI. Turn off to hide them and show only upstreams and plugins from Settings → Models while continuing to run on the server’s Claude Code CLI.';
+
+  @override
+  String get remoteBuiltinModelsBuiltinCoreHint =>
+      'Uses the built-in core, which already hides the server’s own Claude Code models.';
+
+  @override
   String get sidePanelPorts => 'Ports';
 
   @override
@@ -15001,6 +15036,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get rewindFilesRemember => 'Remember my choice';
 
   @override
+  String get chatRewindToMessage => 'Rewind to here';
+
+  @override
+  String get rewindHereConfirmTitle => 'Rewind to this message?';
+
+  @override
+  String get rewindHereConfirmDetail =>
+      'This message and everything after it will be discarded. It goes back to the input box and is not sent.';
+
+  @override
+  String get rewindHereRevertFiles =>
+      'The file changes made after this message will be undone.';
+
+  @override
+  String get rewindHereKeepFiles =>
+      'The file changes made after this message will be kept.';
+
+  @override
+  String get rewindHereFailed => 'Couldn\'t rewind to this message.';
+
+  @override
   String get generalSettingsRewindFiles => 'Edited Messages';
 
   @override
@@ -15015,6 +15071,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get generalSettingsRewindKeep => 'Keep the Changes';
+
+  @override
+  String get generalSettingsAutoKeepChanges => 'Always Accept File Changes';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      'Accept the agent\'s file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.';
 
   @override
   String get settingsTransferTitle => 'Move to Another Computer';
@@ -15068,13 +15131,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String settingsTransferFailed(String error) {
     return 'Not done: $error';
   }
-
-  @override
-  String get generalSettingsCodexAgent => 'Enable Codex Agent';
-
-  @override
-  String get generalSettingsCodexAgentDescription =>
-      'Use the local Codex CLI for new or existing conversations. When off, new messages to Codex are disabled and agent icons are hidden in the sidebar.';
 
   @override
   String get generalSettingsSessionTools =>
@@ -15466,6 +15522,1836 @@ class AppLocalizationsEn extends AppLocalizations {
   String get termCopyOnSelection => 'Copy on Selection';
 
   @override
+  String get wbSelectEncoding => 'Select Encoding';
+
+  @override
+  String get cmdChangeEncoding => 'Change File Encoding';
+
+  @override
+  String get encodingSelectAction => 'Select Action';
+
+  @override
+  String get encodingReopenWith => 'Reopen with Encoding';
+
+  @override
+  String get encodingReopenWithDescription =>
+      'Reopen active file with a specific encoding';
+
+  @override
+  String get encodingSaveWith => 'Save with Encoding';
+
+  @override
+  String get encodingSaveWithDescription =>
+      'Save active file with a specific encoding';
+
+  @override
+  String get encodingSelectToReopen =>
+      'Select file encoding to reopen the file';
+
+  @override
+  String get encodingSelectToSave => 'Select file encoding to save the file';
+
+  @override
+  String get encodingAutoDetect => 'Auto Detect';
+
+  @override
+  String get encodingGuessed => 'Guessed from content';
+
+  @override
+  String get encodingDirtyReopenTitle => 'Reopen with Encoding';
+
+  @override
+  String get encodingDirtyReopenMessage =>
+      'This file has unsaved changes. Reopening with a different encoding will discard those changes.';
+
+  @override
+  String get encodingDiscardAndReopen => 'Discard & Reopen';
+
+  @override
+  String get generalSettingsFileEncoding => 'Default File Encoding';
+
+  @override
+  String get generalSettingsFileEncodingDescription =>
+      'Default character set encoding used when reading and writing files (files.encoding).';
+
+  @override
+  String generalSettingsFileEncodingLabel(String encoding) {
+    return 'Default File Encoding: $encoding';
+  }
+
+  @override
+  String get generalSettingsAutoGuessEncoding => 'Auto Guess Encoding';
+
+  @override
+  String get generalSettingsAutoGuessEncodingDescription =>
+      'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
+
+  @override
+  String get claudeSettingsGuardTitle => 'Claude Code Settings Were Modified';
+
+  @override
+  String get claudeSettingsGuardLead =>
+      'External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.';
+
+  @override
+  String claudeSettingsGuardSourceNote(String source) {
+    return 'Likely written by $source. Manage upstreams in BaoCode\'s Settings → Models instead of modifying Claude Code\'s configuration file.';
+  }
+
+  @override
+  String get claudeSettingsGuardGuidance =>
+      'Avoid modifying Claude Code\'s configuration file directly. Add and switch custom upstreams in BaoCode\'s Settings → Models instead.';
+
+  @override
+  String get claudeSettingsGuardBackupNote =>
+      'Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.';
+
+  @override
+  String get claudeSettingsGuardKindGateway => 'Gateway & auth takeover';
+
+  @override
+  String get claudeSettingsGuardKindModel => 'Model & picker takeover';
+
+  @override
+  String get claudeSettingsGuardKindBehavior => 'Context & reasoning override';
+
+  @override
+  String get claudeSettingsGuardRestore => 'Restore Defaults';
+
+  @override
+  String get claudeSettingsGuardOpenModels => 'Open Model Settings';
+
+  @override
+  String get claudeSettingsGuardIgnore => 'Ignore';
+
+  @override
+  String claudeSettingsGuardRestoreFailed(String error) {
+    return 'Could not restore defaults: $error';
+  }
+
+  @override
+  String claudeSettingsGuardBanner(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.',
+      one: '1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get claudeSettingsGuardReview => 'Review & Restore';
+
+  @override
+  String get claudeSettingsGuardReviewEnv => 'View';
+
+  @override
+  String get claudeSettingsGuardEnvTitle =>
+      'System / shell environment variables';
+
+  @override
+  String get claudeSettingsGuardEnvNote =>
+      'The entries above come from your OS or shell environment (such as Windows user/system environment variables or shell profiles). BaoCode cannot remove them automatically—remove them manually and restart BaoCode.';
+
+  @override
+  String claudeSettingsGuardEnvBanner(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count external overrides found in system/shell environment variables, which may interfere with Claude Code.',
+      one: '1 external override found in system/shell environment variables, which may interfere with Claude Code.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
+    return '$fileCount in ~/.claude/settings.json and $envCount in system environment variables may interfere with model or context choices.';
+  }
+
+  @override
+  String get remoteFilterConfig => 'Config';
+
+  @override
+  String remoteGitHostsCollapsed(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count Git hosts hidden',
+      one: '1 Git host hidden',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get remoteSourceConfig => 'From ~/.ssh/config';
+
+  @override
+  String get remoteSourceWsl => 'WSL Distribution';
+
+  @override
+  String get remoteConfigManagedHint =>
+      'Connection address and credentials are managed in ~/.ssh/config.';
+
+  @override
+  String get remoteWslHint =>
+      'Connects directly to this local WSL distribution without SSH credentials.';
+
+  @override
+  String get remoteOpenSshConfig => 'Open ~/.ssh/config';
+
+  @override
+  String get remoteDialogShortcutHint => '↑↓ Switch · ↵ Connect';
+
+  @override
+  String get modelPickerBuiltin => 'Built-in';
+
+  @override
+  String get modelPickerManagePlugins => 'Manage Plugins…';
+
+  @override
+  String get modelPickerDefaultModel => 'Default';
+
+  @override
+  String get modelPickerLoadingModels => 'Loading models…';
+
+  @override
+  String get modelPickerConfigurePlugin => 'Configure plugin…';
+
+  @override
+  String get pluginsInstallButton => 'Install plugin';
+
+  @override
+  String get pluginsUnsupported =>
+      'Plugins are only available on the desktop app.';
+
+  @override
+  String get pluginsSectionInstalled => 'Installed';
+
+  @override
+  String get pluginsSectionExtensions => 'Claude Code Extensions';
+
+  @override
+  String get pluginsSectionAvailable => 'Available';
+
+  @override
+  String get pluginsEmptyInstalled => 'No plugins installed yet.';
+
+  @override
+  String get pluginsEmptyDetailTitle => 'Select a plugin';
+
+  @override
+  String get pluginsEmptyDetailHint =>
+      'Pick a plugin from the list to inspect or configure it, or install one from GitHub, npm, or a local folder.';
+
+  @override
+  String get pluginsCatalogLoading => 'Loading available plugins…';
+
+  @override
+  String get pluginsCatalogEmpty => 'No plugins available right now.';
+
+  @override
+  String get pluginsNoMatches => 'No plugins match your search.';
+
+  @override
+  String get pluginsSourceOfficial => 'Official';
+
+  @override
+  String get pluginsSourceGitHub => 'GitHub';
+
+  @override
+  String get pluginsSourceNpm => 'npm';
+
+  @override
+  String get pluginsSourceLocalLink => 'Local link';
+
+  @override
+  String get pluginsSourceLocal => 'Local';
+
+  @override
+  String get pluginsCliReady => 'Ready';
+
+  @override
+  String get pluginsCliNotFound => 'CLI not found';
+
+  @override
+  String get pluginsCliSectionHeading => 'CLI Status & Setup';
+
+  @override
+  String get pluginsCliInstallLabel => 'Install command';
+
+  @override
+  String pluginsCliExecutable(String path) {
+    return 'Executable: $path';
+  }
+
+  @override
+  String get pluginsCliOpenHomepage => 'Open homepage';
+
+  @override
+  String get pluginsCliLoginHintLabel => 'Sign in';
+
+  @override
+  String get pluginsHealthReady => 'Healthy';
+
+  @override
+  String get pluginsHealthStarting => 'Starting';
+
+  @override
+  String get pluginsHealthIdle => 'Idle';
+
+  @override
+  String get pluginsHealthFailed => 'Error';
+
+  @override
+  String pluginsToggleSemantic(String name) {
+    return 'Enable $name';
+  }
+
+  @override
+  String get pluginsConfigHeading => 'Configuration';
+
+  @override
+  String get pluginsConfigSaved => 'Saved';
+
+  @override
+  String pluginsConfigInvalidNumber(String field) {
+    return '$field must be a valid number.';
+  }
+
+  @override
+  String get pluginsConfigSelectPlaceholder => 'Select…';
+
+  @override
+  String get pluginsSecretSavedPlaceholder => 'Saved — leave blank to keep';
+
+  @override
+  String get pluginsSecretClearedHint => 'Will be removed on save';
+
+  @override
+  String get pluginsSecretClear => 'Clear';
+
+  @override
+  String get pluginsActionCheckStatus => 'Check status';
+
+  @override
+  String get pluginsActionCheckingStatus => 'Checking status…';
+
+  @override
+  String get pluginsActionReload => 'Reload';
+
+  @override
+  String get pluginsActionReloading => 'Reloading…';
+
+  @override
+  String get pluginsActionUpdate => 'Update';
+
+  @override
+  String get pluginsActionUpdating => 'Updating…';
+
+  @override
+  String get pluginsActionLogs => 'Logs';
+
+  @override
+  String get pluginsActionUninstall => 'Uninstall';
+
+  @override
+  String get pluginsActionUninstalling => 'Uninstalling…';
+
+  @override
+  String get pluginsCopied => 'Copied';
+
+  @override
+  String get pluginsProtocolAcp => 'ACP';
+
+  @override
+  String get pluginsProtocolNative => 'Native';
+
+  @override
+  String get pluginsCapabilitiesHeading => 'Capabilities';
+
+  @override
+  String get pluginsInstall => 'Install';
+
+  @override
+  String get pluginsInstalling => 'Installing…';
+
+  @override
+  String get pluginsStageRuntime => 'Preparing runtime…';
+
+  @override
+  String get pluginsStageFetching => 'Downloading plugin…';
+
+  @override
+  String get pluginsStageExtracting => 'Extracting files…';
+
+  @override
+  String get pluginsStageDependencies => 'Installing dependencies…';
+
+  @override
+  String get pluginsStageInstalling => 'Finalizing installation…';
+
+  @override
+  String get pluginsStageDone => 'Done';
+
+  @override
+  String get pluginsRuntimeError => 'Plugin runtime could not be prepared.';
+
+  @override
+  String get pluginsErrorGeneric => 'Something went wrong. Please try again.';
+
+  @override
+  String get pluginsInstallDialogTitle => 'Install Plugin';
+
+  @override
+  String get pluginsInstallSourceLabel => 'Plugin source';
+
+  @override
+  String get pluginsInstallSourcePlaceholder =>
+      'github:owner/repo, npm:pkg, or /path/to/plugin';
+
+  @override
+  String get pluginsInstallSourceHint =>
+      'Supports GitHub URLs (including /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package, and local folders.';
+
+  @override
+  String get pluginsInstallBrowseFolder => 'Choose folder…';
+
+  @override
+  String get pluginsConfigBrowseFile => 'Choose file…';
+
+  @override
+  String pluginsInstallSourceSummary(String source) {
+    return 'Source: $source';
+  }
+
+  @override
+  String get pluginsInstallLinkLocal => 'Link local folder (for development)';
+
+  @override
+  String get pluginsInstallUntrustedWarning =>
+      'This plugin will run on your computer with your current user permissions. Automatic install scripts are disabled. Only install plugins from sources you trust.';
+
+  @override
+  String get pluginsInstallTrustCheckbox => 'I trust this source';
+
+  @override
+  String get pluginsInstallTrustAndInstall => 'Trust & Install';
+
+  @override
+  String pluginsLogsTitle(String name) {
+    return '$name Logs';
+  }
+
+  @override
+  String get pluginsLogsEmpty =>
+      'No logs have been recorded for this plugin yet.';
+
+  @override
+  String pluginsUninstallTitle(String name) {
+    return 'Uninstall $name?';
+  }
+
+  @override
+  String pluginsUninstallBody(String name) {
+    return 'Removes $name and stops its running process if active.';
+  }
+
+  @override
+  String pluginsUninstallLinkedBody(String name) {
+    return 'Unlinks $name and stops its running process if active. Your source folder on disk will not be deleted.';
+  }
+
+  @override
+  String get pluginsUninstallDeleteData =>
+      'Also remove plugin data and saved settings';
+
+  @override
+  String get pluginsClose => 'Close Plugins';
+
+  @override
+  String get pluginsCreateWithChat => 'Build with Chat';
+
+  @override
+  String get pluginsCreatePrompt =>
+      'Help me build and connect a new BaoCode plugin for ';
+
+  @override
+  String get pluginsSearchPlaceholder => 'Search plugins…';
+
+  @override
+  String get pluginsRemoteOnlyNote =>
+      'Showing Claude Code extensions on this remote host. Agent plugins are managed on this computer.';
+
+  @override
+  String get pluginsEmptyWelcomeTitle => 'Extend BaoCode with plugins';
+
+  @override
+  String get pluginsEmptyWelcomeBody =>
+      'Pick a plugin from the list to inspect or install it, add one from GitHub, npm, or a local folder, or build your own in chat.';
+
+  @override
+  String get pluginsSignIn => 'Sign in';
+
+  @override
+  String get pluginsPromptConfirm => 'Confirm';
+
+  @override
+  String get pluginsPromptShowSecret => 'Show';
+
+  @override
+  String get pluginsPromptHideSecret => 'Hide';
+
+  @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field is required.';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field must be a whole number.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field must be at least $min.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field must be at most $max.';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field must be between $min and $max.';
+  }
+
+  @override
+  String get pluginsStatusHeading => 'Status';
+
+  @override
+  String get pluginsStatusLoading => 'Loading status…';
+
+  @override
+  String get pluginsStatusEmpty => 'No status reported yet.';
+
+  @override
+  String pluginsStatusUpdatedAt(String time) {
+    return 'Updated $time';
+  }
+
+  @override
+  String get pluginsQuotaEmpty => 'No usage data yet.';
+
+  @override
+  String pluginsQuotaRemaining(int percent) {
+    return '$percent% left';
+  }
+
+  @override
+  String pluginsQuotaResets(String time) {
+    return 'Resets $time';
+  }
+
+  @override
+  String get pluginsActionsHeading => 'Actions';
+
+  @override
+  String get pluginsActionRunning => 'Running…';
+
+  @override
+  String pluginsActionConfirmTitle(String action) {
+    return 'Confirm $action';
+  }
+
+  @override
+  String get pluginsActionCancelled => 'Action cancelled.';
+
+  @override
+  String get pluginsActionFailed => 'Action failed.';
+
+  @override
+  String get pluginsBundledHeading => 'Included';
+
+  @override
+  String get pluginsBundledSkills => 'Skills';
+
+  @override
+  String pluginsBundledMcpServers(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count MCP servers',
+      one: '1 MCP server',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get pluginsConfigOtherGroup => 'General';
+
+  @override
+  String get pluginsRemoteSupported => 'Remote';
+
+  @override
+  String get pluginsCapSwarm => 'Multi-agent swarm';
+
+  @override
+  String get pluginsCapSubagents => 'Subagents';
+
+  @override
+  String get pluginsCapQuota => 'Quota';
+
+  @override
+  String get pluginsCapAccounts => 'Multi-account';
+
+  @override
+  String get pluginsAccountUse => 'Use';
+
+  @override
+  String get pluginsAccountActive => 'Active';
+
+  @override
+  String get pluginsAccountRenameTitle => 'Rename account';
+
+  @override
+  String get pluginsAccountRenamePlaceholder => 'Account label';
+
+  @override
+  String get pluginsAccountMoveUp => 'Move up';
+
+  @override
+  String get pluginsAccountMoveDown => 'Move down';
+
+  @override
+  String pluginsAccountRemoveConfirm(String label) {
+    return 'Remove account \"$label\"? Its stored credentials in BaoCode will be deleted.';
+  }
+
+  @override
+  String get pluginsCapAuxiliary => 'Auxiliary prompts';
+
+  @override
+  String get pluginsCapRemote => 'Remote hosts';
+
+  @override
+  String get pluginsCapAuth => 'Authentication';
+
+  @override
+  String get pluginsCapActions => 'Actions';
+
+  @override
+  String get pluginsCapStatusPanel => 'Status panel';
+
+  @override
+  String get pluginsCapSkills => 'Included skills';
+
+  @override
+  String get pluginsCapMcpServers => 'Included MCP servers';
+
+  @override
+  String get pluginsCapClaudeStream => 'Stream passthrough';
+
+  @override
+  String get pluginsCapModel => 'Models';
+
+  @override
+  String get pluginsCapMode => 'Modes';
+
+  @override
+  String get pluginsCapPermission => 'Permissions';
+
+  @override
+  String get pluginsCapEffort => 'Reasoning effort';
+
+  @override
+  String get pluginsCapContextSize => 'Context size';
+
+  @override
+  String get pluginsCapFast => 'Fast mode';
+
+  @override
+  String get pluginsCapCommands => 'Slash commands';
+
+  @override
+  String get pluginsCapSuggestFiles => 'File mentions';
+
+  @override
+  String get pluginsCapContext => 'Context usage';
+
+  @override
+  String get pluginsCapUsage => 'Usage';
+
+  @override
+  String get pluginsCapUsageLimit => 'Usage limits';
+
+  @override
+  String get pluginsCapBackgroundTasks => 'Background tasks';
+
+  @override
+  String get pluginsCapQueue => 'Message queue';
+
+  @override
+  String get pluginsCapRevertChanges => 'Revert changes';
+
+  @override
+  String get pluginsCapWatchEdits => 'File edits';
+
+  @override
+  String get pluginsCapRewind => 'Rewind';
+
+  @override
+  String get pluginsCapFork => 'Fork session';
+
+  @override
+  String get pluginsCapRename => 'Rename session';
+
+  @override
+  String get pluginsCapImages => 'Images';
+
+  @override
+  String get pluginsCapLoadHistory => 'Session history';
+
+  @override
+  String get pluginsCapMcp => 'MCP servers';
+
+  @override
+  String get pluginsCapConfirmModelSwitch => 'Model switch prompt';
+
+  @override
+  String get pluginsCapModelFallback => 'Model fallback';
+
+  @override
+  String get pluginsCapStartPlans => 'Plan mode';
+
+  @override
+  String get pluginsCapCatalog => 'Sessions';
+
+  @override
+  String get pluginsFilterAll => 'All';
+
+  @override
+  String get pluginsFilterEnabled => 'Enabled';
+
+  @override
+  String get pluginsFilterAvailable => 'Available';
+
+  @override
+  String get pluginsSectionEnabled => 'Enabled';
+
+  @override
+  String get pluginsEmptyEnabled => 'No plugins enabled yet.';
+
+  @override
+  String get pluginsClearSearch => 'Clear search';
+
+  @override
+  String get pluginsCliPrerequisites => 'Prerequisites';
+
+  @override
+  String get pluginsCliToolHeading => 'Command-line tool';
+
+  @override
+  String pluginsCliMissingTitle(String binary) {
+    return '$binary not found';
+  }
+
+  @override
+  String get pluginsCliRecheck => 'Recheck';
+
+  @override
+  String get pluginsCliSetupGuide => 'Install & sign-in guide';
+
+  @override
+  String get pluginsAdvancedHeading => 'Advanced options';
+
+  @override
+  String pluginsAdvancedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count options',
+      one: '1 option',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get pluginsMoreInfoHeading => 'More info';
+
+  @override
+  String get pluginsInfoVersion => 'Version';
+
+  @override
+  String get pluginsInfoSource => 'Source';
+
+  @override
+  String get pluginsInfoHomepage => 'Homepage';
+
+  @override
+  String get pluginsDefaultPathHint => 'Defaults to searching PATH';
+
+  @override
+  String pluginsInstallSemantic(String name) {
+    return 'Install $name';
+  }
+
+  @override
+  String pluginsEnabledMissingCliToast(String name, String binary) {
+    return 'Enabled $name, $binary not found';
+  }
+
+  @override
+  String get pluginsToastConfigure => 'Configure';
+
+  @override
+  String pluginsToastInstalled(String name) {
+    return 'Installed $name';
+  }
+
+  @override
+  String pluginsToastUninstalled(String name) {
+    return 'Uninstalled $name';
+  }
+
+  @override
+  String get pluginsSandboxDangerHint =>
+      'Allows reading or writing outside the workspace and running commands without restrictions.';
+
+  @override
+  String customizeSearchKind(String kind) {
+    return 'Search $kind…';
+  }
+
+  @override
+  String get customizeSaveIn => 'Save in';
+
+  @override
+  String get customizeReadOnlyShort => 'Read only';
+
+  @override
+  String get mcpConnectionHeading => 'Connection';
+
+  @override
+  String get mcpToolsHeading => 'Tools';
+
+  @override
+  String get stashResetFilters => 'Reset';
+
+  @override
+  String stashListHint(String modifier) {
+    return '$modifier-click to select multiple · Click status to mark done · Drag to reference';
+  }
+
+  @override
+  String get orchestratorSavedModesHeading => 'Saved orchestrator modes';
+
+  @override
+  String orchestratorSavedModesCount(int count) {
+    return '$count';
+  }
+
+  @override
+  String get orchestratorEditModeAction => 'Edit';
+
+  @override
+  String get orchestratorEditModeTooltip =>
+      'Adjust this orchestrator mode in chat';
+
+  @override
+  String get orchestratorDeleteModeTooltip => 'Delete this orchestrator mode';
+
+  @override
+  String orchestratorDeleteModeConfirm(String name) {
+    return 'Delete orchestrator mode \"$name\"?';
+  }
+
+  @override
+  String get orchestratorDeleteModeDetail =>
+      'This cannot be undone. Existing conversations are not affected.';
+
+  @override
+  String get orchestratorCreateModeAction => 'New orchestrator mode…';
+
+  @override
+  String get orchestratorDesigningMode => 'Design Mode';
+
+  @override
+  String get orchestratorDesignPlaceholderEmpty =>
+      'Describe how you want the team split, or ask AI to propose one for this repo…';
+
+  @override
+  String get orchestratorDesignPlaceholderRefine =>
+      'Tell AI how to adjust roles, models, or rules…';
+
+  @override
+  String get orchestratorWarRoomPlaceholder =>
+      'Message the coordinator, or use @member to speak directly to a teammate…';
+
+  @override
+  String get orchestratorTeamMembersLabel => 'Team:';
+
+  @override
+  String get orchestratorTeamBarHint => 'Click a member to @mention';
+
+  @override
+  String get orchestratorChimeInLabel => 'Direct to:';
+
+  @override
+  String get orchestratorCoordinatorName => 'Coordinator';
+
+  @override
+  String get orchestratorFallbackActive => 'fallback';
+
+  @override
+  String get orchestratorExitDesignAction => 'Exit design';
+
+  @override
+  String swarmStallUnanswered(String members, int seq) {
+    return 'Swarm stalled: $members did not reply to #$seq';
+  }
+
+  @override
+  String swarmStallUnread(int count) {
+    return 'Swarm stalled: coordinator missed $count board posts';
+  }
+
+  @override
+  String swarmStallReported(int seq) {
+    return 'Swarm stalled: monitor reported a stall at #$seq';
+  }
+
+  @override
+  String swarmStallMemberQuota(String member) {
+    return 'Swarm stalled: @$member ran out of quota';
+  }
+
+  @override
+  String swarmStallMemberFailed(String member) {
+    return 'Swarm stalled: @$member stopped with an error';
+  }
+
+  @override
+  String get swarmStallResume => 'Resume';
+
+  @override
+  String get swarmStallDismiss => 'Dismiss';
+
+  @override
+  String get orchestratorCoordinatorBlockedQuota =>
+      'Coordinator stopped: quota reached';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return 'Coordinator stopped: quota reached (resets $time)';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth =>
+      'Coordinator stopped: sign-in required';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => 'Switch model';
+
+  @override
+  String get orchestratorCoordinatorRetry => 'Retry';
+
+  @override
+  String get modelsDisplayNames => 'Model Display Names';
+
+  @override
+  String get modelsDisplayNamesDescription =>
+      'Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.';
+
+  @override
+  String get modelsDisplayNamesEdit => 'Edit';
+
+  @override
+  String modelsDisplayNamesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count custom',
+      one: '1 custom',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get modelsDisplayNamesSearch => 'Filter models…';
+
+  @override
+  String get modelsDisplayNamesCustomHeading => 'Custom rules';
+
+  @override
+  String get modelsDisplayNamesAddRule => 'Add rule';
+
+  @override
+  String get modelsDisplayNamesKeyPlaceholder => 'Model ID or name';
+
+  @override
+  String get modelsDisplayNamesValuePlaceholder => 'Display name';
+
+  @override
+  String get modelsDisplayNamesResetAll => 'Reset all';
+
+  @override
+  String get modelsDisplayNamesEmpty =>
+      'No models discovered yet. Add a custom rule below by model ID or original name.';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count unpriced calls',
+      one: '1 unpriced call',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return 'Unclassified $tokens';
+  }
+
+  @override
+  String pluginsModelProxyTitle(String plugin) {
+    return 'Allow \"$plugin\" to use BaoCode models?';
+  }
+
+  @override
+  String get pluginsModelProxyDescription =>
+      'Requests are forwarded through the local gateway. Upstream API keys stay in BaoCode and are never shared with the plugin.\nUsage is tracked separately for this plugin and can be revoked at any time.';
+
+  @override
+  String get pluginsModelProxyDeny => 'Deny';
+
+  @override
+  String pluginsModelProxyAllow(int count) {
+    return 'Allow selected ($count)';
+  }
+
+  @override
+  String get pluginsModelProxyHeading => 'App model access';
+
+  @override
+  String get pluginsModelProxyRevokeAll => 'Revoke all';
+
+  @override
+  String get pluginsModelProxyFootnote =>
+      'Only enabled providers are visible to this plugin; newly added providers are denied by default. Usage is tracked per plugin in Settings → Usage.';
+
+  @override
+  String get pluginsModelProxyEmpty => 'No enabled model providers';
+
+  @override
+  String pluginsModelProxyModelCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count models',
+      one: '1 model',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsModelProxyAccountPool(String protocol, int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count accounts',
+      one: '1 account',
+    );
+    return '$protocol account pool · $_temp0';
+  }
+
+  @override
+  String get sidebarTags => 'Tags';
+
+  @override
+  String get sidebarAddTag => 'Add Tag…';
+
+  @override
+  String get sidebarNewTag => 'New Tag…';
+
+  @override
+  String get sidebarEditTags => 'Edit Tags…';
+
+  @override
+  String get tagPickerTitle => 'Tags';
+
+  @override
+  String get tagPickerEditTitle => 'Edit Tag';
+
+  @override
+  String get tagPickerNameHint => 'Tag name (empty for dot)';
+
+  @override
+  String get tagPickerAdd => 'Add';
+
+  @override
+  String get tagPickerClear => 'Clear';
+
+  @override
+  String get tagPickerEdit => 'Edit';
+
+  @override
+  String get tagPickerExisting => 'Tags';
+
+  @override
+  String get tagPickerColorDot => 'Color dot';
+
+  @override
+  String get tagPickerColorRed => 'Red';
+
+  @override
+  String get tagPickerColorOrange => 'Orange';
+
+  @override
+  String get tagPickerColorYellow => 'Yellow';
+
+  @override
+  String get tagPickerColorGreen => 'Green';
+
+  @override
+  String get tagPickerColorCyan => 'Cyan';
+
+  @override
+  String get tagPickerColorBlue => 'Blue';
+
+  @override
+  String get tagPickerColorPurple => 'Purple';
+
+  @override
+  String get tagPickerColorMagenta => 'Magenta';
+
+  @override
+  String get tagPickerColorNeutral => 'Neutral';
+
+  @override
+  String get cmdShowTodoTree => 'Show Todo Tree';
+
+  @override
+  String get todoTreeTitle => 'Todo Tree';
+
+  @override
+  String get todoTreeGroupByFile => 'Group by File';
+
+  @override
+  String get todoTreeGroupByTag => 'Group by Tag';
+
+  @override
+  String get todoTreeConfigureTags => 'Configure Tags';
+
+  @override
+  String get todoTreeTagsLabel => 'Tags (comma-separated)';
+
+  @override
+  String get todoTreeApplyTags => 'Apply Tags';
+
+  @override
+  String get todoTreeResetTags => 'Reset to Default Tags';
+
+  @override
+  String get todoTreeFilterPlaceholder => 'Filter todos...';
+
+  @override
+  String get todoTreeClearFilter => 'Clear Filter';
+
+  @override
+  String get todoTreeEmpty => 'No TODO comments found.';
+
+  @override
+  String get todoTreeNoMatches => 'No matching TODO comments.';
+
+  @override
+  String get todoTreeLimitHit => 'Result limit reached';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    String _temp0 = intl.Intl.pluralLogic(
+      items,
+      locale: localeName,
+      other: '$items items',
+      one: '1 item',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files files',
+      one: '1 file',
+    );
+    return '$_temp0 in $_temp1';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    String _temp0 = intl.Intl.pluralLogic(
+      items,
+      locale: localeName,
+      other: '$items items',
+      one: '1 item',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      tags,
+      locale: localeName,
+      other: '$tags tags',
+      one: '1 tag',
+    );
+    return '$_temp0 across $_temp1';
+  }
+
+  @override
+  String voiceModelDownloading(String model) {
+    return 'Downloading $model…';
+  }
+
+  @override
+  String voiceModelUnpacking(String model) {
+    return 'Preparing $model…';
+  }
+
+  @override
+  String voiceAutoDetectLanguage(String language) {
+    return 'Auto-detect · $language';
+  }
+
+  @override
+  String get voiceListening => 'Listening…';
+
+  @override
+  String get voiceFinalizing => 'Finalizing…';
+
+  @override
+  String get voiceReleaseSpaceHint => 'Release Space to finish · Esc to cancel';
+
+  @override
+  String get voiceMicPermissionDenied =>
+      'Microphone access is denied. Enable it in system privacy settings.';
+
+  @override
+  String get voiceNoMicDevice => 'No active microphone input device found.';
+
+  @override
+  String get voiceNoLinuxAudioBackend =>
+      'No Linux audio capture tool found. Install PipeWire (pw-record), PulseAudio (parec), or ALSA (arecord).';
+
+  @override
+  String voiceInputFailed(String error) {
+    return 'Voice input failed: $error';
+  }
+
+  @override
+  String get sidebarTagFilterEmpty =>
+      'No conversations match the selected tags';
+
+  @override
+  String get sidebarTagFilterClear => 'Clear filter';
+
+  @override
+  String get sidebarSchedules => 'Schedules';
+
+  @override
+  String get schedulesClose => 'Close schedules';
+
+  @override
+  String get schedulesFilterAll => 'All';
+
+  @override
+  String get schedulesFilterEnabled => 'Active';
+
+  @override
+  String get schedulesFilterPaused => 'Paused';
+
+  @override
+  String get schedulesSearchPlaceholder => 'Filter schedules…';
+
+  @override
+  String get schedulesNewButton => 'New Schedule';
+
+  @override
+  String get schedulesEmptyTitle => 'No scheduled tasks';
+
+  @override
+  String get schedulesEmptyBody =>
+      'Automatically send prompts to a chat on a recurring cron or one-time schedule. Create one here or ask an agent to use baocode-schedule.';
+
+  @override
+  String get schedulesNoMatches => 'No matching schedules';
+
+  @override
+  String get schedulesClearFilters => 'Clear filters';
+
+  @override
+  String get schedulesRunNow => 'Run now';
+
+  @override
+  String get schedulesEdit => 'Edit';
+
+  @override
+  String get schedulesDelete => 'Delete';
+
+  @override
+  String schedulesToggleSemantic(String name) {
+    return 'Toggle schedule $name';
+  }
+
+  @override
+  String get schedulesDeleteTitle => 'Delete schedule';
+
+  @override
+  String schedulesDeleteConfirm(String name) {
+    return 'Delete \"$name\"? This cannot be undone.';
+  }
+
+  @override
+  String get schedulesOpenSession => 'Open bound session';
+
+  @override
+  String schedulesSessionMissing(String id) {
+    return 'Session unavailable ($id)';
+  }
+
+  @override
+  String get schedulesTargetNewChat => 'New chat';
+
+  @override
+  String get schedulesTargetSession => 'Bound session';
+
+  @override
+  String schedulesNextRun(String time) {
+    return 'Next $time';
+  }
+
+  @override
+  String schedulesLastRun(String time) {
+    return 'Last $time';
+  }
+
+  @override
+  String get schedulesDueSoon => 'Pending idle';
+
+  @override
+  String get schedulesCompleted => 'Completed';
+
+  @override
+  String schedulesRunCount(int count) {
+    return '$count runs';
+  }
+
+  @override
+  String schedulesRunCountCapped(int count, int max) {
+    return '$count/$max runs';
+  }
+
+  @override
+  String schedulesRunDelivered(String name) {
+    return 'Sent \"$name\" to chat';
+  }
+
+  @override
+  String get schedulesRunDeferred =>
+      'Target session is busy; will retry when idle';
+
+  @override
+  String schedulesRunFailed(String error) {
+    return 'Failed to run: $error';
+  }
+
+  @override
+  String get schedulesCannotResumeTooltip =>
+      'Completed or past due — edit schedule to run again';
+
+  @override
+  String get schedulesDetailPrompt => 'Prompt';
+
+  @override
+  String get schedulesDetailDirectory => 'Directory';
+
+  @override
+  String get schedulesDetailId => 'Task ID';
+
+  @override
+  String get schedulesDetailLastError => 'Last error';
+
+  @override
+  String get schedulesEditorCreateTitle => 'New Schedule';
+
+  @override
+  String get schedulesEditorEditTitle => 'Edit Schedule';
+
+  @override
+  String get schedulesEditorSave => 'Save';
+
+  @override
+  String get schedulesEditorCreate => 'Create';
+
+  @override
+  String get schedulesFieldName => 'Name';
+
+  @override
+  String get schedulesFieldNamePlaceholder =>
+      'Optional — defaults to prompt summary';
+
+  @override
+  String get schedulesFieldPrompt => 'Prompt';
+
+  @override
+  String get schedulesFieldPromptPlaceholder =>
+      'Message sent to the session when triggered…';
+
+  @override
+  String get schedulesFieldKind => 'Schedule';
+
+  @override
+  String get schedulesKindCron => 'Recurring (Cron)';
+
+  @override
+  String get schedulesKindOnce => 'One-time';
+
+  @override
+  String get schedulesFieldCron => 'Cron expression';
+
+  @override
+  String get schedulesFieldCronPlaceholder =>
+      'min hour dom month dow (e.g. */15 * * * *)';
+
+  @override
+  String get schedulesNextRunsLabel => 'Upcoming';
+
+  @override
+  String get schedulesFieldMaxRuns => 'Max runs';
+
+  @override
+  String get schedulesFieldMaxRunsPlaceholder => 'Unlimited';
+
+  @override
+  String get schedulesFieldRunAt => 'Run at';
+
+  @override
+  String get schedulesFieldRunAtPlaceholder => 'YYYY-MM-DD HH:mm';
+
+  @override
+  String get schedulesFieldRunAtInvalid => 'Use YYYY-MM-DD HH:mm in the future';
+
+  @override
+  String get schedulesFieldRunAtPast =>
+      'Must be at least 5 seconds in the future';
+
+  @override
+  String get schedulesFieldTarget => 'Delivery target';
+
+  @override
+  String get schedulesFieldSession => 'Session';
+
+  @override
+  String get schedulesFieldDirectory => 'Working directory';
+
+  @override
+  String get schedulesFieldDirectoryPlaceholder =>
+      'Local project path (optional)';
+
+  @override
+  String get schedulesPickDirectory => 'Browse folder';
+
+  @override
+  String get schedulesNoSessions => 'No local sessions available';
+
+  @override
+  String get schedulesNoProjects => 'Use current workspace';
+
+  @override
+  String get schedulesRemoteDirUnsupported =>
+      'Remote SSH directories are not supported';
+
+  @override
+  String get schedulesPresetEvery15m => 'Every 15m';
+
+  @override
+  String get schedulesPresetHourly => 'Hourly';
+
+  @override
+  String get schedulesPresetDaily9 => 'Daily 09:00';
+
+  @override
+  String get schedulesPresetWeekdays9 => 'Weekdays 09:00';
+
+  @override
+  String get schedulesPresetMonday9 => 'Mon 09:00';
+
+  @override
+  String get schedulesOnceIn5m => 'In 5m';
+
+  @override
+  String get schedulesOnceIn15m => 'In 15m';
+
+  @override
+  String get schedulesOnceIn30m => 'In 30m';
+
+  @override
+  String get schedulesOnceIn1h => 'In 1h';
+
+  @override
+  String get schedulesOnceTomorrow9 => 'Tomorrow 09:00';
+
+  @override
+  String get schedulesHumanEveryMinute => 'Every minute';
+
+  @override
+  String schedulesHumanEveryNMinutes(int count) {
+    return 'Every $count min';
+  }
+
+  @override
+  String get schedulesHumanHourly => 'Hourly';
+
+  @override
+  String schedulesHumanHourlyAt(String minute) {
+    return 'Hourly at :$minute';
+  }
+
+  @override
+  String schedulesHumanEveryNHours(int count) {
+    return 'Every $count hr';
+  }
+
+  @override
+  String schedulesHumanDaily(String time) {
+    return 'Daily $time';
+  }
+
+  @override
+  String schedulesHumanWeekdays(String time) {
+    return 'Weekdays $time';
+  }
+
+  @override
+  String schedulesHumanWeekends(String time) {
+    return 'Weekends $time';
+  }
+
+  @override
+  String schedulesHumanWeekly(String weekday, String time) {
+    return 'Every $weekday $time';
+  }
+
+  @override
+  String schedulesHumanMonthly(int day, String time) {
+    return 'Monthly day $day $time';
+  }
+
+  @override
+  String schedulesHumanOnce(String time) {
+    return 'Once · $time';
+  }
+
+  @override
+  String schedulesTimeToday(String time) {
+    return 'Today $time';
+  }
+
+  @override
+  String schedulesTimeTomorrow(String time) {
+    return 'Tomorrow $time';
+  }
+
+  @override
+  String schedulesTimeInMinutes(int count) {
+    return 'in ${count}m';
+  }
+
+  @override
+  String get schedulesTimeInLessThanMinute => 'in <1m';
+
+  @override
+  String schedulesTimeMinutesAgo(int count) {
+    return '${count}m ago';
+  }
+
+  @override
+  String get schedulesTimeJustNow => 'just now';
+
+  @override
+  String get schedulesWeekdaySun => 'Sun';
+
+  @override
+  String get schedulesWeekdayMon => 'Mon';
+
+  @override
+  String get schedulesWeekdayTue => 'Tue';
+
+  @override
+  String get schedulesWeekdayWed => 'Wed';
+
+  @override
+  String get schedulesWeekdayThu => 'Thu';
+
+  @override
+  String get schedulesWeekdayFri => 'Fri';
+
+  @override
+  String get schedulesWeekdaySat => 'Sat';
+
+  @override
+  String get schedulesCronNoMatch => 'Expression has no upcoming calendar date';
+
+  @override
+  String get schedulesMaxRunsInvalid => 'Enter a positive integer';
+
+  @override
+  String get sidePanelOrchestrator => 'Orchestrator';
+
+  @override
+  String orchestratorRunningCount(int count) {
+    return '$count running';
+  }
+
+  @override
+  String get orchestratorOpenSidePanel => 'Open orchestrator panel';
+
+  @override
+  String get orchestratorStatusQuotaBlocked => 'Quota limited';
+
+  @override
+  String get orchestratorStatusAuthBlocked => 'Sign-in required';
+
+  @override
+  String get orchestratorStatusStalled => 'Stalled';
+
+  @override
+  String orchestratorStatusErrors(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count errors',
+      one: '1 error',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get webhookEnabled => 'Webhook / Push Notifications';
+
+  @override
+  String get webhookEnabledDescription =>
+      'Send status-only alerts to an external endpoint or push app. Independent of local system notifications.';
+
+  @override
+  String get webhookPreset => 'Channel';
+
+  @override
+  String webhookPresetLabel(String name) {
+    return 'Webhook channel: $name';
+  }
+
+  @override
+  String get webhookPresetGeneric => 'Generic Webhook';
+
+  @override
+  String get webhookPresetNtfy => 'ntfy';
+
+  @override
+  String get webhookPresetServerChan => 'ServerChan';
+
+  @override
+  String get webhookPresetBark => 'Bark';
+
+  @override
+  String get webhookPresetGotify => 'Gotify';
+
+  @override
+  String get webhookUrl => 'Endpoint URL';
+
+  @override
+  String get webhookUrlDescription =>
+      'Stored in the system keychain, never in settings.json.';
+
+  @override
+  String get webhookUrlHint => 'https://ntfy.sh/your-topic';
+
+  @override
+  String get webhookToken => 'Auth Token';
+
+  @override
+  String get webhookTokenDescription =>
+      'Optional token stored in the system keychain.';
+
+  @override
+  String get webhookTokenHint => 'Optional';
+
+  @override
+  String get webhookTokenShow => 'Show token';
+
+  @override
+  String get webhookTokenHide => 'Hide token';
+
+  @override
+  String get webhookWhen => 'When';
+
+  @override
+  String webhookWhenLabel(String name) {
+    return 'Send webhook: $name';
+  }
+
+  @override
+  String get webhookEventInteraction => 'Approval & input';
+
+  @override
+  String get webhookEventInteractionDetail =>
+      'A conversation pauses for a question, permission, or plan approval.';
+
+  @override
+  String get webhookEventTurn => 'Turn finished & error';
+
+  @override
+  String get webhookEventTurnDetail =>
+      'A regular turn completes or stops unexpectedly (manual stops are skipped).';
+
+  @override
+  String get webhookEventSwarm => 'Orchestrator / Swarm';
+
+  @override
+  String get webhookEventSwarmDetail =>
+      'A swarm completes or is blocked waiting for input or recovery.';
+
+  @override
+  String get webhookEventSchedule => 'Scheduled tasks';
+
+  @override
+  String get webhookEventScheduleDetail =>
+      'A built-in scheduled task dispatches or fails.';
+
+  @override
+  String get webhookIncludeTitle => 'Include conversation / task title';
+
+  @override
+  String get webhookIncludeTitleDescription =>
+      'Off by default for privacy. When on, titles are secret-redacted and truncated to 80 characters.';
+
+  @override
+  String get webhookAllowPrivateNetwork => 'Allow LAN self-hosted endpoints';
+
+  @override
+  String get webhookAllowPrivateNetworkDescription =>
+      'Allows http(s) to RFC1918 / ULA / CGNAT addresses (e.g. self-hosted ntfy or Gotify). Loopback and cloud metadata remain blocked.';
+
+  @override
+  String get webhookTest => 'Test Delivery';
+
+  @override
+  String get webhookTestButton => 'Send test notification';
+
+  @override
+  String get webhookTestSummary => 'Test notification from BaoCode';
+
+  @override
+  String webhookTestSuccess(int status) {
+    return 'Sent (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedHttp(int status) {
+    return 'Failed (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedRedirect(int status) {
+    return 'Blocked redirect (HTTP $status).';
+  }
+
+  @override
+  String get webhookTestFailedTimeout => 'Timed out.';
+
+  @override
+  String get webhookTestFailedNetwork => 'Network error.';
+
+  @override
+  String get webhookTestFailedMissingUrl => 'Enter an endpoint URL first.';
+
+  @override
+  String get webhookErrorKeychain =>
+      'System keychain is unavailable. Credentials were not saved to settings.json.';
+
+  @override
+  String get webhookErrorInvalidUrl => 'Enter a valid http:// or https:// URL.';
+
+  @override
+  String get webhookErrorControlChars =>
+      'Value must not contain control characters.';
+
+  @override
+  String get webhookErrorUnsupportedScheme =>
+      'Only http:// and https:// URLs are allowed.';
+
+  @override
+  String get webhookErrorUserInfo =>
+      'URL must not include username or password.';
+
+  @override
+  String get webhookErrorHttpsRequired =>
+      'HTTPS is required for public endpoints.';
+
+  @override
+  String get webhookErrorLoopback =>
+      'Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.';
+
+  @override
+  String get webhookErrorMetadata =>
+      'Link-local and cloud metadata addresses are always blocked.';
+
+  @override
+  String get webhookErrorReserved =>
+      'Unspecified, multicast, or reserved addresses are blocked.';
+
+  @override
+  String get webhookErrorPrivateNetwork =>
+      'Private network addresses are blocked unless LAN access is enabled.';
+
+  @override
+  String get webhookSummaryInteractionRequired =>
+      'Waiting for approval or input';
+
+  @override
+  String get webhookSummaryTurnDone => 'Turn completed';
+
+  @override
+  String get webhookSummaryTurnError => 'Turn stopped with an error';
+
+  @override
+  String get webhookSummarySwarmDone => 'Swarm completed';
+
+  @override
+  String get webhookSummarySwarmBlocked => 'Swarm blocked';
+
+  @override
+  String get webhookSummaryScheduleDone => 'Scheduled task delivered';
+
+  @override
+  String get webhookSummaryScheduleFailed => 'Scheduled task failed';
+
+  @override
+  String get sidebarFavoriteHost => 'Add to Favorites';
+
+  @override
+  String get sidebarUnfavoriteHost => 'Remove from Favorites';
+
+  @override
   String get settingsSectionDevices => 'Device Connections';
 
   @override
@@ -15740,261 +17626,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get desktopLinkDeleteDetail =>
       'It is deleted on that computer and can\'t be restored from here.';
-
-  @override
-  String get claudeSettingsGuardTitle => 'Claude Code Settings Were Modified';
-
-  @override
-  String get claudeSettingsGuardLead =>
-      'External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.';
-
-  @override
-  String claudeSettingsGuardSourceNote(String source) {
-    return 'Likely written by $source. Manage upstreams in BaoCode\'s Settings → Models instead of modifying Claude Code\'s configuration file.';
-  }
-
-  @override
-  String get claudeSettingsGuardGuidance =>
-      'Avoid modifying Claude Code\'s configuration file directly. Add and switch custom upstreams in BaoCode\'s Settings → Models instead.';
-
-  @override
-  String get claudeSettingsGuardBackupNote =>
-      'Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.';
-
-  @override
-  String get claudeSettingsGuardKindGateway => 'Gateway & auth takeover';
-
-  @override
-  String get claudeSettingsGuardKindModel => 'Model & picker takeover';
-
-  @override
-  String get claudeSettingsGuardKindBehavior => 'Context & reasoning override';
-
-  @override
-  String get claudeSettingsGuardRestore => 'Restore Defaults';
-
-  @override
-  String get claudeSettingsGuardOpenModels => 'Open Model Settings';
-
-  @override
-  String get claudeSettingsGuardIgnore => 'Ignore';
-
-  @override
-  String claudeSettingsGuardRestoreFailed(String error) {
-    return 'Could not restore defaults: $error';
-  }
-
-  @override
-  String claudeSettingsGuardBanner(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other:
-          '$count external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.',
-      one: '1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String get claudeSettingsGuardReview => 'Review & Restore';
-
-  @override
-  String get claudeSettingsGuardReviewEnv => 'View';
-
-  @override
-  String get claudeSettingsGuardEnvTitle =>
-      'System / shell environment variables';
-
-  @override
-  String get claudeSettingsGuardEnvNote =>
-      'The entries above come from your OS or shell environment (such as Windows user/system environment variables or shell profiles). BaoCode cannot remove them automatically—remove them manually and restart BaoCode.';
-
-  @override
-  String claudeSettingsGuardEnvBanner(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other:
-          '$count external overrides found in system/shell environment variables, which may interfere with Claude Code.',
-      one: '1 external override found in system/shell environment variables, which may interfere with Claude Code.',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
-    return '$fileCount in ~/.claude/settings.json and $envCount in system environment variables may interfere with model or context choices.';
-  }
-
-  @override
-  String get scheduleTitle => 'Scheduled';
-
-  @override
-  String get scheduleClose => 'Close Scheduled';
-
-  @override
-  String get scheduleNew => 'New Task';
-
-  @override
-  String get scheduleBack => 'All Tasks';
-
-  @override
-  String get scheduleName => 'Name';
-
-  @override
-  String get schedulePrompt => 'What should the agent do?';
-
-  @override
-  String get scheduleRepeat => 'Repeat';
-
-  @override
-  String get scheduleOnce => 'Once';
-
-  @override
-  String get scheduleHourly => 'Hourly';
-
-  @override
-  String get scheduleDaily => 'Daily';
-
-  @override
-  String get scheduleWeekdays => 'Weekdays';
-
-  @override
-  String get scheduleWeekly => 'Weekly';
-
-  @override
-  String get scheduleCron => 'Cron';
-
-  @override
-  String scheduleWeekday(String day) {
-    String _temp0 = intl.Intl.selectLogic(day, {
-      '1': 'Monday',
-      '2': 'Tuesday',
-      '3': 'Wednesday',
-      '4': 'Thursday',
-      '5': 'Friday',
-      '6': 'Saturday',
-      'other': 'Sunday',
-    });
-    return '$_temp0';
-  }
-
-  @override
-  String get scheduleDate => 'Date';
-
-  @override
-  String get scheduleTime => 'Time';
-
-  @override
-  String get scheduleMinute => 'Minute';
-
-  @override
-  String scheduleNext(String time) {
-    return 'Next: $time';
-  }
-
-  @override
-  String get scheduleProject => 'Project';
-
-  @override
-  String get scheduleNewChat => 'New chat each time';
-
-  @override
-  String get scheduleSearchChats => 'Search chats';
-
-  @override
-  String get scheduleCreate => 'Create';
-
-  @override
-  String get scheduleRunNow => 'Run Now';
-
-  @override
-  String scheduleDeleteTitle(String name) {
-    return 'Delete “$name”?';
-  }
-
-  @override
-  String get scheduleElsewhere => 'Another BaoCode is running these tasks.';
-
-  @override
-  String get scheduleStarting => 'Starting';
-
-  @override
-  String get scheduleRunning => 'Running';
-
-  @override
-  String get scheduleWaiting => 'Waiting for you';
-
-  @override
-  String get scheduleDone => 'Done';
-
-  @override
-  String get scheduleFailed => 'Failed';
-
-  @override
-  String get scheduleSkipped => 'Skipped';
-
-  @override
-  String get scheduleStopped => 'Stopped';
-
-  @override
-  String get scheduleReasonBusy => 'The last run was still going';
-
-  @override
-  String get scheduleReasonWaiting => 'The last run was waiting for you';
-
-  @override
-  String get scheduleReasonMissed => 'Missed by more than a week';
-
-  @override
-  String get scheduleReasonQuit => 'BaoCode quit';
-
-  @override
-  String get scheduleReasonProjectGone => 'The project folder is gone';
-
-  @override
-  String get scheduleReasonSessionGone => 'The chat is gone';
-
-  @override
-  String get scheduleReasonAgentGone => 'The agent is unavailable';
-
-  @override
-  String get scheduleReasonModelGone => 'The model is unavailable';
-
-  @override
-  String get scheduleReasonUnreachable => 'The host could not be reached';
-
-  @override
-  String get scheduleReasonError => 'It could not start';
-
-  @override
-  String quitConfirmScheduled(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count scheduled tasks will not run until BaoCode is open again.',
-      one: '1 scheduled task will not run until BaoCode is open again.',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String scheduleEveryWeekday(String day) {
-    return 'Every $day';
-  }
-
-  @override
-  String get scheduleNewWorktree => 'New chat and worktree each time';
-
-  @override
-  String get scheduleReasonWorktree => 'The worktree could not be made';
-
-  @override
-  String get scheduleAskCreate => 'Create a scheduled task';
-
-  @override
-  String get scheduleAskUpdate => 'Change a scheduled task';
 
   @override
   String get generalSettingsLoginItem => 'Start in the tray at login';

@@ -34,7 +34,7 @@ No Electron, no DOM reflow. BaoCode is a native app that draws its interface str
 | Launch | ≈ 0.18 s | ≈ 2–3 s | ≈ 2–3 s |
 | Memory, one window idle | ≈ 120 MB | ≈ 970 MB | ≈ 1.9 GB |
 | Processes, one window | 2 | 8 | 13 |
-| Download size, Windows | ≈ 16 MB | ≈ 244 MB | ≈ 214 MB |
+| Download size, Windows | ≈ 26 MB | ≈ 244 MB | ≈ 214 MB |
 
 ### Universal remote & SSH control
 
@@ -127,6 +127,14 @@ Releases are built and published by CI when a `v*` tag is pushed; versions, sign
 
 Issues and pull requests are welcome. Discuss a change in an issue before you write it; large pull requests, and pull requests for changes not discussed first, are not accepted. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Committers and reviewers:** [baocode-dev Owners](https://github.com/orgs/baocode-dev/people?query=role%3Aowner) (`@leookun`, `@kun6687`)
+- **Approvers:** [baocode-dev Owners](https://github.com/orgs/baocode-dev/people?query=role%3Aowner) (`@leookun`, `@kun6687`)
+- **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. See the full [Code signing policy](https://baocode.dev/code-signing), [Extension privacy](https://baocode.dev/browser-privacy), and [Mobile privacy](https://baocode.dev/mobile-privacy) pages for details on user-configured AI model providers and optional services.
+
 ## License
 
 BaoCode is licensed under the [GNU General Public License v3.0](LICENSE)
@@ -136,5 +144,3 @@ own licenses, found next to them in the source tree.
 
 BaoCode is an independent project, not affiliated with or endorsed by
 Anthropic or Google.
-
-<img width="480" alt="Scan to join the BaoCode WeChat group" src="site/readme/wechat-group.jpg" />

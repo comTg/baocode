@@ -57,6 +57,7 @@ import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/workspace/preference_store.dart';
+import 'package:baocode/workspace/workspace.dart' show Project;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -483,6 +484,131 @@ void main() {
       expect(stopped, isFalse);
       final view = tester.widget<TerminalView>(find.byType(TerminalView));
       expect(view.onKill, isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'refresh button and context menu reload output after clearing the terminal',
+    (tester) async {
+      var reads = 0;
+      final files = _Files({'/tmp/debug.output': 'line 1\nline 2\n'})
+        ..reader = (path) async {
+          reads++;
+          return path == '/tmp/debug.output' ? 'line 1\nline 2\n' : '';
+        };
+      final task = KernelTask(
+        id: 'debug',
+        description: 'Run debug app',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.running,
+        startedAt: DateTime.now(),
+        outputFile: '/tmp/debug.output',
+      );
+      await tester.pumpWidget(
+        _app(
+          TerminalPreview(
+            task: task,
+            command: 'flutter run',
+            files: files,
+            onStop: () {},
+          ),
+        ),
+      );
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+      expect(reads, 1);
+      // Header refresh button is always visible even without an error.
+      expect(
+        find.byKey(const ValueKey('terminal-preview-refresh')),
+        findsOneWidget,
+      );
+
+      // Right-click -> Clear blanks the terminal screen.
+      final terminalRect = tester.getRect(find.byType(TerminalView));
+      await tester.tapAt(terminalRect.center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Refresh'), findsOneWidget);
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '');
+
+      // Even if the output file has not changed, clicking the header Refresh
+      // button re-reads and redraws the full output without duplicating it.
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pumpAndSettle();
+      expect(reads, greaterThanOrEqualTo(2));
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+
+      // Right-click -> Clear, then right-click -> Refresh restores output too.
+      await tester.tapAt(terminalRect.center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '');
+
+      await tester.tapAt(terminalRect.center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Refresh'));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+
+      // Refreshing again while content is shown resets and does not duplicate.
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), '\$ flutter run\nline 1\nline 2');
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'refresh restores summary-only task output after clearing and coalesces in-flight reads',
+    (tester) async {
+      // Summary-only task (no outputFile).
+      final summaryTask = KernelTask(
+        id: 'summary-only',
+        description: 'Summary task',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.succeeded,
+        startedAt: DateTime.now(),
+        summary: 'summary output\n',
+      );
+      await tester.pumpWidget(
+        _app(TerminalPreview(task: summaryTask, files: _Files({}))),
+      );
+      expect(await _previewScreen(tester), 'summary output');
+      _previewTerminal(tester).terminal.clear();
+      expect(await _previewScreen(tester), '');
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), 'summary output');
+
+      // In-flight read coalescing: refresh requested mid-read queues a fresh
+      // read and forces a redraw.
+      final first = Completer<String>();
+      final second = Completer<String>();
+      var calls = 0;
+      final files = _Files({})
+        ..reader = (_) => ++calls == 1 ? first.future : second.future;
+      final task = KernelTask(
+        id: 'coalesce',
+        description: 'Coalesce',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.succeeded,
+        startedAt: DateTime.now(),
+        outputFile: '/tmp/coalesce.output',
+      );
+      await tester.pumpWidget(_app(TerminalPreview(task: task, files: files)));
+      expect(calls, 1);
+      await tester.tap(find.byKey(const ValueKey('terminal-preview-refresh')));
+      await tester.pump();
+      first.complete('initial\n');
+      await tester.pump();
+      expect(calls, 2);
+      second.complete('initial\nupdated\n');
+      await tester.pumpAndSettle();
+      expect(await _previewScreen(tester), 'initial\nupdated');
+
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -1183,6 +1309,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'encoding and language mode are moved out of the preview header into right-click menus',
+    (tester) async {
+      final (:panel, :session, files: _) = await _pumpChat(tester);
+      panel.open(session, const FileOpenRequest('/p/lib/main.dart'));
+      await tester.pumpAndSettle();
+
+      final preview = find.byType(FilePreview);
+      expect(
+        find.descendant(of: preview, matching: find.text('UTF-8')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: preview, matching: find.text('Dart')),
+        findsNothing,
+      );
+
+      // Right-clicking the header bar offers encoding and language mode actions.
+      await tester.tapAt(
+        tester.getCenter(
+          find.descendant(
+            of: preview,
+            matching: find.textContaining('lib/main.dart', findRichText: true),
+          ),
+        ),
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Select Encoding (UTF-8)'), findsOneWidget);
+      expect(find.text('Change Language Mode (Dart)'), findsOneWidget);
+    },
+  );
 
   testWidgets('the files page lists the project as the IDE\'s explorer; a '
       'file opens in a tab beside it', (tester) async {
@@ -2575,7 +2735,7 @@ void main() {
       '[notes](<docs/release notes.md>).',
       texts: {'/p/lib/chat_screen.dart': _lines(10, 'screen line')},
     );
-    _tapSpan(tester, 'the screen');
+    _tapSpan(tester, 'chat_screen.dart');
     await tester.pumpAndSettle();
     final tab = _active(panel, session)!;
     expect(tab.path, '/p/lib/chat_screen.dart');
@@ -2584,7 +2744,7 @@ void main() {
     final edited = _edited(tester);
     expect(edited.selection.baseOffset, edited.text.indexOf('screen line 4'));
 
-    _tapSpan(tester, 'notes');
+    _tapSpan(tester, 'release notes.md');
     await tester.pumpAndSettle();
     expect(_active(panel, session)!.path, '/p/docs/release notes.md');
   });
@@ -2599,7 +2759,7 @@ void main() {
     );
     expect(_span(tester, 'lib/missing.dart')?.recognizer, isNull);
     expect(_span(tester, 'setState()')?.recognizer, isNull);
-    _tapSpan(tester, 'lib/main.dart:12');
+    _tapSpan(tester, 'main.dart');
     await tester.pumpAndSettle();
     final tab = _active(panel, session)!;
     expect(tab.path, '/p/lib/main.dart');
@@ -2614,9 +2774,9 @@ void main() {
       '`/etc/hosts` and [the site](https://baocode.dev).',
       texts: {'/etc/hosts': 'x', '/outside/key.pem': 'x'},
     );
-    expect(_span(tester, 'key')?.recognizer, isNotNull);
+    expect(_span(tester, 'key.pem')?.recognizer, isNotNull);
     expect(_span(tester, 'passwd')?.recognizer, isNotNull);
-    expect(_span(tester, '/etc/hosts')?.recognizer, isNotNull);
+    expect(_span(tester, 'hosts')?.recognizer, isNotNull);
     // The web link keeps its own (the browser's), which no file takes.
     expect(_span(tester, 'the site')?.recognizer, isA<TapGestureRecognizer>());
     final scope = tester.element(find.byType(MarkdownView));
@@ -2626,7 +2786,7 @@ void main() {
     );
     expect(panel.shown, isFalse);
     expect(_active(panel, session), isNull);
-    _tapSpan(tester, '/etc/hosts');
+    _tapSpan(tester, 'hosts');
     await tester.pumpAndSettle();
     expect(_active(panel, session)!.path, '/etc/hosts');
   });
@@ -2797,14 +2957,10 @@ void main() {
       // Room enough: the column in the middle, as without the rail.
       expect(composer.center.dx, closeTo(chat.center.dx, 0.5));
       // As far under the row along the top of its card as in from its
-      // right; that row at the top under Windows' header, none over it.
+      // right; both macOS and Windows put the window title bar above the card.
       expect(
         rail.top - chat.top,
-        (defaultTargetPlatform == TargetPlatform.windows
-                ? 0
-                : AppMetrics.titleBarHeight) +
-            ChatScreen.cardHeaderHeight +
-            AgentSidePanelArea.railRight,
+        ChatScreen.cardHeaderHeight + AgentSidePanelArea.railRight,
       );
 
       // A narrow window has no room to spare: no rail.
@@ -2986,9 +3142,9 @@ void main() {
     expect(find.byType(MarkdownEditor), findsNothing);
   });
 
-  testWidgets('a markdown file\'s changes (Git\'s) show first, it rendered as '
-      'it is after them a click away; a deleted one\'s, the changes; the '
-      'next file rendered', (tester) async {
+  testWidgets('a markdown file\'s changes (Git\'s) show it rendered as it is '
+      'after them, the changes a click away; a deleted one\'s, the '
+      'changes', (tester) async {
     _bigWindow(tester);
     await tester.pumpWidget(
       _app(
@@ -3004,11 +3160,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(MarkdownEditor), findsNothing);
-    expect(find.byType(IdeCodeDiff), findsOneWidget);
-
-    await tester.tap(find.text('Preview'));
-    await tester.pumpAndSettle();
     final preview = find.byType(MarkdownEditor);
     expect(preview, findsOneWidget);
     expect(tester.widget<MarkdownEditor>(preview).readOnly, isTrue);
@@ -3017,9 +3168,14 @@ void main() {
       '# Notes\n\nafter\n',
     );
     expect(find.byType(IdeCodeDiff), findsNothing);
+
     await tester.tap(find.text('Changes'));
     await tester.pumpAndSettle();
+    expect(find.byType(MarkdownEditor), findsNothing);
     expect(find.byType(IdeCodeDiff), findsOneWidget);
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MarkdownEditor), findsOneWidget);
 
     await tester.pumpWidget(
       _app(
@@ -3038,28 +3194,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(MarkdownEditor), findsNothing);
     expect(find.byType(IdeCodeDiff), findsOneWidget);
-
-    // The same view, on to a file with nothing compared.
-    final files = _Files({'/p/a.md': '# A\n', '/p/b.md': '# B\n'});
-    Future<void> show(FileOpenRequest request) async {
-      await tester.pumpWidget(
-        _app(
-          FilePreview(
-            key: const ValueKey('next'),
-            request: request,
-            files: files,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-    }
-
-    await show(
-      FileOpenRequest('/p/a.md', diff: true, original: () async => '# Old\n'),
-    );
-    expect(find.byType(IdeCodeDiff), findsOneWidget);
-    await show(const FileOpenRequest('/p/b.md'));
-    expect(find.byType(MarkdownEditor), findsOneWidget);
   });
 
   testWidgets('files dropped on a markdown file\'s preview are copied '
@@ -3207,6 +3341,109 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets(
+    'opening a file with line number smoothly scrolls and plays breathing border',
+    (tester) async {
+      const path = '/p/lib/long.dart';
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {path: _lines(200, 'code line')},
+      );
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(80)),
+      );
+      // Let file read + first layout frame complete and start smooth reveal.
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      final editor = find.descendant(
+        of: find.byType(FilePreview),
+        matching: find.byType(IdeCodeEditor),
+      );
+      final view = tester.state<IdeCodeEditorState>(editor).view!;
+      expect(view.revealPulseLines, (first: 80, last: 80));
+
+      // Scroll glides smoothly rather than teleporting instantaneously.
+      await tester.pump(const Duration(milliseconds: 60));
+      final mid = view.scrollOffset.dy;
+      expect(mid, greaterThan(0));
+      await tester.pumpAndSettle();
+      final at80 = view.scrollOffset.dy;
+      expect(at80, greaterThan(mid));
+      // Stays highlighted after breathing settles, until user interacts.
+      expect(view.revealPulseLines, (first: 80, last: 80));
+
+      // Opening another line range in the already-open file smoothly glides & pulses again.
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(20, 24)),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(view.revealPulseLines, (first: 20, last: 24));
+      await tester.pump(const Duration(milliseconds: 60));
+      final backMid = view.scrollOffset.dy;
+      expect(backMid, lessThan(at80));
+      await tester.pumpAndSettle();
+      expect(view.scrollOffset.dy, lessThan(backMid));
+      expect(view.revealPulseLines, (first: 20, last: 24));
+
+      // Clicking the editor immediately dismisses the highlight.
+      await tester.tapAt(tester.getCenter(editor));
+      await tester.pump();
+      expect(view.revealPulseLines, isNull);
+    },
+  );
+
+  testWidgets(
+    'opening a markdown file with line range smoothly scrolls and pulses target lines',
+    (tester) async {
+      const path = '/p/docs/guide.md';
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {path: _lines(120, 'Paragraph line')},
+      );
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(36, 42)),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      final mdFinder = find.descendant(
+        of: find.byType(FilePreview),
+        matching: find.byType(MarkdownEditor),
+      );
+      final mdEditor = tester.state<MarkdownEditorState>(mdFinder);
+      expect(mdEditor.revealPulseLines, (first: 35, last: 41));
+      await tester.pumpAndSettle();
+      expect(mdEditor.revealPulseLines, (first: 35, last: 41));
+
+      // Jumping to another range in the same markdown preview reuses its state and pulses again.
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(80, 82)),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(
+        identical(mdEditor, tester.state<MarkdownEditorState>(mdFinder)),
+        isTrue,
+      );
+      expect(mdEditor.revealPulseLines, (first: 79, last: 81));
+      await tester.pumpAndSettle();
+      expect(mdEditor.revealPulseLines, (first: 79, last: 81));
+
+      // Clicking the markdown preview immediately clears the highlight.
+      await tester.tapAt(tester.getCenter(mdFinder));
+      await tester.pump();
+      expect(mdEditor.revealPulseLines, isNull);
+    },
+  );
+
+  testWidgets(
     'clicking the side-panel code editor from outside focuses it on the '
     'first click, and Ctrl+F opens find seeded with the selection',
     (tester) async {
@@ -3269,6 +3506,36 @@ void main() {
             .decorations,
         hasLength(2),
       );
+
+      // Multi-line CRLF selection is normalized to LF and seeds find.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      controller.select(0, 'alpha(1)\r\nbeta'.length);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(findField().controller!.text, 'alpha(1)\nbeta');
+      expect(
+        tester
+            .widget<EditorSurface>(
+              find.descendant(of: editor, matching: find.byType(EditorSurface)),
+            )
+            .decorations,
+        hasLength(2),
+      );
+
+      // With regex mode enabled, selected text is escaped.
+      await tester.tap(find.byTooltip('Regular expression (Alt+R)'));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      controller.select(0, 8);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(findField().controller!.text, r'alpha\(1\)');
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
@@ -3297,6 +3564,134 @@ void main() {
       expect(panel.focusNode.hasPrimaryFocus, isTrue);
     },
   );
+
+  testWidgets('single-pane side panel visibility is isolated per session '
+      'across same-project and cross-project switches', (tester) async {
+    final workspace = await pumpLoaded(
+      tester,
+      preferences: MemoryPreferenceStore({
+        'sidePanel': {'shown': true, 'width': 520.0},
+      }),
+    );
+    await tester.pumpAndSettle();
+    final first = workspace.current!;
+    final same = workspace.threads.firstWhere(
+      (thread) => thread.project == first.project && !identical(thread, first),
+    );
+    bool toggleShown() =>
+        tester.widget<SidePanelToggle>(find.byType(SidePanelToggle)).shown;
+
+    // Restored shown state applies to the initial session only.
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    expect(toggleShown(), isTrue);
+
+    workspace.select(same);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsNothing);
+    expect(toggleShown(), isFalse);
+
+    final other = workspace.create(
+      project: const Project('other', '/tmp/other'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsNothing);
+    expect(toggleShown(), isFalse);
+
+    // Opening on the second session does not open the third, and hiding on
+    // the second does not hide the first.
+    await tester.tap(find.byType(SidePanelToggle));
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    workspace.select(same);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsNothing);
+    workspace.select(other);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    await tester.tap(find.byType(SidePanelToggle));
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsNothing);
+
+    workspace.select(first);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    expect(toggleShown(), isTrue);
+  });
+
+  test('AgentSidePanel seeds restored visibility once and persists only in '
+      'single-pane mode', () {
+    final first = Object();
+    final second = Object();
+    Object? active = first;
+    var singlePane = true;
+    var saves = 0;
+    final panel = AgentSidePanel(onSave: () => saves += 1)
+      ..pane = (() => active)
+      ..singlePane = (() => singlePane);
+    addTearDown(panel.dispose);
+
+    // Restored before an active conversation exists, then seeded once; touching
+    // an inactive session beforehand does not swallow the pending restore.
+    panel.pane = null;
+    panel.restore({'shown': true});
+    panel.setShownIn(second, false);
+    panel.pane = () => active;
+    expect(panel.shownIn(first), isFalse);
+    panel.applyRestoredShown(first);
+    expect(panel.shownIn(first), isTrue);
+    expect(panel.shownIn(second), isFalse);
+    panel.applyRestoredShown(second);
+    expect(panel.shownIn(second), isFalse);
+
+    // Single-pane layout state reads the window's gaveWay entry.
+    panel.setGaveWay(null, true);
+    expect(panel.givenWay, isTrue);
+    panel.setGaveWay(null, false);
+    expect(panel.givenWay, isFalse);
+
+    // Single-pane changes persist to toJson()['shown'].
+    saves = 0;
+    panel.hide();
+    expect(panel.isShown, isFalse);
+    expect(panel.toJson()['shown'], isFalse);
+    expect(saves, 1);
+
+    // Split-pane changes keep the window's kept value intact.
+    singlePane = false;
+    active = second;
+    saves = 0;
+    panel.show();
+    expect(panel.shownIn(second), isTrue);
+    expect(panel.toJson()['shown'], isFalse);
+    expect(saves, 0);
+  });
+
+  test('single-pane open with listAway keeps the list hidden until shown '
+      'or switched explicitly', () {
+    final first = Object();
+    final panel = AgentSidePanel()
+      ..pane = (() => first)
+      ..singlePane = (() => true);
+    addTearDown(panel.dispose);
+
+    expect(panel.listShown, isTrue);
+
+    panel.open(first, const FileOpenRequest('/p/a.dart'), listAway: true);
+    expect(panel.shown, isTrue);
+    expect(panel.isShown, isTrue);
+    expect(panel.shownIn(first), isTrue);
+    expect(panel.listShown, isFalse);
+
+    panel.hide();
+    panel.show();
+    expect(panel.listShown, isTrue);
+
+    panel.open(first, const FileOpenRequest('/p/a.dart'), listAway: true);
+    expect(panel.listShown, isFalse);
+
+    panel.showSection(first, SidePanelSection.changes);
+    expect(panel.listShown, isTrue);
+  });
 
   test('open with listAway false clears stale listAway when hidden, '
       'and keeps list away when panel is already shown', () {

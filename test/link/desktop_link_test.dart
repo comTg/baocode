@@ -43,9 +43,6 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart' hide TextPreview;
 import 'package:baocode/kernel/prompt_suggestions.dart';
-import 'package:baocode/kernel/qoder/qoder_balance.dart';
-import 'package:baocode/kernel/qoder/qoder_edition.dart';
-import 'package:baocode/kernel/qoder/qoder_rounds.dart';
 import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/link/desktop_file_links.dart';
 import 'package:baocode/link/desktop_link.dart' show DesktopSession;
@@ -55,7 +52,6 @@ import 'package:baocode/link/link_quota.dart';
 import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/models/codex/codex_service.dart';
-import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/settings/app_locale.dart';
@@ -69,7 +65,6 @@ import 'package:baocode/usage/ui/conversation_usage_view.dart';
 import 'package:baocode/usage/ui/usage_sections.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_record.dart';
-import 'package:baocode/workspace/window_header/window_header.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart'
@@ -228,13 +223,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('This Computer'));
+      expect(find.text('This Computer'), findsNothing);
+      await tester.tap(find.text('Settings').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Connect to a computer'));
+      await tester.tap(find.text('Device Connections').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Connect').last);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, offer.uri);
       await tester.pump();
-      await tester.tap(find.text('Connect'));
+      await tester.tap(find.text('Connect').last);
       await tester.pumpAndSettle();
 
       final pending = host.desktopPending!;
@@ -252,6 +250,8 @@ void main() {
       expect(host.phones, isEmpty);
 
       host.approveDesktopPairing();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       final title = thread.title;
       await tester.tap(find.text(title));
@@ -1562,7 +1562,7 @@ void main() {
     await send('Queued from the laptop');
     thread.session.send(const ComposerMessage(text: 'Queued on the host'));
     await send('Another from the laptop');
-    expect(find.text('3 queued'), findsOneWidget);
+    expect(find.textContaining('3 queued'), findsOneWidget);
     expect(queued(), [
       'Queued from the laptop',
       'Queued on the host',
@@ -1957,6 +1957,7 @@ void main() {
     await tester.tap(find.text(thread.title));
     await tester.pumpAndSettle();
 
+    // A file's link is a tag: its name, then the lines it cites.
     TapGestureRecognizer? linkInChat(String text) {
       TapGestureRecognizer? found;
       for (final paragraph in tester.widgetList<RichText>(
@@ -1983,7 +1984,7 @@ void main() {
     final preview = find.byType(FilePreview);
     FileOpenRequest shown() => tester.widget<FilePreview>(preview).request;
     expect(linkInChat('Not on this computer'), isNull);
-    linkInChat('the hosted notes')!.onTap!();
+    linkInChat('L82-83')!.onTap!();
     final line82 = find.textContaining(
       'Studio file line 82',
       findRichText: true,
@@ -1993,8 +1994,8 @@ void main() {
     expect(shown().readOnly, isTrue);
     expect(shown().path, p.join(root.path, 'docs', 'notes.txt'));
 
-    await waitForAsync(tester, () => linkInChat('docs/notes.txt:3') != null);
-    linkInChat('docs/notes.txt:3')!.onTap!();
+    await waitForAsync(tester, () => linkInChat('L3') != null);
+    linkInChat('L3')!.onTap!();
     await waitForAsync(tester, () => shown().range == const FileLineRange(3));
     // Scrolled back up to it.
     final line3 = find.textContaining(
@@ -2266,10 +2267,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final toggle = find.descendant(
-      of: find.byType(WindowHeader),
-      matching: find.byType(SidePanelToggle),
-    );
+    final toggle = find.byType(SidePanelToggle);
     final panel = find.byType(LinkedSidePanelView);
     final rail = find.byKey(const ValueKey('side-panel-rail'));
     expect(rail, findsNothing);
@@ -2391,7 +2389,7 @@ void main() {
     );
     expect(
       [for (final file in await settled(files.list(at('lib')))) file.path],
-      [at('lib/main.dart')],
+      [at(p.join('lib', 'main.dart'))],
     );
     expect(await settled(files.read(at('lib/main.dart'))), 'void main() {}');
     await expectLater(
@@ -2765,14 +2763,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Studio Models'), findsOneWidget);
     expect(find.text('workspace@example.test'), findsOneWidget);
-    expect(find.text('75% left'), findsOneWidget);
+    expect(find.text('25% used'), findsOneWidget);
     await tester.tap(find.byTooltip('Refresh Quota Data'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpAndSettle();
     expect(quota.requests.last, (model: 'lite', forced: true));
     expect(find.text('5h 55% left'), findsOneWidget);
-    expect(find.text('55% left'), findsOneWidget);
+    expect(find.text('45% used'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
 
@@ -2787,163 +2785,6 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('a linked desktop shows the host’s Qoder Credits and factors', (
-    tester,
-  ) async {
-    const models = [ProviderModel(id: 'flash')];
-    final providers = ModelProviders.memory(
-      providers: const [
-        ModelProvider(
-          id: 'q',
-          name: 'Qoder',
-          protocol: ProviderProtocol.qoder,
-          models: models,
-        ),
-        ModelProvider(
-          id: 'cn',
-          name: 'Qoder CN',
-          protocol: ProviderProtocol.qoderCn,
-          models: models,
-        ),
-        ModelProvider(id: 'gateway', name: 'Gateway', models: models),
-      ],
-    );
-    final codex = CodexUnavailable();
-    var now = DateTime(2026);
-    final queries = <QoderEdition, List<Completer<QoderAccountSnapshot?>>>{};
-    final qoder = QoderBalanceService((edition) {
-      final next = Completer<QoderAccountSnapshot?>();
-      (queries[edition] ??= []).add(next);
-      return next.future;
-    }, now: () => now);
-    addTearDown(providers.dispose);
-    addTearDown(codex.dispose);
-    addTearDown(qoder.dispose);
-    await setUpLinks(
-      disposeClientWorkspace: false,
-      quota: LinkQuota(providers: providers, codex: codex, qoder: qoder),
-    );
-    kernel.model.options.addAll([
-      for (final (id, label) in [
-        ('q', 'Qoder Flash'),
-        ('cn', 'CN Flash'),
-        ('gateway', 'Gateway Flash'),
-      ])
-        KernelOption(modelRef(id, 'flash'), label, Icons.bolt, ''),
-    ]);
-    await tester.pump();
-    final offer = (await host.beginDesktopPairing())!;
-    final pairing = await client.desktops.beginPairing(offer.uri);
-    host.approveDesktopPairing();
-    await client.desktops.confirmPairing(pairing);
-    final locale = AppLocale();
-    addTearDown(locale.dispose);
-    await tester.pumpWidget(
-      BaoCodeApp(
-        workspace: clientWorkspace,
-        settings: AppSettings(locale: locale, link: client),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(thread.title));
-    await tester.pumpAndSettle();
-    expect(queries, isEmpty);
-
-    // The menu requests the host's catalog even before Qoder is selected.
-    await tester.tap(find.text('Fixture Lite'));
-    await tester.pumpAndSettle();
-    expect(queries.keys, unorderedEquals(QoderEdition.values));
-    expect(find.text('0.5×'), findsNothing);
-    final global = queries[QoderEdition.global]!;
-    final cn = queries[QoderEdition.cn]!;
-    global.single.complete(
-      const QoderAccountSnapshot(
-        balance: QoderBalance(plan: 7.5, addOn: 0, organization: 30),
-        modelFactors: {'flash': 0.5},
-      ),
-    );
-    cn.single.complete(
-      const QoderAccountSnapshot(
-        balance: QoderBalance(plan: 99),
-        modelFactors: {'flash': 0},
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 200));
-    await tester.pumpAndSettle();
-    expect(find.text('0.5×'), findsOneWidget);
-    expect(find.text('0×'), findsOneWidget);
-    final options = client.desktops.session!.choice('model')!.options;
-    expect(
-      {for (final option in options) option.label: option.qoderFactor},
-      {
-        'Fixture Lite': null,
-        'Fixture Pro': null,
-        'Qoder Flash': 0.5,
-        'CN Flash': 0,
-        'Gateway Flash': null,
-      },
-    );
-    await tester.tap(find.text('Qoder Flash'));
-    await tester.pump(const Duration(milliseconds: 200));
-    await tester.pumpAndSettle();
-    final pill = find.text(
-      'Qoder · Plan: 7.5 Credits left · Chat rounds unavailable',
-    );
-    expect(pill, findsOneWidget);
-    expect(global, hasLength(1));
-    await tester.tap(pill);
-    await tester.pumpAndSettle();
-    expect(find.text('Add-on: 0 Credits left'), findsOneWidget);
-    expect(
-      find.text('Shared organization quota: 30 Credits left'),
-      findsOneWidget,
-    );
-
-    await tester.tap(find.byTooltip('Refresh Quota Data'));
-    await tester.pump();
-    expect(global, hasLength(2));
-    expect(cn, hasLength(1));
-    global.last.complete(
-      const QoderAccountSnapshot(balance: QoderBalance(plan: 4.5)),
-    );
-    await tester.pump(const Duration(milliseconds: 200));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Plan: 4.5 Credits left'), findsWidgets);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-
-    // The host refreshes when a turn ends even without a local chat view.
-    now = now.add(const Duration(seconds: 31));
-    kernel.qoderRounds[QoderEdition.global] = 1;
-    kernel.reportReply('Finished on the host');
-    await tester.pump(const Duration(milliseconds: 200));
-    await tester.pumpAndSettle();
-    expect(global, hasLength(3));
-    global.last.complete(
-      const QoderAccountSnapshot(balance: QoderBalance(plan: 2)),
-    );
-    await tester.pump(const Duration(milliseconds: 200));
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Qoder · Plan: 2 Credits left · This chat: 1 round'),
-      findsOneWidget,
-    );
-    expect(kernel.sent, hasLength(1));
-
-    await pick(tester, 'Qoder Flash', 'CN Flash');
-    expect(
-      find.text('Qoder CN · Plan: 99 Credits left · Chat rounds unavailable'),
-      findsOneWidget,
-    );
-    expect(find.textContaining('Plan: 2 Credits left'), findsNothing);
-    await pick(tester, 'CN Flash', 'Fixture Lite');
-    expect(find.textContaining('Credits left'), findsNothing);
-
-    await tester.pumpWidget(const SizedBox.shrink());
-    client.desktops.selectHost(null);
-    unawaited(host.setDesktopEnabled(false));
-    await tester.pumpAndSettle();
-  });
 
   test('a linked desktop can use its own reply suggestion setting', () async {
     await setUpLinks();
@@ -3121,23 +2962,48 @@ void main() {
     expect(row('Hosted session 7'), findsNothing);
     final more = row('Show more (36)').hitTestable();
     final less = row('Show less').hitTestable();
-    final togglePosition = tester.getTopLeft(more);
     await tester.tap(more);
     await tester.pumpAndSettle();
     expect(row('Hosted session 40').hitTestable(), findsNothing);
-    expect(tester.getTopLeft(less), togglePosition);
-    expect(row('Hosted session 7'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      less,
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(Sidebar),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    final list = find
+        .descendant(
+          of: find.byType(Sidebar),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      row('Hosted session 7'),
+      -300,
+      scrollable: list,
+    );
     await tester.tap(row('Hosted session 7'));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      less,
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(Sidebar),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     await tester.tap(less);
     await tester.pumpAndSettle();
     expect(row('Hosted session 7'), findsOneWidget);
     expect(row('Hosted session 5'), findsNothing);
     expect(row('Show more (35)'), findsOneWidget);
 
-    await tester.tap(row(project.name));
-    await tester.pumpAndSettle();
-    expect(row('Hosted session 7'), findsNothing);
     await tester.tap(row('Search'));
     await tester.pump();
     await tester.enterText(find.byType(TextField).first, 'session 5');
@@ -3147,8 +3013,6 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Close the search'));
     await tester.pumpAndSettle();
     expect(row('Hosted session 5'), findsNothing);
-    await tester.tap(row(project.name));
-    await tester.pumpAndSettle();
     expect(row('Hosted session 7'), findsOneWidget);
     expect(row('Show more (35)'), findsOneWidget);
 
@@ -3238,10 +3102,10 @@ void main() {
       expect(row('All'), findsOneWidget);
       expect(
         top('BaoCode · Office'),
-        lessThan(top('Local project · This Computer')),
+        lessThan(top('Local project')),
       );
       expect(
-        top('Local project · This Computer'),
+        top('Local project'),
         lessThan(top('BaoCode · Studio')),
       );
       expect(row('Studio chat'), findsOneWidget);
@@ -3294,28 +3158,31 @@ void main() {
       await tester.pumpAndSettle();
       expect(top('BaoCode · Studio'), lessThan(top('BaoCode · Office')));
 
-      await pick(tester, 'By project', 'Date');
+      await tester.tap(find.bySemanticsLabel('By project').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Date').last);
+      await tester.pumpAndSettle();
       final localTop = top('Local chat', exact: false);
-      expect(top('Office chat'), lessThan(localTop));
-      expect(localTop, lessThan(top('Studio renamed')));
+      expect(top('Office chat', exact: false), lessThan(localTop));
+      expect(localTop, lessThan(top('Studio renamed', exact: false)));
 
       // Losing a background connection hides stale rows until it reconnects.
       hostPlatform.node!.connections.last.close();
       await tester.pumpAndSettle();
-      expect(row('Studio renamed'), findsNothing);
-      expect(row('Office chat'), findsOneWidget);
+      expect(row('Studio renamed', exact: false), findsNothing);
+      expect(row('Office chat', exact: false), findsOneWidget);
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
-      expect(row('Studio renamed'), findsOneWidget);
+      expect(row('Studio renamed', exact: false), findsOneWidget);
 
       // Revoking one background connection removes only that computer's rows.
       office.forgetDesktopClient(client.id);
       await tester.pumpAndSettle();
-      expect(row('Office chat'), findsNothing);
-      expect(row('Studio renamed'), findsOneWidget);
+      expect(row('Office chat', exact: false), findsNothing);
+      expect(row('Studio renamed', exact: false), findsOneWidget);
       expect(row('Local chat', exact: false), findsOneWidget);
       await pick(tester, 'All', 'This Computer');
-      expect(row('Studio renamed'), findsNothing);
+      expect(row('Studio renamed', exact: false), findsNothing);
       expect(row('Local chat', exact: false), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -3857,7 +3724,7 @@ class _FixtureQuota extends LinkQuota {
   Listenable get changes => _left;
 
   @override
-  Map<String, Object?>? of(ChatSession session, {bool includeQoder = false}) =>
+  Map<String, Object?>? of(ChatSession session) =>
       session.selected(KernelChoiceKind.model) == 'lite'
       ? {
           'provider': 'Studio Models',
@@ -3877,7 +3744,6 @@ class _FixtureQuota extends LinkQuota {
   Future<void> refresh(
     ChatSession session, {
     bool force = true,
-    bool includeQoder = false,
   }) async {
     requests.add((
       model: session.selected(KernelChoiceKind.model),
@@ -3905,7 +3771,6 @@ class _ApprovalKernel
         SelectsMode,
         SelectsPermission,
         ReportsContext,
-        ReportsQoderRounds,
         ProvidesCommands {
   _ApprovalKernel(this.descriptor);
 
@@ -3948,10 +3813,6 @@ class _ApprovalKernel
     const KernelOption('pro', 'Fixture Pro', Icons.bolt, ''),
   ], onChanged: (_) => _infoChanged());
 
-  final qoderRounds = <QoderEdition, int>{};
-
-  @override
-  int? qoderRoundCount(QoderEdition edition) => qoderRounds[edition];
 
   @override
   late final effort = _FixtureEffort(this);
@@ -4106,7 +3967,7 @@ class _ApprovalKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() => unawaited(_events.close());

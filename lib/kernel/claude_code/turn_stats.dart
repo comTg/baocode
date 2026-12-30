@@ -29,7 +29,6 @@ abstract class TurnStats {
         'outputTokens': ?usage.outputTokens,
         'tokensPerSecond': ?usage.tokensPerSecond,
         'costUsd': ?usage.costUsd,
-        'qoderCredits': ?usage.qoderCredits,
       },
     });
   }
@@ -54,22 +53,16 @@ abstract class TurnStats {
         final output = count('outputTokens');
         final speed = (json['tokensPerSecond'] as num?)?.toDouble();
         final cost = (json['costUsd'] as num?)?.toDouble();
-        final credits = (json['qoderCredits'] as num?)?.toDouble();
         records[turn] = (
           worked: Duration(milliseconds: ms),
           usage:
-              input == null &&
-                  output == null &&
-                  speed == null &&
-                  cost == null &&
-                  credits == null
+              input == null && output == null && speed == null && cost == null
               ? null
               : TurnUsage(
                   inputTokens: input,
                   outputTokens: output,
                   tokensPerSecond: speed,
                   costUsd: cost,
-                  qoderCredits: credits,
                 ),
         );
       }

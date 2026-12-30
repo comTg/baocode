@@ -1,8 +1,12 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
 import '../side_panel/file_open.dart';
 import 'hover_builder.dart';
@@ -68,8 +72,17 @@ class PlanCard extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: open,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.ghost,
+          scale: SpecularScale.compact,
+          hovered: hovered,
+          enabled: open != null,
+          padding: EdgeInsets.symmetric(
+            horizontal: ThemeSurfaceStyle.current != null && open != null
+                ? 6
+                : 0,
+            vertical: 3,
+          ),
           child: Row(
             children: [
               Icon(
@@ -117,28 +130,13 @@ class PlanCard extends StatelessWidget {
     final l10n = context.l10n;
     final text = _body(item);
     // Put to the user: started from here, with the model picked.
-    final session = item.status == PlanStatus.awaiting
+    final starter = item.status == PlanStatus.awaiting
         ? PlanStartScope.maybeOf(context)
         : null;
     return HoverBuilder(
       cursor: open == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) => AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
-        decoration: BoxDecoration(
-          // Hovered, half a list row's hover over it: the whole of it is
-          // heavy on a card this big.
-          color: hovered
-              ? Color.alphaBlend(
-                  AppColors.hover.withValues(alpha: AppColors.hover.a * 0.5),
-                  AppColors.surface,
-                )
-              : AppColors.surface,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.partBorder),
-        ),
-        child: Column(
+      builder: (context, hovered) {
+        final content = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             GestureDetector(
@@ -146,15 +144,36 @@ class PlanCard extends StatelessWidget {
               onTap: open,
               child: _content(l10n, text),
             ),
-            if (session != null)
-              PlanStartBar(
-                session: session,
+            if (starter != null)
+              starter.bar(
                 path: item.path,
                 padding: const EdgeInsets.only(top: 10),
               ),
           ],
-        ),
-      ),
+        );
+        return OpticalHoverRim.card(
+          scale: SpecularScale.compact,
+          borderRadius: BorderRadius.circular(10),
+          enabled: open != null,
+          hovered: hovered && open != null,
+          showInnerTopHighlight: true,
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+          fallbackDecoration: BoxDecoration(
+            // Hovered, half a list row's hover over it: the whole of it is
+            // heavy on a card this big.
+            color: hovered
+                ? Color.alphaBlend(
+                    AppColors.hover.withValues(alpha: AppColors.hover.a * 0.5),
+                    AppColors.surface,
+                  )
+                : AppColors.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.partBorder),
+          ),
+          child: content,
+        );
+      },
     );
   }
 
@@ -264,13 +283,29 @@ class _RenderFadedBody extends RenderProxyBox {
 
   bool _overflows = false;
   final _maskLayer = LayerHandle<ShaderMaskLayer>();
+  ui.Shader? _cachedShader;
+  Rect? _cachedFadeRect;
+
+  void _releaseShader() {
+    retireShader(_cachedShader);
+    _cachedShader = null;
+    _cachedFadeRect = null;
+  }
 
   @override
   bool get alwaysNeedsCompositing => _overflows;
 
   @override
+  void detach() {
+    _maskLayer.layer = null;
+    _releaseShader();
+    super.detach();
+  }
+
+  @override
   void dispose() {
     _maskLayer.layer = null;
+    _releaseShader();
     super.dispose();
   }
 
@@ -296,6 +331,7 @@ class _RenderFadedBody extends RenderProxyBox {
     final child = this.child!;
     if (!_overflows) {
       _maskLayer.layer = null;
+      _releaseShader();
       context.paintChild(child, offset);
       return;
     }
@@ -305,17 +341,13 @@ class _RenderFadedBody extends RenderProxyBox {
       size.width,
       size.height - _fadeOffset,
     );
-    final samples = easedFade().toList().reversed;
+    if (_cachedShader == null || _cachedFadeRect != fade) {
+      _releaseShader();
+      _cachedFadeRect = fade;
+      _cachedShader = createBottomFadeShader(fade);
+    }
     _maskLayer.layer = (_maskLayer.layer ?? ShaderMaskLayer())
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          for (final (_, opacity) in samples)
-            Color.fromRGBO(255, 255, 255, opacity),
-        ],
-        stops: [for (final (t, _) in samples) 1 - t],
-      ).createShader(fade)
+      ..shader = _cachedShader
       ..maskRect = offset & size
       ..blendMode = BlendMode.dstIn;
     context.pushLayer(

@@ -156,6 +156,34 @@ Future<(Process, String)> startRelay(String binary) async {
   throw StateError('relay did not start');
 }
 
+class _StubIpv6Address implements InternetAddress {
+  const _StubIpv6Address(this.address);
+
+  @override
+  final String address;
+
+  @override
+  String get host => address;
+
+  @override
+  InternetAddressType get type => InternetAddressType.IPv6;
+
+  @override
+  bool get isLinkLocal => true;
+
+  @override
+  bool get isLoopback => false;
+
+  @override
+  bool get isMulticast => false;
+
+  @override
+  Uint8List get rawAddress => Uint8List(16);
+
+  @override
+  Future<InternetAddress> reverse() async => this;
+}
+
 void main() {
   test('the node is the identity, on the network', () async {
     final identity = LinkIdentity.generate();
@@ -190,19 +218,20 @@ void main() {
         ],
         hasRelays: true,
         timeout: const Duration(seconds: 12),
-        lookupHost:
-            (host, {InternetAddressType type = InternetAddressType.any}) async {
-              expect(type, InternetAddressType.any);
-              if (host == 'home.example.com') {
-                return [
-                  InternetAddress('203.0.113.7'),
-                  InternetAddress('fe80::1%en0'),
-                  InternetAddress('2001:db8::7'),
-                  InternetAddress('203.0.113.7'),
-                ];
-              }
-              throw const SocketException('NXDOMAIN');
-            },
+        lookupHost: (host, {InternetAddressType type = InternetAddressType.any}) async {
+          expect(type, InternetAddressType.any);
+          if (host == 'home.example.com') {
+            return [
+              InternetAddress('203.0.113.7'),
+              // Use a stub rather than InternetAddress('fe80::1%en0') so
+              // the test does not fail on Linux hosts lacking interface en0.
+              const _StubIpv6Address('fe80::1%en0'),
+              InternetAddress('2001:db8::7'),
+              InternetAddress('203.0.113.7'),
+            ];
+          }
+          throw const SocketException('NXDOMAIN');
+        },
       );
       expect(result, const [
         '192.168.1.5:47100',
@@ -417,6 +446,49 @@ void main() {
       await serverPeer.done;
     },
   );
+
+  test('connectNegotiated wraps IrohException from ALPN handshake mismatch as LinkClosedException', () async {
+    final incompatibleId = LinkIdentity.generate();
+    final incompatibleNode = await IrohLinkNode.bind(
+      identity: incompatibleId,
+      relays: const [],
+      alpn: 'baocode/other/99',
+      accept: true,
+      portmap: false,
+    );
+    final clientNode = await IrohLinkNode.bindDual(
+      identity: LinkIdentity.generate(),
+      relays: const [],
+      accept: false,
+      portmap: false,
+    );
+    addTearDown(() async {
+      await clientNode.close();
+      await incompatibleNode.close();
+    });
+
+    final info = await incompatibleNode.info();
+    final address = LinkAddress(incompatibleId.id, addrs: loopback(info));
+
+    await expectLater(
+      clientNode.connectNegotiated(
+        address,
+        timeout: const Duration(seconds: 5),
+      ),
+      throwsA(
+        isA<LinkClosedException>().having(
+          (e) => e.reason.toLowerCase(),
+          'reason',
+          anyOf(
+            contains('120'),
+            contains('protocol'),
+            contains('handshake'),
+            contains('alpn'),
+          ),
+        ),
+      ),
+    );
+  });
 
   final relay = Platform.environment['BAOCODE_RELAY'];
   group(

@@ -455,6 +455,7 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       _syncWorkspace();
       // Read for this launch as well, as below.
       await host.setMainShownAtLaunch(false);
+      _mainShownNext = false;
       return;
     }
     if (request == LaunchRequest.agent ||
@@ -544,6 +545,7 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
     if (_waiting) {
       await host.hide(chat.viewId);
       await host.setMainShownAtLaunch(launch.chatShown);
+      _mainShownNext = launch.chatShown;
       // No tray icon to open it from after all: as at any launch.
       if (!_waiting || await _ensureTray()) return;
       _waiting = false;
@@ -804,9 +806,35 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       return;
     }
     final folders = <CodeTarget>[], files = <CodeTarget>[];
+    var rejectedRemote = false;
     for (final path in args.paths) {
       final target = await _located(path);
-      (await _isDirectory(target.path) ? folders : files).add(target);
+      if (RemoteLocation.isRemote(target.path)) {
+        // A local launcher may reopen a remote project only when BaoCode has
+        // already saved it. Never let an arbitrary request start an SSH
+        // connection to a host or folder the user did not choose in BaoCode.
+        if (workspace.isSavedVisibleRemoteProject(target.path)) {
+          folders.add(target);
+        } else if (workspace.isSavedVisibleRemoteFile(target.path)) {
+          files.add(target);
+        } else {
+          rejectedRemote = true;
+        }
+        continue;
+      }
+      if (await _isDirectory(target.path)) {
+        folders.add(target);
+      } else {
+        files.add(target.asLocal());
+      }
+    }
+    // Do not turn a rejected remote request into an empty IDE window. Local
+    // targets in a mixed request still open normally. If the app was started
+    // solely for this request and no window is shown yet, show the chat window
+    // instead of leaving the app windowless.
+    if (rejectedRemote && folders.isEmpty && files.isEmpty) {
+      if (_started && !_mru.any((window) => window.shown)) showChat();
+      return;
     }
     await _openCode(args, folders, files);
   }
@@ -1079,7 +1107,7 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       }
       await openFiles([
         for (final file in files)
-          if (!file.directory) CodeTarget(file.path),
+          if (!file.directory) CodeTarget(file.path, local: true),
       ], from: window != null && window.isIde ? window : null);
     }());
     return true;
@@ -1298,9 +1326,8 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
   /// files of all windows asked about at once, then (as before windows)
   /// whether to quit with agents or terminals at work; asked in the window
   /// in front, shown for it (the app may be in the tray). With nothing at
-  /// work, the Quit (the tray's, the last window's close button) is enough;
-  /// but not with [scheduled] tasks to run, which only do while the app is.
-  Future<bool> confirmQuit({int scheduled = 0}) async {
+  /// work, the Quit (the tray's, the last window's close button) is enough.
+  Future<bool> confirmQuit() async {
     final windows = [..._ide, chat];
     if (!await _confirmUnsaved(windows)) return false;
     final working =
@@ -1318,17 +1345,12 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
         );
     // What runs on remote hosts ends with their servers.
     final remote = RemoteClaudeTransport.running + RemotePtyAdapter.open;
-    if (!working && remote == 0 && scheduled == 0) return true;
+    if (!working && remote == 0) return true;
     final asker = active.delegate?.windowContext != null ? active : chat;
     final context = asker.delegate?.windowContext;
     if (context == null || !context.mounted) return true;
     if (_started) _focus(asker);
-    return QuitConfirmation.confirm(
-      context,
-      working: working,
-      remote: remote,
-      scheduled: scheduled,
-    );
+    return QuitConfirmation.confirm(context, remote: remote);
   }
 
   // --- The system's events -----------------------------------------------------

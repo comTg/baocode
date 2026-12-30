@@ -6,6 +6,7 @@ import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
 import '../../ide/ide_menu.dart';
 import '../../ide/ide_spinning.dart';
+import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../l10n/l10n.dart';
 import '../../models/model_icons.dart';
 import '../../settings/pages/settings_dropdown.dart';
@@ -22,6 +23,7 @@ import 'usage_charts.dart';
 import 'usage_context.dart';
 import 'usage_filters.dart';
 import 'usage_prices_card.dart';
+import 'usage_plugin_accounts_section.dart';
 import 'usage_quota_section.dart';
 import 'usage_sections.dart';
 import 'usage_style.dart';
@@ -84,6 +86,16 @@ String usageSessionLabel(
   if (thread != null) return thread.localizedTitle(context.l10n);
   if (kept == 'New Chat') return context.l10n.agentUntitled;
   if (kept != null && kept.isNotEmpty) return kept;
+  if (session.startsWith('plugin:')) {
+    final pluginId = session.substring('plugin:'.length);
+    final plugin = KernelPluginManager.current?.installed
+        .where((p) => p.id == pluginId)
+        .firstOrNull;
+    if (plugin != null && plugin.manifest.label.isNotEmpty) {
+      return plugin.manifest.label;
+    }
+    return session;
+  }
   return session.length > 8 ? session.substring(0, 8) : session;
 }
 
@@ -145,9 +157,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   @override
   void initState() {
     super.initState();
-    _ledger
-      ..addListener(_changed)
-      ..holdDays(this);
+    _ledger.addListener(_changed);
     _settingsVersion = _ledger.settingsVersion;
     UsagePrices.current.addListener(_repriced);
     unawaited(_load());
@@ -157,12 +167,8 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   void didUpdateWidget(UsageSettingsPage old) {
     super.didUpdateWidget(old);
     if (old.ledger != widget.ledger) {
-      (old.ledger ?? UsageLedger.current)
-        ..removeListener(_changed)
-        ..releaseDays(this);
-      _ledger
-        ..addListener(_changed)
-        ..holdDays(this);
+      (old.ledger ?? UsageLedger.current).removeListener(_changed);
+      _ledger.addListener(_changed);
       _settingsVersion = _ledger.settingsVersion;
       unawaited(_load());
     }
@@ -172,9 +178,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   void dispose() {
     _resetTimer?.cancel();
     _reload?.cancel();
-    _ledger
-      ..removeListener(_changed)
-      ..releaseDays(this);
+    _ledger.removeListener(_changed);
     UsagePrices.current.removeListener(_repriced);
     super.dispose();
   }
@@ -398,7 +402,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
         UsageIconButton(
           icon: Codicons.refresh,
           tooltip: l10n.ustatRefresh,
-          onPressed: () => unawaited(_load()),
+          onPressed: _load,
         ),
       ],
       children: [
@@ -485,6 +489,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
       UsageOverview(summary: summary),
       UsageTimeSection(summary: summary, height: 160, onPickBucket: _pin),
       if (_quota case final quota?) UsageQuotaSection(quota: quota),
+      const UsagePluginAccountsSection(),
       UsageColumns(
         children: [
           UsageRankCard(
@@ -702,7 +707,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
               description: l10n.ustatTraceDescription,
               value: ledger.trace,
               onChanged: (on) => unawaited(
-                ledger.save(UsageLedger.traceKey, on ? true : null),
+                ledger.save(UsageLedger.traceKey, on ? null : false),
               ),
             ),
             SettingsRow(

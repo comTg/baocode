@@ -60,32 +60,16 @@ class JsonRpcPeer {
         'Connection closed${_closedWith == null ? '' : ': $_closedWith'}',
       );
     }
-    cancel?.check();
     final id = _nextId++;
     final completer = Completer<Map<String, Object?>>();
     _pending[id] = completer;
-    // A transport can report a disconnect before its send future settles.
-    completer.future.ignore();
-    void notifyCancelled() {
-      unawaited(
-        notify('notifications/cancelled', {
-          'requestId': id,
-          'reason': cancel!.reason,
-        }).catchError((_) {}),
-      );
-    }
-
     try {
-      final sending = _send({
+      await _send({
         'jsonrpc': '2.0',
         'id': id,
         'method': method,
         'params': ?params,
       });
-      await (cancel?.guard(sending) ?? sending);
-    } on Cancelled {
-      if (_pending.remove(id) != null) notifyCancelled();
-      rethrow;
     } on Object {
       _pending.remove(id);
       rethrow;
@@ -111,7 +95,12 @@ class JsonRpcPeer {
       unawaited(
         cancel.whenCancelled.then((_) {
           if (_pending.remove(id) case final pending?) {
-            notifyCancelled();
+            unawaited(
+              notify('notifications/cancelled', {
+                'requestId': id,
+                'reason': cancel.reason,
+              }).catchError((_) {}),
+            );
             if (!pending.isCompleted) {
               pending.completeError(Cancelled(cancel.reason));
             }

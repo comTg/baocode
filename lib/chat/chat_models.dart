@@ -64,15 +64,15 @@ class UserMessageItem extends ChatItem {
   final bool stopped;
 
   UserMessageItem copyWith({
-    String? text,
+    bool? queued,
     bool? held,
     Duration? worked,
     TurnUsage? usage,
     bool? stopped,
     DateTime? finishedAt,
   }) => UserMessageItem(
-    text: text ?? this.text,
-    queued: queued,
+    text: text,
+    queued: queued ?? this.queued,
     held: held ?? this.held,
     images: images,
     worked: worked ?? this.worked,
@@ -90,17 +90,33 @@ class TurnUsage {
   const TurnUsage({
     this.inputTokens,
     this.outputTokens,
+    this.cacheReadTokens,
+    this.cacheCreationTokens,
+    this.reasoningTokens,
+    this._totalTokens,
     this.tokensPerSecond,
     this.costUsd,
-    this.qoderCredits,
+    this.model,
   });
 
   /// Tokens the model read, all its requests together, the prompt cache's
-  /// among them.
+  /// among them (or uncached input alone when [cacheReadTokens] /
+  /// [cacheCreationTokens] are reported separately by a plugin).
   final int? inputTokens;
 
-  /// Tokens it wrote, all its requests together.
+  /// Tokens it wrote, all its requests together (including [reasoningTokens]).
   final int? outputTokens;
+
+  /// Prompt tokens read from the cache, when reported separately.
+  final int? cacheReadTokens;
+
+  /// Prompt tokens written to the cache, when reported separately.
+  final int? cacheCreationTokens;
+
+  /// Of [outputTokens], the reasoning/thought tokens, when reported.
+  final int? reasoningTokens;
+
+  final int? _totalTokens;
 
   /// How fast it wrote, while it did.
   final double? tokensPerSecond;
@@ -108,32 +124,46 @@ class TurnUsage {
   /// What the turn cost, in dollars.
   final double? costUsd;
 
-  /// What Qoder reported the turn took in Credits, where it did.
-  final double? qoderCredits;
+  /// Model id that served the turn, when reported.
+  final String? model;
 
-  /// Read and written, when either is known.
-  int? get totalTokens => inputTokens == null && outputTokens == null
-      ? null
-      : (inputTokens ?? 0) + (outputTokens ?? 0);
+  /// Read and written, when any token count is known.
+  int? get totalTokens =>
+      _totalTokens ??
+      (inputTokens == null &&
+              outputTokens == null &&
+              cacheReadTokens == null &&
+              cacheCreationTokens == null
+          ? null
+          : (inputTokens ?? 0) +
+                (cacheReadTokens ?? 0) +
+                (cacheCreationTokens ?? 0) +
+                (outputTokens ?? 0));
+
+  static int? _sumInt(int? a, int? b) =>
+      a == null && b == null ? null : (a ?? 0) + (b ?? 0);
 
   /// Combines two usage summaries from sequential sub-turns of the same prompt.
   static TurnUsage? merge(TurnUsage? first, TurnUsage? second) {
     if (first == null) return second;
     if (second == null) return first;
     return TurnUsage(
-      inputTokens: first.inputTokens == null && second.inputTokens == null
+      inputTokens: _sumInt(first.inputTokens, second.inputTokens),
+      outputTokens: _sumInt(first.outputTokens, second.outputTokens),
+      cacheReadTokens: _sumInt(first.cacheReadTokens, second.cacheReadTokens),
+      cacheCreationTokens: _sumInt(
+        first.cacheCreationTokens,
+        second.cacheCreationTokens,
+      ),
+      reasoningTokens: _sumInt(first.reasoningTokens, second.reasoningTokens),
+      totalTokens: first._totalTokens == null && second._totalTokens == null
           ? null
-          : (first.inputTokens ?? 0) + (second.inputTokens ?? 0),
-      outputTokens: first.outputTokens == null && second.outputTokens == null
-          ? null
-          : (first.outputTokens ?? 0) + (second.outputTokens ?? 0),
+          : _sumInt(first.totalTokens, second.totalTokens),
       tokensPerSecond: second.tokensPerSecond ?? first.tokensPerSecond,
       costUsd: first.costUsd == null && second.costUsd == null
           ? null
           : (first.costUsd ?? 0) + (second.costUsd ?? 0),
-      qoderCredits: first.qoderCredits == null && second.qoderCredits == null
-          ? null
-          : (first.qoderCredits ?? 0) + (second.qoderCredits ?? 0),
+      model: second.model ?? first.model,
     );
   }
 }
@@ -176,8 +206,9 @@ class ImageAttachment {
   /// [PictureStore]).
   final PictureBytes picture;
 
-  /// [picture]'s, read from its file when they are not in memory: for what
-  /// uses them once. A widget shows it by a `PictureImage`.
+  /// [picture]'s, read from its file when they are not in memory (empty where
+  /// that is gone): for what uses them once. A widget shows it by a
+  /// `PictureImage`.
   Uint8List get bytes => picture.now;
 
   /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
@@ -595,13 +626,15 @@ class NoticeItem extends ChatItem {
 }
 
 /// Shown between turns when the conversation hands off context from one
-/// kernel runtime to another (e.g. Claude Code ↔ Antigravity ACP).
+/// kernel runtime to another (e.g. Claude Code ↔ Antigravity ACP), or switches
+/// accounts within the same kernel (e.g. Antigravity SSH account switch).
 class KernelSwitchItem extends ChatItem {
   const KernelSwitchItem({
     required this.fromKernel,
     required this.toKernel,
     this.fromName,
     this.toName,
+    this.account,
   });
 
   /// Stable identifier of the kernel handing off (e.g. `'claude-code'`).
@@ -614,6 +647,14 @@ class KernelSwitchItem extends ChatItem {
   /// endpoint registry.
   final String? fromName;
   final String? toName;
+
+  /// Masked account identifier (e.g. `al***th@gmail.com`) when this item marks
+  /// an account switch within the same kernel.
+  final String? account;
+
+  /// Whether this item marks an account switch within the same kernel rather
+  /// than a cross-kernel handoff.
+  bool get isAccountSwitch => fromKernel == toKernel;
 }
 
 /// A compaction: why, and how far the context came down.

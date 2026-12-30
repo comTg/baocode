@@ -496,7 +496,11 @@ class StashStore extends ChangeNotifier {
         try {
           await disk.writeMeta(meta);
         } on Object {
-          await disk.write(kept.id, originals[kept.id]!);
+          try {
+            await disk.write(kept.id, originals[kept.id]!);
+          } on Object {
+            // Preserve the original failure and still discard copied assets.
+          }
           rethrow;
         }
       });
@@ -514,7 +518,11 @@ class StashStore extends ChangeNotifier {
     }
     notifyListeners();
     for (final note in others) {
-      await disk.delete(note.id);
+      try {
+        await disk.delete(note.id);
+      } on Exception {
+        // The redirect is already saved; keep cleaning up the remaining sources.
+      }
     }
     return kept;
   }

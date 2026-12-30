@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_column.dart';
 import 'package:baocode/chat/chat_feed.dart';
@@ -9,10 +10,12 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/composer/composer_files.dart';
+import 'package:baocode/chat/marked_message_hue.dart';
 import 'package:baocode/chat/widgets/assistant_text.dart';
 import 'package:baocode/chat/widgets/chat_minimap.dart';
 import 'package:baocode/chat/widgets/hover_scrollbar.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
+import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/ui_zoom.dart';
 
@@ -639,5 +642,218 @@ void main() {
     await tester.sendEventToBinding(pointer.scroll(const Offset(0, -300)));
     await tester.pumpAndSettle();
     expect(position.pixels, lessThan(before));
+  });
+
+  testWidgets('opening and closing the inline message layer keeps the minimap '
+      'mounted under the rail with zero jump', (tester) async {
+    const rail = Rect.fromLTWH(900 - 48, 12, 36, 130);
+    await _pump(
+      tester,
+      _Feed(_conversation(30)),
+      width: 900,
+      maxWidth: 1200,
+      side: ChatMinimapSide.right,
+      inset: (left: 0, right: 56, rail: rail),
+    );
+    final beforeState = tester.state(find.byType(ChatMinimap));
+    final beforeTrack = _track(tester);
+    expect(beforeTrack.top, moreOrLessEquals(rail.bottom + 10));
+    expect(beforeTrack.center.dx, moreOrLessEquals(rail.center.dx));
+
+    // Tap a visible user message bubble to open _buildEditorLayer.
+    final bubbleText = find
+        .descendant(
+          of: find.byType(UserMessageBubble),
+          matching: find.textContaining('问题 29'),
+        )
+        .first;
+    await tester.tap(bubbleText);
+    await tester.pump();
+    expect(find.byType(UserMessageViewer), findsOneWidget);
+    expect(tester.state(find.byType(ChatMinimap)), same(beforeState));
+    expect(_track(tester).top, moreOrLessEquals(beforeTrack.top));
+    expect(_track(tester).center.dx, moreOrLessEquals(beforeTrack.center.dx));
+
+    await tester.pumpAndSettle();
+    expect(find.byType(UserMessageViewer), findsOneWidget);
+    expect(tester.state(find.byType(ChatMinimap)), same(beforeState));
+    expect(_track(tester).top, moreOrLessEquals(beforeTrack.top));
+
+    // Close the inline message layer and check the very first frame too.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(tester.state(find.byType(ChatMinimap)), same(beforeState));
+    expect(_track(tester).top, moreOrLessEquals(beforeTrack.top));
+    expect(_track(tester).center.dx, moreOrLessEquals(beforeTrack.center.dx));
+    await tester.pumpAndSettle();
+    expect(find.byType(UserMessageViewer), findsNothing);
+    expect(tester.state(find.byType(ChatMinimap)), same(beforeState));
+    expect(_track(tester).top, moreOrLessEquals(beforeTrack.top));
+  });
+
+  testWidgets('switching between long conversations under a rail places the '
+      'minimap under the rail on its very first frame', (tester) async {
+    const railRect = Rect.fromLTWH(900 - 48, 12, 36, 130);
+    tester.view.physicalSize = const Size(900, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    ChatMinimap.side.value = ChatMinimapSide.right;
+    addTearDown(() => ChatMinimap.side.value = ChatMinimap.defaultSide);
+
+    final rail = ChatRail();
+    addTearDown(rail.dispose);
+    final feedA = _Feed(_conversation(30));
+    final feedB = _Feed(_conversation(30));
+    addTearDown(feedA.dispose);
+    addTearDown(feedB.dispose);
+    final current = ValueNotifier<ChatFeed>(feedA);
+    addTearDown(current.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Stack(
+            children: [
+              Positioned.fill(
+                child: ChatColumnInset(
+                  right: 56,
+                  rail: rail,
+                  child: ValueListenableBuilder<ChatFeed>(
+                    valueListenable: current,
+                    builder: (context, feed, _) => ChatHistoryView(
+                      feed: feed,
+                      maxContentWidth: 1200,
+                      minimap: true,
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 900 - railRect.right,
+                top: railRect.top,
+                width: railRect.width,
+                height: railRect.height,
+                child: ChatRailReport(rail: rail, child: const SizedBox()),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_track(tester).top, moreOrLessEquals(railRect.bottom + 10));
+
+    // Visit feedB so both feeds are known long, then switch back to feedA.
+    current.value = feedB;
+    await tester.pumpAndSettle();
+    expect(_track(tester).top, moreOrLessEquals(railRect.bottom + 10));
+
+    current.value = feedA;
+    await tester.pump();
+    // Very first frame after switching back: already positioned under the rail.
+    expect(_track(tester).top, moreOrLessEquals(railRect.bottom + 10));
+    expect(_track(tester).center.dx, moreOrLessEquals(railRect.center.dx));
+    expect(_opacity(tester), 1);
+  });
+
+  testWidgets('peek bookmark toggles marks, localizes labels, ignores pointer '
+      'while fading out, and repaints on hue change', (tester) async {
+    final items = _conversation(20);
+    final markedRows = <int>{};
+    final marks = ValueNotifier<int>(0);
+    addTearDown(marks.dispose);
+    addTearDown(() => MarkedMessageHue.current.value = MarkedMessageHue.split);
+    final moved = ChangeNotifier();
+    addTearDown(moved.dispose);
+
+    Widget buildApp(Locale locale) => MaterialApp(
+      theme: buildAppTheme(),
+      locale: locale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: SizedBox(
+          width: 900,
+          height: 600,
+          child: ChatMinimap(
+            rowCount: items.length,
+            rowAt: (i) => (
+              item: items[i],
+              shown: true,
+              foldLines: 0,
+              gap: i == 0 ? 0 : 12,
+            ),
+            span: () => (first: 0, firstAt: 0, last: 5, lastAt: 1),
+            moved: moved,
+            columnIn: (w) => (left: 120, width: 640),
+            long: true,
+            scrolling: () => false,
+            onSeek: (_, _) {},
+            onSeekEnd: () {},
+            marks: marks,
+            marked: (row, _) => markedRows.contains(row),
+            onToggleMark: (row, _) {
+              if (!markedRows.remove(row)) markedRows.add(row);
+              marks.value++;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(buildApp(const Locale('en')));
+    await tester.pumpAndSettle();
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(400, 300));
+    await tester.pump();
+    // Move onto the minimap track (around x = 80, y = 40) to open the peek.
+    final minimap = tester.getRect(find.byType(ChatMinimap));
+    await mouse.moveTo(Offset(minimap.left + 84, minimap.top + 48));
+    await tester.pumpAndSettle();
+
+    final markButton = find.byIcon(Icons.bookmark_border_rounded);
+    expect(markButton, findsOneWidget);
+    expect(find.bySemanticsLabel('Mark for review'), findsOneWidget);
+
+    await tester.tap(markButton);
+    await tester.pumpAndSettle();
+    expect(markedRows, hasLength(1));
+    expect(find.byIcon(Icons.bookmark_rounded), findsOneWidget);
+    expect(find.bySemanticsLabel('Unmark'), findsOneWidget);
+
+    // Changing hue repaints the marked ribbon without throwing.
+    MarkedMessageHue.current.value = MarkedMessageHue.complementary;
+    await tester.pump();
+    expect(find.byIcon(Icons.bookmark_rounded), findsOneWidget);
+
+    // Verify zh and vi localizations.
+    await tester.pumpWidget(buildApp(const Locale('zh')));
+    await tester.pump();
+    expect(find.bySemanticsLabel('取消标记'), findsOneWidget);
+
+    await tester.pumpWidget(buildApp(const Locale('vi')));
+    await tester.pump();
+    expect(find.bySemanticsLabel('Bỏ đánh dấu'), findsOneWidget);
+
+    // Leave the minimap: after the 120ms grace period the peek begins fading
+    // out and must ignore pointer events immediately.
+    await mouse.moveTo(const Offset(800, 500));
+    await tester.pump(const Duration(milliseconds: 140));
+    await tester.pump(const Duration(milliseconds: 20));
+    final ignore = tester.widget<IgnorePointer>(
+      find
+          .ancestor(
+            of: find.byIcon(Icons.bookmark_rounded),
+            matching: find.byType(IgnorePointer),
+          )
+          .first,
+    );
+    expect(ignore.ignoring, isTrue);
+
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.bookmark_rounded), findsNothing);
+    await mouse.removePointer();
   });
 }

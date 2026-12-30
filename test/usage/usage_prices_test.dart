@@ -111,424 +111,6 @@ void main() {
     );
   });
 
-  test(
-    'Qoder actual Credits are priced in Credits, apart from token prices',
-    () async {
-      final prices = UsagePrices(
-        {
-          'qoder/gemini-3.8-flash': const ModelPrice(
-            input: 1000,
-            output: 1000,
-            currency: 'USD',
-          ),
-        },
-        const {'qoder': UpstreamRate(multiplier: 4, perCall: 5)},
-      );
-      const credits = 0.039638837942857136;
-      final call = UsageCall(
-        at: now,
-        duration: const Duration(seconds: 3),
-        status: 200,
-        provider: 'qoder',
-        providerName: 'Qoder CN ACP',
-        protocol: 'qoder',
-        model: 'gemini-3.8-flash',
-        session: 's1',
-        input: 1392,
-        output: 22,
-        cacheRead: 2304,
-        qoderCredits: credits,
-      );
-      final price = prices.priceOf(call)!;
-      expect(price.currency, 'Credits');
-      expect(price.perCall, closeTo(credits, 1e-15));
-      expect(price.input, 0);
-      expect(price.output, 0);
-      expect(price.cost(call), closeTo(credits, 1e-15));
-      // The synthetic Credits price is not saved in the price settings.
-      expect(prices.all.keys, ['qoder/gemini-3.8-flash']);
-      expect(prices.of('qoder', 'gemini-3.8-flash')?.currency, 'USD');
-      expect(UsagePrices.money(credits, 'Credits'), '0.0396 Credits');
-      expect(UsagePrices.money(1.5, 'Credits'), '1.50 Credits');
-      expect(UsagePrices.money(0.005, 'Credits'), '0.005000 Credits');
-      expect(UsagePrices.money(0.0042, 'CNY'), '¥0.0042');
-    },
-  );
-
-  test('Qoder Credits survive kept calls, copies and old records', () {
-    const credits = 0.039638837942857136;
-    final call = UsageCall(
-      at: now,
-      duration: const Duration(seconds: 3),
-      status: 200,
-      provider: 'qoder',
-      protocol: 'qoder',
-      model: 'gemini-3.8-flash',
-      session: 's1',
-      qoderCredits: credits,
-    );
-    final restored = UsageCall.decode(call.encode())!;
-    expect(restored.qoderCredits, closeTo(credits, 1e-15));
-    expect(call.brief.qoderCredits, closeTo(credits, 1e-15));
-    expect(
-      call.labeled(sessionTitle: 'Chat').qoderCredits,
-      closeTo(credits, 1e-15),
-    );
-    expect(
-      call.withQuota(const {'seven_day': 0.2}, const {}).qoderCredits,
-      closeTo(credits, 1e-15),
-    );
-    final old = call.toJson()..remove('qc');
-    expect(
-      UsageCall.decode(
-        UsageCall(
-          at: now,
-          duration: const Duration(seconds: 3),
-          status: 200,
-          provider: 'qoder',
-          model: 'gemini-3.8-flash',
-        ).encode(),
-      )!.qoderCredits,
-      isNull,
-    );
-    expect(UsageCall.fromJson(old)!.qoderCredits, isNull);
-  });
-
-  test('reported zero Credits survive records and price as zero Credits, not '
-      'dollars', () {
-    final prices = UsagePrices({
-      'qoder/gemini-3.8-flash': const ModelPrice(
-        input: 1000,
-        output: 1000,
-        currency: 'USD',
-      ),
-    });
-    final call = UsageCall(
-      at: now,
-      duration: const Duration(seconds: 3),
-      status: 200,
-      provider: 'qoder',
-      providerName: 'Qoder CN ACP',
-      protocol: 'qoder',
-      model: 'gemini-3.8-flash',
-      session: 's1',
-      input: 100,
-      output: 20,
-      qoderCredits: 0,
-    );
-    expect(call.toJson()['qc'], 0);
-    final decoded = UsageCall.decode(call.encode())!;
-    expect(decoded.qoderCredits, 0);
-    expect(decoded.qoderCredits, isNotNull);
-    expect(call.brief.qoderCredits, 0);
-    expect(call.labeled(sessionTitle: 'Chat').qoderCredits, 0);
-    expect(call.withQuota(const {'seven_day': 0.2}, const {}).qoderCredits, 0);
-    final price = prices.priceOf(call)!;
-    expect(price.currency, 'Credits');
-    expect(price.perCall, 0);
-    expect(price.input, 0);
-    expect(price.output, 0);
-    expect(price.cost(call), 0);
-    // The configured USD price stays separate and is never picked for it.
-    expect(prices.of('qoder', 'gemini-3.8-flash')?.currency, 'USD');
-    final cost = prices.costOf([call]);
-    expect(cost.unpriced, 0);
-    expect(cost.byCurrency.keys, ['Credits']);
-    expect(cost.text, '0.00 Credits');
-    final summary = UsageSummary.of([call], const UsageFilter());
-    expect(summary.totals.cost.byCurrency['Credits'], 0);
-    expect(summary.totals.cost.text, '0.00 Credits');
-
-    final old = call.toJson()..remove('qc');
-    expect(UsageCall.fromJson(old)!.qoderCredits, isNull);
-  });
-
-  test('cancelled Qoder calls with reported Credits are charged those actual '
-      'Credits', () {
-    final prices = UsagePrices({
-      'qoder/gemini-3.8-flash': const ModelPrice(
-        input: 1000,
-        output: 1000,
-        currency: 'USD',
-      ),
-    });
-    const credits = 0.039638837942857136;
-    final cancelled = UsageCall(
-      at: now,
-      duration: const Duration(seconds: 3),
-      status: UsageCall.cancelledStatus,
-      provider: 'qoder',
-      protocol: 'qoder',
-      model: 'gemini-3.8-flash',
-      session: 's1',
-      input: 100,
-      output: 5,
-      qoderCredits: credits,
-    );
-    final price = prices.priceOf(cancelled)!;
-    expect(price.currency, 'Credits');
-    expect(price.cost(cancelled), closeTo(credits, 1e-15));
-    final cost = prices.costOf([cancelled]);
-    expect(cost.unpriced, 0);
-    expect(cost.text, '0.0396 Credits');
-    // Ordinary configured fees still skip cancelled calls.
-    const ordinary = ModelPrice(input: 0, output: 0, perCall: 5);
-    expect(ordinary.cost(cancelled), 0);
-  });
-
-  test(
-    'Grok reported USD is priced as actual USD, apart from token prices',
-    () async {
-      final prices = UsagePrices(
-        {
-          'grok/grok-4.7-build-fast': const ModelPrice(
-            input: 1000,
-            output: 1000,
-            currency: 'USD',
-          ),
-        },
-        const {'grok': UpstreamRate(multiplier: 4, perCall: 5)},
-      );
-      const reported = 0.00724744;
-      final call = UsageCall(
-        at: now,
-        duration: const Duration(seconds: 3),
-        status: 200,
-        provider: 'grok',
-        providerName: 'Grok Build',
-        protocol: 'grok',
-        model: 'grok-4.7-build-fast',
-        session: 's1',
-        input: 696,
-        output: 19,
-        cacheRead: 18304,
-        reasoning: 18,
-        reportedUsd: reported,
-      );
-      final price = prices.priceOf(call)!;
-      expect(price.currency, 'USD');
-      expect(price.input, 0);
-      expect(price.output, 0);
-      expect(price.perCall, closeTo(reported, 1e-15));
-      expect(price.actual, isTrue);
-      expect(price.cost(call), closeTo(reported, 1e-15));
-      expect(
-        prices.priceOf(call)!.applied(call).fees,
-        closeTo(reported, 1e-15),
-      );
-      // The synthetic reported price is not saved in the price settings.
-      expect(prices.all.keys, ['grok/grok-4.7-build-fast']);
-      expect(prices.of('grok', 'grok-4.7-build-fast')?.currency, 'USD');
-      expect(prices.of('grok', 'grok-4.7-build-fast')?.actual, isFalse);
-      final cost = prices.costOf([call]);
-      expect(cost.unpriced, 0);
-      expect(cost.byCurrency['USD'], closeTo(reported, 1e-15));
-      expect(cost.text, UsagePrices.money(reported, 'USD'));
-    },
-  );
-
-  test('Grok reported USD survives kept calls, copies and old records', () {
-    const reported = 0.00724744;
-    final call = UsageCall(
-      at: now,
-      duration: const Duration(seconds: 3),
-      status: 200,
-      provider: 'grok',
-      protocol: 'grok',
-      model: 'grok-4.7-build-fast',
-      session: 's1',
-      reportedUsd: reported,
-    );
-    expect(call.toJson()['ru'], closeTo(reported, 1e-15));
-    final restored = UsageCall.decode(call.encode())!;
-    expect(restored.reportedUsd, closeTo(reported, 1e-15));
-    expect(call.brief.reportedUsd, closeTo(reported, 1e-15));
-    expect(
-      call.labeled(sessionTitle: 'Chat').reportedUsd,
-      closeTo(reported, 1e-15),
-    );
-    expect(
-      call.withQuota(const {'seven_day': 0.2}, const {}).reportedUsd,
-      closeTo(reported, 1e-15),
-    );
-    final old = call.toJson()..remove('ru');
-    expect(UsageCall.fromJson(old)!.reportedUsd, isNull);
-    expect(
-      UsageCall.fromJson({...call.toJson(), 'ru': -1})!.reportedUsd,
-      isNull,
-    );
-    expect(
-      UsageCall.fromJson({...call.toJson(), 'ru': 'bad'})!.reportedUsd,
-      isNull,
-    );
-  });
-
-  test('reported zero USD survives records and prices as zero USD, not token '
-      'rates', () {
-    final prices = UsagePrices({
-      'grok/grok-4.7-build-fast': const ModelPrice(
-        input: 1000,
-        output: 1000,
-        perCall: 2,
-      ),
-    });
-    final call = UsageCall(
-      at: now,
-      duration: const Duration(seconds: 3),
-      status: 200,
-      provider: 'grok',
-      providerName: 'Grok Build',
-      protocol: 'grok',
-      model: 'grok-4.7-build-fast',
-      session: 's1',
-      input: 100,
-      output: 20,
-      reportedUsd: 0,
-    );
-    expect(call.toJson()['ru'], 0);
-    final decoded = UsageCall.decode(call.encode())!;
-    expect(decoded.reportedUsd, 0);
-    expect(decoded.reportedUsd, isNotNull);
-    expect(call.brief.reportedUsd, 0);
-    expect(call.labeled(sessionTitle: 'Chat').reportedUsd, 0);
-    expect(call.withQuota(const {'seven_day': 0.2}, const {}).reportedUsd, 0);
-    final price = prices.priceOf(call)!;
-    expect(price.currency, 'USD');
-    expect(price.input, 0);
-    expect(price.output, 0);
-    expect(price.perCall, 0);
-    expect(price.actual, isTrue);
-    expect(price.cost(call), 0);
-    expect(prices.of('grok', 'grok-4.7-build-fast')?.currency, 'USD');
-    final cost = prices.costOf([call]);
-    expect(cost.unpriced, 0);
-    expect(cost.byCurrency['USD'], 0);
-  });
-
-  test('cancelled and failed Grok calls with reported USD are charged that '
-      'actual USD', () {
-    final prices = UsagePrices({
-      'grok/grok-4.7-build-fast': const ModelPrice(
-        input: 1000,
-        output: 1000,
-        perCall: 2,
-      ),
-    });
-    const reported = 0.00724744;
-    UsageCall make(int status, {String? error}) => UsageCall(
-      at: now,
-      duration: const Duration(seconds: 3),
-      status: status,
-      error: error,
-      provider: 'grok',
-      protocol: 'grok',
-      model: 'grok-4.7-build-fast',
-      session: 's1',
-      input: 100,
-      output: 5,
-      reportedUsd: reported,
-    );
-    final cancelled = make(UsageCall.cancelledStatus);
-    final failed = make(0, error: 'boom');
-    for (final call in [cancelled, failed]) {
-      final price = prices.priceOf(call)!;
-      expect(price.currency, 'USD');
-      expect(price.actual, isTrue);
-      expect(price.cost(call), closeTo(reported, 1e-15));
-    }
-    final cost = prices.costOf([cancelled, failed]);
-    expect(cost.unpriced, 0);
-    expect(cost.byCurrency['USD'], closeTo(reported * 2, 1e-15));
-    // Ordinary configured fees still skip cancelled calls.
-    const ordinary = ModelPrice(input: 0, output: 0, perCall: 5);
-    expect(ordinary.cost(cancelled), 0);
-  });
-
-  test(
-    'Credits aggregate beside CNY and USD in summaries and reports',
-    () async {
-      final prices = UsagePrices({
-        'gw/glm-5': const ModelPrice(input: 1, output: 2, currency: 'CNY'),
-      });
-      UsagePrices.current = prices;
-      const firstCredits = 0.039638837942857136;
-      const secondCredits = 0.03560866777142856;
-      final first = UsageCall(
-        at: now,
-        duration: const Duration(seconds: 3),
-        status: 200,
-        provider: 'qoder',
-        protocol: 'qoder',
-        model: 'gemini-3.8-flash',
-        session: 's1',
-        input: 1392,
-        output: 22,
-        cacheRead: 2304,
-        qoderCredits: firstCredits,
-      );
-      final second = UsageCall(
-        at: now.add(const Duration(minutes: 1)),
-        duration: const Duration(seconds: 2),
-        status: 200,
-        provider: 'qoder',
-        protocol: 'qoder',
-        model: 'qwen3-coder',
-        session: 's2',
-        input: 1229,
-        output: 23,
-        cacheRead: 2496,
-        qoderCredits: secondCredits,
-      );
-      final summary = UsageSummary.of([
-        _call(now),
-        first,
-        second,
-      ], const UsageFilter());
-      expect(summary.totals.cost.byCurrency['CNY'], closeTo(3.2, 1e-9));
-      expect(
-        summary.totals.cost.byCurrency['Credits'],
-        closeTo(firstCredits + secondCredits, 1e-12),
-      );
-      expect(summary.totals.cost.unpriced, 0);
-      expect(
-        summary.byModel['gemini-3.8-flash']!.totals.cost.text,
-        '0.0396 Credits',
-      );
-      expect(
-        summary.byModel['qwen3-coder']!.totals.cost.text,
-        '0.0356 Credits',
-      );
-      expect(
-        summary.bySession['s2']!.totals.cost.byCurrency['Credits'],
-        closeTo(secondCredits, 1e-12),
-      );
-      expect(summary.totals.cost.text, '¥3.20 + 0.0752 Credits');
-
-      final ledger = UsageLedger(MemoryUsageStorage(), clock: () => now);
-      addTearDown(ledger.dispose);
-      ledger
-        ..record(_call(now))
-        ..record(first)
-        ..record(second)
-        ..flush();
-      final report = await UsageTools.reportOf(
-        const {'session': 'all'},
-        current: null,
-        ledger: ledger,
-        prices: prices,
-        now: now,
-      );
-      final totals = report['totals']! as Map;
-      final cost = totals['cost']! as Map;
-      expect(cost['CNY'], closeTo(3.2, 1e-9));
-      expect(cost['Credits'], closeTo(0.075248, 1e-6));
-      final latest = (report['latestCalls']! as List).first as Map;
-      expect(latest['model'], 'qwen3-coder');
-      expect(latest['cost'], {'Credits': closeTo(0.035609, 1e-6)});
-      expect(latest['pricedBy'], {'fees': closeTo(0.035609, 1e-6)});
-    },
-  );
-
   group('the agents\' tools', () {
     late UsageLedger ledger;
 
@@ -683,5 +265,106 @@ void main() {
     expect(UsageSkill.stale(text, text), isFalse);
     expect(UsageSkill.stale('${UsageSkill.marker}\nold', text), isTrue);
     expect(UsageSkill.stale('my own skill', text), isFalse);
+  });
+
+  test('explicit UsageCall.costUsd round-trips and takes precedence over UsagePrices', () async {
+    final reported = UsageCall(
+      at: now,
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'amp',
+      providerName: 'Amp',
+      protocol: 'plugin',
+      model: 'claude-sonnet-4-6',
+      session: 's-plug',
+      input: 1000000,
+      output: 100000,
+      reasoning: 25000,
+      costUsd: 0.042,
+    );
+    final decoded = UsageCall.decode(reported.encode())!;
+    expect(decoded.costUsd, 0.042);
+    expect(decoded.brief.costUsd, 0.042);
+    expect(decoded.labeled(sessionTitle: 'Hi').costUsd, 0.042);
+    expect(decoded.withQuota(const {'five_hour': 0.2}, const {}).costUsd, 0.042);
+
+    final unpriced = UsageCall(
+      at: now.add(const Duration(seconds: 10)),
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'codex',
+      providerName: 'Codex',
+      protocol: 'plugin',
+      model: 'gpt-5.4',
+      session: 's-plug',
+      input: 1000000,
+      output: 0,
+    );
+    final costOnly = UsageCall(
+      at: now.add(const Duration(seconds: 20)),
+      duration: const Duration(seconds: 1),
+      status: 200,
+      provider: 'gemini',
+      providerName: 'Gemini CLI',
+      protocol: 'plugin',
+      model: 'gemini-2.5-pro',
+      session: 's-plug',
+      costUsd: 0.01,
+    );
+
+    final prices = UsagePrices({
+      '*/claude-sonnet-4-6': const ModelPrice(input: 3, output: 15),
+      'codex/gpt-5.4': const ModelPrice(input: 2, output: 8),
+    });
+    // Explicit costUsd wins over configured table price; codex falls back to table.
+    expect(prices.callCost(reported), (amount: 0.042, currency: 'USD'));
+    expect(prices.callCost(unpriced), (amount: 2.0, currency: 'USD'));
+    expect(prices.callCost(costOnly), (amount: 0.01, currency: 'USD'));
+
+    final summary = UsageSummary.of(
+      [reported, unpriced, costOnly],
+      const UsageFilter(),
+      prices: prices,
+    );
+    expect(summary.totals.cost.byCurrency['USD'], closeTo(2.052, 1e-9));
+    expect(summary.totals.cost.unpriced, 0);
+    expect(summary.totals.cost.parts['USD']!.total, closeTo(2.052, 1e-9));
+    expect(summary.providers, {
+      'amp': 'Amp',
+      'codex': 'Codex',
+      'gemini': 'Gemini CLI',
+    });
+
+    final turns = turnCostsOf(
+      [reported, costOnly],
+      [(sentAt: now, worked: const Duration(seconds: 5))],
+      prices: prices,
+    );
+    expect(turns.single!.byCurrency['USD'], closeTo(0.052, 1e-9));
+
+    final ledger = UsageLedger(MemoryUsageStorage(), clock: () => now);
+    ledger.record(reported);
+    final report = await UsageTools.reportOf(
+      const {'session': 's-plug'},
+      current: 's-plug',
+      ledger: ledger,
+      prices: prices,
+      now: now,
+    );
+    final latest = (report['latestCalls']! as List).single as Map;
+    expect(latest['upstream'], 'Amp');
+    expect(latest['reasoning'], 25000);
+    expect(latest['cost'], {'USD': 0.042});
+
+    final priceReport = await UsageTools.pricesOf(
+      const {},
+      ledger: ledger,
+      prices: prices,
+      now: now,
+    );
+    final seen = (priceReport['modelsCalledLast30Days']! as List).single as Map;
+    expect(seen['upstream'], 'amp');
+    expect(seen['upstreamName'], 'Amp');
+    ledger.dispose();
   });
 }

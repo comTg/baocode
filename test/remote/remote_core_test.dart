@@ -49,6 +49,7 @@ void main() {
     required bool model,
     required bool installed,
     bool install = false,
+    bool hasUpstreams = false,
   }) async {
     final tried = <String?>[];
     Object? outcome;
@@ -57,6 +58,7 @@ void main() {
         hosts[host],
         model: model,
         install: install,
+        hasUpstreams: hasUpstreams,
         start: (core) async {
           tried.add(core);
           if (core == null && !installed) {
@@ -80,7 +82,8 @@ void main() {
   });
 
   test("automatic, on Claude Code's own model: the CLI the host has; else "
-      'a model asked for, nothing installed', () async {
+      'a model asked for when no upstreams exist, or ClaudeNotInstalled when '
+      'upstreams are already configured', () async {
     expect((await start('auto', model: false, installed: true)).$1, [null]);
     final (tried, outcome) = await start(
       'auto',
@@ -89,7 +92,24 @@ void main() {
       install: true,
     );
     expect(tried, [null]);
-    expect(outcome, isA<ClaudeNoModel>());
+    expect(
+      outcome,
+      isA<ClaudeNoModel>().having(
+        (e) => e.message,
+        'message',
+        contains('Settings → SSH'),
+      ),
+    );
+
+    final (triedWithUpstreams, outcomeWithUpstreams) = await start(
+      'auto',
+      model: false,
+      installed: false,
+      install: true,
+      hasUpstreams: true,
+    );
+    expect(triedWithUpstreams, [null]);
+    expect(outcomeWithUpstreams, isA<ClaudeNotInstalled>());
   });
 
   test('a host not saved in the app: automatic by default, or its '
@@ -159,5 +179,48 @@ void main() {
       SshServer.fromJson({'hostName': 'x', 'core': '?'})!.core,
       SshCore.auto,
     );
+  });
+
+  test('RemoteHostSettings.showClaudeModels defaults to true, persists per '
+      'host, and omits default true on save', () {
+    final filePath = p.join(dir.path, 'remote-hosts.json');
+    expect(settings.showClaudeModels('host-a'), isTrue);
+    expect(settings.showClaudeModels('host-b'), isTrue);
+
+    var notifications = 0;
+    settings.addListener(() => notifications++);
+
+    // Setting the default true does nothing and notifies nobody.
+    settings.setShowClaudeModels('host-a', true);
+    expect(notifications, 0);
+    expect(File(filePath).existsSync(), isFalse);
+
+    // Turning off host-a persists only host-a while leaving host-b true.
+    settings.setShowClaudeModels('host-a', false);
+    expect(notifications, 1);
+    expect(settings.showClaudeModels('host-a'), isFalse);
+    expect(settings.showClaudeModels('host-b'), isTrue);
+
+    // Setting false again is a no-op.
+    settings.setShowClaudeModels('host-a', false);
+    expect(notifications, 1);
+
+    final reloaded = RemoteHostSettings(file: filePath);
+    expect(reloaded.showClaudeModels('host-a'), isFalse);
+    expect(reloaded.showClaudeModels('host-b'), isTrue);
+    expect(
+      File(filePath).readAsStringSync(),
+      contains('"showClaudeModels": false'),
+    );
+
+    // Turning host-a back on removes the entry when no other fields are set.
+    settings.setShowClaudeModels('host-a', true);
+    expect(notifications, 2);
+    expect(settings.showClaudeModels('host-a'), isTrue);
+    expect(
+      RemoteHostSettings(file: filePath).showClaudeModels('host-a'),
+      isTrue,
+    );
+    expect(File(filePath).readAsStringSync().trim(), '{}');
   });
 }

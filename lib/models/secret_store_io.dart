@@ -3,7 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:bao_remote/local.dart'
+    show
+        IsolateProcess,
+        isolateProcessJobTerminator,
+        runCommandOnProcessIsolate,
+        stopProcessTree,
+        trackManagedChildProcess;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../platform/data_dir.dart';
@@ -57,7 +64,8 @@ class FallbackSecretStore implements SecretStore {
   Future<void> write(String id, String value) async {
     try {
       await primary.write(id, value);
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Key of $id kept in fallback file: $error');
       await fallback.write(id, value);
       return;
     }
@@ -90,7 +98,10 @@ Future<ProcessResult> _run(
   List<String> arguments, {
   String? input,
 }) async {
-  final process = await Process.start(executable, arguments);
+  final process = await IsolateProcess.start(executable, arguments);
+  if (process is! IsolateProcess) {
+    trackManagedChildProcess(process.pid);
+  }
   // Leniently: what goes to stderr is not always UTF-8 (PowerShell's
   // progress, in the system's code page on a Chinese Windows).
   const decoder = Utf8Decoder(allowMalformed: true);
@@ -101,7 +112,14 @@ Future<ProcessResult> _run(
   final code = await process.exitCode.timeout(
     const Duration(seconds: 30),
     onTimeout: () {
-      process.kill();
+      unawaited(
+        stopProcessTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          force: true,
+          terminateJob: isolateProcessJobTerminator(process),
+        ),
+      );
       return -1;
     },
   );
@@ -327,12 +345,12 @@ class FileSecretStore implements SecretStore {
     final posix = !Platform.isWindows;
     if (!folder.existsSync()) {
       await folder.create(recursive: true);
-      if (posix) await Process.run('chmod', ['700', directory]);
+      if (posix) await runCommandOnProcessIsolate('chmod', ['700', directory]);
     }
     final file = _file(id);
     // Made empty and closed to others before the secret goes in.
     await file.writeAsString('');
-    if (posix) await Process.run('chmod', ['600', file.path]);
+    if (posix) await runCommandOnProcessIsolate('chmod', ['600', file.path]);
     await file.writeAsString(value, flush: true);
   }
 

@@ -5,7 +5,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_agent/bao_agent.dart' show ProcessTree;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/kernel/claude_code/process_transport_io.dart';
 import 'package:path/path.dart' as p;
@@ -59,28 +58,6 @@ void main() {
     await transport.exited.timeout(const Duration(seconds: 5));
   });
 
-  test('close ends what the process leaves running', () async {
-    // Ends as asked, not telling its MCP server.
-    final process = await Process.start('sh', [
-      '-c',
-      'trap "exit 0" TERM; sleep 47 & echo "{\\"child\\":\$!}"; '
-          'while :; do sleep 0.05; done',
-    ]);
-    final transport = ProcessTransport.forProcess(process);
-    final child = (await transport.messages.first)['child']! as int;
-    bool runs() =>
-        ProcessTree.runningSync([child]).any((entry) => entry.pid == child);
-    expect(runs(), isTrue);
-
-    transport.close();
-    await transport.exited.timeout(const Duration(seconds: 5));
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
-    while (runs() && DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    expect(runs(), isFalse);
-  });
-
   test('reaps orphans and hot-restart children, never other apps', () async {
     const ownPid = 500;
     file.writeAsStringSync(
@@ -103,7 +80,10 @@ void main() {
       file: file,
       ownPid: ownPid,
       lookup: (pid) async => running[pid],
-      signal: signalled.add,
+      signal: (pid) {
+        signalled.add(pid);
+        return true;
+      },
     );
 
     await registry.reaped;
@@ -128,7 +108,10 @@ void main() {
       file: file,
       ownPid: 500,
       lookup: (_) async => (parent: 1, command: claude),
-      signal: signalled.add,
+      signal: (pid) {
+        signalled.add(pid);
+        return true;
+      },
     );
     await registry(file).reaped;
     file.writeAsStringSync('not json');

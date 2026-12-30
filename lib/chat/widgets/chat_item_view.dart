@@ -10,6 +10,7 @@ import 'activity_row.dart';
 import 'agent_message_card.dart';
 import 'agent_step.dart';
 import 'assistant_text.dart';
+import 'code_citation.dart' show MarkdownSnapshotScope;
 import 'command_step.dart';
 import 'kernel_switch_block.dart';
 import 'notice_row.dart';
@@ -29,8 +30,11 @@ class ChatItemView extends StatelessWidget {
     super.key,
     required this.item,
     this.expanded = false,
+    this.historicalTodo = false,
+    this.liveTodo = false,
     this.onToggle,
     this.onEdit,
+    this.onRewind,
     this.onMoveToBackground,
     this.onStop,
     this.onOpen,
@@ -39,10 +43,21 @@ class ChatItemView extends StatelessWidget {
 
   final ChatItem item;
   final bool expanded;
+
+  /// Whether this item is an earlier todo-list snapshot superseded by a newer
+  /// one in the same turn (rendered as an ultra-light milestone row without
+  /// the `Todos x/y` prefix).
+  final bool historicalTodo;
+
+  /// Whether this item is the active todo-list call of a live turn.
+  final bool liveTodo;
   final VoidCallback? onToggle;
 
   /// Starts editing a user message.
   final VoidCallback? onEdit;
+
+  /// Rewinds the conversation to before a user message without sending it.
+  final VoidCallback? onRewind;
 
   /// Moves a running command or subagent to the background.
   final VoidCallback? onMoveToBackground;
@@ -58,13 +73,14 @@ class ChatItemView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final view = _build();
+    final view = _build(context);
     // Steps line up on the left: the history centers what is narrower
     // than its column.
     return isStep(item) ? SizedBox(width: double.infinity, child: view) : view;
   }
 
-  Widget _build() {
+  Widget _build(BuildContext context) {
+    final snapshot = MarkdownSnapshotScope.active(context);
     return switch (item) {
       UserMessageItem(
         :final text,
@@ -77,14 +93,20 @@ class ChatItemView extends StatelessWidget {
           text: text,
           session: fromSession,
           sentAt: sentAt,
+          expanded: onToggle != null || snapshot ? expanded : null,
+          onToggle: onToggle,
           onOpen: onOpen,
         ),
       UserMessageItem(:final text, :final images) => UserMessageBubble(
         text: text,
         images: images,
         onEdit: onEdit,
+        onRewind: onRewind,
       ),
-      AssistantTextItem(:final text) => AssistantText(text),
+      AssistantTextItem(:final text) => AssistantText(
+        text,
+        markTopBlocks: true,
+      ),
       final ToolCallItem tool when tool.kind == ToolKind.browser => BrowserStep(
         item: tool,
         expanded: expanded,
@@ -134,6 +156,8 @@ class ChatItemView extends StatelessWidget {
           images: images,
           imageFiles: imageFiles,
           expanded: expanded,
+          historicalTodo: historicalTodo,
+          liveTodo: liveTodo,
           onToggle: onToggle,
           onSetGoal: onSetGoal,
         ),
@@ -210,11 +234,9 @@ String chatItemPlainText(
 }) {
   final strings = l10n ?? englishLocalizations;
   String inline(String text) {
+    if (!text.contains('`')) return text;
     final parts = text.split('`');
-    return [
-      for (var i = 0; i < parts.length; i++)
-        if (parts[i].isNotEmpty) i.isOdd ? ' ${parts[i]} ' : parts[i],
-    ].join();
+    return parts.join();
   }
 
   return switch (item) {
@@ -250,14 +272,29 @@ String chatItemPlainText(
           (:final verb, :final object, detail: final todoDetail)
               when label == null =>
             StepHeader.text(verb, object, todoDetail ?? detail),
-          _ => StepHeader.text(
-            label ??
-                (kind == ToolKind.browser
-                    ? browserVerb(tool, input, status: status, l10n: strings)
-                    : toolVerb(kind, status: status, l10n: strings)),
-            target,
-            detail,
-          ),
+          _ => switch (label == null
+              ? localizedToolStep(
+                  tool,
+                  input,
+                  target,
+                  status: status,
+                  l10n: strings,
+                )
+              : null) {
+            (:final verb, :final object) => StepHeader.text(
+              verb,
+              object,
+              detail,
+            ),
+            null => StepHeader.text(
+              label ??
+                  (kind == ToolKind.browser
+                      ? browserVerb(tool, input, status: status, l10n: strings)
+                      : toolVerb(kind, status: status, l10n: strings)),
+              target,
+              detail,
+            ),
+          },
         },
         if (expanded)
           if (results.isNotEmpty)
@@ -328,10 +365,7 @@ bool isStep(ChatItem item) => switch (item) {
   _ => false,
 };
 
-/// Whether a step is open unless opened or closed by hand: a thought while
-/// it streams. Tool calls stay closed (opening and closing as they start
-/// and end would flicker): a picture's shows small after its line.
-bool defaultExpanded(ChatItem item) => switch (item) {
-  ThinkingItem(:final streaming) => streaming,
-  _ => false,
-};
+/// Whether a step is open unless opened or closed by hand. Thoughts and tool
+/// calls alike stay closed by default so the stream stays steady as they run;
+/// the user can tap any step to inspect it.
+bool defaultExpanded(ChatItem item) => false;

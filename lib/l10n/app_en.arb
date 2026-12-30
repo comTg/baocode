@@ -701,12 +701,12 @@
     "description": "A browser step's verb while it runs (see browserStepDone).",
     "placeholders": {"action": {"type": "String"}}
   },
-  "sessionStepDone": "{action, select, new{Started} send{Handed work to} wait{Waited for} read{Read} stop{Stopped} changes{Checked the changes of} list{Listed the conversations} models{Checked the models} other{Coordinated}}",
+  "sessionStepDone": "{action, select, new{Started} send{Handed work to} wait{Waited for} read{Read} stop{Stopped} changes{Checked the changes of} list{Listed the conversations} models{Checked the models} merge{Merged} other{Coordinated}}",
   "@sessionStepDone": {
     "description": "A coordinating step's verb once done, by the session tool it called; the conversation's title follows.",
     "placeholders": {"action": {"type": "String"}}
   },
-  "sessionStepRunning": "{action, select, new{Starting} send{Handing work to} wait{Waiting for} read{Reading} stop{Stopping} changes{Checking the changes of} list{Listing the conversations} models{Checking the models} other{Coordinating}}",
+  "sessionStepRunning": "{action, select, new{Starting} send{Handing work to} wait{Waiting for} read{Reading} stop{Stopping} changes{Checking the changes of} list{Listing the conversations} models{Checking the models} merge{Merging} other{Coordinating}}",
   "@sessionStepRunning": {
     "description": "A coordinating step's verb while it runs (see sessionStepDone).",
     "placeholders": {"action": {"type": "String"}}
@@ -893,6 +893,7 @@
     "description": "Button that starts a new agent."
   },
   "sidebarGroupingProject": "Project",
+  "sidebarFolderTree": "Folder tree",
   "sidebarGroupingDate": "Date",
   "sidebarGroupingStatus": "Status",
   "sidebarByProject": "By project",
@@ -965,6 +966,7 @@
   "sidebarOlder": "Older",
   "sidebarNeedsInput": "Needs input",
   "sidebarRunning": "Running",
+  "sidebarBackgroundCommand": "Background command running",
   "sidebarUnread": "Unread",
   "sidebarHoverModel": "Model: {model}",
   "@sidebarHoverModel": {
@@ -987,9 +989,9 @@
   "sidebarAgents": "Agents",
   "sidebarCollapseAll": "Collapse All",
   "sidebarExpandAll": "Expand All",
-  "sidebarAttentionTitle": "Recent attention",
+  "sidebarAttentionTitle": "Priority",
   "@sidebarAttentionTitle": {
-    "description": "Tooltip and header for the sidebar megaphone popover showing conversations needing attention or recently completed."
+    "description": "Button label and tooltip for the sidebar attention popover showing conversations needing attention, pinned, running, or recently completed."
   },
   "sidebarAttentionNeedsYou": "Needs attention",
   "sidebarAttentionRecentCompleted": "Recently completed",
@@ -999,6 +1001,9 @@
   "sidebarAttentionQuestion": "Needs answer",
   "sidebarAttentionPlan": "Plan ready",
   "sidebarAttentionNewReply": "New reply",
+  "sidebarAttentionSearchPlaceholder": "Search conversations…",
+  "sidebarAttentionFilterAll": "All",
+  "sidebarAttentionNoMatch": "No matching conversations",
   "sidebarNoMatchingAgents": "No matching agents",
   "sidebarNoAgentsYet": "No agents yet",
   "sidebarHideArchived": "Hide archived",
@@ -1036,7 +1041,7 @@
   },
   "newChatNoFolder": "No folder",
   "@newChatNoFolder": {
-    "description": "The first choice of a menu of projects: none of them. A new chat then works in the Desktop folder, a scheduled task in one BaoCode keeps for such tasks."
+    "description": "The menu's first choice: a new chat working in no project, in the Desktop folder."
   },
   "newChatNoFolderDetail": "Works in the Desktop folder",
   "newChatOpenFrom": "Open from {app}",
@@ -1222,6 +1227,7 @@
   "iconPickerUploadHint": "Upload, drop or paste an image: PNG, JPG, WebP, GIF or SVG, up to 5 MB",
   "iconPickerDropHere": "Drop the image here",
   "iconPickerUploaded": "Uploaded",
+  "iconPickerFoundInProject": "Found in this project",
   "iconPickerDeleteFromLibrary": "Delete from Library",
   "iconPickerBrands": "Logos",
   "iconPickerSiteIcon": "Use the site's icon",
@@ -1415,6 +1421,12 @@
   "toolSearched": "Searched",
   "toolEditing": "Editing",
   "toolEdited": "Edited",
+  "toolEditFailed": "Edit failed",
+  "toolEditDenied": "Edit denied",
+  "toolWriting": "Writing",
+  "toolWrote": "Wrote",
+  "toolWriteFailed": "Write failed",
+  "toolWriteDenied": "Write denied",
   "toolRunning": "Running",
   "toolRan": "Ran",
   "toolFetching": "Fetching",
@@ -1434,6 +1446,8 @@
     }
   },
   "todoAllDone": "All done",
+  "todoBoardExpand": "Show the plan",
+  "todoBoardCollapse": "Hide the plan",
   "todoNone": "List empty",
   "todoAdded": "Added todo",
   "todoStarted": "Started todo",
@@ -1504,6 +1518,40 @@
   "toolListedMcpResources": "Listed MCP resources",
   "toolAccessingMcpResource": "Accessing MCP resource",
   "toolAccessedMcpResource": "Accessed MCP resource",
+  "toolCheckingSwarmStatus": "Checking swarm status",
+  "toolCheckedSwarmStatus": "Checked swarm status",
+  "toolAddingSwarmWorker": "Adding swarm worker",
+  "toolAddedSwarmWorker": "Added swarm worker",
+  "toolRemovingSwarmWorker": "Removing swarm worker",
+  "toolRemovedSwarmWorker": "Removed swarm worker",
+  "toolSwitchingWorkerModel": "Switching worker model",
+  "toolSwitchedWorkerModel": "Switched worker model",
+  "toolListingSwarmModels": "Listing swarm models",
+  "toolListedSwarmModels": "Listed swarm models",
+  "toolNamingSwarm": "Naming swarm",
+  "toolNamedSwarm": "Named swarm",
+  "toolUpdatingSwarmChannel": "Updating swarm channel",
+  "toolUpdatedSwarmChannel": "Updated swarm channel",
+  "toolRunningSwarm": "Running swarm",
+  "toolSwarm": "Swarm",
+  "toolReadingSwarmBoard": "Reading swarm board",
+  "toolReadSwarmBoard": "Read swarm board",
+  "toolWaitingSwarmBoard": "Waiting on swarm board",
+  "toolWaitedSwarmBoard": "Waited on swarm board",
+  "toolReadingBoard": "Reading board",
+  "toolReadBoard": "Read board",
+  "toolCheckingTeamStatus": "Checking team status",
+  "toolCheckedTeamStatus": "Checked team status",
+  "toolNamingBoard": "Naming board",
+  "toolNamedBoard": "Named board",
+  "toolPausingMember": "Pausing",
+  "toolPausedMember": "Paused",
+  "toolResumingMember": "Resuming",
+  "toolResumedMember": "Resumed",
+  "toolStoppingWorker": "Stopping worker",
+  "toolStoppedWorker": "Stopped worker",
+  "toolManagingTeam": "Managing team",
+  "toolManagedTeam": "Managed team",
   "goalAdopt": "Set as goal",
   "@goalAdopt": {
     "description": "Button on a goal the agent proposed: sets it as the session's goal."
@@ -1584,6 +1632,14 @@
   "@chatQuoteAside": {
     "description": "Over text selected in the conversation: quotes it in a /btw message, asked in a conversation of its own beside this one."
   },
+  "chatOpenLink": "Open",
+  "@chatOpenLink": {
+    "description": "Over a link selected in the conversation: opens it in the default browser or mail app."
+  },
+  "chatCopyAsImageFailed": "Could not copy selection as an image.",
+  "@chatCopyAsImageFailed": {
+    "description": "Shown when copying the selected conversation blocks as an image fails (e.g. empty or exceeds maximum image size)."
+  },
   "pastedTextGone": "This paste is no longer at {path}.",
   "@pastedTextGone": {
     "description": "Shown in place of a long paste kept in a file that has since gone.",
@@ -1657,6 +1713,14 @@
   },
   "stepsUsed": "{count, plural, =1{used 1 tool} other{used {count} tools}}",
   "@stepsUsed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stepsMessaged": "{count, plural, =1{exchanged 1 message} other{exchanged {count} messages}}",
+  "@stepsMessaged": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -1817,20 +1881,33 @@
   "@noticeCompactedTokens": {"placeholders": {"tokens": {"type": "String"}}},
   "noticeCompactedFromTo": "{before} → {after} tokens",
   "@noticeCompactedFromTo": {"placeholders": {"before": {"type": "String"}, "after": {"type": "String"}}},
-  "composerSwitchKernel": "Switch",
-  "composerSwitchKernelTitle": "Switch to {target}?",
-  "@composerSwitchKernelTitle": {
+  "noticeKernelSwitch": "Context moved losslessly from {from} to {to}",
+  "@noticeKernelSwitch": {
+    "description": "Shown on the inline pill when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).",
     "placeholders": {
-      "target": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
         "type": "String"
       }
     }
   },
-  "composerSwitchKernelDetail": "Your history and draft stay here. Your next message will include recent conversation from the other agent.",
-  "composerSwitchKernelIdle": "Switch agents when the conversation is idle.",
-  "noticeKernelSwitch": "Context seamlessly handed off to {target}",
-  "@noticeKernelSwitch": {
-    "description": "Shown on the inline divider when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).",
+  "noticeAccountSwitch": "{target} account switched to {account}",
+  "@noticeAccountSwitch": {
+    "description": "Shown on the inline divider when a runtime switches accounts mid-conversation (e.g. remote SSH Antigravity account switch), with a masked email.",
+    "placeholders": {
+      "target": {
+        "type": "String"
+      },
+      "account": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeAccountSwitchUnknown": "{target} account switched",
+  "@noticeAccountSwitchUnknown": {
+    "description": "Shown on the inline divider when a runtime switches accounts mid-conversation without a known email.",
     "placeholders": {
       "target": {
         "type": "String"
@@ -1838,6 +1915,9 @@
     }
   },
   "activityPlanning": "Planning next move",
+  "activityRetrying": "Retrying request",
+  "activityRunningTool": "Running tool",
+  "activityWaitingSubagent": "Waiting for subagent",
   "activityMusings": "Pondering\nNoodling\nPercolating\nCogitating\nSimmering\nMarinating\nTinkering\nGrokking\nMulling it over\nConnecting the dots\nChasing a hunch\nBrewing a plan\nHatching a plan\nWeighing the options\nUntangling threads\nHerding tokens\nSummoning context\nAsking the rubber duck\nReading the tea leaves\nSketching on a napkin\nDoodling in the margins\nSquinting at the diff\nCounting parentheses\nBefriending the compiler\nNegotiating with types\nWrangling edge cases\nTracing the stack\nFlipping through the docs\nSpelunking the codebase\nLining up the ducks\nShaking the magic 8-ball\nWarming up the neurons\nFolding thoughts\nBinding the monad\nAsking the oracle\nStirring the pot\nPolishing the plan",
   "@activityMusings": {
     "description": "What the agent 'does' while the model has yet to answer: whimsical phrases, one per line, shown one at a time with dots after them. Any number of lines."
@@ -1944,7 +2024,6 @@
     "description": "Title of the menu @ opens in the composer: the project's files and folders, then the other conversations to refer to, under their projects' folders."
   },
   "composerPlaceholder": "Plan, search, build anything  ·  drop or paste files  / for commands",
-  "composerCodexAgentDisabled": "Enable Codex Agent in Settings → General to continue this chat.",
   "composerApprovalTitle": "How should {agent} get approval?",
   "@composerApprovalTitle": {
     "placeholders": {
@@ -1963,15 +2042,6 @@
   "composerApprovalDontAskDetail": "Deny whatever is not pre-approved",
   "composerApprovalFullAccess": "Full access",
   "composerApprovalFullAccessDetail": "No checks: edits and commands run without asking",
-  "composerApprovalRememberFullAccess": "Edits and commands can run without asking. New and resumed conversations with this agent will use this mode until you switch back to asking for approval.",
-  "codexApprovalOnRequest": "Ask on request",
-  "codexApprovalOnRequestDetail": "Work in the sandbox and ask when more access is needed",
-  "codexApprovalUntrusted": "Ask for untrusted commands",
-  "codexApprovalUntrustedDetail": "Only trusted commands run without asking",
-  "codexApprovalAutoDetail": "Have Codex review supported approval requests",
-  "codexApprovalSandboxOnly": "Sandbox only",
-  "codexApprovalSandboxOnlyDetail": "Run within the sandbox without requesting more access",
-  "codexApprovalFullAccessDetail": "Run outside the sandbox without asking",
   "composerContextUsage": "Context usage",
   "composerSend": "Send  ↵",
   "composerStop": "Stop",
@@ -1992,34 +2062,16 @@
       }
     }
   },
-  "stripRunningElapsed": "Running · {seconds}s",
+  "stripRunningElapsed": "Running · {elapsed}",
   "@stripRunningElapsed": {
     "placeholders": {
-      "seconds": {
-        "type": "int"
+      "elapsed": {
+        "type": "String"
       }
     }
   },
   "stripFilesChanged": "{count, plural, =1{1 file changed} other{{count} files changed}}",
   "@stripFilesChanged": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "stripHandedWaiting": "{count} waiting on you",
-  "@stripHandedWaiting": {
-    "description": "Over the conversations handed work, in the strip over the composer: how many wait on the user.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "stripHandedRunning": "{count} working",
-  "@stripHandedRunning": {
-    "description": "After stripHandedWaiting: how many are at work.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -2042,8 +2094,43 @@
       }
     }
   },
+  "stripHandedCount": "{count, plural, =1{1 sub-conversation} other{{count} sub-conversations}}",
+  "@stripHandedCount": {
+    "description": "Collapsible header for the sub-conversations strip above the composer.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripHandedWaiting": "{count} waiting",
+  "@stripHandedWaiting": {
+    "description": "Count of sub-conversations waiting on the user, shown on the right of the collapsible header.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripHandedRunning": "{count} working",
+  "@stripHandedRunning": {
+    "description": "Count of running sub-conversations, shown on the right of the collapsible header.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stripArchiveFinished": "Archive Finished",
+  "@stripArchiveFinished": {
+    "description": "Context menu item on the sub-conversations strip: archives all completed or failed sub-conversations."
+  },
   "stripUndoAll": "Undo all",
   "stripKeepAll": "Keep all",
+  "stripAlwaysAccept": "Always accept",
+  "@stripAlwaysAccept": {
+    "description": "Context menu item on the changed files header and the IDE agent edits menu: keeps all current changes and enables automatic acceptance for future agent edits."
+  },
   "stripKeep": "Keep",
   "stripUndo": "Undo",
   "agentKeepFile": "Keep file",
@@ -2205,6 +2292,14 @@
       }
     }
   },
+  "healthPluginMissing": "The {name} plugin is not installed yet",
+  "@healthPluginMissing": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "healthHideDetails": "Hide details",
   "markdownDetails": "Details",
   "@markdownDetails": {
@@ -2288,25 +2383,8 @@
   "mcpNoLog": "It wrote nothing.",
   "mcpSignInHint": "Sign in from a chat's MCP servers panel, or with /mcp.",
   "mcpProbeNote": "Started and greeted with MCP's initialize, as `claude mcp list` checks it.",
-  "queuedMessages": "{count, plural, =1{1 queued} other{{count} queued}}",
+  "queuedMessages": "{count, plural, =1{1 queued} other{{count} queued}} · sent when the agent is done",
   "@queuedMessages": {
-    "description": "Queued messages whose timing is not known here, e.g. a linked computer's.",
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "queuedMessagesAfterTurn": "{count, plural, =1{1 queued} other{{count} queued}} · sent when the agent is done",
-  "@queuedMessagesAfterTurn": {
-    "placeholders": {
-      "count": {
-        "type": "int"
-      }
-    }
-  },
-  "queuedMessagesDuringTurn": "{count, plural, =1{1 queued} other{{count} queued}} · joins the current task",
-  "@queuedMessagesDuringTurn": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -2366,6 +2444,28 @@
     }
   },
   "stopConfirmStop": "Stop",
+  "stopConfirmOrchestratorMessage": "Stop all running orchestrator members?",
+  "stopConfirmOrchestratorDetail": "{count, plural, =1{1 orchestrator member is still running. You can resume it later.} other{{count} orchestrator members are still running. You can resume them later.}}",
+  "@stopConfirmOrchestratorDetail": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stopConfirmOrchestratorAndBackgroundDetail": "{orchestratorCount, plural, =1{1 orchestrator member} other{{orchestratorCount} orchestrator members}} and {backgroundCount, plural, =1{1 background task} other{{backgroundCount} background tasks}} will stop too.",
+  "@stopConfirmOrchestratorAndBackgroundDetail": {
+    "placeholders": {
+      "orchestratorCount": {
+        "type": "int"
+      },
+      "backgroundCount": {
+        "type": "int"
+      }
+    }
+  },
+  "stopConfirmOrchestratorStop": "Stop All",
+  "composerStopOrchestrator": "Stop all orchestrator members",
   "tabClose": "Close",
   "tabCloseOthers": "Close Others",
   "tabCloseToTheRight": "Close to the Right",
@@ -2528,6 +2628,24 @@
   "@explorerCannotReadFolder": {
     "placeholders": {
       "error": {
+        "type": "String"
+      }
+    }
+  },
+  "explorerSymbolicLink": "Symbolic link",
+  "explorerSymbolicLinkTarget": "Symbolic link → {target}",
+  "@explorerSymbolicLinkTarget": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "explorerBrokenSymbolicLink": "Broken symbolic link",
+  "explorerBrokenSymbolicLinkTarget": "Broken symbolic link → {target}",
+  "@explorerBrokenSymbolicLinkTarget": {
+    "placeholders": {
+      "target": {
         "type": "String"
       }
     }
@@ -2957,6 +3075,10 @@
   "themeAuto": "Auto",
   "themeFollowSystem": "Follow system",
   "themeSelectPlaceholder": "Select Color Theme",
+  "themeObsidianIndigo": "Obsidian Indigo (Beta)",
+  "@themeObsidianIndigo": {
+    "description": "Display name of the built-in Obsidian Indigo dark theme."
+  },
   "dateNow": "now",
   "@dateNow": {
     "description": "A time within half a minute of now."
@@ -3064,6 +3186,17 @@
     }
   },
   "commonRefresh": "Refresh",
+  "scmRefreshCurrentRepository": "Refresh Current Repository Status",
+  "scmRescanProjectRepositories": "Rescan Project Repositories",
+  "scmRescanningProjectRepositories": "Scanning project repositories…",
+  "scmRescanProjectRepositoriesTooltip": "Find Git repositories in the open project folders and update the repository list.",
+  "scmRescanRepositoriesFound": "{count, plural, =1{Found 1 new repository.} other{Found {count} new repositories.}}",
+  "@scmRescanRepositoriesFound": {"placeholders": {"count": {"type": "int"}}},
+  "scmRescanRepositoriesUpToDate": "Repository list is up to date.",
+  "scmRescanRepositoriesUpdated": "Repository list updated.",
+  "scmRescanRepositoriesNone": "No Git repositories found.",
+  "scmRescanRepositoriesFailed": "Could not rescan project repositories: {error}",
+  "@scmRescanRepositoriesFailed": {"placeholders": {"error": {"type": "String"}}},
   "commonMoreActions": "More Actions...",
   "commonCollapseAll": "Collapse All",
   "commonYes": "Yes",
@@ -3795,6 +3928,13 @@
       }
     }
   },
+  "langSourceReadFailed": "Cannot read library source '{name}'.",
+  "@langSourceReadFailed": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "langSourceUnavailable": "No source or decompiled content is available.",
   "langNavigationUnavailable": "No language server is available for code navigation in this file.",
   "langNavigationInstall": "Install the '{id}' language server to enable code navigation in this file.",
   "@langNavigationInstall": {
@@ -4134,9 +4274,9 @@
       }
     }
   },
-  "workspaceCovered": "{count, plural, =1{1 conversation under this one} other{{count} conversations under this one}}",
-  "@workspaceCovered": {
-    "description": "A pane's button that lists the conversations it covers, to show one again.",
+  "workspacePaneConversations": "{count, plural, =1{1 conversation in this pane} other{{count} conversations in this pane}}",
+  "@workspacePaneConversations": {
+    "description": "Lists all conversations in this pane, including the current one.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -4711,6 +4851,8 @@
   "explorerExcludeSettingPlaceholder": "e.g. .git, node_modules, *.log",
   "explorerCompactFoldersSetting": "Compact folders",
   "explorerCompactFoldersSettingDescription": "Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)",
+  "editorPreviewSetting": "Preview editors",
+  "editorPreviewSettingDescription": "Open files clicked in the explorer as preview tabs, replaced by the next one until pinned by a double click or an edit. (workbench.editor.enablePreview)",
   "gitAutoFetchSetting": "Git auto-fetch",
   "gitAutoFetchSettingDescription": "Periodically fetch the current branch's remote in the background so incoming commits appear without a manual Fetch. (git.autofetchInterval)",
   "gitAutoFetchOff": "Off",
@@ -4845,6 +4987,7 @@
   "generalSettingsShellCommandInstall": "Install",
   "generalSettingsShellCommandUninstall": "Uninstall",
   "menuMore": "More…",
+  "sidebarPlugins": "Plugins",
   "sidebarSearch": "Search",
   "sidebarCustomize": "Skills",
   "sidebarOpenProject": "Open Project",
@@ -5236,31 +5379,6 @@
   "quotaBarNone": "No account can be used",
   "quotaBarThisChat": "This chat",
   "quotaBarRefresh": "Refresh Quota Data",
-  "qoderUsagePlan": "Plan",
-  "qoderUsageAddOn": "Add-on",
-  "qoderUsageOrganization": "Shared organization quota",
-  "qoderUsageCredits": "{bucket}: {amount} Credits left",
-  "@qoderUsageCredits": {
-    "placeholders": {
-      "bucket": { "type": "String" },
-      "amount": { "type": "String" }
-    }
-  },
-  "qoderUsageLoading": "Checking Credits…",
-  "qoderUsageExceeded": "Account quota exhausted",
-  "qoderUsageRounds": "This chat: {count, plural, one{1 round} other{{count} rounds}}",
-  "@qoderUsageRounds": {
-    "placeholders": {
-      "count": { "type": "int" }
-    }
-  },
-  "qoderUsageRoundsUnavailable": "Chat rounds unavailable",
-  "qoderUsageFactor": "Credits reference: {factor}×. Actual charges depend on the model and usage.",
-  "@qoderUsageFactor": {
-    "placeholders": {
-      "factor": { "type": "String" }
-    }
-  },
   "modelsQuotaResetsIn": "resets in {time}",
   "@modelsQuotaResetsIn": {
     "placeholders": {
@@ -5347,84 +5465,6 @@
       }
     }
   },
-  "qoderProtocolDescription": "For local projects on the machine running BaoCode Desktop, not SSH remote projects. Install the official {cli} CLI there and run {cli} login, or set {tokenVariable} in the BaoCode process environment. Fetch models from the upstream, then use Test in a model’s menu to verify.",
-  "@qoderProtocolDescription": {"placeholders": {"cli": {"type": "String"}, "tokenVariable": {"type": "String"}}},
-  "qoderDesktopOnly": "{protocol} is available only in BaoCode Desktop for local projects, not SSH remote projects.",
-  "@qoderDesktopOnly": {"placeholders": {"protocol": {"type": "String"}}},
-  "qoderSwitchProtocolConfirm": "Switch upstream protocol?",
-  "qoderSwitchProtocolDetail": "This clears this upstream’s model list and role assignments.",
-  "qoderSwitchProtocol": "Switch Protocol",
-  "qoderNoModels": "No models yet. Fetch them from the {edition} CLI.",
-  "@qoderNoModels": {"placeholders": {"edition": {"type": "String"}}},
-  "qoderDefaultModelHint": "Use the CLI default if no model catalog is available. Test the model after adding it to verify the CLI and sign-in.",
-  "grokProtocolDescription": "For local projects on the machine running BaoCode Desktop, not SSH remote projects. Install the official {cli} CLI there and sign in with {login}. Fetch models from the upstream, then use Test in a model’s menu to verify.",
-  "@grokProtocolDescription": {"placeholders": {"cli": {"type": "String"}, "login": {"type": "String"}}},
-  "grokDesktopOnly": "{protocol} is available only in BaoCode Desktop for local projects, not SSH remote projects.",
-  "@grokDesktopOnly": {"placeholders": {"protocol": {"type": "String"}}},
-  "grokNoModels": "No models yet. Fetch them from the {edition} CLI.",
-  "@grokNoModels": {"placeholders": {"edition": {"type": "String"}}},
-  "agyCli": "Antigravity ACP",
-  "agyProtocolDescription": "BaoCode drives the Antigravity CLI on this machine over ACP, the Agent Client Protocol: not through the local proxy.",
-  "agyCliDescription": "Google's own Antigravity CLI, which BaoCode installs and keeps up to date. BaoCode talks to it only over its official ACP, entirely within Google's ACP policy: no risk of an account ban.",
-  "agyVersion": "Version {version}",
-  "@agyVersion": {"placeholders": {"version": {"type": "String"}}},
-  "agyNotInstalled": "Not installed",
-  "agyUpdateAvailable": "Version {version} is out",
-  "@agyUpdateAvailable": {"placeholders": {"version": {"type": "String"}}},
-  "agyInstall": "Install",
-  "agyUpdate": "Update",
-  "agyInstalling": "Installing… {percent}%",
-  "@agyInstalling": {"placeholders": {"percent": {"type": "int"}}},
-  "agyAccount": "Google Account",
-  "agyAccountDescription": "Signing in opens the browser. The sign-in is the terminal's agy's too: signing out signs it out as well.",
-  "agySignIn": "Sign In",
-  "agySignOut": "Sign Out",
-  "agySigningIn": "Waiting for the browser…",
-  "agyCheckingAccount": "Checking account…",
-  "agySignedIn": "Signed in: {count} models",
-  "@agySignedIn": {"placeholders": {"count": {"type": "int"}}},
-  "agySignedInAs": "Signed in as {account} · {count} models",
-  "@agySignedInAs": {
-    "placeholders": {
-      "account": {"type": "String"},
-      "count": {"type": "int"}
-    }
-  },
-  "agyNotSignedIn": "Not signed in",
-  "agyRemoteInstallTitle": "Install Antigravity CLI on {host}",
-  "@agyRemoteInstallTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallHint": "Antigravity CLI was not found on {host} (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.",
-  "@agyRemoteInstallHint": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallingTitle": "Installing Antigravity CLI on {host}",
-  "@agyRemoteInstallingTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallProbing": "Checking direct connection from {host}…",
-  "@agyRemoteInstallProbing": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallDirect": "Downloading directly on {host}…",
-  "@agyRemoteInstallDirect": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallDirectProgress": "Downloading directly on {host}… {percent}%",
-  "@agyRemoteInstallDirectProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
-  "agyRemoteInstallLocal": "{host} could not reach Google directly. Downloading on this machine…",
-  "@agyRemoteInstallLocal": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallLocalProgress": "{host} could not reach Google directly. Downloading on this machine… {percent}%",
-  "@agyRemoteInstallLocalProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
-  "agyRemoteInstallUploading": "Transferring Antigravity CLI to {host}… {percent}%",
-  "@agyRemoteInstallUploading": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
-  "agyRemoteSignInTitle": "Sign in to Antigravity on {host}",
-  "@agyRemoteSignInTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteSignInPrompt": "Antigravity CLI on {host} is not signed in yet. Open Google sign-in in your browser to continue.",
-  "@agyRemoteSignInPrompt": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteSignInPreparing": "Preparing Google sign-in link…",
-  "agyRemoteSignInWaitingBrowser": "Google sign-in has been opened in your browser. Waiting for authorization to finish…",
-  "agyRemoteSignInPasteHint": "Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.",
-  "agyRemoteSignInStart": "Sign In in Browser",
-  "agyRemoteOpenLink": "Open Link",
-  "agyRemoteCopyLink": "Copy Link",
-  "agyRemoteLinkCopied": "Copied",
-  "agyRemoteCodePlaceholder": "Paste authorization code or callback URL",
-  "agyRemoteCodeSubmit": "Finish Sign In",
-  "agyRemoteErrorTitle": "Antigravity on {host} is unavailable",
-  "@agyRemoteErrorTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteRetry": "Retry",
   "modelsTest": "Test Connection",
   "modelsTesting": "Connecting…",
   "modelsTestOk": "Connected: the upstream lists {count} models.",
@@ -5608,6 +5648,17 @@
   "modelsContextWindow": "Default Context",
   "modelsContextWindowHint": "Tokens, e.g. 128K; 200K when empty",
   "modelsContextInvalid": "A number of tokens, e.g. 200K.",
+  "modelsMaxOutputTokens": "Max Output Tokens",
+  "modelsMaxOutputTokensHint": "Tokens, e.g. 64K; default when empty",
+  "modelsMaxOutputInvalid": "A number of tokens, e.g. 64K.",
+  "modelsMaxOutputBadge": "Out {tokens}",
+  "@modelsMaxOutputBadge": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
   "modelsEffortOptions": "Thinking Efforts",
   "modelsEffortOptionsDescription": "Offered in the model picker; Medium is picked unless another is.",
   "modelsEffortAddHint": "e.g. minimal",
@@ -5758,7 +5809,7 @@
   },
   "updateDisabled": "Updates are turned off (update.mode is \"none\").",
   "updateUnsupported": "This build of BaoCode doesn't update itself.",
-  "updateManual": "BaoCode can't update itself here ({reason}). Download the new version from GitHub Releases.",
+  "updateManual": "BaoCode can't update itself here ({reason}). Download the new version from baocode.dev.",
   "@updateManual": {
     "placeholders": {
       "reason": {
@@ -5902,6 +5953,26 @@
   },
   "appearanceSettingsColorThemeLabel": "Color theme: {theme}",
   "@appearanceSettingsColorThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceSettingsPreferredLightTheme": "Preferred Light Theme",
+  "appearanceSettingsPreferredLightThemeDescription": "Used in Auto mode when your system is in light appearance.",
+  "appearanceSettingsPreferredLightThemeLabel": "Preferred light theme: {theme}",
+  "@appearanceSettingsPreferredLightThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceSettingsPreferredDarkTheme": "Preferred Dark Theme",
+  "appearanceSettingsPreferredDarkThemeDescription": "Used in Auto mode when your system is in dark appearance.",
+  "appearanceSettingsPreferredDarkThemeLabel": "Preferred dark theme: {theme}",
+  "@appearanceSettingsPreferredDarkThemeLabel": {
     "placeholders": {
       "theme": {
         "type": "String"
@@ -6063,6 +6134,22 @@
   },
   "minimapSideLeft": "Left",
   "minimapSideRight": "Right",
+  "minimapMarkMessage": "Mark for review",
+  "minimapUnmarkMessage": "Unmark",
+  "appearanceSettingsMarkedMessageHue": "Marked Message Colour",
+  "appearanceSettingsMarkedMessageHueDescription": "The colour of messages marked for review on the minimap, turned from the theme's accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).",
+  "appearanceSettingsMarkedMessageHueLabel": "Marked message colour: {hue}",
+  "@appearanceSettingsMarkedMessageHueLabel": {
+    "placeholders": {
+      "hue": {
+        "type": "String"
+      }
+    }
+  },
+  "markedMessageHueSplit": "Split complementary (150°)",
+  "markedMessageHueComplementary": "Complementary (180°)",
+  "markedMessageHueTriadic": "Triadic (120°)",
+  "markedMessageHueTetradic": "Tetradic (90°)",
   "appearanceSettingsCodeFont": "Code Font",
   "appearanceSettingsCodeFontDescription": "The font code is drawn in: in the editor, the terminal, the chat and the previews. Family names in order, separated by commas, or a preset.",
   "appearanceSettingsCodeFontDefault": "Default",
@@ -6344,66 +6431,6 @@
   "remoteUploadingClaude": "Sending Claude Code to {host}… {percent}%",
   "@remoteUploadingClaude": {
     "description": "The host cannot download Claude Code itself: this machine downloaded it and sends it over the SSH connection.",
-    "placeholders": {
-      "host": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "remoteStatusInstallingAgy": "{kind}: {host} (installing Antigravity CLI {percent}%)",
-  "@remoteStatusInstallingAgy": {
-    "placeholders": {
-      "kind": {
-        "type": "String",
-        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
-      },
-      "host": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "remoteStatusInstallingAgyUnsized": "{kind}: {host} (installing Antigravity CLI...)",
-  "@remoteStatusInstallingAgyUnsized": {
-    "description": "The status bar while Antigravity CLI is installed on a host, its size not known yet (no percentage).",
-    "placeholders": {
-      "kind": {
-        "type": "String",
-        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
-      },
-      "host": {
-        "type": "String"
-      }
-    }
-  },
-  "remoteInstallingAgy": "Installing Antigravity CLI on {host}…",
-  "@remoteInstallingAgy": {
-    "description": "Shown while Antigravity CLI is installed on a remote host, size not known yet.",
-    "placeholders": {
-      "host": {
-        "type": "String"
-      }
-    }
-  },
-  "remoteInstallingAgyProgress": "Installing Antigravity CLI on {host}… {percent}%",
-  "@remoteInstallingAgyProgress": {
-    "placeholders": {
-      "host": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "remoteUploadingAgy": "Sending Antigravity CLI to {host}… {percent}%",
-  "@remoteUploadingAgy": {
-    "description": "The host cannot download Antigravity CLI itself: this machine downloaded it and sends it over the SSH connection.",
     "placeholders": {
       "host": {
         "type": "String"
@@ -7009,9 +7036,7 @@
   "extsTabLanguageServers": "Language Servers",
   "sidebarAllHosts": "All",
   "sidebarThisMachine": "This Computer",
-  "sidebarSwitchHost": "Switch computers or SSH hosts",
-  "sidebarFavoriteHost": "Add to Favorites",
-  "sidebarUnfavoriteHost": "Remove from Favorites",
+  "sidebarSwitchHost": "Switch between this computer and SSH hosts",
   "sidebarAddSshHost": "Add SSH Host...",
   "sidebarOpenFolderOn": "Open Folder on {host}...",
   "@sidebarOpenFolderOn": {
@@ -7589,6 +7614,10 @@
   "@stashSortManual": {
     "description": "Sort option: the order the user dragged the stashes in."
   },
+  "stashGroupingDefault": "Default",
+  "@stashGroupingDefault": {
+    "description": "Grouping option in the stash panel sidebar: flat default list with drag ordering."
+  },
   "stashSortUpdated": "Last edited",
   "@stashSortUpdated": {
     "description": "Sort option: the last edited stash first."
@@ -8047,7 +8076,7 @@
   "remoteAddServer": "Add SSH Server...",
   "remoteEditServer": "Edit",
   "settingsSectionSsh": "SSH Servers",
-  "settingsSshKeywords": "ssh remote server host jump bastion key password core skills",
+  "settingsSshKeywords": "ssh remote server host jump bastion key password core skills model models claude",
   "sshSettingsDescription": "The servers remote projects connect to: their address, how they sign in, a jump host, and the core each runs.",
   "sshSettingsServers": "Servers",
   "sshSettingsServersDescription": "Those added in the app, and the hosts the sidebar has.",
@@ -8059,6 +8088,11 @@
   "sshSettingsDisconnectTitle": "Disconnect from {host}?",
   "@sshSettingsDisconnectTitle": {"placeholders": {"host": {"type": "String"}}},
   "sshSettingsDisconnectDetail": "The conversations and terminals running there end.",
+  "sshCliAutoChannel": "Auto-Update Channel",
+  "sshCliUpdates": "CLI Updates",
+  "sshCliOnlyStable": "Only Stable",
+  "sshCliAlwaysLatest": "Always Latest",
+  "sshCliCurrent": "Up to date",
   "sshSettingsCore": "Core: {core}",
   "@sshSettingsCore": {"placeholders": {"core": {"type": "String"}}},
   "sshSettingsVia": "through {host}",
@@ -8206,7 +8240,7 @@
   "aboutCopy": "Copy",
   "stashSettingsIssueSync": "Issues as stashes",
   "stashSettingsIssueSyncDescription": "A project that is a Git repository on GitHub, GitLab or Gitee (signed in under Accounts): its open issues are stashes, each once, kept in step both ways. A stash deleted, or unlinked from its issue, does not come back.",
-    "stashIssueSyncMine": "Only those assigned to or opened by me",
+  "stashIssueSyncMine": "Only those assigned to or opened by me",
   "stashIssueSyncOff": "Off: imported or published ones only",
   "stashIssueLocal": "Local only",
   "stashIssueAllow": "Allow publishing as an issue",
@@ -8441,14 +8475,6 @@
   "stashNewsChangesRequested": "Changes requested",
   "stashNewsChecksFailed": "Checks failed",
   "stashNewsMarked": "Marked as unread",
-  "stashNewsOther": "{news} (not about you)",
-  "@stashNewsOther": {
-    "placeholders": {
-      "news": {
-        "type": "String"
-      }
-    }
-  },
   "stashNewsSidebar": "{count, plural, =1{1 update about you} other{{count} updates about you}}",
   "@stashNewsSidebar": {
     "placeholders": {
@@ -8457,7 +8483,6 @@
       }
     }
   },
-  "stashFilterAllNews": "Any updates",
   "stashMarkSeen": "Mark as Read",
   "stashMarkUnseen": "Mark as Unread",
   "stashPullChecksFailedBanner": "The checks of {pull} failed.",
@@ -8969,17 +8994,6 @@
   "gitCloneButton": "Clone",
   "gitCloning": "Cloning…",
   "gitCloneCommand": "Clone Repository…",
-  "gitReviewWithAi": "Review Changes with AI",
-  "gitReviewStop": "Stop the Review",
-  "gitReviewBeforeCommit": "Review with AI Before Committing",
-  "gitReviewRunning": "Reviewing the changes…",
-  "gitReviewClean": "No problems found",
-  "gitReviewFound": "{count, plural, =1{1 problem found} other{{count} problems found}}",
-  "@gitReviewFound": {"placeholders": {"count": {"type": "int"}}},
-  "gitReviewCommitAnyway": "Commit Anyway",
-  "gitReviewCommitAndPushAnyway": "Commit and Push Anyway",
-  "gitReviewFailed": "Could not review the changes: {error}",
-  "@gitReviewFailed": {"placeholders": {"error": {"type": "String"}}},
   "gitAskAiCommit": "Ask AI About This Commit",
   "gitAskAiCommitPrompt": "Explain commit {id} (\u201c{subject}\u201d): what it changes and why, and anything in it that looks risky. Read it with `git show {id}`.",
   "@gitAskAiCommitPrompt": {"placeholders": {"id": {"type": "String"}, "subject": {"type": "String"}}},
@@ -9030,7 +9044,7 @@
   "@compareFilesLabel": {"placeholders": {"original": {"type": "String"}, "modified": {"type": "String"}}},
   "settingsSectionUsage": "Usage",
   "sidePanelUsage": "Usage",
-  "ustatKeywords": "usage statistics tokens cache calls cost dashboard upstream model",
+  "ustatKeywords": "usage statistics tokens cache calls cost dashboard upstream model raw content",
   "ustatAll": "All",
   "ustatAgent": "Agent",
   "ustatKind": "Kind",
@@ -9196,6 +9210,8 @@
   "@ustatClearConfirm": {"placeholders": {"what": {"type": "String"}}},
   "ustatClearDetail": "The calls are deleted from this computer. This cannot be undone.",
   "autoResetCreditsToggle": "Auto-Use Reset Credits",
+  "modelsUseCreditsAfterFiveHours": "Use Extra Credits After Five-Hour Limit",
+  "modelsUseCreditsAfterFiveHoursDescription": "When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.",
   "modelsResetCredits": "{count, plural, =1{1 reset left} other{{count} resets left}}",
   "@modelsResetCredits": {"placeholders": {"count": {"type": "int"}}},
   "modelsResetCreditsTitle": "{count, plural, =1{1 reset credit} other{{count} reset credits}}",
@@ -9274,11 +9290,11 @@
   "ustatSwitchedHint": "Saved to Settings → Customize. The agent's next requests go without what was turned off.",
   "ustatShowAuxiliary": "Show auxiliary requests",
   "ustatShowAuxiliaryDescription": "Count Claude Code's requests beside the conversation (suggesting the next prompt, naming the conversation, summing up a web page) in the charts and totals. They are kept either way.",
-  "ustatTrace": "Debug capture",
-  "ustatTraceDescription": "Also keep every request to a custom upstream whole: as Claude Code sent it, as it went to the upstream, the upstream's raw answer and what went back; of Claude Code's own models, only their answers. Keys are masked. Takes a lot of space: turn it off when done.",
-  "ustatTraceTitle": "Raw exchange",
+  "ustatTrace": "Raw content",
+  "ustatTraceDescription": "Keep the raw content of each request: for custom upstreams, the original request, what was sent upstream, the upstream's raw response, and what went back; for Claude Code's own models, only their answers. Keys are masked. Uses noticeable disk space; clear below or turn off anytime.",
+  "ustatTraceTitle": "Raw content",
   "ustatTraceLoading": "Reading…",
-  "ustatTraceGone": "The raw exchange was cleared.",
+  "ustatTraceGone": "The raw content was cleared.",
   "ustatTraceNone": "Nothing went this way (it was answered before).",
   "ustatTraceRequestBody": "Request body",
   "ustatTraceRawResponse": "Raw response",
@@ -9298,10 +9314,10 @@
   "ustatTraceMore": "Show more ({size} left)",
   "@ustatTraceMore": {"placeholders": {"size": {"type": "String"}}},
   "ustatTraceTruncated": "cut at 24M characters",
-  "ustatSpaceTraces": "; raw exchanges {size} ({count})",
+  "ustatSpaceTraces": "; raw content {size} ({count})",
   "@ustatSpaceTraces": {"placeholders": {"size": {"type": "String"}, "count": {"type": "int"}}},
-  "ustatClearTraces": "Clear the raw exchanges only",
-  "ustatClearTracesDetail": "The calls stay; their raw requests and answers are deleted from this computer.",
+  "ustatClearTraces": "Clear raw content only",
+  "ustatClearTracesDetail": "The calls stay; their raw content is deleted from this computer.",
   "ustatColumnTotal": "Total",
   "ustatColumnMix": "Breakdown",
   "ustatDeferred": "deferred, {size}",
@@ -9405,6 +9421,9 @@
   "remoteShareUserSkillsGroup": "Skills",
   "remoteShareUserSkills": "Share Local User Skills",
   "remoteShareUserSkillsDetail": "Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.",
+  "remoteBuiltinModels": "Show Remote Claude Code Models",
+  "remoteBuiltinModelsDetail": "Offer the server’s own Claude Code models in the model picker when its core uses Claude Code CLI. Turn off to hide them and show only upstreams and plugins from Settings → Models while continuing to run on the server’s Claude Code CLI.",
+  "remoteBuiltinModelsBuiltinCoreHint": "Uses the built-in core, which already hides the server’s own Claude Code models.",
   "sidePanelPorts": "Ports",
   "portsEmpty": "No ports are forwarded. A server on {host} that prints its http://localhost address is forwarded here on its own.",
   "@portsEmpty": {
@@ -9468,11 +9487,22 @@
   "rewindFilesRevert": "Undo and Send",
   "rewindFilesKeep": "Keep and Send",
   "rewindFilesRemember": "Remember my choice",
+  "chatRewindToMessage": "Rewind to here",
+  "@chatRewindToMessage": {
+    "description": "Action on a sent user message and title of its confirm button: drops that message and everything after it without sending, putting the message back in the input."
+  },
+  "rewindHereConfirmTitle": "Rewind to this message?",
+  "rewindHereConfirmDetail": "This message and everything after it will be discarded. It goes back to the input box and is not sent.",
+  "rewindHereRevertFiles": "The file changes made after this message will be undone.",
+  "rewindHereKeepFiles": "The file changes made after this message will be kept.",
+  "rewindHereFailed": "Couldn't rewind to this message.",
   "generalSettingsRewindFiles": "Edited Messages",
   "generalSettingsRewindFilesDescription": "When you edit an earlier message and send it again, what happens to the files the agent changed after it. Commands' (Bash) changes are not tracked. Claude Code and BaoCode agent only.",
   "generalSettingsRewindAsk": "Ask Each Time",
   "generalSettingsRewindRevert": "Undo the Changes",
   "generalSettingsRewindKeep": "Keep the Changes",
+  "generalSettingsAutoKeepChanges": "Always Accept File Changes",
+  "generalSettingsAutoKeepChangesDescription": "Accept the agent's file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.",
   "settingsTransferTitle": "Move to Another Computer",
   "settingsTransferDescription": "Your settings, keybindings and upstreams with their models, in one file to import on the other computer.",
   "settingsTransferLabel": "Settings file",
@@ -9490,8 +9520,6 @@
   "settingsTransferNotAFile": "This is not a settings file BaoCode exported.",
   "settingsTransferFailed": "Not done: {error}",
   "@settingsTransferFailed": {"placeholders": {"error": {"type": "String"}}},
-  "generalSettingsCodexAgent": "Enable Codex Agent",
-  "generalSettingsCodexAgentDescription": "Use the local Codex CLI for new or existing conversations. When off, new messages to Codex are disabled and agent icons are hidden in the sidebar.",
   "generalSettingsSessionTools": "Agents can coordinate other conversations",
   "generalSettingsSessionToolsDescription": "An agent can list your other conversations, read where they stand without waking them, start new ones or hand work to others (in a worktree of their own if need be), and hears back by itself when each is done, fails or waits on you; it can also stop them and see which files they changed. For one conversation that coordinates the others. Off, agents neither see nor act on other conversations, and those handed work no longer report back.",
   "generalSettingsCommandLine": "Command Line",
@@ -9729,104 +9757,32 @@
   "@termCopyOnSelection": {
     "description": "Terminal context menu toggle for copying selected text automatically."
   },
-  "settingsSectionDevices": "Device Connections",
-  "desktopLinkConnect": "Connect to a computer",
-  "desktopLinkPasteHint": "Paste the invitation link from the other computer.",
-  "desktopLinkConnectAction": "Connect",
-  "desktopLinkAllow": "Allow connections from other computers",
-  "desktopLinkAllowDescription": "Paired computers can continue your listed conversations, preview files within their projects, and respond to approval requests.",
-  "desktopLinkInvite": "Invite another computer",
-  "desktopLinkCopyInvite": "Copy invitation link",
-  "desktopLinkExpiry": "Valid for {minutes} minutes and can be used once.",
-  "@desktopLinkExpiry": {"placeholders": {"minutes": {"type": "int"}}},
-  "desktopLinkVerify": "Compare security codes",
-  "desktopLinkVerifyHint": "Check that both computers show the same code.",
-  "desktopLinkVerifyAccept": "Codes match",
-  "desktopLinkAllowConnection": "Allow connection",
-  "desktopLinkRequested": "{name} wants to connect.",
-  "@desktopLinkRequested": {"placeholders": {"name": {"type": "String"}}},
-  "desktopLinkWaitingForHost": "Waiting for {name} to allow the connection…",
-  "@desktopLinkWaitingForHost": {"placeholders": {"name": {"type": "String"}}},
-  "desktopLinkWaitingForClient": "Waiting for the other computer to confirm the code…",
-  "desktopLinkInvalidInvite": "Paste a valid BaoCode pairing link.",
-  "desktopLinkExpiredInvite": "The invitation is invalid or expired. Copy a fresh link from the other computer.",
-  "desktopLinkSameDevice": "This invitation is for this computer.",
-  "desktopLinkNeedsDesktopInvite": "Copy an invitation from Device Connections on the other computer.",
-  "desktopLinkRejected": "The other computer declined or cancelled pairing.",
-  "desktopLinkBusy": "The other computer is already pairing a device.",
-  "desktopLinkUnpaired": "This connection is unavailable. Check that the host allows computer connections or pair again.",
-  "desktopLinkUnableToConnect": "Unable to reach the other computer. Check that BaoCode is open there.",
-  "desktopLinkHosts": "Computers you connect to",
-  "desktopLinkClients": "Computers allowed to connect here",
-  "desktopLinkForget": "Remove pairing",
-  "desktopLinkForgetPrompt": "Remove pairing with {name}?",
-  "@desktopLinkForgetPrompt": {"placeholders": {"name": {"type": "String"}}},
-  "desktopLinkUnknownDevice": "Unknown computer",
-  "desktopLinkNoSessions": "No conversations on this computer.",
-  "desktopLinkSelectSession": "Choose a conversation to continue.",
-  "desktopLinkRunningOn": "Running on {name}",
-  "@desktopLinkRunningOn": {"placeholders": {"name": {"type": "String"}}},
-  "desktopLinkContinue": "Continue this conversation…",
-  "desktopLinkFirstMessage": "Write the first message…",
-  "desktopLinkSend": "Send message",
-  "desktopLinkPermissions": "Approval permissions",
-  "desktopLinkApproval": "Awaiting approval",
-  "desktopLinkOtherInteraction": "This conversation needs a response on {name}.",
-  "@desktopLinkOtherInteraction": {"placeholders": {"name": {"type": "String"}}},
-  "desktopLinkSessionError": "Unable to load this conversation.",
-  "desktopLinkGitStatusError": "Unable to read Git changes on the connected computer.",
-  "desktopLinkGitDiffError": "Unable to read this diff. Refresh the changes list and try again.",
-  "desktopLinkGitClean": "No uncommitted changes",
-  "desktopLinkGitTruncated": "Only some changes are shown.",
-  "desktopLinkGitSelectChange": "Select a file to see its changes",
-  "desktopLinkGitUntracked": "Untracked Files",
-  "desktopLinkTaskOutput": "Task Output",
-  "desktopLinkTaskOutputTruncated": "Showing the end of the log.",
-  "desktopLinkQuotaRefreshError": "Unable to refresh quota on the connected computer.",
-  "desktopLinkFilePreviewError": "Unable to preview this file from the connected computer.",
-  "desktopLinkFilePreviewTooLarge": "This file is too large to preview.",
-  "desktopLinkFilePreviewBinary": "This file type doesn't have a preview.",
-  "desktopLinkFileDownload": "Download",
-  "@desktopLinkFileDownload": {
-    "description": "Button of the dialog saying a file of the connected computer has no preview (an APK, a PDF, one too large): saves it in this computer's Downloads folder."
-  },
-  "desktopLinkFileDownloading": "Downloading {name}...",
-  "@desktopLinkFileDownloading": {
-    "description": "Progress notification while a file of the connected computer is saved on this one; the percentage follows.",
+  "wbSelectEncoding": "Select Encoding",
+  "cmdChangeEncoding": "Change File Encoding",
+  "encodingSelectAction": "Select Action",
+  "encodingReopenWith": "Reopen with Encoding",
+  "encodingReopenWithDescription": "Reopen active file with a specific encoding",
+  "encodingSaveWith": "Save with Encoding",
+  "encodingSaveWithDescription": "Save active file with a specific encoding",
+  "encodingSelectToReopen": "Select file encoding to reopen the file",
+  "encodingSelectToSave": "Select file encoding to save the file",
+  "encodingAutoDetect": "Auto Detect",
+  "encodingGuessed": "Guessed from content",
+  "encodingDirtyReopenTitle": "Reopen with Encoding",
+  "encodingDirtyReopenMessage": "This file has unsaved changes. Reopening with a different encoding will discard those changes.",
+  "encodingDiscardAndReopen": "Discard & Reopen",
+  "generalSettingsFileEncoding": "Default File Encoding",
+  "generalSettingsFileEncodingDescription": "Default character set encoding used when reading and writing files (files.encoding).",
+  "generalSettingsFileEncodingLabel": "Default File Encoding: {encoding}",
+  "@generalSettingsFileEncodingLabel": {
     "placeholders": {
-      "name": {"type": "String"}
+      "encoding": {
+        "type": "String"
+      }
     }
   },
-  "desktopLinkFileDownloaded": "Downloaded to {path}",
-  "@desktopLinkFileDownloaded": {
-    "description": "Notification once a file of the connected computer is saved on this one, with buttons to open it or show it in the file manager.",
-    "placeholders": {
-      "path": {"type": "String"}
-    }
-  },
-  "desktopLinkFileDownloadError": "Unable to download this file from the connected computer.",
-  "desktopLinkHtmlPreviewHint": "Only open HTML you trust. The browser may run scripts in the page.",
-  "desktopLinkHtmlPreviewError": "Unable to open this HTML file in the browser.",
-  "desktopLinkNewChatError": "Unable to create a conversation on the connected computer.",
-  "desktopLinkChooseError": "Unable to change the conversation settings on the connected computer.",
-  "desktopLinkSendError": "Message not confirmed. Try sending it again.",
-  "desktopLinkQueueError": "Unable to update the queue on the connected computer.",
-  "desktopLinkAnswerError": "Unable to submit this response. The request may already have been handled.",
-  "desktopLinkImagesTooLarge": "Images sent to the connected computer can total at most {size} per message. Some weren't attached.",
-  "@desktopLinkImagesTooLarge": {"placeholders": {"size": {"type": "String"}}},
-  "desktopLinkImagesUnsupported": "The agent on the connected computer doesn't accept images. Remove them to send.",
-  "desktopLinkStopError": "Unable to stop it on the connected computer. Try again.",
-  "desktopLinkActionError": "Unable to do this on the connected computer. Try again.",
-  "desktopLinkActionUnsupported": "The connected computer can't do this for this conversation.",
-  "desktopLinkChangesError": "Unable to keep or undo these changes on the connected computer.",
-  "desktopLinkAttach": "Send files to the agent on the connected computer",
-  "desktopLinkUploadError": "Unable to send this file to the connected computer.",
-  "desktopLinkAllowAlways": "Always allow",
-  "desktopLinkSessionActionError": "Unable to change this conversation on {name}.",
-  "@desktopLinkSessionActionError": {"placeholders": {"name": {"type": "String"}}},
-  "desktopLinkDeletePrompt": "Delete “{title}” on {name}?",
-  "@desktopLinkDeletePrompt": {"placeholders": {"title": {"type": "String"}, "name": {"type": "String"}}},
-  "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here.",
+  "generalSettingsAutoGuessEncoding": "Auto Guess Encoding",
+  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).",
   "claudeSettingsGuardTitle": "Claude Code Settings Were Modified",
   "claudeSettingsGuardLead": "External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.",
   "claudeSettingsGuardSourceNote": "Likely written by {source}. Manage upstreams in BaoCode's Settings → Models instead of modifying Claude Code's configuration file.",
@@ -9884,58 +9840,1237 @@
       }
     }
   },
-  "scheduleTitle": "Scheduled",
-  "scheduleClose": "Close Scheduled",
-  "scheduleNew": "New Task",
-  "scheduleBack": "All Tasks",
-  "scheduleName": "Name",
-  "schedulePrompt": "What should the agent do?",
-  "scheduleRepeat": "Repeat",
-  "scheduleOnce": "Once",
-  "scheduleHourly": "Hourly",
-  "scheduleDaily": "Daily",
-  "scheduleWeekdays": "Weekdays",
-  "scheduleWeekly": "Weekly",
-  "scheduleCron": "Cron",
-  "scheduleWeekday": "{day, select, 1{Monday} 2{Tuesday} 3{Wednesday} 4{Thursday} 5{Friday} 6{Saturday} other{Sunday}}",
-  "@scheduleWeekday": {"placeholders": {"day": {"type": "String"}}},
-  "scheduleDate": "Date",
-  "scheduleTime": "Time",
-  "scheduleMinute": "Minute",
-  "scheduleNext": "Next: {time}",
-  "@scheduleNext": {"placeholders": {"time": {"type": "String"}}},
-  "scheduleProject": "Project",
-  "scheduleNewChat": "New chat each time",
-  "scheduleSearchChats": "Search chats",
-  "scheduleCreate": "Create",
-  "scheduleRunNow": "Run Now",
-  "scheduleDeleteTitle": "Delete “{name}”?",
-  "@scheduleDeleteTitle": {"placeholders": {"name": {"type": "String"}}},
-  "scheduleElsewhere": "Another BaoCode is running these tasks.",
-  "scheduleStarting": "Starting",
-  "scheduleRunning": "Running",
-  "scheduleWaiting": "Waiting for you",
-  "scheduleDone": "Done",
-  "scheduleFailed": "Failed",
-  "scheduleSkipped": "Skipped",
-  "scheduleStopped": "Stopped",
-  "scheduleReasonBusy": "The last run was still going",
-  "scheduleReasonWaiting": "The last run was waiting for you",
-  "scheduleReasonMissed": "Missed by more than a week",
-  "scheduleReasonQuit": "BaoCode quit",
-  "scheduleReasonProjectGone": "The project folder is gone",
-  "scheduleReasonSessionGone": "The chat is gone",
-  "scheduleReasonAgentGone": "The agent is unavailable",
-  "scheduleReasonModelGone": "The model is unavailable",
-  "scheduleReasonUnreachable": "The host could not be reached",
-  "scheduleReasonError": "It could not start",
-  "quitConfirmScheduled": "{count, plural, =1{1 scheduled task will not run until BaoCode is open again.} other{{count} scheduled tasks will not run until BaoCode is open again.}}",
-  "@quitConfirmScheduled": {"placeholders": {"count": {"type": "int"}}},
-  "scheduleEveryWeekday": "Every {day}",
-  "@scheduleEveryWeekday": {"placeholders": {"day": {"type": "String"}}},
-  "scheduleNewWorktree": "New chat and worktree each time",
-  "scheduleReasonWorktree": "The worktree could not be made",
-  "scheduleAskCreate": "Create a scheduled task",
-  "scheduleAskUpdate": "Change a scheduled task",
+  "remoteFilterConfig": "Config",
+  "remoteGitHostsCollapsed": "{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}",
+  "@remoteGitHostsCollapsed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteSourceConfig": "From ~/.ssh/config",
+  "remoteSourceWsl": "WSL Distribution",
+  "remoteConfigManagedHint": "Connection address and credentials are managed in ~/.ssh/config.",
+  "remoteWslHint": "Connects directly to this local WSL distribution without SSH credentials.",
+  "remoteOpenSshConfig": "Open ~/.ssh/config",
+  "remoteDialogShortcutHint": "↑↓ Switch · ↵ Connect",
+  "modelPickerBuiltin": "Built-in",
+  "modelPickerManagePlugins": "Manage Plugins…",
+  "modelPickerDefaultModel": "Default",
+  "modelPickerLoadingModels": "Loading models…",
+  "modelPickerConfigurePlugin": "Configure plugin…",
+  "pluginsInstallButton": "Install plugin",
+  "pluginsUnsupported": "Plugins are only available on the desktop app.",
+  "pluginsSectionInstalled": "Installed",
+  "pluginsSectionExtensions": "Claude Code Extensions",
+  "pluginsSectionAvailable": "Available",
+  "pluginsEmptyInstalled": "No plugins installed yet.",
+  "pluginsEmptyDetailTitle": "Select a plugin",
+  "pluginsEmptyDetailHint": "Pick a plugin from the list to inspect or configure it, or install one from GitHub, npm, or a local folder.",
+  "pluginsCatalogLoading": "Loading available plugins…",
+  "pluginsCatalogEmpty": "No plugins available right now.",
+  "pluginsNoMatches": "No plugins match your search.",
+  "pluginsSourceOfficial": "Official",
+  "pluginsSourceGitHub": "GitHub",
+  "pluginsSourceNpm": "npm",
+  "pluginsSourceLocalLink": "Local link",
+  "pluginsSourceLocal": "Local",
+  "pluginsCliReady": "Ready",
+  "pluginsCliNotFound": "CLI not found",
+  "pluginsCliSectionHeading": "CLI Status & Setup",
+  "pluginsCliInstallLabel": "Install command",
+  "pluginsCliExecutable": "Executable: {path}",
+  "@pluginsCliExecutable": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCliOpenHomepage": "Open homepage",
+  "pluginsCliLoginHintLabel": "Sign in",
+  "pluginsHealthReady": "Healthy",
+  "pluginsHealthStarting": "Starting",
+  "pluginsHealthIdle": "Idle",
+  "pluginsHealthFailed": "Error",
+  "pluginsToggleSemantic": "Enable {name}",
+  "@pluginsToggleSemantic": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsConfigHeading": "Configuration",
+  "pluginsConfigSaved": "Saved",
+  "pluginsConfigInvalidNumber": "{field} must be a valid number.",
+  "@pluginsConfigInvalidNumber": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsConfigSelectPlaceholder": "Select…",
+  "pluginsSecretSavedPlaceholder": "Saved — leave blank to keep",
+  "pluginsSecretClearedHint": "Will be removed on save",
+  "pluginsSecretClear": "Clear",
+  "pluginsActionCheckStatus": "Check status",
+  "pluginsActionCheckingStatus": "Checking status…",
+  "pluginsActionReload": "Reload",
+  "pluginsActionReloading": "Reloading…",
+  "pluginsActionUpdate": "Update",
+  "pluginsActionUpdating": "Updating…",
+  "pluginsActionLogs": "Logs",
+  "pluginsActionUninstall": "Uninstall",
+  "pluginsActionUninstalling": "Uninstalling…",
+  "pluginsCopied": "Copied",
+  "pluginsProtocolAcp": "ACP",
+  "pluginsProtocolNative": "Native",
+  "pluginsCapabilitiesHeading": "Capabilities",
+  "pluginsInstall": "Install",
+  "pluginsInstalling": "Installing…",
+  "pluginsStageRuntime": "Preparing runtime…",
+  "pluginsStageFetching": "Downloading plugin…",
+  "pluginsStageExtracting": "Extracting files…",
+  "pluginsStageDependencies": "Installing dependencies…",
+  "pluginsStageInstalling": "Finalizing installation…",
+  "pluginsStageDone": "Done",
+  "pluginsRuntimeError": "Plugin runtime could not be prepared.",
+  "pluginsErrorGeneric": "Something went wrong. Please try again.",
+  "pluginsInstallDialogTitle": "Install Plugin",
+  "pluginsInstallSourceLabel": "Plugin source",
+  "pluginsInstallSourcePlaceholder": "github:owner/repo, npm:pkg, or /path/to/plugin",
+  "pluginsInstallSourceHint": "Supports GitHub URLs (including /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package, and local folders.",
+  "pluginsInstallBrowseFolder": "Choose folder…",
+  "pluginsConfigBrowseFile": "Choose file…",
+  "pluginsInstallSourceSummary": "Source: {source}",
+  "@pluginsInstallSourceSummary": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsInstallLinkLocal": "Link local folder (for development)",
+  "pluginsInstallUntrustedWarning": "This plugin will run on your computer with your current user permissions. Automatic install scripts are disabled. Only install plugins from sources you trust.",
+  "pluginsInstallTrustCheckbox": "I trust this source",
+  "pluginsInstallTrustAndInstall": "Trust & Install",
+  "pluginsLogsTitle": "{name} Logs",
+  "@pluginsLogsTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsLogsEmpty": "No logs have been recorded for this plugin yet.",
+  "pluginsUninstallTitle": "Uninstall {name}?",
+  "@pluginsUninstallTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallBody": "Removes {name} and stops its running process if active.",
+  "@pluginsUninstallBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallLinkedBody": "Unlinks {name} and stops its running process if active. Your source folder on disk will not be deleted.",
+  "@pluginsUninstallLinkedBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallDeleteData": "Also remove plugin data and saved settings",
+  "pluginsClose": "Close Plugins",
+  "pluginsCreateWithChat": "Build with Chat",
+  "pluginsCreatePrompt": "Help me build and connect a new BaoCode plugin for ",
+  "pluginsSearchPlaceholder": "Search plugins…",
+  "pluginsRemoteOnlyNote": "Showing Claude Code extensions on this remote host. Agent plugins are managed on this computer.",
+  "pluginsEmptyWelcomeTitle": "Extend BaoCode with plugins",
+  "pluginsEmptyWelcomeBody": "Pick a plugin from the list to inspect or install it, add one from GitHub, npm, or a local folder, or build your own in chat.",
+  "pluginsSignIn": "Sign in",
+  "pluginsPromptConfirm": "Confirm",
+  "pluginsPromptShowSecret": "Show",
+  "pluginsPromptHideSecret": "Hide",
+  "pluginsPromptFormRequired": "{field} is required.",
+  "@pluginsPromptFormRequired": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormInvalidInteger": "{field} must be a whole number.",
+  "@pluginsPromptFormInvalidInteger": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberMin": "{field} must be at least {min}.",
+  "@pluginsPromptFormNumberMin": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "min": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberMax": "{field} must be at most {max}.",
+  "@pluginsPromptFormNumberMax": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberRange": "{field} must be between {min} and {max}.",
+  "@pluginsPromptFormNumberRange": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "min": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsStatusHeading": "Status",
+  "pluginsStatusLoading": "Loading status…",
+  "pluginsStatusEmpty": "No status reported yet.",
+  "pluginsStatusUpdatedAt": "Updated {time}",
+  "@pluginsStatusUpdatedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsQuotaEmpty": "No usage data yet.",
+  "pluginsQuotaRemaining": "{percent}% left",
+  "@pluginsQuotaRemaining": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsQuotaResets": "Resets {time}",
+  "@pluginsQuotaResets": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsActionsHeading": "Actions",
+  "pluginsActionRunning": "Running…",
+  "pluginsActionConfirmTitle": "Confirm {action}",
+  "@pluginsActionConfirmTitle": {
+    "placeholders": {
+      "action": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsActionCancelled": "Action cancelled.",
+  "pluginsActionFailed": "Action failed.",
+  "pluginsBundledHeading": "Included",
+  "pluginsBundledSkills": "Skills",
+  "pluginsBundledMcpServers": "{count, plural, =1{1 MCP server} other{{count} MCP servers}}",
+  "@pluginsBundledMcpServers": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsConfigOtherGroup": "General",
+  "pluginsRemoteSupported": "Remote",
+  "pluginsCapSwarm": "Multi-agent swarm",
+  "pluginsCapSubagents": "Subagents",
+  "pluginsCapQuota": "Quota",
+  "pluginsCapAccounts": "Multi-account",
+  "pluginsAccountUse": "Use",
+  "pluginsAccountActive": "Active",
+  "pluginsAccountRenameTitle": "Rename account",
+  "pluginsAccountRenamePlaceholder": "Account label",
+  "pluginsAccountMoveUp": "Move up",
+  "pluginsAccountMoveDown": "Move down",
+  "pluginsAccountRemoveConfirm": "Remove account \"{label}\"? Its stored credentials in BaoCode will be deleted.",
+  "@pluginsAccountRemoveConfirm": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCapAuxiliary": "Auxiliary prompts",
+  "pluginsCapRemote": "Remote hosts",
+  "pluginsCapAuth": "Authentication",
+  "pluginsCapActions": "Actions",
+  "pluginsCapStatusPanel": "Status panel",
+  "pluginsCapSkills": "Included skills",
+  "pluginsCapMcpServers": "Included MCP servers",
+  "pluginsCapClaudeStream": "Stream passthrough",
+  "pluginsCapModel": "Models",
+  "pluginsCapMode": "Modes",
+  "pluginsCapPermission": "Permissions",
+  "pluginsCapEffort": "Reasoning effort",
+  "pluginsCapContextSize": "Context size",
+  "pluginsCapFast": "Fast mode",
+  "pluginsCapCommands": "Slash commands",
+  "pluginsCapSuggestFiles": "File mentions",
+  "pluginsCapContext": "Context usage",
+  "pluginsCapUsage": "Usage",
+  "pluginsCapUsageLimit": "Usage limits",
+  "pluginsCapBackgroundTasks": "Background tasks",
+  "pluginsCapQueue": "Message queue",
+  "pluginsCapRevertChanges": "Revert changes",
+  "pluginsCapWatchEdits": "File edits",
+  "pluginsCapRewind": "Rewind",
+  "pluginsCapFork": "Fork session",
+  "pluginsCapRename": "Rename session",
+  "pluginsCapImages": "Images",
+  "pluginsCapLoadHistory": "Session history",
+  "pluginsCapMcp": "MCP servers",
+  "pluginsCapConfirmModelSwitch": "Model switch prompt",
+  "pluginsCapModelFallback": "Model fallback",
+  "pluginsCapStartPlans": "Plan mode",
+  "pluginsCapCatalog": "Sessions",
+  "pluginsFilterAll": "All",
+  "pluginsFilterEnabled": "Enabled",
+  "pluginsFilterAvailable": "Available",
+  "pluginsSectionEnabled": "Enabled",
+  "pluginsEmptyEnabled": "No plugins enabled yet.",
+  "pluginsClearSearch": "Clear search",
+  "pluginsCliPrerequisites": "Prerequisites",
+  "pluginsCliToolHeading": "Command-line tool",
+  "pluginsCliMissingTitle": "{binary} not found",
+  "@pluginsCliMissingTitle": {
+    "placeholders": {
+      "binary": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCliRecheck": "Recheck",
+  "pluginsCliSetupGuide": "Install & sign-in guide",
+  "pluginsAdvancedHeading": "Advanced options",
+  "pluginsAdvancedCount": "{count, plural, =1{1 option} other{{count} options}}",
+  "@pluginsAdvancedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsMoreInfoHeading": "More info",
+  "pluginsInfoVersion": "Version",
+  "pluginsInfoSource": "Source",
+  "pluginsInfoHomepage": "Homepage",
+  "pluginsDefaultPathHint": "Defaults to searching PATH",
+  "pluginsInstallSemantic": "Install {name}",
+  "@pluginsInstallSemantic": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsEnabledMissingCliToast": "Enabled {name}, {binary} not found",
+  "@pluginsEnabledMissingCliToast": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "binary": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsToastConfigure": "Configure",
+  "pluginsToastInstalled": "Installed {name}",
+  "@pluginsToastInstalled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsToastUninstalled": "Uninstalled {name}",
+  "@pluginsToastUninstalled": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsSandboxDangerHint": "Allows reading or writing outside the workspace and running commands without restrictions.",
+  "customizeSearchKind": "Search {kind}…",
+  "@customizeSearchKind": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
+  "customizeSaveIn": "Save in",
+  "customizeReadOnlyShort": "Read only",
+  "mcpConnectionHeading": "Connection",
+  "mcpToolsHeading": "Tools",
+  "stashResetFilters": "Reset",
+  "stashListHint": "{modifier}-click to select multiple · Click status to mark done · Drag to reference",
+  "@stashListHint": {
+    "placeholders": {
+      "modifier": {
+        "type": "String"
+      }
+    }
+  },
+  "orchestratorSavedModesHeading": "Saved orchestrator modes",
+  "orchestratorSavedModesCount": "{count}",
+  "@orchestratorSavedModesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "orchestratorEditModeAction": "Edit",
+  "orchestratorEditModeTooltip": "Adjust this orchestrator mode in chat",
+  "orchestratorDeleteModeTooltip": "Delete this orchestrator mode",
+  "orchestratorDeleteModeConfirm": "Delete orchestrator mode \"{name}\"?",
+  "@orchestratorDeleteModeConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "orchestratorDeleteModeDetail": "This cannot be undone. Existing conversations are not affected.",
+  "orchestratorCreateModeAction": "New orchestrator mode…",
+  "orchestratorDesigningMode": "Design Mode",
+  "orchestratorDesignPlaceholderEmpty": "Describe how you want the team split, or ask AI to propose one for this repo…",
+  "orchestratorDesignPlaceholderRefine": "Tell AI how to adjust roles, models, or rules…",
+  "orchestratorWarRoomPlaceholder": "Message the coordinator, or use @member to speak directly to a teammate…",
+  "orchestratorTeamMembersLabel": "Team:",
+  "orchestratorTeamBarHint": "Click a member to @mention",
+  "orchestratorChimeInLabel": "Direct to:",
+  "orchestratorCoordinatorName": "Coordinator",
+  "orchestratorFallbackActive": "fallback",
+  "orchestratorExitDesignAction": "Exit design",
+  "swarmStallUnanswered": "Swarm stalled: {members} did not reply to #{seq}",
+  "@swarmStallUnanswered": {
+    "placeholders": {
+      "members": {
+        "type": "String"
+      },
+      "seq": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallUnread": "Swarm stalled: coordinator missed {count} board posts",
+  "@swarmStallUnread": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallReported": "Swarm stalled: monitor reported a stall at #{seq}",
+  "@swarmStallReported": {
+    "placeholders": {
+      "seq": {
+        "type": "int"
+      }
+    }
+  },
+  "swarmStallMemberQuota": "Swarm stalled: @{member} ran out of quota",
+  "@swarmStallMemberQuota": {
+    "placeholders": {
+      "member": {
+        "type": "String"
+      }
+    }
+  },
+  "swarmStallMemberFailed": "Swarm stalled: @{member} stopped with an error",
+  "@swarmStallMemberFailed": {
+    "placeholders": {
+      "member": {
+        "type": "String"
+      }
+    }
+  },
+  "swarmStallResume": "Resume",
+  "swarmStallDismiss": "Dismiss",
+  "orchestratorCoordinatorBlockedQuota": "Coordinator stopped: quota reached",
+  "orchestratorCoordinatorBlockedQuotaWithReset": "Coordinator stopped: quota reached (resets {time})",
+  "@orchestratorCoordinatorBlockedQuotaWithReset": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "orchestratorCoordinatorBlockedAuth": "Coordinator stopped: sign-in required",
+  "orchestratorCoordinatorSwitchModel": "Switch model",
+  "orchestratorCoordinatorRetry": "Retry",
+  "modelsDisplayNames": "Model Display Names",
+  "modelsDisplayNamesDescription": "Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.",
+  "modelsDisplayNamesEdit": "Edit",
+  "modelsDisplayNamesCount": "{count, plural, =1{1 custom} other{{count} custom}}",
+  "@modelsDisplayNamesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "modelsDisplayNamesSearch": "Filter models…",
+  "modelsDisplayNamesCustomHeading": "Custom rules",
+  "modelsDisplayNamesAddRule": "Add rule",
+  "modelsDisplayNamesKeyPlaceholder": "Model ID or name",
+  "modelsDisplayNamesValuePlaceholder": "Display name",
+  "modelsDisplayNamesResetAll": "Reset all",
+  "modelsDisplayNamesEmpty": "No models discovered yet. Add a custom rule below by model ID or original name.",
+  "turnUsageBreakdownCost": "Coordinator {coordinator} · Worker {worker}",
+  "@turnUsageBreakdownCost": {
+    "placeholders": {
+      "coordinator": {
+        "type": "String"
+      },
+      "worker": {
+        "type": "String"
+      }
+    }
+  },
+  "turnUsageBreakdownTokens": "Coordinator {coordinator} · Worker {worker}",
+  "@turnUsageBreakdownTokens": {
+    "placeholders": {
+      "coordinator": {
+        "type": "String"
+      },
+      "worker": {
+        "type": "String"
+      }
+    }
+  },
+  "turnUsageUnpriced": "{count, plural, =1{1 unpriced call} other{{count} unpriced calls}}",
+  "@turnUsageUnpriced": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnUsageUnclassified": "Unclassified {tokens}",
+  "@turnUsageUnclassified": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsModelProxyTitle": "Allow \"{plugin}\" to use BaoCode models?",
+  "@pluginsModelProxyTitle": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsModelProxyDescription": "Requests are forwarded through the local gateway. Upstream API keys stay in BaoCode and are never shared with the plugin.\nUsage is tracked separately for this plugin and can be revoked at any time.",
+  "pluginsModelProxyDeny": "Deny",
+  "pluginsModelProxyAllow": "Allow selected ({count})",
+  "@pluginsModelProxyAllow": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsModelProxyHeading": "App model access",
+  "pluginsModelProxyRevokeAll": "Revoke all",
+  "pluginsModelProxyFootnote": "Only enabled providers are visible to this plugin; newly added providers are denied by default. Usage is tracked per plugin in Settings → Usage.",
+  "pluginsModelProxyEmpty": "No enabled model providers",
+  "pluginsModelProxyModelCount": "{count, plural, =1{1 model} other{{count} models}}",
+  "@pluginsModelProxyModelCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsModelProxyAccountPool": "{protocol} account pool · {count, plural, =1{1 account} other{{count} accounts}}",
+  "@pluginsModelProxyAccountPool": {
+    "placeholders": {
+      "protocol": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarTags": "Tags",
+  "sidebarAddTag": "Add Tag…",
+  "sidebarNewTag": "New Tag…",
+  "sidebarEditTags": "Edit Tags…",
+  "tagPickerTitle": "Tags",
+  "tagPickerEditTitle": "Edit Tag",
+  "tagPickerNameHint": "Tag name (empty for dot)",
+  "tagPickerAdd": "Add",
+  "tagPickerClear": "Clear",
+  "tagPickerEdit": "Edit",
+  "tagPickerExisting": "Tags",
+  "tagPickerColorDot": "Color dot",
+  "tagPickerColorRed": "Red",
+  "tagPickerColorOrange": "Orange",
+  "tagPickerColorYellow": "Yellow",
+  "tagPickerColorGreen": "Green",
+  "tagPickerColorCyan": "Cyan",
+  "tagPickerColorBlue": "Blue",
+  "tagPickerColorPurple": "Purple",
+  "tagPickerColorMagenta": "Magenta",
+  "tagPickerColorNeutral": "Neutral",
+  "cmdShowTodoTree": "Show Todo Tree",
+  "todoTreeTitle": "Todo Tree",
+  "todoTreeGroupByFile": "Group by File",
+  "todoTreeGroupByTag": "Group by Tag",
+  "todoTreeConfigureTags": "Configure Tags",
+  "todoTreeTagsLabel": "Tags (comma-separated)",
+  "todoTreeApplyTags": "Apply Tags",
+  "todoTreeResetTags": "Reset to Default Tags",
+  "todoTreeFilterPlaceholder": "Filter todos...",
+  "todoTreeClearFilter": "Clear Filter",
+  "todoTreeEmpty": "No TODO comments found.",
+  "todoTreeNoMatches": "No matching TODO comments.",
+  "todoTreeLimitHit": "Result limit reached",
+  "todoTreeSummaryFiles": "{items, plural, =1{1 item} other{{items} items}} in {files, plural, =1{1 file} other{{files} files}}",
+  "@todoTreeSummaryFiles": {
+    "placeholders": {
+      "items": {
+        "type": "int"
+      },
+      "files": {
+        "type": "int"
+      }
+    }
+  },
+  "todoTreeSummaryTags": "{items, plural, =1{1 item} other{{items} items}} across {tags, plural, =1{1 tag} other{{tags} tags}}",
+  "@todoTreeSummaryTags": {
+    "placeholders": {
+      "items": {
+        "type": "int"
+      },
+      "tags": {
+        "type": "int"
+      }
+    }
+  },
+  "voiceModelDownloading": "Downloading {model}…",
+  "@voiceModelDownloading": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceModelUnpacking": "Preparing {model}…",
+  "@voiceModelUnpacking": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceAutoDetectLanguage": "Auto-detect · {language}",
+  "@voiceAutoDetectLanguage": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceListening": "Listening…",
+  "voiceFinalizing": "Finalizing…",
+  "voiceReleaseSpaceHint": "Release Space to finish · Esc to cancel",
+  "voiceMicPermissionDenied": "Microphone access is denied. Enable it in system privacy settings.",
+  "voiceNoMicDevice": "No active microphone input device found.",
+  "voiceNoLinuxAudioBackend": "No Linux audio capture tool found. Install PipeWire (pw-record), PulseAudio (parec), or ALSA (arecord).",
+  "voiceInputFailed": "Voice input failed: {error}",
+  "@voiceInputFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "sidebarTagFilterEmpty": "No conversations match the selected tags",
+  "sidebarTagFilterClear": "Clear filter",
+  "sidebarSchedules": "Schedules",
+  "schedulesClose": "Close schedules",
+  "schedulesFilterAll": "All",
+  "schedulesFilterEnabled": "Active",
+  "schedulesFilterPaused": "Paused",
+  "schedulesSearchPlaceholder": "Filter schedules…",
+  "schedulesNewButton": "New Schedule",
+  "schedulesEmptyTitle": "No scheduled tasks",
+  "schedulesEmptyBody": "Automatically send prompts to a chat on a recurring cron or one-time schedule. Create one here or ask an agent to use baocode-schedule.",
+  "schedulesNoMatches": "No matching schedules",
+  "schedulesClearFilters": "Clear filters",
+  "schedulesRunNow": "Run now",
+  "schedulesEdit": "Edit",
+  "schedulesDelete": "Delete",
+  "schedulesToggleSemantic": "Toggle schedule {name}",
+  "@schedulesToggleSemantic": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesDeleteTitle": "Delete schedule",
+  "schedulesDeleteConfirm": "Delete \"{name}\"? This cannot be undone.",
+  "@schedulesDeleteConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesOpenSession": "Open bound session",
+  "schedulesSessionMissing": "Session unavailable ({id})",
+  "@schedulesSessionMissing": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTargetNewChat": "New chat",
+  "schedulesTargetSession": "Bound session",
+  "schedulesNextRun": "Next {time}",
+  "@schedulesNextRun": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesLastRun": "Last {time}",
+  "@schedulesLastRun": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesDueSoon": "Pending idle",
+  "schedulesCompleted": "Completed",
+  "schedulesRunCount": "{count} runs",
+  "@schedulesRunCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesRunCountCapped": "{count}/{max} runs",
+  "@schedulesRunCountCapped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesRunDelivered": "Sent \"{name}\" to chat",
+  "@schedulesRunDelivered": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesRunDeferred": "Target session is busy; will retry when idle",
+  "schedulesRunFailed": "Failed to run: {error}",
+  "@schedulesRunFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesCannotResumeTooltip": "Completed or past due — edit schedule to run again",
+  "schedulesDetailPrompt": "Prompt",
+  "schedulesDetailDirectory": "Directory",
+  "schedulesDetailId": "Task ID",
+  "schedulesDetailLastError": "Last error",
+  "schedulesEditorCreateTitle": "New Schedule",
+  "schedulesEditorEditTitle": "Edit Schedule",
+  "schedulesEditorSave": "Save",
+  "schedulesEditorCreate": "Create",
+  "schedulesFieldName": "Name",
+  "schedulesFieldNamePlaceholder": "Optional — defaults to prompt summary",
+  "schedulesFieldPrompt": "Prompt",
+  "schedulesFieldPromptPlaceholder": "Message sent to the session when triggered…",
+  "schedulesFieldKind": "Schedule",
+  "schedulesKindCron": "Recurring (Cron)",
+  "schedulesKindOnce": "One-time",
+  "schedulesFieldCron": "Cron expression",
+  "schedulesFieldCronPlaceholder": "min hour dom month dow (e.g. */15 * * * *)",
+  "schedulesNextRunsLabel": "Upcoming",
+  "schedulesFieldMaxRuns": "Max runs",
+  "schedulesFieldMaxRunsPlaceholder": "Unlimited",
+  "schedulesFieldRunAt": "Run at",
+  "schedulesFieldRunAtPlaceholder": "YYYY-MM-DD HH:mm",
+  "schedulesFieldRunAtInvalid": "Use YYYY-MM-DD HH:mm in the future",
+  "schedulesFieldRunAtPast": "Must be at least 5 seconds in the future",
+  "schedulesFieldTarget": "Delivery target",
+  "schedulesFieldSession": "Session",
+  "schedulesFieldDirectory": "Working directory",
+  "schedulesFieldDirectoryPlaceholder": "Local project path (optional)",
+  "schedulesPickDirectory": "Browse folder",
+  "schedulesNoSessions": "No local sessions available",
+  "schedulesNoProjects": "Use current workspace",
+  "schedulesRemoteDirUnsupported": "Remote SSH directories are not supported",
+  "schedulesPresetEvery15m": "Every 15m",
+  "schedulesPresetHourly": "Hourly",
+  "schedulesPresetDaily9": "Daily 09:00",
+  "schedulesPresetWeekdays9": "Weekdays 09:00",
+  "schedulesPresetMonday9": "Mon 09:00",
+  "schedulesOnceIn5m": "In 5m",
+  "schedulesOnceIn15m": "In 15m",
+  "schedulesOnceIn30m": "In 30m",
+  "schedulesOnceIn1h": "In 1h",
+  "schedulesOnceTomorrow9": "Tomorrow 09:00",
+  "schedulesHumanEveryMinute": "Every minute",
+  "schedulesHumanEveryNMinutes": "Every {count} min",
+  "@schedulesHumanEveryNMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesHumanHourly": "Hourly",
+  "schedulesHumanHourlyAt": "Hourly at :{minute}",
+  "@schedulesHumanHourlyAt": {
+    "placeholders": {
+      "minute": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanEveryNHours": "Every {count} hr",
+  "@schedulesHumanEveryNHours": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesHumanDaily": "Daily {time}",
+  "@schedulesHumanDaily": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanWeekdays": "Weekdays {time}",
+  "@schedulesHumanWeekdays": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanWeekends": "Weekends {time}",
+  "@schedulesHumanWeekends": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanWeekly": "Every {weekday} {time}",
+  "@schedulesHumanWeekly": {
+    "placeholders": {
+      "weekday": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanMonthly": "Monthly day {day} {time}",
+  "@schedulesHumanMonthly": {
+    "placeholders": {
+      "day": {
+        "type": "int"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanOnce": "Once · {time}",
+  "@schedulesHumanOnce": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTimeToday": "Today {time}",
+  "@schedulesTimeToday": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTimeTomorrow": "Tomorrow {time}",
+  "@schedulesTimeTomorrow": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTimeInMinutes": "in {count}m",
+  "@schedulesTimeInMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesTimeInLessThanMinute": "in <1m",
+  "schedulesTimeMinutesAgo": "{count}m ago",
+  "@schedulesTimeMinutesAgo": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesTimeJustNow": "just now",
+  "schedulesWeekdaySun": "Sun",
+  "schedulesWeekdayMon": "Mon",
+  "schedulesWeekdayTue": "Tue",
+  "schedulesWeekdayWed": "Wed",
+  "schedulesWeekdayThu": "Thu",
+  "schedulesWeekdayFri": "Fri",
+  "schedulesWeekdaySat": "Sat",
+  "schedulesCronNoMatch": "Expression has no upcoming calendar date",
+  "schedulesMaxRunsInvalid": "Enter a positive integer",
+  "sidePanelOrchestrator": "Orchestrator",
+  "@sidePanelOrchestrator": {
+    "description": "Side panel tab and rail tooltip for the Orchestrator team board"
+  },
+  "orchestratorRunningCount": "{count} running",
+  "@orchestratorRunningCount": {
+    "description": "Compact running worker count shown in the orchestrator bar above the composer",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "orchestratorOpenSidePanel": "Open orchestrator panel",
+  "@orchestratorOpenSidePanel": {
+    "description": "Tooltip and accessibility label for the orchestrator running bar above the composer"
+  },
+  "orchestratorStatusQuotaBlocked": "Quota limited",
+  "orchestratorStatusAuthBlocked": "Sign-in required",
+  "orchestratorStatusStalled": "Stalled",
+  "orchestratorStatusErrors": "{count, plural, =1{1 error} other{{count} errors}}",
+  "@orchestratorStatusErrors": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookEnabled": "Webhook / Push Notifications",
+  "webhookEnabledDescription": "Send status-only alerts to an external endpoint or push app. Independent of local system notifications.",
+  "webhookPreset": "Channel",
+  "webhookPresetLabel": "Webhook channel: {name}",
+  "@webhookPresetLabel": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webhookPresetGeneric": "Generic Webhook",
+  "webhookPresetNtfy": "ntfy",
+  "webhookPresetServerChan": "ServerChan",
+  "webhookPresetBark": "Bark",
+  "webhookPresetGotify": "Gotify",
+  "webhookUrl": "Endpoint URL",
+  "webhookUrlDescription": "Stored in the system keychain, never in settings.json.",
+  "webhookUrlHint": "https://ntfy.sh/your-topic",
+  "webhookToken": "Auth Token",
+  "webhookTokenDescription": "Optional token stored in the system keychain.",
+  "webhookTokenHint": "Optional",
+  "webhookTokenShow": "Show token",
+  "webhookTokenHide": "Hide token",
+  "webhookWhen": "When",
+  "webhookWhenLabel": "Send webhook: {name}",
+  "@webhookWhenLabel": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webhookEventInteraction": "Approval & input",
+  "webhookEventInteractionDetail": "A conversation pauses for a question, permission, or plan approval.",
+  "webhookEventTurn": "Turn finished & error",
+  "webhookEventTurnDetail": "A regular turn completes or stops unexpectedly (manual stops are skipped).",
+  "webhookEventSwarm": "Orchestrator / Swarm",
+  "webhookEventSwarmDetail": "A swarm completes or is blocked waiting for input or recovery.",
+  "webhookEventSchedule": "Scheduled tasks",
+  "webhookEventScheduleDetail": "A built-in scheduled task dispatches or fails.",
+  "webhookIncludeTitle": "Include conversation / task title",
+  "webhookIncludeTitleDescription": "Off by default for privacy. When on, titles are secret-redacted and truncated to 80 characters.",
+  "webhookAllowPrivateNetwork": "Allow LAN self-hosted endpoints",
+  "webhookAllowPrivateNetworkDescription": "Allows http(s) to RFC1918 / ULA / CGNAT addresses (e.g. self-hosted ntfy or Gotify). Loopback and cloud metadata remain blocked.",
+  "webhookTest": "Test Delivery",
+  "webhookTestButton": "Send test notification",
+  "webhookTestSummary": "Test notification from BaoCode",
+  "webhookTestSuccess": "Sent (HTTP {status}).",
+  "@webhookTestSuccess": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookTestFailedHttp": "Failed (HTTP {status}).",
+  "@webhookTestFailedHttp": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookTestFailedRedirect": "Blocked redirect (HTTP {status}).",
+  "@webhookTestFailedRedirect": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookTestFailedTimeout": "Timed out.",
+  "webhookTestFailedNetwork": "Network error.",
+  "webhookTestFailedMissingUrl": "Enter an endpoint URL first.",
+  "webhookErrorKeychain": "System keychain is unavailable. Credentials were not saved to settings.json.",
+  "webhookErrorInvalidUrl": "Enter a valid http:// or https:// URL.",
+  "webhookErrorControlChars": "Value must not contain control characters.",
+  "webhookErrorUnsupportedScheme": "Only http:// and https:// URLs are allowed.",
+  "webhookErrorUserInfo": "URL must not include username or password.",
+  "webhookErrorHttpsRequired": "HTTPS is required for public endpoints.",
+  "webhookErrorLoopback": "Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.",
+  "webhookErrorMetadata": "Link-local and cloud metadata addresses are always blocked.",
+  "webhookErrorReserved": "Unspecified, multicast, or reserved addresses are blocked.",
+  "webhookErrorPrivateNetwork": "Private network addresses are blocked unless LAN access is enabled.",
+  "webhookSummaryInteractionRequired": "Waiting for approval or input",
+  "webhookSummaryTurnDone": "Turn completed",
+  "webhookSummaryTurnError": "Turn stopped with an error",
+  "webhookSummarySwarmDone": "Swarm completed",
+  "webhookSummarySwarmBlocked": "Swarm blocked",
+  "webhookSummaryScheduleDone": "Scheduled task delivered",
+  "webhookSummaryScheduleFailed": "Scheduled task failed",
+  "sidebarFavoriteHost": "Add to Favorites",
+  "sidebarUnfavoriteHost": "Remove from Favorites",
+  "settingsSectionDevices": "Device Connections",
+  "desktopLinkConnect": "Connect to a computer",
+  "desktopLinkPasteHint": "Paste the invitation link from the other computer.",
+  "desktopLinkConnectAction": "Connect",
+  "desktopLinkAllow": "Allow connections from other computers",
+  "desktopLinkAllowDescription": "Paired computers can continue your listed conversations, preview files within their projects, and respond to approval requests.",
+  "desktopLinkInvite": "Invite another computer",
+  "desktopLinkCopyInvite": "Copy invitation link",
+  "desktopLinkExpiry": "Valid for {minutes} minutes and can be used once.",
+  "@desktopLinkExpiry": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "desktopLinkVerify": "Compare security codes",
+  "desktopLinkVerifyHint": "Check that both computers show the same code.",
+  "desktopLinkVerifyAccept": "Codes match",
+  "desktopLinkAllowConnection": "Allow connection",
+  "desktopLinkRequested": "{name} wants to connect.",
+  "@desktopLinkRequested": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkWaitingForHost": "Waiting for {name} to allow the connection…",
+  "@desktopLinkWaitingForHost": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkWaitingForClient": "Waiting for the other computer to confirm the code…",
+  "desktopLinkInvalidInvite": "Paste a valid BaoCode pairing link.",
+  "desktopLinkExpiredInvite": "The invitation is invalid or expired. Copy a fresh link from the other computer.",
+  "desktopLinkSameDevice": "This invitation is for this computer.",
+  "desktopLinkNeedsDesktopInvite": "Copy an invitation from Device Connections on the other computer.",
+  "desktopLinkRejected": "The other computer declined or cancelled pairing.",
+  "desktopLinkBusy": "The other computer is already pairing a device.",
+  "desktopLinkUnpaired": "This connection is unavailable. Check that the host allows computer connections or pair again.",
+  "desktopLinkUnableToConnect": "Unable to reach the other computer. Check that BaoCode is open there.",
+  "desktopLinkHosts": "Computers you connect to",
+  "desktopLinkClients": "Computers allowed to connect here",
+  "desktopLinkForget": "Remove pairing",
+  "desktopLinkForgetPrompt": "Remove pairing with {name}?",
+  "@desktopLinkForgetPrompt": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkUnknownDevice": "Unknown computer",
+  "desktopLinkNoSessions": "No conversations on this computer.",
+  "desktopLinkSelectSession": "Choose a conversation to continue.",
+  "desktopLinkRunningOn": "Running on {name}",
+  "@desktopLinkRunningOn": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkContinue": "Continue this conversation…",
+  "desktopLinkFirstMessage": "Write the first message…",
+  "desktopLinkSend": "Send message",
+  "desktopLinkPermissions": "Approval permissions",
+  "desktopLinkApproval": "Awaiting approval",
+  "desktopLinkOtherInteraction": "This conversation needs a response on {name}.",
+  "@desktopLinkOtherInteraction": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkSessionError": "Unable to load this conversation.",
+  "desktopLinkGitStatusError": "Unable to read Git changes on the connected computer.",
+  "desktopLinkGitDiffError": "Unable to read this diff. Refresh the changes list and try again.",
+  "desktopLinkGitClean": "No uncommitted changes",
+  "desktopLinkGitTruncated": "Only some changes are shown.",
+  "desktopLinkGitSelectChange": "Select a file to see its changes",
+  "desktopLinkGitUntracked": "Untracked Files",
+  "desktopLinkTaskOutput": "Task Output",
+  "desktopLinkTaskOutputTruncated": "Showing the end of the log.",
+  "desktopLinkQuotaRefreshError": "Unable to refresh quota on the connected computer.",
+  "desktopLinkFilePreviewError": "Unable to preview this file from the connected computer.",
+  "desktopLinkFilePreviewTooLarge": "This file is too large to preview.",
+  "desktopLinkFilePreviewBinary": "This file type doesn't have a preview.",
+  "desktopLinkFileDownload": "Download",
+  "@desktopLinkFileDownload": {
+    "description": "Button of the dialog saying a file of the connected computer has no preview (an APK, a PDF, one too large): saves it in this computer's Downloads folder."
+  },
+  "desktopLinkFileDownloading": "Downloading {name}...",
+  "@desktopLinkFileDownloading": {
+    "description": "Progress notification while a file of the connected computer is saved on this one; the percentage follows.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkFileDownloaded": "Downloaded to {path}",
+  "@desktopLinkFileDownloaded": {
+    "description": "Notification once a file of the connected computer is saved on this one, with buttons to open it or show it in the file manager.",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkFileDownloadError": "Unable to download this file from the connected computer.",
+  "desktopLinkHtmlPreviewHint": "Only open HTML you trust. The browser may run scripts in the page.",
+  "desktopLinkHtmlPreviewError": "Unable to open this HTML file in the browser.",
+  "desktopLinkNewChatError": "Unable to create a conversation on the connected computer.",
+  "desktopLinkChooseError": "Unable to change the conversation settings on the connected computer.",
+  "desktopLinkSendError": "Message not confirmed. Try sending it again.",
+  "desktopLinkQueueError": "Unable to update the queue on the connected computer.",
+  "desktopLinkAnswerError": "Unable to submit this response. The request may already have been handled.",
+  "desktopLinkImagesTooLarge": "Images sent to the connected computer can total at most {size} per message. Some weren't attached.",
+  "@desktopLinkImagesTooLarge": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkImagesUnsupported": "The agent on the connected computer doesn't accept images. Remove them to send.",
+  "desktopLinkStopError": "Unable to stop it on the connected computer. Try again.",
+  "desktopLinkActionError": "Unable to do this on the connected computer. Try again.",
+  "desktopLinkActionUnsupported": "The connected computer can't do this for this conversation.",
+  "desktopLinkChangesError": "Unable to keep or undo these changes on the connected computer.",
+  "desktopLinkAttach": "Send files to the agent on the connected computer",
+  "desktopLinkUploadError": "Unable to send this file to the connected computer.",
+  "desktopLinkAllowAlways": "Always allow",
+  "desktopLinkSessionActionError": "Unable to change this conversation on {name}.",
+  "@desktopLinkSessionActionError": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkDeletePrompt": "Delete “{title}” on {name}?",
+  "@desktopLinkDeletePrompt": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here.",
   "generalSettingsLoginItem": "Start in the tray at login"
 }

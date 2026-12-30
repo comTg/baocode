@@ -200,53 +200,6 @@ void main() {
     expect(tester.element(find.byType(UsageCallDetail)), same(opened));
   });
 
-  testWidgets(
-    'a Qoder call shows its actual Credits narrow, wide and in detail',
-    (tester) async {
-      tester.view
-        ..physicalSize = const Size(480, 800)
-        ..devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final now = DateTime(2026, 11, 1, 16);
-      final ledger = UsageLedger(MemoryUsageStorage(), clock: () => now);
-      addTearDown(ledger.dispose);
-      final call = UsageCall(
-        at: now,
-        duration: const Duration(seconds: 2),
-        status: 200,
-        provider: 'qoder',
-        providerName: 'Qoder CN ACP',
-        protocol: 'qoder',
-        model: 'gemini-3.8-flash',
-        session: 's1',
-        input: 1392,
-        output: 22,
-        cacheRead: 2304,
-        qoderCredits: 0.039638837942857136,
-      );
-      ledger.record(call);
-      await tester.pumpWidget(_app([call], ledger));
-      expect(tester.takeException(), isNull);
-      expect(find.textContaining('0.0396 Credits'), findsWidgets);
-
-      await tester.tap(find.byType(UsageClassTag).first);
-      await tester.pump();
-      expect(find.byType(UsageCallDetail), findsOneWidget);
-      expect(find.textContaining('0.0396 Credits'), findsWidgets);
-      expect(tester.takeException(), isNull);
-
-      await tester.tap(find.byType(UsageClassTag).first);
-      await tester.pump();
-      expect(find.byType(UsageCallDetail), findsNothing);
-      tester.view.physicalSize = const Size(900, 800);
-      await tester.pumpWidget(_app([UsageCall.decode(call.encode())!], ledger));
-      expect(tester.takeException(), isNull);
-      expect(find.text('0.0396 Credits'), findsOneWidget);
-      // The ledger's telling and writing.
-      await tester.pump(const Duration(seconds: 1));
-    },
-  );
-
   testWidgets('underway and kept calls sharing a timestamp do not collide', (
     tester,
   ) async {
@@ -266,5 +219,59 @@ void main() {
     await tester.pumpWidget(_app([kept], ledger, underway: [live, live]));
     expect(tester.takeException(), isNull);
     expect(find.byType(UsageClassTag), findsNWidgets(3));
+  });
+
+  testWidgets('wide row keeps horizontal spacing between adjacent numeric '
+      'columns including output and duration', (tester) async {
+    // Narrow wide-table layout (wide == true, barColumn == false).
+    tester.view
+      ..physicalSize = const Size(720, 800)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final at = DateTime(2026, 12, 18, 10, 0);
+    final ledger = UsageLedger(MemoryUsageStorage(), clock: () => at);
+    addTearDown(ledger.dispose);
+
+    final call = UsageCall(
+      at: at,
+      duration: const Duration(minutes: 2, seconds: 17),
+      status: 200,
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      session: 's1',
+      input: 9548,
+      cacheRead: 1800000,
+      output: 4733,
+    );
+    await tester.pumpWidget(_app([call], ledger));
+    expect(tester.takeException(), isNull);
+
+    // Column cells (right-aligned SizedBoxes inside the header and row) must
+    // stay aligned with the header and separated by at least 8px.
+    final inputHeader = tester.getRect(find.text('输入'));
+    final cacheHeader = tester.getRect(find.text('缓存读取'));
+    final outputHeader = tester.getRect(find.text('输出'));
+    final durationHeader = tester.getRect(find.text('总耗时'));
+    final totalHeader = tester.getRect(find.text('合计'));
+    final costHeader = tester.getRect(find.text('费用'));
+
+    expect(cacheHeader.left - inputHeader.right, greaterThanOrEqualTo(8));
+    expect(outputHeader.left - cacheHeader.right, greaterThanOrEqualTo(8));
+    expect(durationHeader.left - outputHeader.right, greaterThanOrEqualTo(8));
+    expect(totalHeader.left - durationHeader.right, greaterThanOrEqualTo(8));
+    expect(costHeader.left - totalHeader.right, greaterThanOrEqualTo(8));
+
+    final outputCell = tester.getRect(find.text('4,733'));
+    final durationCell = tester.getRect(find.text('2m 17s'));
+    final totalCell = tester.getRect(find.text('1.8M').last);
+    final costCell = tester.getRect(find.text('—'));
+
+    expect(durationCell.left - outputCell.right, greaterThanOrEqualTo(8));
+    expect(durationCell.width, greaterThanOrEqualTo(50));
+    expect(durationCell.right, equals(durationHeader.right));
+    expect(outputCell.right, equals(outputHeader.right));
+    expect(totalCell.right, equals(totalHeader.right));
+    expect(costCell.left - totalCell.right, greaterThanOrEqualTo(8));
+    expect(costCell.right, equals(costHeader.right));
   });
 }

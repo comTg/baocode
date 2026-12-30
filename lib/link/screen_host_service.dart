@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_link/v3.dart';
 import 'package:bao_screen/bao_screen.dart';
 import 'package:flutter/foundation.dart';
 
@@ -54,12 +56,39 @@ class RemoteScreenSessionBanner {
       'controlling: $controlling, displayName: $displayName)';
 }
 
+/// QUIC send-stream priority levels aligned with `IrohStreamPriority` so video
+/// frames stay below interactive control traffic without coupling
+/// `ScreenHostService` directly to `bao_iroh`.
+abstract final class ScreenStreamPriority {
+  static const int control = 100;
+  static const int interactive = 50;
+  static const int video = -50;
+
+  /// Alias matching Protocol v3 media priority (`QUIC_PRIORITY_LOW` = `-50`).
+  static const int media = video;
+}
+
+/// Optional transport hook allowing the host to apply a send-stream priority
+/// once `LinkChannel` exposes priority controls.
+typedef ScreenStreamPrioritySetter = void Function(
+  LinkChannel channel,
+  int priority,
+);
+
+/// Optional transport hook invoked when a screen session starts with a
+/// separate high-priority control/input channel so mouse/keyboard events and
+/// status packets are never head-of-line blocked by video frames.
+typedef ScreenInputChannelOpener = Future<LinkChannel?> Function(
+  LinkPeer peer,
+  LinkChannel videoChannel,
+);
+
 /// Manages the desktop end of remote screen preview and control sessions over
 /// [LinkChannel], backed by [BaoScreenHost].
 ///
 /// Enforces desktop privacy toggles ([allowView], [allowControl]), OS-level
-/// screen/input permissions, single active session ownership, demand-driven
-/// backpressure (`maxInFlight = 1`), and dynamic rate/path adaptation.
+/// screen/input permissions, single active session ownership, closed-loop
+/// `FrameAck` backpressure, and dynamic rate/path adaptation.
 class ScreenHostService extends ChangeNotifier {
   ScreenHostService({
     BaoScreenHost? host,
@@ -68,11 +97,23 @@ class ScreenHostService extends ChangeNotifier {
     this.virtualDisplayReadyTimeout = const Duration(seconds: 4),
     this.virtualDisplayIdleDisableDelay = const Duration(seconds: 2),
     this.resolutionSettleDelay = const Duration(milliseconds: 250),
+    this.maxInFlightFrames = 2,
+    this.idrSafeInFlight = 1,
+    this.idrCooldown = const Duration(milliseconds: 1500),
+    this.onApplyStreamPriority,
+    this.onOpenInputChannel,
+    this.rateClockMs,
   }) : _host = host,
        _ownsHost = host == null,
-       _driverFetcher = driverFetcher ?? VirtualDisplayDriverFetcher();
+       _driverFetcher = driverFetcher ?? VirtualDisplayDriverFetcher() {
+    if (host != null) {
+      _subscribePermissions(host);
+    }
+  }
 
   BaoScreenHost? _host;
+  BaoScreenHost? _subscribedHost;
+  StreamSubscription<ScreenPermissions>? _permissionsSub;
   final bool _ownsHost;
   final VirtualDisplayDriverFetcher _driverFetcher;
   final Duration virtualDisplayPollInterval;
@@ -80,9 +121,42 @@ class ScreenHostService extends ChangeNotifier {
   final Duration virtualDisplayIdleDisableDelay;
   final Duration resolutionSettleDelay;
 
+  /// Hard cap on end-to-end unacknowledged frames once `FrameAck` is active.
+  final int maxInFlightFrames;
+
+  /// Maximum `inFlightFrames` allowed when emitting a recovery IDR keyframe.
+  final int idrSafeInFlight;
+
+  /// Backoff cooldown between recovery IDR requests.
+  final Duration idrCooldown;
+
+  /// Optional callback invoked when a screen session starts so the transport
+  /// layer can lower the video channel below control/interactive traffic.
+  final ScreenStreamPrioritySetter? onApplyStreamPriority;
+
+  /// Optional callback returning a dedicated high-priority input/control
+  /// channel separated from the low-priority video stream.
+  final ScreenInputChannelOpener? onOpenInputChannel;
+
+  /// Applies Protocol v3 QUIC stream priorities for separated video (`-50`)
+  /// and interactive control/input (`+50`) streams.
+  static void applyV3StreamPriorities({
+    required void Function(int priority) setVideoPriority,
+    void Function(int priority)? setInputPriority,
+  }) {
+    setVideoPriority(ScreenStreamPriority.media);
+    setInputPriority?.call(ScreenStreamPriority.interactive);
+  }
+
+  /// Optional monotonic millisecond clock for deterministic rate-controller
+  /// tests.
+  final int Function()? rateClockMs;
+
   bool _allowView = false;
   bool _allowControl = false;
   bool _autoVirtualDisplay = true;
+  bool _autoPromptedScreen = false;
+  bool _autoPromptedInput = false;
   ScreenPermissions? _permissions;
   VirtualDisplayStatus? _virtualDisplayStatus;
   bool _virtualDisplayBusy = false;
@@ -136,14 +210,40 @@ class ScreenHostService extends ChangeNotifier {
 
   BaoScreenHost? _ensureHost() {
     if (_disposed) return null;
-    if (_host case final host?) return host;
-    try {
-      return _host = MethodChannelBaoScreenHost();
-    } on FlutterError {
-      // Pure Dart unit tests without an initialized ServicesBinding.
-      return null;
-    } on StateError {
-      return null;
+    var host = _host;
+    if (host == null) {
+      try {
+        host = _host = MethodChannelBaoScreenHost();
+      } on FlutterError {
+        // Pure Dart unit tests without an initialized ServicesBinding.
+        return null;
+      } on StateError {
+        return null;
+      }
+    }
+    _subscribePermissions(host);
+    return host;
+  }
+
+  void _subscribePermissions(BaoScreenHost host) {
+    if (identical(_subscribedHost, host)) return;
+    unawaited(_permissionsSub?.cancel());
+    _subscribedHost = host;
+    _permissionsSub = host.permissionsChanged.listen(
+      _applyPermissions,
+      onError: (Object _) {},
+    );
+  }
+
+  void _applyPermissions(ScreenPermissions next) {
+    if (_disposed) return;
+    if (next.screen) _autoPromptedScreen = false;
+    if (next.input) _autoPromptedInput = false;
+    final changed = _permissions != next;
+    _permissions = next;
+    if (changed) {
+      _activeSession?.onPermissionsOrPolicyChanged();
+      _notify();
     }
   }
 
@@ -165,10 +265,15 @@ class ScreenHostService extends ChangeNotifier {
       _allowView = allowView;
       if (!_allowView) {
         _allowControl = false;
+        _autoPromptedScreen = false;
+        _autoPromptedInput = false;
       }
     }
     if (allowControl != null) {
       _allowControl = _allowView && allowControl;
+      if (!this.allowControl) {
+        _autoPromptedInput = false;
+      }
     }
     if (autoVirtualDisplay != null) {
       _autoVirtualDisplay = autoVirtualDisplay;
@@ -336,13 +441,7 @@ class ScreenHostService extends ChangeNotifier {
     final host = _ensureHost();
     if (host == null) return _permissions ?? ScreenPermissions.unsupported;
     final next = await host.checkPermissions();
-    if (_disposed) return next;
-    final changed = _permissions != next;
-    _permissions = next;
-    if (changed) {
-      _activeSession?.onPermissionsOrPolicyChanged();
-      _notify();
-    }
+    _applyPermissions(next);
     return next;
   }
 
@@ -354,21 +453,34 @@ class ScreenHostService extends ChangeNotifier {
     final host = _ensureHost();
     if (host == null) return _permissions ?? ScreenPermissions.unsupported;
     final next = await host.requestPermissions(screen: screen, input: input);
-    if (_disposed) return next;
-    final changed = _permissions != next;
-    _permissions = next;
-    if (changed) {
-      _activeSession?.onPermissionsOrPolicyChanged();
-      _notify();
-    }
+    _applyPermissions(next);
     return next;
   }
 
-  /// Opens the platform privacy settings pane for [kind].
+  /// Checks OS permissions and triggers an OS prompt only for any requested
+  /// capability that is currently missing.
+  Future<ScreenPermissions> ensurePermissions({
+    bool screen = false,
+    bool input = false,
+  }) async {
+    final current = await refreshPermissions();
+    if (_disposed || current == ScreenPermissions.unsupported) return current;
+    final needScreen = screen && !current.screen;
+    final needInput = input && !current.input;
+    if (!needScreen && !needInput) return current;
+    return requestPermissions(screen: needScreen, input: needInput);
+  }
+
+  /// Opens the platform privacy settings pane for [kind] (registering/prompting
+  /// the OS permission first where needed) and refreshes cached permissions.
   Future<bool> openPermissionSettings(ScreenPermissionKind kind) async {
     final host = _ensureHost();
     if (host == null) return false;
-    return host.openPermissionSettings(kind);
+    final opened = await host.openPermissionSettings(kind);
+    if (!_disposed) {
+      unawaited(refreshPermissions());
+    }
+    return opened;
   }
 
   /// Answers [LinkMethods.screenStatus] with current settings, OS permissions,
@@ -546,12 +658,296 @@ class ScreenHostService extends ChangeNotifier {
 
   /// Handles an incoming [LinkMethods.screenStream] duplex binary channel from
   /// a paired phone.
+  ///
+  /// Optionally accepts a dedicated high-priority [inputChannel] carrying
+  /// mouse/keyboard input, stream configuration, `FrameAck`, and status
+  /// packets so they never queue behind low-priority video frames.
   Future<Map<String, Object?>> handleChannel(
     LinkPeer peer,
     String deviceName,
     Map<String, Object?> params,
-    LinkChannel channel,
-  ) async {
+    LinkChannel channel, {
+    LinkChannel? inputChannel,
+  }) async {
+    var ownsInput = false;
+    LinkChannel? resolvedInput = inputChannel;
+    try {
+      final result = await _startScreenSession(
+        peer: _LinkScreenPeerHandle(peer),
+        deviceName: deviceName,
+        params: params,
+        videoChannel: _LinkScreenChannel(
+          channel,
+          onApplyPriority: onApplyStreamPriority,
+        ),
+        resolveInputChannel: () async {
+          if (resolvedInput == null && onOpenInputChannel != null) {
+            try {
+              resolvedInput = await onOpenInputChannel!(peer, channel);
+            } on Object {
+              resolvedInput = null;
+            }
+          }
+          if (resolvedInput == null || identical(resolvedInput, channel)) {
+            return null;
+          }
+          return _LinkScreenChannel(
+            resolvedInput!,
+            onApplyPriority: onApplyStreamPriority,
+          );
+        },
+        sendStatusAfterStart: true,
+      );
+      ownsInput = true;
+      return result;
+    } finally {
+      if (!ownsInput &&
+          resolvedInput != null &&
+          !identical(resolvedInput, channel)) {
+        unawaited(resolvedInput!.close());
+      }
+    }
+  }
+
+  /// Maximum byte length allowed for the initial UTF-8 JSON handshake object
+  /// on a Protocol v3 remote screen control stream.
+  static const int _maxV3HandshakeBytes = 8 * 1024;
+
+  /// Handles a paired Protocol v3 remote screen session carried over two
+  /// `STREAM_KIND_MEDIA` (`raw: true`) streams after their 17-byte
+  /// [V3ScreenMediaHeader]s have been consumed and matched.
+  ///
+  /// Expects the client's first message on [controlStream] to be a UTF-8 JSON
+  /// handshake map (`mode`, `maxWidth`, `maxHeight`, `fps`, `bitrateKbps`,
+  /// `displayId`/`display`). Replies with a UTF-8 JSON handshake object on
+  /// [controlStream] (or `{"error": {"code", "message"}}` on rejection), then
+  /// streams `0x02 StatusJsonPacket` over [controlStream] and `0x01
+  /// VideoFramePacket` over [mediaStream] while receiving `0x10 InputEvent`,
+  /// `0x11 StreamConfigJson`, and `0x12 FrameAck` packets.
+  Future<void> handleV3StreamPair({
+    required String peerId,
+    required String deviceName,
+    required V3BufferedRawStream controlStream,
+    required V3BufferedRawStream mediaStream,
+    Future<LinkPath> Function()? resolvePath,
+    Stream<LinkPath>? pathUpdates,
+    Future<void>? peerClosed,
+    bool Function()? isPeerClosed,
+    bool Function()? canControlPeer,
+    Duration handshakeTimeout = const Duration(seconds: 10),
+  }) async {
+    final controlChannel = _V3ScreenChannel(controlStream);
+    final mediaChannel = _V3ScreenChannel(mediaStream);
+    var sessionStarted = false;
+    var handshakeReplySent = false;
+    try {
+      final Map<String, Object?>? params;
+      try {
+        params = await _readV3HandshakeParams(
+          controlStream,
+          timeout: handshakeTimeout,
+        );
+      } on FormatException catch (error) {
+        await _sendV3HandshakeError(
+          controlStream,
+          mediaStream,
+          code: 'bad',
+          message: 'Invalid screen handshake payload: ${error.message}',
+        );
+        return;
+      }
+      if (params == null) {
+        controlStream.reset();
+        mediaStream.reset();
+        return;
+      }
+
+      final peerHandle = _V3ScreenPeerHandle(
+        peerId: peerId.toLowerCase(),
+        resolvePath: resolvePath,
+        pathUpdates: pathUpdates,
+        peerClosed: peerClosed,
+        isPeerClosed: isPeerClosed,
+      );
+
+      await _startScreenSession(
+        peer: peerHandle,
+        deviceName: deviceName,
+        params: params,
+        videoChannel: mediaChannel,
+        resolveInputChannel: () async => controlChannel,
+        canControlPeer: canControlPeer,
+        onBeforeStartSession: (reply) async {
+          handshakeReplySent = true;
+          await controlStream.write(
+            Uint8List.fromList(utf8.encode(jsonEncode(reply))),
+          );
+        },
+        sendStatusAfterStart: true,
+      );
+      controlStream.setHighWatermarkBytes(512 * 1024);
+      mediaStream.setHighWatermarkBytes(512 * 1024);
+      sessionStarted = true;
+    } on LinkRemoteException catch (error) {
+      if (!sessionStarted) {
+        if (handshakeReplySent) {
+          controlStream.reset();
+          mediaStream.reset();
+        } else {
+          await _sendV3HandshakeError(
+            controlStream,
+            mediaStream,
+            code: error.code,
+            message: error.message,
+          );
+        }
+      }
+    } on Object {
+      if (!sessionStarted) {
+        controlStream.reset();
+        mediaStream.reset();
+      }
+    }
+  }
+
+  /// Reads one complete UTF-8 JSON handshake object from [controlStream],
+  /// supporting both single-frame writes and split/coalesced raw byte chunks
+  /// up to [_maxV3HandshakeBytes]. Any trailing bytes after the closing `}`
+  /// are pushed back via [V3BufferedRawStream.unread].
+  Future<Map<String, Object?>?> _readV3HandshakeParams(
+    V3BufferedRawStream controlStream, {
+    required Duration timeout,
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    final builder = BytesBuilder(copy: false);
+    while (true) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('Timed out waiting for screen handshake');
+      }
+      final chunk = await controlStream.readNextChunk(timeout: remaining);
+      if (chunk == null) {
+        if (builder.isEmpty) return null;
+        throw const FormatException('Truncated screen handshake JSON');
+      }
+      if (builder.length + chunk.length > _maxV3HandshakeBytes) {
+        throw const FormatException(
+          'Screen handshake JSON exceeds $_maxV3HandshakeBytes bytes',
+        );
+      }
+      builder.add(chunk);
+      final bytes = builder.toBytes();
+      final endIndex = _findJsonObjectEnd(bytes);
+      if (endIndex == -1) {
+        throw const FormatException('Handshake must be a JSON object');
+      }
+      if (endIndex == null) {
+        // Incomplete JSON object split across raw stream chunks; read more.
+        continue;
+      }
+      final jsonSlice = endIndex + 1 == bytes.length
+          ? bytes
+          : Uint8List.sublistView(bytes, 0, endIndex + 1);
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(utf8.decode(jsonSlice));
+      } on FormatException {
+        rethrow;
+      }
+      if (decoded is! Map<String, Object?>) {
+        throw const FormatException('Handshake must be a JSON object');
+      }
+      if (endIndex + 1 < bytes.length) {
+        controlStream.unread(
+          Uint8List.fromList(Uint8List.sublistView(bytes, endIndex + 1)),
+        );
+      }
+      return decoded;
+    }
+  }
+
+  /// Scans UTF-8 [bytes] for a complete top-level JSON object `{...}`.
+  ///
+  /// Returns:
+  /// - `>= 0`: byte index of the matching closing `}`.
+  /// - `null`: valid prefix of an incomplete JSON object (more bytes needed).
+  /// - `-1`: invalid leading token (first non-whitespace byte is not `{`).
+  static int? _findJsonObjectEnd(Uint8List bytes) {
+    var start = 0;
+    while (start < bytes.length) {
+      final b = bytes[start];
+      if (b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) {
+        start++;
+        continue;
+      }
+      break;
+    }
+    if (start >= bytes.length) return null;
+    if (bytes[start] != 0x7B /* '{' */ ) return -1;
+
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    for (var i = start; i < bytes.length; i++) {
+      final b = bytes[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (b == 0x5C /* '\\' */ ) {
+          escaped = true;
+        } else if (b == 0x22 /* '"' */ ) {
+          inString = false;
+        }
+        continue;
+      }
+      if (b == 0x22 /* '"' */ ) {
+        inString = true;
+      } else if (b == 0x7B /* '{' */ ) {
+        depth++;
+      } else if (b == 0x7D /* '}' */ ) {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _sendV3HandshakeError(
+    V3BufferedRawStream controlStream,
+    V3BufferedRawStream mediaStream, {
+    required String code,
+    required String message,
+  }) async {
+    mediaStream.reset();
+    try {
+      await controlStream.write(
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({
+              'error': {'code': code, 'message': message},
+            }),
+          ),
+        ),
+      );
+      await controlStream.finish();
+    } on Object {
+      controlStream.reset();
+      return;
+    }
+    // Give the peer a brief window to read the error JSON before resetting.
+    Timer(const Duration(milliseconds: 500), controlStream.reset);
+  }
+
+  Future<Map<String, Object?>> _startScreenSession({
+    required _ScreenPeerHandle peer,
+    required String deviceName,
+    required Map<String, Object?> params,
+    required _ScreenStreamChannel videoChannel,
+    required Future<_ScreenStreamChannel?> Function() resolveInputChannel,
+    bool Function()? canControlPeer,
+    Future<void> Function(Map<String, Object?> reply)? onBeforeStartSession,
+    required bool sendStatusAfterStart,
+  }) async {
     if (_disposed || !_allowView) {
       throw const LinkRemoteException(
         'disabled',
@@ -566,12 +962,22 @@ class ScreenHostService extends ChangeNotifier {
       );
     }
 
-    final perms = await refreshPermissions();
+    var perms = await refreshPermissions();
     if (_disposed || !_allowView) {
       throw const LinkRemoteException(
         'disabled',
         'Remote screen viewing is disabled on desktop',
       );
+    }
+    if (!perms.screen && !_autoPromptedScreen) {
+      _autoPromptedScreen = true;
+      perms = await requestPermissions(screen: true, input: false);
+      if (_disposed || !_allowView) {
+        throw const LinkRemoteException(
+          'disabled',
+          'Remote screen viewing is disabled on desktop',
+        );
+      }
     }
     if (!perms.screen) {
       throw LinkRemoteException(
@@ -622,7 +1028,7 @@ class ScreenHostService extends ChangeNotifier {
 
     if (_disposed ||
         myGeneration != _generation ||
-        channel.isClosed ||
+        videoChannel.isClosed ||
         peer.isClosed ||
         !_allowView) {
       if (activatedVddThisCall && _activeSession == null) {
@@ -635,12 +1041,24 @@ class ScreenHostService extends ChangeNotifier {
     }
 
     final initialMode = ScreenMode.fromName(params['mode'] as String?);
-    final linkPath = await peer.connection.path();
+    final peerMayControl = allowControl && (canControlPeer?.call() ?? true);
+    if (initialMode == ScreenMode.control &&
+        peerMayControl &&
+        !perms.input &&
+        !_autoPromptedInput) {
+      _autoPromptedInput = true;
+      unawaited(requestPermissions(screen: false, input: true));
+    }
+    final linkPath = await peer.path();
     final screenPath = _toScreenLinkPath(linkPath.kind);
     final rateController = ScreenRateController(
       mode: initialMode,
       path: screenPath,
       maxInFlight: 1,
+      maxInFlightFrames: maxInFlightFrames,
+      idrSafeInFlight: idrSafeInFlight,
+      idrCooldown: idrCooldown,
+      clockMs: rateClockMs,
     );
 
     final initialOverride = _parseInitialConfigOverride(params);
@@ -661,6 +1079,9 @@ class ScreenHostService extends ChangeNotifier {
       if (activatedVddThisCall && _activeSession == null) {
         await _disableOwnedVirtualDisplayNow(host);
       }
+      if (capture.error == 'no_displays_found') {
+        throw const LinkRemoteException('noDisplay', 'No displays available');
+      }
       throw LinkRemoteException(
         'failed',
         capture.error ?? 'Failed to start screen capture',
@@ -669,7 +1090,25 @@ class ScreenHostService extends ChangeNotifier {
 
     if (_disposed ||
         myGeneration != _generation ||
-        channel.isClosed ||
+        videoChannel.isClosed ||
+        peer.isClosed ||
+        !_allowView) {
+      await host.stopCapture();
+      if (activatedVddThisCall && _activeSession == null) {
+        await _disableOwnedVirtualDisplayNow(host);
+      }
+      throw const LinkRemoteException(
+        'cancelled',
+        'Remote screen session was superseded',
+      );
+    }
+
+    final resolvedInput = await resolveInputChannel();
+
+    if (_disposed ||
+        myGeneration != _generation ||
+        videoChannel.isClosed ||
+        (resolvedInput != null && resolvedInput.isClosed) ||
         peer.isClosed ||
         !_allowView) {
       await host.stopCapture();
@@ -687,21 +1126,14 @@ class ScreenHostService extends ChangeNotifier {
       host: host,
       peer: peer,
       deviceName: deviceName,
-      channel: channel,
+      channel: videoChannel,
+      inputChannel: resolvedInput,
       displays: displays,
       activeDisplay: selected,
       rateController: rateController,
+      canControlPeer: canControlPeer,
     );
-    _activeSession = session;
-    session.start();
-    _syncBanner(session);
-    _notify();
-
-    // Queued behind the channel's handshake-ready gate so it is delivered as
-    // the first binary packet right after the JSON reply below.
-    session.sendStatus();
-
-    return {
+    final reply = <String, Object?>{
       'ok': true,
       'codec': 'h264',
       'canControl': session.canControlNow,
@@ -712,6 +1144,53 @@ class ScreenHostService extends ChangeNotifier {
       'displays': [for (final d in displays) d.toJson()],
       'permissions': perms.toJson(),
     };
+
+    if (onBeforeStartSession != null) {
+      try {
+        await onBeforeStartSession(reply);
+      } on Object {
+        await host.stopCapture();
+        if (activatedVddThisCall && _activeSession == null) {
+          await _disableOwnedVirtualDisplayNow(host);
+        }
+        rethrow;
+      }
+      if (_disposed ||
+          myGeneration != _generation ||
+          videoChannel.isClosed ||
+          (resolvedInput != null && resolvedInput.isClosed) ||
+          peer.isClosed ||
+          !_allowView) {
+        await host.stopCapture();
+        if (activatedVddThisCall && _activeSession == null) {
+          await _disableOwnedVirtualDisplayNow(host);
+        }
+        throw const LinkRemoteException(
+          'cancelled',
+          'Remote screen session was superseded',
+        );
+      }
+    }
+
+    _activeSession = session;
+    session.start();
+    _syncBanner(session);
+    _notify();
+
+    if (sendStatusAfterStart) {
+      // Queued behind v2 LinkChannel's handshake-ready gate, or written right
+      // after the v3 handshake reply above.
+      session.sendStatus();
+    }
+
+    return reply;
+  }
+
+  /// Re-evaluates active session control permissions and sends an updated
+  /// [StatusJsonPacket] when external peer policy changes.
+  void notifyPolicyChanged() {
+    if (_disposed) return;
+    _activeSession?.onPermissionsOrPolicyChanged();
   }
 
   /// Immediately terminates any active remote screen session, stops capture,
@@ -725,7 +1204,7 @@ class ScreenHostService extends ChangeNotifier {
   /// Terminates the active session if it belongs to [peerId].
   Future<void> stopForPeer(String peerId) async {
     if (_disposed) return;
-    if (_activeSession?.peer.remote == peerId) {
+    if (_activeSession?.peer.peerId.toLowerCase() == peerId.toLowerCase()) {
       await stopAll();
     }
   }
@@ -745,7 +1224,7 @@ class ScreenHostService extends ChangeNotifier {
   void _syncBanner(_ActiveScreenSession session) {
     if (_disposed || !identical(_activeSession, session)) return;
     final next = RemoteScreenSessionBanner(
-      deviceId: session.peer.remote,
+      deviceId: session.peer.peerId,
       deviceName: session.deviceName,
       controlling: session.isControlling,
       displayName: session.activeDisplay.name,
@@ -888,6 +1367,9 @@ class ScreenHostService extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _generation++;
+    unawaited(_permissionsSub?.cancel());
+    _permissionsSub = null;
+    _subscribedHost = null;
     _virtualDisplayDisableTimer?.cancel();
     _virtualDisplayDisableTimer = null;
     final disableVdd = _virtualDisplayOwned;
@@ -936,6 +1418,140 @@ class ScreenHostService extends ChangeNotifier {
   }
 }
 
+abstract interface class _ScreenPeerHandle {
+  String get peerId;
+  bool get isClosed;
+  Future<void> get done;
+  Future<LinkPath> path();
+  Stream<LinkPath> get paths;
+}
+
+final class _LinkScreenPeerHandle implements _ScreenPeerHandle {
+  _LinkScreenPeerHandle(this._peer);
+
+  final LinkPeer _peer;
+
+  @override
+  String get peerId => _peer.remote;
+
+  @override
+  bool get isClosed => _peer.isClosed;
+
+  @override
+  Future<void> get done => _peer.done;
+
+  @override
+  Future<LinkPath> path() => _peer.connection.path();
+
+  @override
+  Stream<LinkPath> get paths => _peer.connection.paths;
+}
+
+final class _V3ScreenPeerHandle implements _ScreenPeerHandle {
+  _V3ScreenPeerHandle({
+    required this.peerId,
+    this._resolvePath,
+    this._pathUpdates,
+    this._peerClosed,
+    this._isPeerClosed,
+  });
+
+  @override
+  final String peerId;
+  final Future<LinkPath> Function()? _resolvePath;
+  final Stream<LinkPath>? _pathUpdates;
+  final Future<void>? _peerClosed;
+  final bool Function()? _isPeerClosed;
+
+  @override
+  bool get isClosed => _isPeerClosed?.call() ?? false;
+
+  @override
+  Future<void> get done => _peerClosed ?? Completer<void>().future;
+
+  @override
+  Future<LinkPath> path() async {
+    final resolver = _resolvePath;
+    if (resolver == null) return LinkPath.none;
+    try {
+      return await resolver();
+    } on Object {
+      return LinkPath.none;
+    }
+  }
+
+  @override
+  Stream<LinkPath> get paths => _pathUpdates ?? const Stream<LinkPath>.empty();
+}
+
+abstract interface class _ScreenStreamChannel {
+  bool get isClosed;
+  Stream<Uint8List> get incoming;
+  Future<void> get done;
+  Future<void> sendRaw(Uint8List bytes);
+  void setPriority(int priority);
+  Future<void> close();
+}
+
+final class _LinkScreenChannel implements _ScreenStreamChannel {
+  _LinkScreenChannel(this._channel, {this.onApplyPriority});
+
+  final LinkChannel _channel;
+  final ScreenStreamPrioritySetter? onApplyPriority;
+
+  @override
+  bool get isClosed => _channel.isClosed;
+
+  @override
+  Stream<Uint8List> get incoming => _channel.incoming;
+
+  @override
+  Future<void> get done => _channel.done;
+
+  @override
+  Future<void> sendRaw(Uint8List bytes) => _channel.sendRaw(bytes);
+
+  @override
+  void setPriority(int priority) => onApplyPriority?.call(_channel, priority);
+
+  @override
+  Future<void> close() => _channel.close();
+}
+
+final class _V3ScreenChannel implements _ScreenStreamChannel {
+  _V3ScreenChannel(this._stream);
+
+  final V3BufferedRawStream _stream;
+
+  @override
+  bool get isClosed => _stream.isClosed;
+
+  @override
+  Stream<Uint8List> get incoming => _stream.incoming;
+
+  @override
+  Future<void> get done => _stream.done;
+
+  @override
+  Future<void> sendRaw(Uint8List bytes) async {
+    if (_stream.isClosed) {
+      throw const LinkClosedException('closed');
+    }
+    try {
+      await _stream.write(bytes);
+    } on Object catch (error) {
+      _stream.reset();
+      throw LinkClosedException('$error');
+    }
+  }
+
+  @override
+  void setPriority(int priority) => _stream.setPriority(priority);
+
+  @override
+  Future<void> close() async => _stream.reset();
+}
+
 class _ActiveScreenSession {
   _ActiveScreenSession({
     required this.service,
@@ -943,37 +1559,40 @@ class _ActiveScreenSession {
     required this.peer,
     required this.deviceName,
     required this.channel,
+    this.inputChannel,
     required List<ScreenDisplay> displays,
     required this.activeDisplay,
     required this.rateController,
+    this.canControlPeer,
   }) : _displays = List<ScreenDisplay>.of(displays);
 
   final ScreenHostService service;
   final BaoScreenHost host;
-  final LinkPeer peer;
+  final _ScreenPeerHandle peer;
   final String deviceName;
-  final LinkChannel channel;
+  final _ScreenStreamChannel channel;
+  final _ScreenStreamChannel? inputChannel;
   final ScreenRateController rateController;
+  final bool Function()? canControlPeer;
 
   List<ScreenDisplay> _displays;
   ScreenDisplay activeDisplay;
 
   StreamSubscription<EncodedVideoFrame>? _framesSub;
   StreamSubscription<Uint8List>? _incomingSub;
+  StreamSubscription<Uint8List>? _inputIncomingSub;
   StreamSubscription<LinkPath>? _pathsSub;
   StreamSubscription<bool>? _localInputSub;
 
   int _seq = 0;
   int _lastWidth = 0;
   int _lastHeight = 0;
-  bool _idrRequestedWhileIdle = false;
   bool _localInputActive = false;
+  bool _recheckingInputPermission = false;
+  int _lastInputPermissionCheckMs = -10000;
   bool _closed = false;
   Future<void>? _closing;
 
-  /// Recent frame sequence numbers mapped to local monotonic send timestamps
-  /// (milliseconds) for RTT calculation from `FrameAckPacket`.
-  final Map<int, int> _sentAtMs = {};
   final Stopwatch _clock = Stopwatch()..start();
 
   bool get localInputActive => _localInputActive;
@@ -981,19 +1600,36 @@ class _ActiveScreenSession {
   bool get canControlNow =>
       service.allowView &&
       service.allowControl &&
-      (service.permissions?.input ?? false);
+      (service.permissions?.input ?? false) &&
+      (canControlPeer?.call() ?? true);
 
   bool get isControlling =>
       rateController.mode == ScreenMode.control && canControlNow;
 
   void start() {
+    channel.setPriority(ScreenStreamPriority.media);
+    final dedicatedInput = inputChannel;
+    if (dedicatedInput != null) {
+      dedicatedInput.setPriority(ScreenStreamPriority.interactive);
+      _inputIncomingSub = dedicatedInput.incoming.listen(
+        _onIncoming,
+        onError: (Object _) => unawaited(close()),
+        onDone: () => unawaited(close()),
+      );
+      unawaited(
+        dedicatedInput.done.then(
+          (_) => close(),
+          onError: (Object _) => close(),
+        ),
+      );
+    }
     _framesSub = host.frames.listen(_onFrame, onError: (Object _) {});
     _incomingSub = channel.incoming.listen(
       _onIncoming,
       onError: (Object _) => unawaited(close()),
       onDone: () => unawaited(close()),
     );
-    _pathsSub = peer.connection.paths.listen(_onPathChanged);
+    _pathsSub = peer.paths.listen(_onPathChanged);
     _localInputSub = host.localInputYielding.listen(
       _onLocalInputYieldChanged,
       onError: (Object _) {},
@@ -1024,22 +1660,24 @@ class _ActiveScreenSession {
 
   void _onFrame(EncodedVideoFrame frame) {
     if (_closed) return;
+    final timeoutAdj = rateController.checkAckTimeout();
+    if (timeoutAdj != null) {
+      _applyRateAdjustment(timeoutAdj);
+    }
+
     final decision = rateController.tryAcquireSendSlot(isIdr: frame.isIdr);
     if (decision != FrameSendDecision.send) {
-      if (decision == FrameSendDecision.dropAwaitingIdr &&
-          !rateController.isBusy &&
-          !_idrRequestedWhileIdle) {
-        _idrRequestedWhileIdle = true;
-        unawaited(host.updateCapture(forceIdr: true));
+      final recoveryAdj = rateController.pollPendingIdr();
+      if (recoveryAdj != null) {
+        _applyRateAdjustment(recoveryAdj);
       }
       return;
     }
 
-    _idrRequestedWhileIdle = false;
     final seq = ++_seq;
     _lastWidth = frame.width;
     _lastHeight = frame.height;
-    _recordSentTimestamp(seq);
+    rateController.onFrameSent(seq);
 
     final extraFlags = rateController.mode == ScreenMode.control
         ? EncodedVideoFrame.flagControlMode
@@ -1068,23 +1706,18 @@ class _ActiveScreenSession {
             onError: (Object _) {
               sendWatch.stop();
               if (_closed) return;
-              rateController.onSendFailed();
+              rateController.onSendFailed(seq: seq);
               if (channel.isClosed) {
                 unawaited(close());
-              } else if (!rateController.isBusy && !_idrRequestedWhileIdle) {
-                _idrRequestedWhileIdle = true;
-                unawaited(host.updateCapture(forceIdr: true));
+              } else {
+                final recoveryAdj = rateController.pollPendingIdr();
+                if (recoveryAdj != null) {
+                  _applyRateAdjustment(recoveryAdj);
+                }
               }
             },
           ),
     );
-  }
-
-  void _recordSentTimestamp(int seq) {
-    _sentAtMs[seq] = _clock.elapsedMilliseconds;
-    if (_sentAtMs.length > 128) {
-      _sentAtMs.remove(_sentAtMs.keys.first);
-    }
   }
 
   void _onIncoming(Uint8List bytes) {
@@ -1103,23 +1736,56 @@ class _ActiveScreenSession {
             break;
           }
           unawaited(host.injectInput(event.toNativePayload()));
+        } else if (service.allowView &&
+            service.allowControl &&
+            (canControlPeer?.call() ?? true) &&
+            !(service.permissions?.input ?? false)) {
+          _recheckInputPermission();
         }
       case StreamConfigPacket(:final config):
         unawaited(_applyClientConfig(config));
       case FrameAckPacket(:final lastDecodedSeq):
-        final sentAt = _sentAtMs.remove(lastDecodedSeq);
-        final rttMs = sentAt == null
-            ? null
-            : (_clock.elapsedMilliseconds - sentAt).clamp(0, 60000);
-        rateController.onAck(lastDecodedSeq: lastDecodedSeq, rttMs: rttMs);
+        final adj = rateController.onAck(lastDecodedSeq: lastDecodedSeq);
+        if (adj != null) {
+          _applyRateAdjustment(adj);
+        }
       case VideoFramePacket():
       case StatusJsonPacket():
         break;
     }
   }
 
+  void _recheckInputPermission() {
+    if (_recheckingInputPermission) return;
+    final now = _clock.elapsedMilliseconds;
+    if (now - _lastInputPermissionCheckMs < 1500) return;
+    _lastInputPermissionCheckMs = now;
+    _recheckingInputPermission = true;
+    unawaited(
+      service.refreshPermissions().then(
+        (_) {
+          _recheckingInputPermission = false;
+        },
+        onError: (Object _) {
+          _recheckingInputPermission = false;
+        },
+      ),
+    );
+  }
+
   Future<void> _applyClientConfig(ScreenStreamConfig config) async {
     if (_closed) return;
+    if (config.mode == ScreenMode.control &&
+        service.allowControl &&
+        (canControlPeer?.call() ?? true) &&
+        !(service.permissions?.input ?? false)) {
+      final perms = await service.refreshPermissions();
+      if (_closed) return;
+      if (!perms.input && !service._autoPromptedInput) {
+        service._autoPromptedInput = true;
+        unawaited(service.requestPermissions(screen: false, input: true));
+      }
+    }
 
     var displayChanged = false;
     if (config.displayId case final requestedId?
@@ -1139,6 +1805,24 @@ class _ActiveScreenSession {
       }
     }
 
+    if (config.forceIdr &&
+        config.mode == null &&
+        !config.hasProfileOverride &&
+        !displayChanged) {
+      final recovery = rateController.requestIdr();
+      if (recovery != null) {
+        final profile = recovery.profile;
+        await host.updateCapture(
+          maxWidth: profile.maxWidth,
+          maxHeight: profile.maxHeight,
+          fps: profile.fps,
+          bitrateKbps: profile.bitrateKbps,
+          forceIdr: recovery.forceIdr,
+        );
+      }
+      return;
+    }
+
     final adj = rateController.applyClientConfig(config);
     final profile = adj.profile;
     await host.updateCapture(
@@ -1147,7 +1831,7 @@ class _ActiveScreenSession {
       maxHeight: profile.maxHeight,
       fps: profile.fps,
       bitrateKbps: profile.bitrateKbps,
-      forceIdr: adj.forceIdr || config.forceIdr || displayChanged,
+      forceIdr: adj.forceIdr || displayChanged,
     );
     if (_closed) return;
 
@@ -1200,7 +1884,8 @@ class _ActiveScreenSession {
   }
 
   void sendStatus({bool locked = false}) {
-    if (_closed || channel.isClosed) return;
+    final controlChannel = inputChannel ?? channel;
+    if (_closed || controlChannel.isClosed) return;
     final status = ScreenHostStatus(
       displays: _displays,
       activeDisplay: activeDisplay.id,
@@ -1211,7 +1896,8 @@ class _ActiveScreenSession {
       stats: ScreenStreamStats(
         fps: rateController.currentProfile.fps.toDouble(),
         bitrateKbps: rateController.currentProfile.bitrateKbps,
-        rttMs: rateController.lastRttMs,
+        rttMs:
+            rateController.smoothedRttMs?.round() ?? rateController.lastRttMs,
         droppedFrames: rateController.droppedFrames,
         sentFrames: rateController.sentFrames,
         width: _lastWidth > 0 ? _lastWidth : activeDisplay.width,
@@ -1219,7 +1905,7 @@ class _ActiveScreenSession {
       ),
     );
     final bytes = ScreenProtocol.encode(StatusJsonPacket(status: status));
-    unawaited(channel.sendRaw(bytes).catchError((Object _) {}));
+    unawaited(controlChannel.sendRaw(bytes).catchError((Object _) {}));
   }
 
   Future<void> close() {
@@ -1228,18 +1914,25 @@ class _ActiveScreenSession {
     final future = () async {
       final framesSub = _framesSub;
       final incomingSub = _incomingSub;
+      final inputIncomingSub = _inputIncomingSub;
       final pathsSub = _pathsSub;
       final localInputSub = _localInputSub;
       _framesSub = null;
       _incomingSub = null;
+      _inputIncomingSub = null;
       _pathsSub = null;
       _localInputSub = null;
       _localInputActive = false;
       unawaited(framesSub?.cancel());
       unawaited(incomingSub?.cancel());
+      unawaited(inputIncomingSub?.cancel());
       unawaited(pathsSub?.cancel());
       unawaited(localInputSub?.cancel());
       unawaited(channel.close());
+      final dedicatedInput = inputChannel;
+      if (dedicatedInput != null) {
+        unawaited(dedicatedInput.close());
+      }
       try {
         await host.stopCapture();
       } on Object {

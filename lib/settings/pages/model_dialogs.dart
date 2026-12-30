@@ -4,16 +4,19 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../chat/widgets/hover_builder.dart';
 import '../../ide/ide_button.dart';
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_input.dart';
 import '../../ide/ide_menu.dart';
+import '../../ide/ide_modal.dart';
 import '../../ide/ide_spinning.dart';
 import '../../l10n/l10n.dart';
 import '../../models/model_provider.dart';
 import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'models_page.dart' show ModelsSettingsPage;
 import 'settings_dropdown.dart';
@@ -41,35 +44,51 @@ class ModelCheckbox extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = themeColors;
     final onChanged = this.onChanged;
+    final style = ThemeSurfaceStyle.current;
     return Semantics(
       checked: checked,
       enabled: onChanged != null,
       label: semanticLabel,
       excludeSemantics: true,
       onTap: onChanged == null ? null : () => onChanged(!checked),
-      child: MouseRegion(
+      child: HoverBuilder(
         cursor: onChanged == null
             ? MouseCursor.defer
             : SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: onChanged == null ? null : () => onChanged(!checked),
-          child: Container(
+        builder: (context, hovered) {
+          final radius = BorderRadius.circular(style != null ? 4 : 3);
+          final box = Container(
             width: 16,
             height: 16,
             decoration: BoxDecoration(
-              color: colors['checkbox.background'],
-              border: Border.all(color: colors['checkbox.border']),
-              borderRadius: BorderRadius.circular(3),
+              color: style != null && checked
+                  ? AppColors.accent
+                  : colors['checkbox.background'],
+              border: Border.all(
+                color: style != null && checked
+                    ? AppColors.accent
+                    : style != null && hovered && onChanged != null
+                    ? style.rimTopColor
+                    : colors['checkbox.border'],
+              ),
+              borderRadius: radius,
             ),
             child: checked
                 ? Icon(
                     Codicons.check,
-                    size: 14,
-                    color: colors['checkbox.foreground'],
+                    size: style != null ? 13 : 14,
+                    color: style != null
+                        ? colors['button.foreground']
+                        : colors['checkbox.foreground'],
                   )
                 : null,
-          ),
-        ),
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onChanged == null ? null : () => onChanged(!checked),
+            child: box,
+          );
+        },
       ),
     );
   }
@@ -99,11 +118,11 @@ class ModelDialogFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = themeColors;
-    final border = colors.get('widget.border');
-    final shadow = colors.get('widget.shadow');
     final size = MediaQuery.sizeOf(context);
     final width = math.max(440.0, math.min(maxWidth, size.width * .9));
+    // Callers pass [Primary, ..., Cancel]; render Cancel/secondary on the left
+    // and primary action on the right to match V5's unified modal rule.
+    final orderedActions = actions.reversed.toList(growable: false);
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
@@ -112,71 +131,15 @@ class ModelDialogFrame extends StatelessWidget {
       },
       child: FocusScope(
         autofocus: true,
-        child: Align(
-          alignment: const Alignment(0, -0.5),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Container(
-              width: width,
-              constraints: BoxConstraints(maxHeight: size.height * .85),
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: border == null ? null : Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  const BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 12, top: 4),
-                          child: Text(
-                            title,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: colors['editorWidget.foreground'],
-                            ),
-                          ),
-                        ),
-                      ),
-                      IdeActionButton(
-                        icon: Codicons.close,
-                        tooltip: context.l10n.dialogCloseDialog,
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                    ],
-                  ),
-                  Flexible(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                      child: child,
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 16, 8, 4),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        for (final (i, action) in actions.indexed) ...[
-                          if (i > 0) const SizedBox(width: 8),
-                          action,
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+        child: IdeModal(
+          width: width,
+          maxHeight: size.height * .85,
+          alignment: const Alignment(0, -0.4),
+          title: title,
+          handleEscape: false,
+          autofocusScope: false,
+          actions: orderedActions,
+          child: child,
         ),
       ),
     );
@@ -212,15 +175,11 @@ Future<List<ProviderModel>?> showFetchModelsDialog(
   String? loading,
   Widget? loadingLead,
   Duration minLoading = Duration.zero,
-}) => showGeneralDialog<List<ProviderModel>>(
-  context: context,
-  // Closed by its buttons, Escape or the close button: a click beside it
-  // would lose the models checked.
+}) => showIdeModal<List<ProviderModel>>(
+  context,
   barrierDismissible: false,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => FetchModelsDialog(
+  alignment: const Alignment(0, -0.5),
+  builder: (context) => FetchModelsDialog(
     provider: provider,
     keyOf: key,
     list: list,
@@ -275,11 +234,6 @@ class _FetchModelsDialogState extends State<FetchModelsDialog> {
   Object? _error;
   final Set<String> _checked = {};
 
-  bool _usesQoderDefault(List<RemoteModel> listed) =>
-      widget.provider.protocol.isQoder &&
-      listed.length == 1 &&
-      listed.single.id == 'auto';
-
   @override
   void initState() {
     super.initState();
@@ -305,18 +259,11 @@ class _FetchModelsDialogState extends State<FetchModelsDialog> {
     });
     final shown = Future<void>.delayed(widget.minLoading);
     try {
-      final provider = widget.provider;
-      final key = provider.protocol.isAcp ? null : await widget.keyOf();
-      final listed = [...await widget.list(provider, key)]
-        ..sort((a, b) => compareModelNames(a.id, b.id));
+      final listed = [
+        ...await widget.list(widget.provider, await widget.keyOf()),
+      ]..sort((a, b) => compareModelNames(a.id, b.id));
       await shown;
-      if (!mounted) return;
-      setState(() {
-        _listed = listed;
-        if (_usesQoderDefault(listed) && provider.model('auto') == null) {
-          _checked.add('auto');
-        }
-      });
+      if (mounted) setState(() => _listed = listed);
     } on Object catch (error) {
       await shown;
       if (mounted) setState(() => _error = error);
@@ -338,16 +285,15 @@ class _FetchModelsDialogState extends State<FetchModelsDialog> {
     final listed = _listed;
     if (listed == null) return;
     final ids = {for (final model in listed) model.id};
-    final existing = widget.provider.models;
-    final merged = mergeModelList(existing, listed, enable: _checked);
-    final fallback = _usesQoderDefault(listed);
-    final previous = {for (final model in existing) model.id: model};
+    final merged = mergeModelList(
+      widget.provider.models,
+      listed,
+      enable: _checked,
+    );
     Navigator.pop(context, [
       for (final model in merged)
         if (ids.contains(model.id))
           model.copyWith(enabled: _checked.contains(model.id))
-        else if (fallback)
-          previous[model.id]!
         else
           model,
     ]);
@@ -409,10 +355,6 @@ class _FetchModelsDialogState extends State<FetchModelsDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_usesQoderDefault(listed)) ...[
-            Text(l10n.qoderDefaultModelHint, style: _muted(context)),
-            const SizedBox(height: 8),
-          ],
           IdeInputBox(
             controller: _search,
             autofocus: true,
@@ -566,11 +508,15 @@ class ModelBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = this.color ?? AppColors.textMuted;
+    final style = ThemeSurfaceStyle.current;
     final badge = Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
+        color: style != null ? color.withValues(alpha: 0.08) : null,
         borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
+        border: Border.all(
+          color: color.withValues(alpha: style != null ? 0.24 : 0.5),
+        ),
       ),
       child: Text(
         label,
@@ -619,13 +565,10 @@ Future<ProviderModel?> showModelEditDialog(
   required ModelProvider provider,
   ProviderModel? model,
   ProviderModel? template,
-}) => showGeneralDialog<ProviderModel>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) =>
+}) => showIdeModal<ProviderModel>(
+  context,
+  alignment: const Alignment(0, -0.5),
+  builder: (context) =>
       ModelEditDialog(provider: provider, model: model, template: template),
 );
 
@@ -663,6 +606,12 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
       null => '',
     },
   );
+  late final TextEditingController _maxOutput = TextEditingController(
+    text: switch (_start?.maxOutputTokens) {
+      final tokens? => formatTokens(tokens),
+      null => '',
+    },
+  );
   late final TextEditingController _endpointUrl = TextEditingController(
     text: _start?.endpointUrl,
   );
@@ -691,7 +640,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
   @override
   void initState() {
     super.initState();
-    for (final controller in [_id, _context]) {
+    for (final controller in [_id, _context, _maxOutput]) {
       controller.addListener(() {
         if (_tried) setState(() {});
       });
@@ -713,32 +662,24 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
     _id.dispose();
     _label.dispose();
     _context.dispose();
+    _maxOutput.dispose();
     _endpointUrl.dispose();
     super.dispose();
   }
 
   bool get _adding => widget.model == null;
 
-  bool get _isAgy => widget.provider.protocol == ProviderProtocol.agy;
-  bool get _isQoder => widget.provider.protocol.isQoder;
-  bool get _isGrok => widget.provider.protocol.isGrok;
-  bool get _isAcp => widget.provider.protocol.isAcp;
-
   /// [_protocol] as kept: none for a picture's model, or on an upstream
-  /// signed in to or running over ACP, whose models all go as it does.
+  /// signed in to (Codex), whose models all go as it does.
   ProviderProtocol? get _keptProtocol =>
-      _shownKind.generatesImages ||
-          widget.provider.protocol.usesAccounts ||
-          _isAcp
+      _shownKind.generatesImages || widget.provider.protocol.usesAccounts
       ? null
       : _protocol;
 
   /// Its address as kept: none where [_keptProtocol] is none for want of
   /// an endpoint of its own to speak to.
   String? get _keptEndpointUrl =>
-      _shownKind.generatesImages ||
-          widget.provider.protocol.usesAccounts ||
-          _isAcp
+      _shownKind.generatesImages || widget.provider.protocol.usesAccounts
       ? null
       : switch (_endpointUrl.text.trim()) {
           '' => null,
@@ -800,21 +741,15 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
 
   void _save() {
     final l10n = context.l10n;
-    final label = _label.text.trim();
-    final model = widget.model;
-    if ((_isQoder || _isGrok) && model != null) {
-      Navigator.pop(
-        context,
-        model.copyWith(label: () => label.isEmpty ? null : label),
-      );
-      return;
-    }
-    final tokens = _isAgy ? null : parseTokens(_context.text);
-    if (_idError(l10n) != null || tokens == -1) {
+    final tokens = parseTokens(_context.text);
+    final maxOutput = parseTokens(_maxOutput.text);
+    if (_idError(l10n) != null || tokens == -1 || maxOutput == -1) {
       setState(() => _tried = true);
       return;
     }
-    final contexts = _isAgy ? null : _contexts;
+    final label = _label.text.trim();
+    final model = widget.model;
+    final contexts = _contexts;
     Navigator.pop(
       context,
       model == null
@@ -822,6 +757,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
               id: _id.text.trim(),
               label: label.isEmpty ? null : label,
               contextWindow: tokens,
+              maxOutputTokens: maxOutput,
               efforts: _efforts,
               contexts: contexts,
               images: _images,
@@ -833,6 +769,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
           : model.copyWith(
               label: () => label.isEmpty ? null : label,
               contextWindow: () => tokens,
+              maxOutputTokens: () => maxOutput,
               efforts: () => _efforts,
               contexts: () => contexts,
               images: _images,
@@ -885,6 +822,9 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
     final contextError = _tried && parseTokens(_context.text) == -1
         ? l10n.modelsContextInvalid
         : null;
+    final maxOutputError = _tried && parseTokens(_maxOutput.text) == -1
+        ? l10n.modelsMaxOutputInvalid
+        : null;
     return ModelDialogFrame(
       title: _adding ? l10n.modelsAddTitle : l10n.modelsEditTitle,
       onSubmit: _save,
@@ -931,27 +871,26 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                 onSubmitted: (_) => _save(),
               ),
             ),
-            if (!_isQoder && !_isGrok)
-              _field(
-                l10n.modelsKind,
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: SettingsDropdown(
-                    current: _kindName(l10n, _shownKind),
-                    semanticLabel:
-                        '${l10n.modelsKind}: ${_kindName(l10n, _shownKind)}',
-                    entries: () => [
-                      for (final kind in ModelKind.values)
-                        IdeMenuAction(
-                          _kindName(l10n, kind),
-                          checked: kind == _shownKind,
-                          onSelected: () => setState(() => _kind = kind),
-                        ),
-                    ],
-                  ),
+            _field(
+              l10n.modelsKind,
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: SettingsDropdown(
+                  current: _kindName(l10n, _shownKind),
+                  semanticLabel:
+                      '${l10n.modelsKind}: ${_kindName(l10n, _shownKind)}',
+                  entries: () => [
+                    for (final kind in ModelKind.values)
+                      IdeMenuAction(
+                        _kindName(l10n, kind),
+                        checked: kind == _shownKind,
+                        onSelected: () => setState(() => _kind = kind),
+                      ),
+                  ],
                 ),
               ),
-            if (!_isQoder && !_isGrok && _shownKind.generatesImages)
+            ),
+            if (_shownKind.generatesImages)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Text(
@@ -962,8 +901,8 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                   ).copyWith(color: AppColors.textMuted),
                 ),
               )
-            else if (!_isQoder && !_isGrok) ...[
-              if (!widget.provider.protocol.usesAccounts && !_isAcp)
+            else ...[
+              if (!widget.provider.protocol.usesAccounts)
                 _field(
                   l10n.modelsEndpoint,
                   Column(
@@ -1000,7 +939,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                     ],
                   ),
                 ),
-              if (!widget.provider.protocol.usesAccounts && !_isAcp)
+              if (!widget.provider.protocol.usesAccounts)
                 _field(
                   l10n.modelsEndpointUrl,
                   Column(
@@ -1023,19 +962,30 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                     ],
                   ),
                 ),
-              if (!_isAgy)
-                _field(
-                  l10n.modelsContextWindow,
-                  IdeInputBox(
-                    controller: _context,
-                    placeholder: l10n.modelsContextWindowHint,
-                    semanticsLabel: l10n.modelsContextWindow,
-                    onSubmitted: (_) => _save(),
-                    validation: contextError == null
-                        ? null
-                        : IdeInputValidation(contextError),
-                  ),
+              _field(
+                l10n.modelsContextWindow,
+                IdeInputBox(
+                  controller: _context,
+                  placeholder: l10n.modelsContextWindowHint,
+                  semanticsLabel: l10n.modelsContextWindow,
+                  onSubmitted: (_) => _save(),
+                  validation: contextError == null
+                      ? null
+                      : IdeInputValidation(contextError),
                 ),
+              ),
+              _field(
+                l10n.modelsMaxOutputTokens,
+                IdeInputBox(
+                  controller: _maxOutput,
+                  placeholder: l10n.modelsMaxOutputTokensHint,
+                  semanticsLabel: l10n.modelsMaxOutputTokens,
+                  onSubmitted: (_) => _save(),
+                  validation: maxOutputError == null
+                      ? null
+                      : IdeInputValidation(maxOutputError),
+                ),
+              ),
               _field(
                 l10n.modelsEffortOptions,
                 _OptionList<String>(
@@ -1053,28 +1003,27 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                   ),
                 ),
               ),
-              if (!_isAgy)
-                _field(
-                  l10n.modelsContextOptions,
-                  _OptionList<int>(
-                    options: _contexts ?? ProviderModel.defaultContexts,
-                    description: l10n.modelsContextOptionsDescription,
-                    label: formatTokens,
-                    parse: (text) => switch (parseTokens(text)) {
-                      final tokens? when tokens > 0 => tokens,
-                      _ => null,
-                    },
-                    addHint: l10n.modelsContextAddHint,
-                    invalid: l10n.modelsContextInvalid,
-                    sorted: true,
-                    onChanged: (contexts) => setState(
-                      () => _contexts = _sameAs(
-                        contexts,
-                        ProviderModel.defaultContexts,
-                      ),
+              _field(
+                l10n.modelsContextOptions,
+                _OptionList<int>(
+                  options: _contexts ?? ProviderModel.defaultContexts,
+                  description: l10n.modelsContextOptionsDescription,
+                  label: formatTokens,
+                  parse: (text) => switch (parseTokens(text)) {
+                    final tokens? when tokens > 0 => tokens,
+                    _ => null,
+                  },
+                  addHint: l10n.modelsContextAddHint,
+                  invalid: l10n.modelsContextInvalid,
+                  sorted: true,
+                  onChanged: (contexts) => setState(
+                    () => _contexts = _sameAs(
+                      contexts,
+                      ProviderModel.defaultContexts,
                     ),
                   ),
                 ),
+              ),
               _check(
                 l10n.modelsNoImages,
                 !_images,

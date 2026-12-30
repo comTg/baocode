@@ -37,14 +37,21 @@ class ClaudeUsageMeter {
   ClaudeUsageMeter({
     required this.record,
     required this.session,
+    this.parentSessionId,
+    this.workerId,
+    this.workerName,
     this.provider = 'claude-code',
     this.providerName,
     this.quota,
     this.tracing,
     this.makeup,
     this.underway,
+    this.maxTraceBody = UsageTraceMessage.maxBody,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
+
+  /// Character budget for a call's streamed/assistant trace buffer.
+  final int maxTraceBody;
 
   final void Function(UsageCall call, {UsageTrace? trace}) record;
 
@@ -61,6 +68,31 @@ class ClaudeUsageMeter {
 
   /// The conversation's id as it is now (the CLI tells it at start).
   final String? Function() session;
+
+  /// Optional coordinator session id owning this worker session for immediate
+  /// first-packet usage roll-up.
+  final String? parentSessionId;
+
+  /// Optional explicit orchestrator worker id and member name snapshot.
+  final String? workerId;
+  final String? workerName;
+
+  /// Resolves the worker id stamped on recorded calls: explicit [workerId],
+  /// else [currentSession] when distinct from [parentSessionId].
+  String? effectiveWorkerIdFor(String? currentSession) {
+    if (workerId case final id? when id.trim().isNotEmpty) return id.trim();
+    final parent = parentSessionId?.trim();
+    final self = currentSession?.trim();
+    if (parent != null &&
+        parent.isNotEmpty &&
+        self != null &&
+        self.isNotEmpty &&
+        self != parent) {
+      return self;
+    }
+    return null;
+  }
+
   final String provider;
 
   /// The plan or the login it went as ("Claude Max").
@@ -187,6 +219,7 @@ class ClaudeUsageMeter {
   UsageCall _askingProgress() {
     final now = _clock();
     final at = _requestedAt ?? now;
+    final currentSession = session();
     return UsageCall(
       at: at,
       duration: now.difference(at),
@@ -195,7 +228,10 @@ class ClaudeUsageMeter {
       providerName: providerName,
       protocol: 'anthropic',
       model: _clean(_model ?? ''),
-      session: session(),
+      session: currentSession,
+      parentSessionId: parentSessionId,
+      workerId: effectiveWorkerIdFor(currentSession),
+      workerName: workerName,
     );
   }
 
@@ -204,6 +240,7 @@ class ClaudeUsageMeter {
     if (call == null) return _askingProgress();
     final tokens = call.usage;
     final agent = call.parent == null ? null : _agents[call.parent];
+    final currentSession = session();
     return UsageCall(
       at: call.at,
       duration: _clock().difference(call.at),
@@ -214,7 +251,10 @@ class ClaudeUsageMeter {
       providerName: providerName,
       protocol: 'anthropic',
       model: _clean(call.model ?? ''),
-      session: session(),
+      session: currentSession,
+      parentSessionId: parentSessionId,
+      workerId: effectiveWorkerIdFor(currentSession),
+      workerName: workerName,
       requestClass: call.parent == null ? UsageClass.main : UsageClass.subagent,
       agentId: call.parent,
       agentType: agent?.type,
@@ -255,6 +295,7 @@ class ClaudeUsageMeter {
       case 'api_retry':
         final now = _clock();
         final at = _requestedAt ?? now;
+        final currentSession = session();
         record(
           _stamp(
             UsageCall(
@@ -266,7 +307,10 @@ class ClaudeUsageMeter {
               providerName: providerName,
               protocol: 'anthropic',
               model: _clean(_model ?? ''),
-              session: session(),
+              session: currentSession,
+              parentSessionId: parentSessionId,
+              workerId: effectiveWorkerIdFor(currentSession),
+              workerName: workerName,
             ),
           ),
         );
@@ -296,13 +340,20 @@ class ClaudeUsageMeter {
         // Its asking known for the main agent's only.
         final asked = parent == null ? _requestedAt : null;
         if (parent == null) _requestedAt = null;
-        _open[id] = _Call(id, parent, at: asked ?? now, timed: asked != null)
-          ..streamed = true
-          ..model = message['model'] as String? ?? _model
-          ..headers = asked == null ? null : now.difference(asked)
-          ..events = tracing?.call() ?? false ? StringBuffer() : null
-          ..usage.take(_map(message['usage']))
-          ..event(event);
+        _open[id] =
+            _Call(
+                id,
+                parent,
+                at: asked ?? now,
+                timed: asked != null,
+                maxEventsBody: maxTraceBody,
+              )
+              ..streamed = true
+              ..model = message['model'] as String? ?? _model
+              ..headers = asked == null ? null : now.difference(asked)
+              ..events = tracing?.call() ?? false ? StringBuffer() : null
+              ..usage.take(_map(message['usage']))
+              ..event(event);
         if (parent == null) _contextCall = _open[id];
       case 'content_block_start':
         final call = _streaming(parent)?..event(event);
@@ -386,13 +437,20 @@ class ClaudeUsageMeter {
       if (_Tokens.of(usage).total == 0) return;
       // Its agent's last one is done: this is the next.
       _closeLoose(parent);
-      call = _open[id] = _Call(id, parent, at: _clock(), timed: false)
-        ..model = body['model'] as String? ?? _model
-        ..events = tracing?.call() ?? false ? StringBuffer() : null;
+      call = _open[id] =
+          _Call(
+              id,
+              parent,
+              at: _clock(),
+              timed: false,
+              maxEventsBody: maxTraceBody,
+            )
+            ..model = body['model'] as String? ?? _model
+            ..events = tracing?.call() ?? false ? StringBuffer() : null;
     }
     if (parent == null) _contextCall = call;
     // Seen only whole: its messages (a block each) as they came.
-    if (!call.streamed) call.follow(() => '${jsonEncode(body)}\n');
+    if (!call.streamed) call.assistantBody(body);
     _takeAssistantUsage(call, usage, body['stop_reason'] as String?);
     for (final block in blocks) {
       call.tool(block['name'] as String?, block['id'] as String?);
@@ -460,8 +518,9 @@ class ClaudeUsageMeter {
             at: call.at,
             duration: call.timed ? _clock().difference(call.at) : Duration.zero,
             body: events.toString(),
+            truncated: call.eventsTruncated,
           );
-    // The last request is held on to, for the context it filled.
+    // Release the trace buffer immediately so `_contextCall` never retains it.
     call.events = null;
     record(
       _build(
@@ -485,6 +544,7 @@ class ClaudeUsageMeter {
   }) {
     final tokens = call.usage;
     final agent = call.parent == null ? null : _agents[call.parent];
+    final currentSession = session();
     return UsageCall(
       at: call.at,
       duration: call.timed ? _clock().difference(call.at) : Duration.zero,
@@ -499,7 +559,10 @@ class ClaudeUsageMeter {
       serviceTier: tokens.serviceTier,
       geo: tokens.geo,
       serverTools: tokens.serverTools,
-      session: session(),
+      session: currentSession,
+      parentSessionId: parentSessionId,
+      workerId: effectiveWorkerIdFor(currentSession),
+      workerName: workerName,
       requestClass: call.parent == null ? UsageClass.main : UsageClass.subagent,
       context: switch (call.parent == null ? makeup?.call() : null) {
         final detail? => usageContextOf(
@@ -628,6 +691,7 @@ class ClaudeUsageMeter {
     _keepHeld();
     if (past.total == 0) return;
     final now = _clock();
+    final currentSession = session();
     record(
       _stamp(
         UsageCall(
@@ -638,7 +702,10 @@ class ClaudeUsageMeter {
           providerName: providerName,
           protocol: 'anthropic',
           model: _clean(_auxiliaryModel(usage) ?? most ?? _model ?? ''),
-          session: session(),
+          session: currentSession,
+          parentSessionId: parentSessionId,
+          workerId: effectiveWorkerIdFor(currentSession),
+          workerName: workerName,
           requestClass: UsageClass.auxiliary,
           input: past.input,
           output: past.output,
@@ -681,7 +748,13 @@ class ClaudeUsageMeter {
 }
 
 class _Call {
-  _Call(this.id, this.parent, {required this.at, required this.timed});
+  _Call(
+    this.id,
+    this.parent, {
+    required this.at,
+    required this.timed,
+    int maxEventsBody = UsageTraceMessage.maxBody,
+  }) : maxEventsBody = maxEventsBody < 0 ? 0 : maxEventsBody;
 
   final String id;
 
@@ -691,6 +764,7 @@ class _Call {
 
   /// Whether [at] is when it was asked: else when it was first seen.
   final bool timed;
+  final int maxEventsBody;
   bool streamed = false;
   String? model;
   Duration? headers;
@@ -704,17 +778,31 @@ class _Call {
 
   /// Its answer as printed, while tracing: its events as an event stream.
   StringBuffer? events;
+  bool eventsTruncated = false;
 
-  void event(Map<String, Object?> event) =>
-      follow(() => 'event: ${event['type']}\ndata: ${jsonEncode(event)}\n\n');
-
-  /// Keeps what was [printed], while tracing: as much as a trace has room
-  /// for.
-  void follow(String Function() printed) {
-    if (events case final events?
-        when events.length < UsageTraceMessage.maxBody) {
-      events.write(printed());
+  void _appendEventText(String text) {
+    final buffer = events;
+    if (buffer == null || eventsTruncated || text.isEmpty) return;
+    final room = maxEventsBody - buffer.length;
+    if (text.length <= room) {
+      buffer.write(text);
+    } else {
+      if (room > 0) {
+        buffer.write(text.substring(0, room));
+      }
+      buffer.write(UsageTraceMessage.truncationMarker);
+      eventsTruncated = true;
     }
+  }
+
+  void event(Map<String, Object?> event) {
+    if (events == null || eventsTruncated) return;
+    _appendEventText('event: ${event['type']}\ndata: ${jsonEncode(event)}\n\n');
+  }
+
+  void assistantBody(Map<String, Object?> body) {
+    if (events == null || eventsTruncated) return;
+    _appendEventText('${jsonEncode(body)}\n');
   }
 
   final Set<String> _toolIds = {};

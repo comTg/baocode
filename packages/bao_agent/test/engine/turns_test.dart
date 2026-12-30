@@ -258,62 +258,6 @@ void main() {
     },
   );
 
-  test(
-    'an API failure leaves a pending follow-up available for cancellation',
-    () async {
-      h = await Harness.start(
-        script: [
-          Reply.failing(const ApiError('invalid', status: 400)),
-          Reply.text('retry done'),
-        ],
-      );
-      final idle = h.nextIdle();
-      h.send('first');
-      final followUp = h.send('wait for me', priority: 'next');
-      await idle;
-      expect(h.lastResult['is_error'], isTrue);
-      expect(
-        (await h.request('cancel_async_message', {
-          'message_uuid': followUp,
-        }))['cancelled'],
-        isTrue,
-      );
-      await h.turn('retry');
-      expect(h.lastResult['result'], 'retry done');
-      expect(requestText(h.model.turns.last), isNot(contains('wait for me')));
-    },
-  );
-
-  test('a background notification cannot start a failed turn’s follow-up, '
-      'and a local schedule still runs once it is withdrawn', () async {
-    h = await Harness.start(
-      script: [
-        Reply.failing(const ApiError('invalid', status: 400)),
-        Reply.text('scheduled done'),
-      ],
-    );
-    final idle = h.nextIdle();
-    h.send('first');
-    final followUp = h.send('wait for me', priority: 'next');
-    h.engine.session.scheduler.onFire!('scheduled check');
-    await idle;
-    expect(h.lastResult['is_error'], isTrue);
-    final scheduled = h.nextIdle();
-    h.engine.session.onAgentMessage!('worker', 'background update');
-    expect(
-      (await h.request('cancel_async_message', {
-        'message_uuid': followUp,
-      }))['cancelled'],
-      isTrue,
-    );
-    await scheduled;
-    expect(h.model.turns, hasLength(2));
-    final text = requestText(h.model.turns.last);
-    expect(text, contains('scheduled check'));
-    expect(text, contains('background update'));
-    expect(text, isNot(contains('wait for me')));
-  });
-
   test('a queued message can be taken back', () async {
     h = await Harness.start(
       script: [
@@ -560,16 +504,14 @@ void main() {
               (m['request'] as Map)['subtype'] == 'can_use_tool',
         )
         .toList();
-    final subagentReqId =
-        reqs.firstWhere(
-              (m) => (m['request'] as Map)['agent_id'] != null,
-            )['request_id']
-            as String;
-    final mainReqId =
-        reqs.firstWhere(
-              (m) => (m['request'] as Map)['agent_id'] == null,
-            )['request_id']
-            as String;
+    final subagentReqId = reqs
+        .firstWhere((m) => (m['request'] as Map)['agent_id'] != null)[
+            'request_id']
+        as String;
+    final mainReqId = reqs
+        .firstWhere((m) => (m['request'] as Map)['agent_id'] == null)[
+            'request_id']
+        as String;
 
     // Interrupt the main turn.
     await h.request('interrupt');
@@ -589,7 +531,10 @@ void main() {
     );
     subagentGate.complete({
       'behavior': 'allow',
-      'updatedInput': {'command': 'touch sub.txt', 'description': 'Touch sub'},
+      'updatedInput': {
+        'command': 'touch sub.txt',
+        'description': 'Touch sub',
+      },
     });
     final notice = await subagentDone.timeout(const Duration(seconds: 10));
     expect(notice['status'], 'completed');

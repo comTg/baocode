@@ -11,19 +11,29 @@ import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/islands.dart';
 import '../chat_models.dart';
 import '../session_links.dart';
+import '../widgets/agent_step.dart' show AgentStep;
 import '../widgets/flip_switcher.dart';
 import '../widgets/hover_builder.dart';
 import '../widgets/pixel_loader.dart';
 import 'change_tree.dart';
 import 'interaction_panel.dart';
+import 'panel_card.dart' show DockBar, DockRadius;
 
-/// The conversations whose strip has those they handed work to folded, by
-/// [ActivityStrip.stateKey]: as left, for as long as the app runs.
-final Expando<bool> _handedFolded = Expando('activity strip handed folded');
+class _ActivityMemory {
+  bool filesExpanded = false;
+  bool tasksExpanded = true;
+  bool handedExpanded = true;
+  double? treeHeight;
+}
+
+/// Remembers each conversation's strip fold & tree height across switches.
+final Expando<_ActivityMemory> _rememberedActivity = Expando('activity strip');
 
 /// A card over the composer, apart from it: the conversations it handed
 /// work to while any is still at it or waits on the user, background tasks
@@ -35,6 +45,8 @@ class ActivityStrip extends StatefulWidget {
     required this.tasks,
     required this.changes,
     required this.onKeep,
+    this.stateKey,
+    this.onKeepPermanently,
     this.root = '.',
     this.paths,
     this.onUndo,
@@ -50,10 +62,15 @@ class ActivityStrip extends StatefulWidget {
     this.handed = const [],
     this.onOpenHanded,
     this.onStopHanded,
-    this.stateKey,
+    this.onArchiveHanded,
+    this.onArchiveManyHanded,
+    this.onDeleteHanded,
   });
 
   final List<KernelTask> tasks;
+
+  /// Conversation object used to remember fold/height state across switches.
+  final Object? stateKey;
 
   /// The conversations it handed work to (session_new, session_send), as
   /// they stand: shown while one is at it or waits on the user.
@@ -62,11 +79,17 @@ class ActivityStrip extends StatefulWidget {
   /// Opens one of [handed].
   final ValueChanged<HandedConversation>? onOpenHanded;
 
-  /// Stops one of [handed] at work.
+  /// Stops a running conversation in [handed].
   final ValueChanged<HandedConversation>? onStopHanded;
 
-  /// The conversation it is over: whether [handed] is folded is kept by it.
-  final Object? stateKey;
+  /// Archives one of [handed].
+  final ValueChanged<HandedConversation>? onArchiveHanded;
+
+  /// Archives several of [handed] together (e.g. finished ones or all).
+  final ValueChanged<List<HandedConversation>>? onArchiveManyHanded;
+
+  /// Deletes one of [handed].
+  final ValueChanged<HandedConversation>? onDeleteHanded;
   final List<FileChange> changes;
 
   /// The project's directory, which [changes]' paths are in.
@@ -87,6 +110,10 @@ class ActivityStrip extends StatefulWidget {
   /// description, flipping up to the next as it goes on.
   final String? Function(KernelTask task)? detailOf;
   final VoidCallback onKeep;
+
+  /// Keeps all changes and enables automatic acceptance for future edits;
+  /// shown in the changed files header's context menu when set.
+  final VoidCallback? onKeepPermanently;
 
   /// Null when the changes cannot be put back: no Undo then.
   final VoidCallback? onUndo;
@@ -129,10 +156,8 @@ class _ActivityStripState extends State<ActivityStrip> {
 
   bool _filesExpanded = false;
   bool _tasksExpanded = true;
-  late bool _handedExpanded = switch (widget.stateKey) {
-    final key? => !(_handedFolded[key] ?? false),
-    null => true,
-  };
+  bool _handedExpanded = true;
+  final _pillHovered = ValueNotifier<bool>(false);
   Timer? _ticker;
 
   /// The files' tree's height as dragged; null for its own.
@@ -180,11 +205,15 @@ class _ActivityStripState extends State<ActivityStrip> {
         setState(() {
           _treeHeight = (start.height + start.y - details.globalPosition.dy)
               .clamp(IdeListColors.rowHeight, _maxTreeHeight());
+          _saveMemory();
         });
       },
       onVerticalDragEnd: (_) => _endDrag(),
       onVerticalDragCancel: _endDrag,
-      onDoubleTap: () => setState(() => _treeHeight = null),
+      onDoubleTap: () => setState(() {
+        _treeHeight = null;
+        _saveMemory();
+      }),
       child: SizedBox(
         height: 6,
         child: Islands.sashLine(
@@ -203,20 +232,38 @@ class _ActivityStripState extends State<ActivityStrip> {
     });
   }
 
-  void _toggleHanded() {
-    setState(() => _handedExpanded = !_handedExpanded);
-    if (widget.stateKey case final key?) _handedFolded[key] = !_handedExpanded;
-  }
-
   void _countTreeRows() => _treeRows = ChangeTree.rowCount(
     widget.root,
     widget.changes,
     paths: widget.paths,
   );
 
+  void _restoreMemory() {
+    final saved = switch (widget.stateKey) {
+      final key? => _rememberedActivity[key],
+      null => null,
+    };
+    _filesExpanded = saved?.filesExpanded ?? false;
+    _tasksExpanded = saved?.tasksExpanded ?? true;
+    _handedExpanded = saved?.handedExpanded ?? true;
+    _treeHeight = saved?.treeHeight;
+  }
+
+  void _saveMemory() {
+    if (widget.stateKey case final key?) {
+      final mem = _rememberedActivity[key] ??= _ActivityMemory();
+      mem
+        ..filesExpanded = _filesExpanded
+        ..tasksExpanded = _tasksExpanded
+        ..handedExpanded = _handedExpanded
+        ..treeHeight = _treeHeight;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _restoreMemory();
     _syncTicker();
     _countTreeRows();
   }
@@ -224,6 +271,9 @@ class _ActivityStripState extends State<ActivityStrip> {
   @override
   void didUpdateWidget(ActivityStrip oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.stateKey, widget.stateKey)) {
+      _restoreMemory();
+    }
     _syncTicker();
     if (!identical(oldWidget.changes, widget.changes) ||
         oldWidget.root != widget.root ||
@@ -235,6 +285,7 @@ class _ActivityStripState extends State<ActivityStrip> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _pillHovered.dispose();
     super.dispose();
   }
 
@@ -255,122 +306,213 @@ class _ActivityStripState extends State<ActivityStrip> {
   @override
   Widget build(BuildContext context) {
     final changes = widget.changes;
-    final handed = ActivityStrip.showsHanded(widget.handed)
-        ? _pressingFirst(widget.handed)
+    final showsHanded = ActivityStrip.showsHanded(widget.handed);
+    final handed = showsHanded
+        ? prioritizeHanded(widget.handed)
         : const <HandedConversation>[];
+    final showHandedHeader = showsHanded && handed.length > 1;
+    final showHandedRows =
+        showsHanded && (handed.length <= 1 || _handedExpanded);
+    final settledHanded = showsHanded
+        ? [
+            for (final conversation in handed)
+              if (conversation.status == HandedStatus.done ||
+                  conversation.status == HandedStatus.failed ||
+                  conversation.status == HandedStatus.stopped)
+                conversation,
+          ]
+        : const <HandedConversation>[];
+    final showTasksHeader = widget.tasks.length > _maxUnfoldedTasks;
+    final showTaskRows =
+        widget.tasks.isNotEmpty &&
+        (widget.tasks.length <= _maxUnfoldedTasks || _tasksExpanded);
+    final visibleRows =
+        (showHandedHeader ? 1 : 0) +
+        (showHandedRows ? handed.length : 0) +
+        (showTasksHeader ? 1 : 0) +
+        (showTaskRows ? widget.tasks.length : 0) +
+        (changes.isNotEmpty ? 1 : 0);
+    final filesExpanded = changes.isNotEmpty && _filesExpanded;
+    final singleRow = !filesExpanded && visibleRows == 1;
+    final targetRadius = singleRow ? DockRadius.pill : DockRadius.card;
+    final style = ThemeSurfaceStyle.current;
     return Stack(
       children: [
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: AppColors.bubbleFill,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AppColors.bubbleBorder()),
-          ),
-          padding: const EdgeInsets.symmetric(vertical: 3),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // One alone says it all in its row.
-              if (handed.length > 1)
-                _HandedHeader(
-                  handed: handed,
-                  expanded: _handedExpanded,
-                  onToggle: _toggleHanded,
-                  onOpen: widget.onOpenHanded,
-                ),
-              if (handed.length == 1 || handed.isNotEmpty && _handedExpanded)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxHeight: _StripRow.height * _maxTaskRows,
-                  ),
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    children: [
-                      for (final conversation in handed)
-                        _HandedRow(
-                          key: ValueKey(conversation.id),
-                          conversation: conversation,
-                          onOpen: switch (widget.onOpenHanded) {
-                            final open? => () => open(conversation),
-                            null => null,
-                          },
-                          onStop: switch (widget.onStopHanded) {
-                            final stop? => () => stop(conversation),
-                            null => null,
-                          },
-                        ),
-                    ],
-                  ),
-                ),
-              if (widget.tasks.length > _maxUnfoldedTasks)
-                _TasksHeader(
-                  tasks: widget.tasks,
-                  expanded: _tasksExpanded,
-                  onToggle: () =>
-                      setState(() => _tasksExpanded = !_tasksExpanded),
-                ),
-              if (widget.tasks.isNotEmpty &&
-                  (widget.tasks.length <= _maxUnfoldedTasks || _tasksExpanded))
-                ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxHeight: _StripRow.height * _maxTaskRows,
-                  ),
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    children: [
-                      for (final task in widget.tasks)
-                        _TaskRow(
-                          key: ValueKey(task.id),
-                          task: task,
-                          detail: widget.detailOf?.call(task),
-                          onOpen: switch (widget.onOpenTask) {
-                            final open?
-                                when widget.canOpenTask?.call(task) ??
-                                    task.kind == KernelTaskKind.agent =>
-                              () => open(task),
-                            _ => null,
-                          },
-                          onStop: switch (widget.onStopTask) {
-                            final stop?
-                                when widget.canStopTask?.call(task) ??
-                                    task.stoppable =>
-                              () => stop(task),
-                            _ => null,
-                          },
-                        ),
-                    ],
-                  ),
-                ),
-              if (changes.isNotEmpty) ...[
-                _FilesHeader(
-                  changes: changes,
-                  expanded: _filesExpanded,
-                  onToggle: () =>
-                      setState(() => _filesExpanded = !_filesExpanded),
-                  onUndo: widget.onUndo,
-                  onKeep: widget.onKeep,
-                ),
-                if (_filesExpanded)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: ChangeTree(
-                      root: widget.root,
-                      paths: widget.paths,
-                      changes: changes,
-                      key: _tree,
-                      height: _treeHeight,
-                      onOpen: widget.onOpenFile,
-                      fileActions: widget.fileActions,
-                      onKeep: widget.onKeepFiles,
-                      onUndo: widget.onUndoFiles,
+        TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: targetRadius),
+          duration: DockRadius.morphDuration,
+          curve: Curves.easeOutCubic,
+          builder: (context, radius, content) {
+            final borderRadius = BorderRadius.circular(radius);
+            Widget buildCard(bool pillHovered) => OpticalHoverRim.card(
+              scale: singleRow ? SpecularScale.compact : SpecularScale.surface,
+              borderRadius: borderRadius,
+              margin: const EdgeInsets.symmetric(horizontal: 10),
+              showInnerTopHighlight: true,
+              enabled: singleRow,
+              hovered: singleRow && pillHovered,
+              clipBehavior: Clip.antiAlias,
+              fallbackDecoration: BoxDecoration(
+                color: AppColors.bubbleFill,
+                borderRadius: borderRadius,
+                border: Border.all(color: AppColors.bubbleBorder()),
+              ),
+              child: content!,
+            );
+            if (style == null || !singleRow) return buildCard(false);
+            return ValueListenableBuilder<bool>(
+              valueListenable: _pillHovered,
+              builder: (_, hovered, _) => buildCard(hovered),
+            );
+          },
+          child: _StripShape(
+            pill: singleRow,
+            onPillHover: style != null && singleRow
+                ? (hovered) {
+                    if (mounted && _pillHovered.value != hovered) {
+                      _pillHovered.value = hovered;
+                    }
+                  }
+                : null,
+            child: Padding(
+              padding: style != null
+                  ? EdgeInsets.only(bottom: singleRow || filesExpanded ? 0 : 2)
+                  : const EdgeInsets.symmetric(vertical: 2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (showHandedHeader)
+                    _HandedHeader(
+                      handed: handed,
+                      settled: settledHanded,
+                      expanded: _handedExpanded,
+                      onToggle: () => setState(() {
+                        _pillHovered.value = false;
+                        _handedExpanded = !_handedExpanded;
+                        _saveMemory();
+                      }),
+                      onOpen: widget.onOpenHanded,
+                      onArchiveMany: widget.onArchiveManyHanded,
                     ),
-                  ),
-              ],
-            ],
+                  if (showHandedRows)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxHeight: _StripRow.height * _maxTaskRows,
+                      ),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: EdgeInsets.zero,
+                        children: [
+                          for (final conversation in handed)
+                            _HandedRow(
+                              key: ValueKey(conversation.id),
+                              conversation: conversation,
+                              onOpen: switch (widget.onOpenHanded) {
+                                final open? => () => open(conversation),
+                                null => null,
+                              },
+                              onStop: switch (widget.onStopHanded) {
+                                final stop?
+                                    when conversation.status ==
+                                        HandedStatus.running =>
+                                  () => stop(conversation),
+                                _ => null,
+                              },
+                              onArchive: switch (widget.onArchiveHanded) {
+                                final archive? => () => archive(conversation),
+                                null => null,
+                              },
+                              onDelete: switch (widget.onDeleteHanded) {
+                                final delete? => () => delete(conversation),
+                                null => null,
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (showTasksHeader)
+                    _TasksHeader(
+                      tasks: widget.tasks,
+                      expanded: _tasksExpanded,
+                      onToggle: () => setState(() {
+                        _pillHovered.value = false;
+                        _tasksExpanded = !_tasksExpanded;
+                        _saveMemory();
+                      }),
+                    ),
+                  if (showTaskRows)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxHeight: _StripRow.height * _maxTaskRows,
+                      ),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: EdgeInsets.zero,
+                        children: [
+                          for (final task in widget.tasks)
+                            _TaskRow(
+                              key: ValueKey(task.id),
+                              task: task,
+                              detail: widget.detailOf?.call(task),
+                              onOpen: switch (widget.onOpenTask) {
+                                final open?
+                                    when widget.canOpenTask?.call(task) ??
+                                        task.kind == KernelTaskKind.agent =>
+                                  () => open(task),
+                                _ => null,
+                              },
+                              onStop: switch (widget.onStopTask) {
+                                final stop?
+                                    when widget.canStopTask?.call(task) ??
+                                        task.stoppable =>
+                                  () => stop(task),
+                                _ => null,
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (changes.isNotEmpty) ...[
+                    _FilesHeader(
+                      changes: changes,
+                      expanded: _filesExpanded,
+                      onToggle: () => setState(() {
+                        _pillHovered.value = false;
+                        _filesExpanded = !_filesExpanded;
+                        _saveMemory();
+                      }),
+                      onUndo: widget.onUndo,
+                      onKeep: widget.onKeep,
+                      onKeepPermanently: widget.onKeepPermanently,
+                    ),
+                    if (_filesExpanded) ...[
+                      if (style != null)
+                        ColoredBox(
+                          color: style.cardHeaderDividerColor,
+                          child: const SizedBox(height: 1),
+                        ),
+                      Padding(
+                        padding: style != null
+                            ? const EdgeInsets.symmetric(vertical: 3)
+                            : const EdgeInsets.only(bottom: 2),
+                        child: ChangeTree(
+                          root: widget.root,
+                          paths: widget.paths,
+                          changes: changes,
+                          key: _tree,
+                          height: _treeHeight,
+                          onOpen: widget.onOpenFile,
+                          fileActions: widget.fileActions,
+                          onKeep: widget.onKeepFiles,
+                          onUndo: widget.onUndoFiles,
+                        ),
+                      ),
+                    ],
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
         if (_filesExpanded && _treeRows > ChangeTree.defaultMaxRows)
@@ -381,41 +523,148 @@ class _ActivityStripState extends State<ActivityStrip> {
   }
 }
 
-class _StripRow extends StatelessWidget {
-  const _StripRow({required this.children, this.onTap, this.semanticLabel});
+class _StripShape extends InheritedWidget {
+  const _StripShape({
+    required this.pill,
+    this.onPillHover,
+    required super.child,
+  });
 
-  static const double height = 28;
+  final bool pill;
+  final ValueChanged<bool>? onPillHover;
+
+  static _StripShape? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_StripShape>();
+
+  static bool isPill(BuildContext context) => of(context)?.pill ?? false;
+
+  @override
+  bool updateShouldNotify(_StripShape oldWidget) =>
+      pill != oldWidget.pill ||
+      (onPillHover == null) != (oldWidget.onPillHover == null);
+}
+
+class _StripRow extends StatefulWidget {
+  const _StripRow({
+    required this.children,
+    this.onTap,
+    this.onContextMenu,
+    this.semanticLabel,
+  });
+
+  static const double height = DockBar.innerHeight - 4;
 
   final List<Widget> children;
   final VoidCallback? onTap;
+  final ValueChanged<Offset>? onContextMenu;
 
   /// What a tap on it does, read out.
   final String? semanticLabel;
 
   @override
+  State<_StripRow> createState() => _StripRowState();
+}
+
+class _StripRowState extends State<_StripRow> {
+  bool _hovered = false;
+  ValueChanged<bool>? _onPillHover;
+
+  void _setHover(bool value) {
+    if (_hovered == value) return;
+    _hovered = value;
+    final pillHover = _onPillHover;
+    if (pillHover != null && widget.onTap != null) {
+      pillHover(value);
+    } else if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = _StripShape.of(context)?.onPillHover;
+    if (!identical(next, _onPillHover)) {
+      final prev = _onPillHover;
+      if (next == null) {
+        if (_hovered && prev != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => prev(false));
+        }
+        _hovered = false;
+      }
+      _onPillHover = next;
+    }
+  }
+
+  @override
+  void dispose() {
+    final pillHover = _onPillHover;
+    if (_hovered && pillHover != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => pillHover(false));
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final row = HoverBuilder(
-      cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          height: height,
-          margin: const EdgeInsets.symmetric(horizontal: 3),
-          padding: const EdgeInsets.symmetric(horizontal: 7),
-          decoration: BoxDecoration(
-            color: hovered && onTap != null
-                ? AppColors.bubbleHover
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Row(children: children),
+    final shape = _StripShape.of(context);
+    final pill = shape?.pill ?? false;
+    final style = ThemeSurfaceStyle.current;
+    final clickable = widget.onTap != null;
+    final Widget body;
+    if (style != null && pill) {
+      // Single-row pill: outer capsule handles hover fill and light specular.
+      body = SizedBox(
+        height: DockBar.innerHeight,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          child: Row(children: widget.children),
         ),
+      );
+    } else if (style != null) {
+      // Expanded card header/row: flush to outer card edges, clipped by card.
+      body = OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: _hovered && clickable,
+        enabled: clickable,
+        enableHoverRim: false,
+        showSelectedOutline: false,
+        height: _StripRow.height,
+        padding: const EdgeInsets.symmetric(horizontal: 13),
+        borderRadius: BorderRadius.zero,
+        child: Row(children: widget.children),
+      );
+    } else {
+      final rowRadius = BorderRadius.circular(pill ? DockRadius.pill - 3 : 9);
+      body = Container(
+        height: _StripRow.height,
+        margin: const EdgeInsets.symmetric(horizontal: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: _hovered && clickable
+              ? AppColors.bubbleHover
+              : Colors.transparent,
+          borderRadius: rowRadius,
+        ),
+        child: Row(children: widget.children),
+      );
+    }
+    final row = MouseRegion(
+      cursor: clickable ? SystemMouseCursors.click : MouseCursor.defer,
+      onEnter: (_) => _setHover(true),
+      onExit: (_) => _setHover(false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        onSecondaryTapUp: widget.onContextMenu == null
+            ? null
+            : (details) => widget.onContextMenu!(details.globalPosition),
+        child: body,
       ),
     );
-    return semanticLabel == null
+    return widget.semanticLabel == null
         ? row
-        : Semantics(button: true, hint: semanticLabel, child: row);
+        : Semantics(button: true, hint: widget.semanticLabel, child: row);
   }
 }
 
@@ -439,7 +688,13 @@ class _TaskRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final elapsed = DateTime.now().difference(task.startedAt).inSeconds;
+    final elapsed = DateTime.now().difference(task.startedAt);
+    final l10n = context.l10n;
+    final model = switch (task.model?.trim()) {
+      final value? when value.isNotEmpty => value,
+      _ => null,
+    };
+    final modelInfo = model == null ? null : AgentStep.modelName(model);
     return _StripRow(
       onTap: onOpen,
       semanticLabel: onOpen == null
@@ -473,29 +728,57 @@ class _TaskRow extends StatelessWidget {
                       fontFamilyFallback: task.kind == KernelTaskKind.command
                           ? AppFonts.monoFallbacks
                           : null,
-                      fontSize: 11.5,
+                      fontSize: DockBar.fontSize,
                     ),
                   ),
                 ),
-                if (detail case final detail?)
-                  // At most half of it, the description having the rest.
+                // At most half of it, the description having the rest.
+                if (model != null || detail != null)
                   ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth: constraints.maxWidth / 2,
                     ),
                     child: Padding(
                       padding: const EdgeInsets.only(left: 6),
-                      child: FlipSwitcher(
-                        child: Text(
-                          '· $detail',
-                          key: ValueKey(detail),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppColors.textFaint,
-                            fontSize: 11.5,
-                          ),
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (modelInfo case (:final label, :final upstream))
+                            // The model it runs on, faint: as the agent step
+                            // and handed row say theirs (see
+                            // [AgentStep.modelName]); the full id on hover.
+                            Flexible(
+                              child: IdeHover(
+                                message: [?upstream, model!].join(' · '),
+                                child: Text(
+                                  '· $label',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: AppColors.textFaint,
+                                    fontSize: DockBar.fontSize,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (model != null && detail != null)
+                            const SizedBox(width: 6),
+                          if (detail case final detail?)
+                            Flexible(
+                              child: FlipSwitcher(
+                                child: Text(
+                                  '· $detail',
+                                  key: ValueKey(detail),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: AppColors.textFaint,
+                                    fontSize: DockBar.fontSize,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
@@ -505,8 +788,17 @@ class _TaskRow extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Text(
-          context.l10n.stripRunningElapsed(elapsed),
-          style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+          l10n.stripRunningElapsed(
+            AgentStep.formatDuration(
+              elapsed.isNegative ? Duration.zero : elapsed,
+              l10n: l10n,
+            ),
+          ),
+          style: TextStyle(
+            color: AppColors.textMuted,
+            fontSize: DockBar.fontSize,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
         const SizedBox(width: 8),
         if (onStop case final stop?)
@@ -520,92 +812,140 @@ class _TaskRow extends StatelessWidget {
   }
 }
 
-/// [handed], those waiting on the user first, then those at work, those that
-/// failed, and the rest; each as they came.
-List<HandedConversation> _pressingFirst(List<HandedConversation> handed) {
-  int rank(HandedConversation conversation) => switch (conversation.status) {
-    HandedStatus.waiting => 0,
-    HandedStatus.running => 1,
-    HandedStatus.failed => 2,
-    HandedStatus.done || HandedStatus.stopped => 3,
-  };
-  return [
-    for (var at = 0; at <= 3; at++)
-      ...handed.where((conversation) => rank(conversation) == at),
-  ];
-}
-
-/// The line over several conversations handed work: how many wait on the
-/// user and how many are at work, folding them away or showing them. Folded,
-/// it still offers to answer the first that waits.
+/// Compact header over the handed conversations once there are several,
+/// folding them away or showing them, with batch archive in its context menu.
+/// Folded, it still offers to answer the first that waits.
 class _HandedHeader extends StatelessWidget {
   const _HandedHeader({
     required this.handed,
+    required this.settled,
     required this.expanded,
     required this.onToggle,
     this.onOpen,
+    this.onArchiveMany,
   });
 
   final List<HandedConversation> handed;
+  final List<HandedConversation> settled;
   final bool expanded;
   final VoidCallback onToggle;
   final ValueChanged<HandedConversation>? onOpen;
+  final ValueChanged<List<HandedConversation>>? onArchiveMany;
+
+  void _showMenu(BuildContext context, Offset position) {
+    final archiveMany = onArchiveMany;
+    if (archiveMany == null) return;
+    final l10n = context.l10n;
+    unawaited(
+      showIdeMenu(
+        context,
+        position: position,
+        entries: ideMenuGroups([
+          [
+            if (settled.isNotEmpty)
+              IdeMenuAction(
+                l10n.stripArchiveFinished,
+                onSelected: () => archiveMany(settled),
+              ),
+            IdeMenuAction(
+              l10n.sidebarArchiveAll,
+              onSelected: () => archiveMany(handed),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final waiting = [
-      for (final conversation in handed)
-        if (conversation.status == HandedStatus.waiting) conversation,
-    ];
-    final running = handed
-        .where((conversation) => conversation.status == HandedStatus.running)
-        .length;
-    // Folded, with the icon its rows would have.
-    Widget count(String text, Color color, Widget icon) => Flexible(
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (!expanded) ...[icon, const SizedBox(width: 6)],
-          Flexible(
-            child: Text(
-              text,
-              maxLines: 1,
-              softWrap: false,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: color, fontSize: 12),
-            ),
-          ),
-        ],
-      ),
-    );
+    var waiting = 0;
+    var running = 0;
+    for (final conversation in handed) {
+      if (conversation.status == HandedStatus.waiting) {
+        waiting++;
+      } else if (conversation.status == HandedStatus.running) {
+        running++;
+      }
+    }
+    final summary = [
+      if (waiting > 0) l10n.stripHandedWaiting(waiting),
+      if (running > 0) l10n.stripHandedRunning(running),
+    ].join(' · ');
     return _StripRow(
       onTap: onToggle,
+      onContextMenu: onArchiveMany == null
+          ? null
+          : (position) => _showMenu(context, position),
       children: [
-        _FoldArrow(expanded: expanded),
-        const SizedBox(width: 4),
-        Expanded(
-          child: Row(
-            children: [
-              if (waiting.isNotEmpty)
-                count(
-                  l10n.stripHandedWaiting(waiting.length),
-                  AppColors.accent,
-                  Icon(Codicons.question, size: 14, color: AppColors.accent),
-                ),
-              if (waiting.isNotEmpty && running > 0) const SizedBox(width: 12),
-              if (running > 0)
-                count(
-                  l10n.stripHandedRunning(running),
-                  AppColors.text,
-                  const PixelLoader.subagent(),
-                ),
-            ],
+        AnimatedRotation(
+          turns: expanded ? 0.25 : 0,
+          duration: const Duration(milliseconds: 150),
+          child: Icon(
+            Icons.chevron_right_rounded,
+            size: 16,
+            color: AppColors.textMuted,
           ),
         ),
-        if (onOpen case final open? when !expanded && waiting.isNotEmpty) ...[
+        const SizedBox(width: 4),
+        SizedBox.square(
+          dimension: 14,
+          child: waiting > 0
+              ? Icon(Codicons.question, size: 14, color: AppColors.accent)
+              : const PixelLoader.subagent(),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    l10n.stripHandedCount(handed.length),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.text,
+                      fontSize: DockBar.fontSize,
+                    ),
+                  ),
+                ),
+                if (summary.isNotEmpty && constraints.maxWidth > 8) ...[
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: (constraints.maxWidth - 8) * 0.55,
+                    ),
+                    child: Text(
+                      summary,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: waiting > 0
+                            ? AppColors.accent
+                            : AppColors.textMuted,
+                        fontSize: DockBar.fontSize,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (onOpen case final open? when !expanded && waiting > 0) ...[
           const SizedBox(width: 8),
-          _AnswerButton(onTap: () => open(waiting.first)),
+          _AnswerButton(
+            onTap: () => open(
+              handed.firstWhere(
+                (conversation) => conversation.status == HandedStatus.waiting,
+              ),
+            ),
+          ),
         ],
       ],
     );
@@ -616,7 +956,7 @@ class _HandedHeader extends StatelessWidget {
 class _AnswerButton extends StatelessWidget {
   const _AnswerButton({required this.onTap});
 
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => SizedBox(
@@ -625,138 +965,233 @@ class _AnswerButton extends StatelessWidget {
       child: PanelButton(
         label: context.l10n.sessionAnswer,
         primary: true,
+        pill: _StripShape.isPill(context),
         onTap: onTap,
       ),
     ),
   );
 }
 
-/// A conversation handed work: how it stands, by its icon and title; one
-/// waiting on the user offers to answer it, one at work to stop it, and one
-/// that is over steps back.
+/// A conversation handed work: how it stands, by its title; the one
+/// waiting on the user stands out, offering to answer it.
 class _HandedRow extends StatelessWidget {
   const _HandedRow({
     super.key,
     required this.conversation,
     this.onOpen,
     this.onStop,
+    this.onArchive,
+    this.onDelete,
   });
 
   final HandedConversation conversation;
   final VoidCallback? onOpen;
   final VoidCallback? onStop;
+  final VoidCallback? onArchive;
+  final VoidCallback? onDelete;
+
+  bool get _hasMenu =>
+      onOpen != null || onStop != null || onArchive != null || onDelete != null;
+
+  void _showMenu(BuildContext context, Offset position) {
+    final l10n = context.l10n;
+    unawaited(
+      showIdeMenu(
+        context,
+        position: position,
+        entries: ideMenuGroups([
+          [
+            if (onOpen case final open?)
+              IdeMenuAction(l10n.chatOpenLink, onSelected: open),
+            if (onStop case final stop?)
+              IdeMenuAction(l10n.chatStop, onSelected: stop),
+            if (onArchive case final archive?)
+              IdeMenuAction(l10n.sidebarArchive, onSelected: archive),
+          ],
+          [
+            if (onDelete case final delete?)
+              IdeMenuAction(l10n.commonDelete, onSelected: delete),
+          ],
+        ]),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final status = conversation.status;
+    final waiting = status == HandedStatus.waiting;
+    final model = switch (conversation.model?.trim()) {
+      final value? when value.isNotEmpty => value,
+      _ => null,
+    };
+    final detail = switch (conversation.detail?.trim()) {
+      final value? when status == HandedStatus.running && value.isNotEmpty =>
+        value,
+      _ => null,
+    };
     return _StripRow(
       onTap: onOpen,
+      onContextMenu: _hasMenu
+          ? (position) => _showMenu(context, position)
+          : null,
       semanticLabel: onOpen == null ? null : l10n.stripOpen(conversation.title),
       children: [
-        Semantics(
-          label: l10n.sessionStatus(status.name),
-          child: SizedBox.square(
-            dimension: 14,
-            child: switch (status) {
-              HandedStatus.running => const PixelLoader.subagent(),
-              HandedStatus.waiting => Icon(
-                Codicons.question,
-                size: 14,
-                color: AppColors.accent,
-              ),
-              HandedStatus.done => Icon(
-                Codicons.check,
-                size: 14,
-                color: AppColors.textFaint,
-              ),
-              HandedStatus.failed => Icon(
-                Codicons.error,
-                size: 14,
-                color: themeColors['errorForeground'],
-              ),
-              // The stop button's square, hollow.
-              HandedStatus.stopped => Center(
-                child: Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: AppColors.textFaint),
-                    borderRadius: BorderRadius.circular(1.5),
-                  ),
+        SizedBox.square(
+          dimension: 14,
+          child: switch (status) {
+            HandedStatus.running => const PixelLoader.subagent(),
+            HandedStatus.waiting => Icon(
+              Codicons.question,
+              size: 14,
+              color: AppColors.accent,
+            ),
+            HandedStatus.done => Icon(
+              Codicons.check,
+              size: 14,
+              color: AppColors.textFaint,
+            ),
+            HandedStatus.failed => Icon(
+              Codicons.error,
+              size: 14,
+              color: themeColors['errorForeground'],
+            ),
+            // The stop button's square, hollow.
+            HandedStatus.stopped => Center(
+              child: Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  border: Border.all(color: AppColors.textFaint),
+                  borderRadius: BorderRadius.circular(1.5),
                 ),
               ),
-            },
-          ),
+            ),
+          },
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: Row(
-            children: [
-              Flexible(
-                child: Text(
-                  conversation.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: switch (status) {
-                      HandedStatus.done ||
-                      HandedStatus.stopped => AppColors.textMuted,
-                      _ => AppColors.text,
-                    },
-                    fontSize: 11.5,
-                  ),
-                ),
-              ),
-              // The model it works on, faint: what the user follows.
-              if (conversation.model case final model?)
-                Flexible(
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: Text(
-                      '· $model',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: 11.5,
-                      ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final hasStop = !waiting && onStop != null;
+              final trailingReserve = hasStop
+                  ? (ThemeSurfaceStyle.current != null ? 26.0 : 22.0)
+                  : 0.0;
+              final bodyWidth = (constraints.maxWidth - trailingReserve).clamp(
+                0.0,
+                double.infinity,
+              );
+              final statusMaxWidth =
+                  (bodyWidth - 8).clamp(0.0, double.infinity) * 0.5;
+              return Row(
+                children: [
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, titleConstraints) {
+                        final noteMaxWidth = titleConstraints.maxWidth / 2;
+                        return Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                conversation.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: AppColors.text,
+                                  fontSize: DockBar.fontSize,
+                                ),
+                              ),
+                            ),
+                            // At most half of it, the title having the rest —
+                            // matching [_TaskRow].
+                            if ((model != null || detail != null) &&
+                                noteMaxWidth > 24)
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: noteMaxWidth,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 6),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      // The model it works on, faint: what the
+                                      // user follows.
+                                      if (model case final model?)
+                                        Flexible(
+                                          child: Text(
+                                            '· $model',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: AppColors.textFaint,
+                                              fontSize: DockBar.fontSize,
+                                            ),
+                                          ),
+                                        ),
+                                      if (model != null && detail != null)
+                                        const SizedBox(width: 6),
+                                      if (detail case final detail?)
+                                        Flexible(
+                                          child: FlipSwitcher(
+                                            child: Text(
+                                              '· $detail',
+                                              key: ValueKey(detail),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: AppColors.textFaint,
+                                                fontSize: DockBar.fontSize,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
                     ),
                   ),
-                ),
-            ],
+                  const SizedBox(width: 8),
+                  if (waiting && onOpen != null)
+                    _AnswerButton(onTap: onOpen)
+                  else ...[
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: statusMaxWidth),
+                      child: Text(
+                        l10n.sessionStatus(status.name),
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: status == HandedStatus.running
+                              ? AppColors.textMuted
+                              : AppColors.textFaint,
+                          fontSize: DockBar.fontSize,
+                        ),
+                      ),
+                    ),
+                    if (onStop case final stop?) ...[
+                      const SizedBox(width: 8),
+                      _IconAction(
+                        icon: Icons.stop_rounded,
+                        tooltip: l10n.chatStop,
+                        onTap: stop,
+                      ),
+                    ],
+                  ],
+                ],
+              );
+            },
           ),
         ),
-        const SizedBox(width: 8),
-        if (onOpen case final open? when status == HandedStatus.waiting)
-          _AnswerButton(onTap: open)
-        else if (onStop case final stop? when status == HandedStatus.running)
-          _IconAction(
-            icon: Icons.stop_rounded,
-            tooltip: l10n.chatStop,
-            onTap: stop,
-          ),
       ],
     );
   }
-}
-
-/// Before a line that folds what is under it: down while that shows.
-class _FoldArrow extends StatelessWidget {
-  const _FoldArrow({required this.expanded});
-
-  final bool expanded;
-
-  @override
-  Widget build(BuildContext context) => AnimatedRotation(
-    turns: expanded ? 0.25 : 0,
-    duration: const Duration(milliseconds: 150),
-    child: Icon(
-      Icons.chevron_right_rounded,
-      size: 16,
-      color: AppColors.textMuted,
-    ),
-  );
 }
 
 class _IconAction extends StatelessWidget {
@@ -778,12 +1213,29 @@ class _IconAction extends StatelessWidget {
       child: Semantics(
         button: true,
         label: tooltip,
-        child: GestureDetector(
-          onTap: onTap,
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: Icon(icon, size: 14, color: AppColors.textFaint),
-          ),
+        child: HoverBuilder(
+          cursor: SystemMouseCursors.click,
+          builder: (context, hovered) {
+            final styled = ThemeSurfaceStyle.current != null;
+            final pill = styled && _StripShape.isPill(context);
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.ghost,
+                hovered: hovered,
+                padding: styled ? const EdgeInsets.all(2) : null,
+                borderRadius: BorderRadius.circular(pill ? 9 : 4),
+                child: Icon(
+                  icon,
+                  size: 14,
+                  color: styled && hovered
+                      ? AppColors.textPrimary
+                      : AppColors.textFaint,
+                ),
+              ),
+            );
+          },
         ),
       ),
     );
@@ -810,7 +1262,15 @@ class _TasksHeader extends StatelessWidget {
     return _StripRow(
       onTap: onToggle,
       children: [
-        _FoldArrow(expanded: expanded),
+        AnimatedRotation(
+          turns: expanded ? 0.25 : 0,
+          duration: const Duration(milliseconds: 150),
+          child: Icon(
+            Icons.chevron_right_rounded,
+            size: 16,
+            color: AppColors.textMuted,
+          ),
+        ),
         const SizedBox(width: 4),
         if (agents) ...[
           const SizedBox.square(dimension: 14, child: PixelLoader.subagent()),
@@ -824,7 +1284,7 @@ class _TasksHeader extends StatelessWidget {
             maxLines: 1,
             softWrap: false,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: AppColors.text, fontSize: 12),
+            style: TextStyle(color: AppColors.text, fontSize: DockBar.fontSize),
           ),
         ),
       ],
@@ -839,6 +1299,7 @@ class _FilesHeader extends StatelessWidget {
     required this.onToggle,
     required this.onUndo,
     required this.onKeep,
+    this.onKeepPermanently,
   });
 
   final List<FileChange> changes;
@@ -846,19 +1307,57 @@ class _FilesHeader extends StatelessWidget {
   final VoidCallback onToggle;
   final VoidCallback? onUndo;
   final VoidCallback onKeep;
+  final VoidCallback? onKeepPermanently;
+
+  void _showMenu(BuildContext context, Offset position) {
+    final l10n = context.l10n;
+    unawaited(
+      showIdeMenu(
+        context,
+        position: position,
+        entries: ideMenuGroups([
+          [
+            IdeMenuAction(l10n.stripKeepAll, onSelected: onKeep),
+            IdeMenuAction(
+              l10n.stripUndoAll,
+              enabled: onUndo != null,
+              onSelected: onUndo,
+            ),
+          ],
+          if (onKeepPermanently case final keepPermanently?)
+            [
+              IdeMenuAction(
+                l10n.stripAlwaysAccept,
+                onSelected: keepPermanently,
+              ),
+            ],
+        ]),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final pill = _StripShape.isPill(context);
     final added = changes.fold(0, (sum, change) => sum + change.added);
     final removed = changes.fold(0, (sum, change) => sum + change.removed);
     return _StripRow(
       onTap: onToggle,
+      onContextMenu: (position) => _showMenu(context, position),
       children: [
         // Narrow, the label gives way to the buttons.
         Expanded(
           child: Row(
             children: [
-              _FoldArrow(expanded: expanded),
+              AnimatedRotation(
+                turns: expanded ? 0.25 : 0,
+                duration: const Duration(milliseconds: 150),
+                child: Icon(
+                  Icons.chevron_right_rounded,
+                  size: 16,
+                  color: AppColors.textMuted,
+                ),
+              ),
               const SizedBox(width: 4),
               Flexible(
                 child: Text(
@@ -866,7 +1365,10 @@ class _FilesHeader extends StatelessWidget {
                   maxLines: 1,
                   softWrap: false,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppColors.text, fontSize: 12),
+                  style: TextStyle(
+                    color: AppColors.text,
+                    fontSize: DockBar.fontSize,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -876,7 +1378,7 @@ class _FilesHeader extends StatelessWidget {
                   color: themeColors['chat.linesAddedForeground'],
                   fontFamily: AppFonts.mono,
                   fontFamilyFallback: AppFonts.monoFallbacks,
-                  fontSize: 11.5,
+                  fontSize: DockBar.fontSize,
                 ),
               ),
               const SizedBox(width: 4),
@@ -886,7 +1388,7 @@ class _FilesHeader extends StatelessWidget {
                   color: themeColors['chat.linesRemovedForeground'],
                   fontFamily: AppFonts.mono,
                   fontFamilyFallback: AppFonts.monoFallbacks,
-                  fontSize: 11.5,
+                  fontSize: DockBar.fontSize,
                 ),
               ),
             ],
@@ -899,6 +1401,7 @@ class _FilesHeader extends StatelessWidget {
             child: FittedBox(
               child: PanelButton(
                 label: context.l10n.stripUndoAll,
+                pill: pill,
                 onTap: onUndo,
               ),
             ),
@@ -911,6 +1414,7 @@ class _FilesHeader extends StatelessWidget {
             child: PanelButton(
               label: context.l10n.stripKeepAll,
               primary: true,
+              pill: pill,
               onTap: onKeep,
             ),
           ),

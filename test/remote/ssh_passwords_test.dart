@@ -166,15 +166,13 @@ void main() {
         return (answer: 'code-from-b', remember: false);
       }
 
-      // Mount A, then B: closing B restores A and its background login policy.
-      store.addAskHandler(handlerA, activeHost: () => 'a');
-      store.addAskHandler(handlerB, activeHost: () => 'b');
-      expect(store.activeHost!(), 'b');
+      // Mount A, then B: closing B restores A.
+      store.addAskHandler(handlerA);
+      store.addAskHandler(handlerB);
       expect(await store.answer(code), 'code-from-b');
       expect((callsA, callsB), (0, 1));
 
       store.removeAskHandler(handlerB);
-      expect(store.activeHost!(), 'a');
       expect(await store.answer(code), 'code-from-a');
       expect((callsA, callsB), (1, 1));
 

@@ -71,7 +71,7 @@ class FileMentions {
     final asked = _safely(
       Future(() => kernel?.call(query) ?? const <FileSuggestion>[]),
     );
-    final now = _now();
+    final now = DateTime.now();
     final listedAt = _listedAt;
     if (!index.loaded ||
         query.isEmpty ||
@@ -147,14 +147,7 @@ class FileMentions {
         index.findFolders(filter, limit: _maxFolders, minScore: _nameMatch),
         Future.wait([
           for (final folder in rootsToList)
-            // A slow SSH listing must not block results already in the index.
-            // Keep the pending listing cached for the next keystroke.
-            _listDirectory(folder)
-                .timeout(
-                  const Duration(milliseconds: 250),
-                  onTimeout: () => null,
-                )
-                .then((entries) => (folder, entries)),
+            _listDirectory(folder).then((entries) => (folder, entries)),
         ]),
       ).wait;
       final ranked = <({String path, String relative, int score, bool folder})>[

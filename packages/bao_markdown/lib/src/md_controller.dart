@@ -183,6 +183,19 @@ class MarkdownController extends ChangeNotifier {
 
   bool get isComposing => _composing.isValid && !_composing.isCollapsed;
 
+  /// Optional range of provisional text rendered in muted foreground color
+  /// (e.g. unstable streaming speech tail while dictating).
+  TextRange? get mutedRange => _mutedRange;
+  TextRange? _mutedRange;
+  set mutedRange(TextRange? value) {
+    final next = value != null && value.isValid && !value.isCollapsed
+        ? value
+        : null;
+    if (next == _mutedRange) return;
+    _mutedRange = next;
+    notifyListeners();
+  }
+
   /// The text from [start] to [end].
   String substring(int start, [int? end]) => _lines.substring(start, end);
 
@@ -256,7 +269,8 @@ class MarkdownController extends ChangeNotifier {
       _ when info.isFence => other.isFence,
       _ when info.isTable => other.isTable,
       _ when info.isMath => other.isMath,
-      MdLineKind.html => other.kind == MdLineKind.html,
+      MdLineKind.html =>
+        other.kind == MdLineKind.html && other.comment == info.comment,
       MdLineKind.frontMatter => other.kind == MdLineKind.frontMatter,
       MdLineKind.indentedCode => other.kind == MdLineKind.indentedCode,
       _ => false,

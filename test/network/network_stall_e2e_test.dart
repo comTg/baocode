@@ -2,7 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_agent/bao_agent.dart';
+import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/claude_code/claude_environment.dart';
+import 'package:baocode/kernel/claude_code/dart_core_transport_io.dart';
+import 'package:baocode/kernel/kernel_registry.dart';
+import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/antigravity/antigravity_accounts_io.dart';
 import 'package:baocode/models/antigravity/antigravity_api.dart';
 import 'package:baocode/models/codex/codex_accounts_io.dart';
@@ -12,8 +20,11 @@ import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:baocode/models/secret_store.dart';
-import 'package:baocode/network/http_timeout.dart';
+import 'package:baocode/network/network_proxy_io.dart';
+import 'package:baocode/network/proxy_settings.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 /// Posts a JSON body to [url] and reads the entire response status + body.
 Future<({int status, String body})> _postRaw(
@@ -35,94 +46,127 @@ Future<({int status, String body})> _postRaw(
   }
 }
 
-void main() {
-  setUp(() {
-    final previous = HttpOverrides.current;
-    HttpOverrides.global = null;
-    addTearDown(() => HttpOverrides.global = previous);
+/// Transport stub for verifying ClaudeCodeKernel's stuck-interrupt watchdog.
+class _StuckTransport implements ClaudeCodeTransport {
+  _StuckTransport({
+    required this.ackInterrupt,
+    required this.replyText,
+    this.stayWorkingOnInterrupt = false,
   });
 
-  test(
-    'a failed request setup releases the only connection in the pool',
-    () async {
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close(force: true));
-      server.listen((request) => request.response.close());
-      final client = HttpClient()..maxConnectionsPerHost = 1;
-      addTearDown(() => client.close(force: true));
-      final url = Uri.parse('http://127.0.0.1:${server.port}/');
-      await expectLater(
-        sendHttpRequest(
-          client,
-          'POST',
-          url,
-          timeout: const Duration(seconds: 2),
-          prepare: (_) => throw const FormatException('bad header'),
-        ),
-        throwsFormatException,
-      );
-      final result = await fetchHttpText(
-        client,
-        'GET',
-        url,
-        timeout: const Duration(seconds: 2),
-      );
-      expect(result.statusCode, 200);
-    },
-  );
+  final bool ackInterrupt;
+  final bool stayWorkingOnInterrupt;
+  final String replyText;
 
-  test(
-    'cancelling while waiting for a connection does not leak a late request',
-    () async {
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close(force: true));
-      var received = 0;
-      server.listen((request) {
-        received++;
-        request.response.close();
+  final StreamController<Map<String, Object?>> _out =
+      StreamController.broadcast();
+  final Completer<void> _exited = Completer<void>();
+  final List<Map<String, Object?>> written = [];
+  bool closed = false;
+
+  @override
+  Stream<Map<String, Object?>> get messages => _out.stream;
+
+  @override
+  Future<void> get exited => _exited.future;
+
+  @override
+  void write(Map<String, Object?> message) {
+    written.add(message);
+    if (message['type'] == 'control_request') {
+      final id = message['request_id'] as String;
+      final req = message['request'] as Map;
+      final subtype = req['subtype'] as String;
+      if (subtype == 'initialize') {
+        _out.add({
+          'type': 'control_response',
+          'response': {
+            'subtype': 'success',
+            'request_id': id,
+            'response': {
+              'commands': const <Object?>[],
+              'models': const <Object?>[],
+              'current_permission_mode': 'default',
+            },
+          },
+        });
+        return;
+      }
+      if (subtype == 'interrupt') {
+        if (ackInterrupt) {
+          _out.add({
+            'type': 'control_response',
+            'response': {
+              'subtype': 'success',
+              'request_id': id,
+              'response': const <String, Object?>{},
+            },
+          });
+        }
+        return;
+      }
+      _out.add({
+        'type': 'control_response',
+        'response': {
+          'subtype': 'success',
+          'request_id': id,
+          'response': const <String, Object?>{},
+        },
       });
-      final client = HttpClient()..maxConnectionsPerHost = 1;
-      addTearDown(() => client.close(force: true));
-      final url = Uri.parse('http://127.0.0.1:${server.port}/');
-      final occupied = await client.getUrl(url);
-      final cancel = Completer<void>();
-      const timeout = Duration(seconds: 2);
-      final pending = sendHttpRequest(
-        client,
-        'GET',
-        url,
-        timeout: timeout,
-        cancel: cancel.future,
-      );
-      cancel.complete();
-      await expectLater(pending, throwsA(isA<HttpException>()));
-      await (await occupied.close()).drain<void>();
-      expect(
-        (await fetchHttpText(client, 'GET', url, timeout: timeout)).statusCode,
-        200,
-      );
-      expect(received, 2);
-    },
-  );
-
-  test('a failed upstream ends both stream wrappers even for non-cancelling listeners', () async {
-    for (final stream in [
-      watchHttpResponseStream(
-        Stream<List<int>>.error(StateError('lost')),
-        idleTimeout: const Duration(seconds: 2),
-      ),
-      watchProgressStream(
-        Stream<List<int>>.error(StateError('lost')),
-        idleTimeout: const Duration(seconds: 2),
-        isProgress: (_) => true,
-      ),
-    ]) {
-      final done = Completer<void>();
-      final errors = <Object>[];
-      stream.listen((_) {}, onError: errors.add, onDone: done.complete);
-      await done.future.timeout(const Duration(seconds: 1));
-      expect(errors.single, isStateError);
+      return;
     }
+    if (message['type'] == 'user') {
+      _out.add({
+        'type': 'system',
+        'subtype': 'session_state_changed',
+        'state': 'running',
+      });
+      if (!ackInterrupt || stayWorkingOnInterrupt) {
+        // Simulate a wedged process that never finishes the turn.
+        return;
+      }
+      final uuid = message['uuid'] as String? ?? 'u';
+      _out.add({
+        'type': 'assistant',
+        'uuid': 'a-$uuid',
+        'message': {
+          'id': 'msg-$uuid',
+          'type': 'message',
+          'role': 'assistant',
+          'model': 'claude-sonnet-4-5',
+          'content': [
+            {'type': 'text', 'text': replyText},
+          ],
+          'stop_reason': 'end_turn',
+          'usage': {'input_tokens': 1, 'output_tokens': 1},
+        },
+      });
+      _out.add({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'result': replyText,
+      });
+      _out.add({
+        'type': 'system',
+        'subtype': 'session_state_changed',
+        'state': 'idle',
+      });
+    }
+  }
+
+  @override
+  void close() {
+    if (closed) return;
+    closed = true;
+    if (!_exited.isCompleted) _exited.complete();
+    if (!_out.isClosed) _out.close();
+  }
+}
+
+void main() {
+  setUp(() {
+    HttpOverrides.global = null;
   });
 
   group('ModelProxy timeout, stream error & pool reset E2E', () {
@@ -754,8 +798,17 @@ void main() {
     });
   });
 
-  group('Built-in HTTP client + ModelProxy stall recovery E2E', () {
+  group('Full-stack DartCoreTransport + ModelProxy stall recovery E2E', () {
     test('built-in core through ModelProxy recovers from header stall AND mid-stream stall', () async {
+      final root = Directory.systemTemp
+          .createTempSync('baocode-stall-e2e-')
+          .resolveSymbolicLinksSync();
+      final cwd = p.join(root, 'project');
+      final config = p.join(root, 'config');
+      Directory(cwd).createSync();
+      Directory(config).createSync();
+      addTearDown(() => Directory(root).deleteSync(recursive: true));
+
       final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final open = <HttpResponse>[];
       var mainAttempts = 0;
@@ -827,46 +880,60 @@ void main() {
       addTearDown(proxy.close);
 
       final endpoint = await proxy.endpoint('gw');
-      final client = AnthropicClient(
-        ApiConfig(
-          baseUrl: endpoint.baseUrl,
-          authToken: endpoint.token,
-          maxRetries: 2,
-          headerTimeout: const Duration(seconds: 5),
-          idleTimeout: const Duration(seconds: 5),
-          environment: const {'NO_PROXY': '127.0.0.1,localhost'},
+      ClaudeEnvironment.use({
+        'HOME': root,
+        'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',
+        ClaudeEnvironment.dataPathVariable: config,
+      });
+      addTearDown(() => ClaudeEnvironment.use(null));
+      NetworkProxy.instance.follow(
+        ValueNotifier(0),
+        (key) => key == ProxyMode.settingKey ? ProxyMode.off.value : null,
+      );
+
+      final providers = ModelProviders.memory(providers: [provider]);
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        KernelContext(cwd: cwd, settings: {'model': modelRef('gw', 'gpt-5')}),
+        start: DartCoreTransport.start,
+        providers: providers,
+        providerEnvironment: (_, _) async => {
+          'ANTHROPIC_BASE_URL': endpoint.baseUrl,
+          'ANTHROPIC_AUTH_TOKEN': endpoint.token,
+          'ANTHROPIC_API_KEY': '',
+          'ANTHROPIC_MODEL': 'gpt-5',
+          'API_TIMEOUT_MS': '5000',
+          'NO_PROXY': '127.0.0.1,localhost',
+          'no_proxy': '127.0.0.1,localhost',
+        },
+      );
+      addTearDown(kernel.dispose);
+
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      final watch = Stopwatch()..start();
+      kernel.send(
+        const KernelTurn(
+          id: '22222222-2222-4222-8222-222222222222',
+          text: 'Say hello',
         ),
       );
-      final retries = <RetryInfo>[];
-      final events = await client
-          .stream(
-            const ModelRequest({
-              'model': 'gpt-5',
-              'max_tokens': 64,
-              'messages': [
-                {'role': 'user', 'content': 'Say hello'},
-              ],
-              'tools': [
-                {
-                  'name': 'Test',
-                  'input_schema': {'type': 'object'},
-                },
-              ],
-            }),
-            onRetry: retries.add,
-          )
-          .toList()
-          .timeout(const Duration(seconds: 10));
+      for (var i = 0; i < 200 && transcript.lastTurnEndSeq == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      watch.stop();
 
+      expect(transcript.lastTurnEndSeq, greaterThan(0));
       expect(mainAttempts, 3);
-      expect(retries, hasLength(2));
-      final lastRestart = events.lastIndexWhere(
-        (e) => e['type'] == 'stream_restart',
-      );
-      expect(lastRestart, greaterThanOrEqualTo(0));
-      final finalEvents = events.skip(lastRestart + 1);
-      expect(jsonEncode(finalEvents.toList()), contains('Recovered cleanly!'));
-      expect(finalEvents.last['type'], 'message_stop');
+      final replies = transcript.liveItems
+          .map((e) => e.$2)
+          .whereType<AssistantTextItem>()
+          .toList();
+      expect(replies, isNotEmpty);
+      expect(replies.last.text, 'Recovered cleanly!');
+      expect(replies.last.finalReply, isTrue);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
     });
   });
 
@@ -1041,63 +1108,113 @@ void main() {
     });
   });
 
-  group('ModelProxy premature EOF, keep-alive immunity & firstTokenTimeout E2E', () {
+  group('ClaudeCodeKernel cancel watchdog recovery E2E', () {
+    test('tears down wedged process that ignores interrupt and replays follow-up turn on fresh transport', () async {
+      final transports = <_StuckTransport>[];
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        const KernelContext(cwd: '/tmp'),
+        interruptTimeout: const Duration(milliseconds: 150),
+        start: (_) async {
+          final index = transports.length;
+          final t = _StuckTransport(
+            ackInterrupt: index > 0,
+            replyText: 'Answer from fresh process',
+          );
+          transports.add(t);
+          return t;
+        },
+      );
+      addTearDown(kernel.dispose);
+
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      kernel.send(const KernelTurn(id: 'turn-1', text: 'will hang'));
+      await pumpEventQueue();
+      expect(transports, hasLength(1));
+
+      // User hits stop while process is wedged, then immediately sends a new prompt.
+      kernel.cancel();
+      final afterCancelEndSeq = transcript.lastTurnEndSeq;
+      kernel.send(const KernelTurn(id: 'turn-2', text: 'follow up'));
+
+      for (
+        var i = 0;
+        i < 100 && transcript.lastTurnEndSeq <= afterCancelEndSeq;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
+
+      expect(transports[0].closed, isTrue);
+      expect(transports, hasLength(2));
+      final replies = transcript.liveItems
+          .map((e) => e.$2)
+          .whereType<AssistantTextItem>()
+          .map((t) => t.text)
+          .toList();
+      expect(replies, contains('Answer from fresh process'));
+    });
+
     test(
-      'Gemini partial EOF and upstream error do not finish successfully',
+      'tears down process that acks interrupt but stays stuck in running state',
       () async {
-        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        addTearDown(() => upstream.close(force: true));
-        var sendsError = false;
-        upstream.listen((request) async {
-          await request.drain<void>();
-          final response = request.response
-            ..headers.contentType = ContentType('text', 'event-stream')
-            ..write(
-              'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\n',
+        final transports = <_StuckTransport>[];
+        final kernel = ClaudeCodeKernel(
+          KernelRegistry.claudeCode,
+          const KernelContext(cwd: '/tmp'),
+          interruptTimeout: const Duration(milliseconds: 150),
+          start: (_) async {
+            final index = transports.length;
+            final t = _StuckTransport(
+              ackInterrupt: true,
+              stayWorkingOnInterrupt: index == 0,
+              replyText: 'Recovered after stuck running',
             );
-          if (sendsError) {
-            response.write('data: {"error":{"message":"upstream failed"}}\n\n');
-          }
-          await response.close();
-        });
-        final provider = ModelProvider(
-          id: 'gemini',
-          name: 'Gemini',
-          protocol: ProviderProtocol.gemini,
-          baseUrl: 'http://127.0.0.1:${upstream.port}/v1beta',
-          models: const [ProviderModel(id: 'gemini-test')],
+            transports.add(t);
+            return t;
+          },
         );
-        final proxy = ModelProxy(
-          provider: (_) => provider,
-          key: (_) async => 'test-key',
-          token: 'tok',
-        );
-        addTearDown(proxy.close);
-        final endpoint = await proxy.endpoint(provider.id);
-        for (final shouldError in [false, true]) {
-          sendsError = shouldError;
-          final result = await _postRaw(
-            Uri.parse('${endpoint.baseUrl}/v1/messages'),
-            {
-              'model': 'gemini-test',
-              'stream': true,
-              'messages': [
-                {'role': 'user', 'content': 'hello'},
-              ],
-            },
-            headers: {'x-api-key': endpoint.token},
-          );
-          expect(result.status, 200);
-          expect(result.body, contains('event: error'));
-          expect(result.body, isNot(contains('event: message_stop')));
-          expect(
-            result.body,
-            contains(shouldError ? 'upstream failed' : 'before finishReason'),
-          );
+        addTearDown(kernel.dispose);
+
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+
+        kernel.send(const KernelTurn(id: 'turn-1', text: 'stuck running'));
+        await pumpEventQueue();
+        expect(transports, hasLength(1));
+
+        kernel.cancel();
+        final afterCancelEndSeq = transcript.lastTurnEndSeq;
+        // Wait for ack + watchdog recovery to tear down the wedged transport.
+        for (var i = 0; i < 60 && !transports[0].closed; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
         }
+        expect(transports[0].closed, isTrue);
+        expect(kernel.health.status, KernelHealthStatus.idle);
+
+        // Next turn cleanly starts a fresh transport and succeeds.
+        kernel.send(const KernelTurn(id: 'turn-2', text: 'next prompt'));
+        for (
+          var i = 0;
+          i < 100 && transcript.lastTurnEndSeq <= afterCancelEndSeq;
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        }
+        expect(transports, hasLength(2));
+        final replies = transcript.liveItems
+            .map((e) => e.$2)
+            .whereType<AssistantTextItem>()
+            .map((t) => t.text)
+            .toList();
+        expect(replies, contains('Recovered after stuck running'));
       },
     );
+  });
 
+  group('ModelProxy premature EOF, keep-alive immunity & firstTokenTimeout E2E', () {
     test('Responses and Anthropic passthrough emit SSE error (not silent 200 EOF) when stream ends before completion', () async {
       final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       upstream.listen((request) async {
@@ -1214,21 +1331,14 @@ void main() {
           );
         } else {
           res.write(
-            request.uri.path.contains('chat/completions')
-                ? 'data: {"id":"chat_ka","choices":[{"delta":{"content":"hello"}}]}\n\n'
-                : 'event: message_start\n'
-                      'data: {"type":"message_start","message":{"id":"msg_ka","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
+            'event: message_start\n'
+            'data: {"type":"message_start","message":{"id":"msg_ka","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
           );
           await res.flush();
           timers.add(
             Timer.periodic(const Duration(milliseconds: 40), (timer) {
               try {
-                res.write(
-                  request.uri.path.contains('chat/completions')
-                      ? 'data: {"choices":[{"delta":{}}],"usage":{"output_tokens":0}}\n\n'
-                      : 'event: ping\ndata: {"type":"ping"}\n\n'
-                            'event: message_delta\ndata: {"type":"message_delta","delta":{}}\n\n',
-                );
+                res.write('event: ping\ndata: {"type":"ping"}\n\n');
                 unawaited(res.flush().catchError((_) {}));
               } on Object {
                 timer.cancel();
@@ -1259,13 +1369,6 @@ void main() {
           protocol: ProviderProtocol.openaiResponses,
           baseUrl: base,
           models: const [ProviderModel(id: 'gpt-6.3-astra')],
-        ),
-        'chat': ModelProvider(
-          id: 'chat',
-          name: 'ChatKA',
-          protocol: ProviderProtocol.openaiChat,
-          baseUrl: base,
-          models: const [ProviderModel(id: 'chat')],
         ),
         'anth': ModelProvider(
           id: 'anth',
@@ -1396,6 +1499,160 @@ void main() {
       expect(stalledRes.status, 200);
       expect(stalledRes.body, contains('"timeout_error"'));
       expect(watch.elapsed, lessThan(const Duration(milliseconds: 600)));
+    });
+
+    test('full-stack Responses truncation after ListAgents tool_use retries cleanly with zero duplicate JSONL branches or orphan UI cards', () async {
+      final root = Directory.systemTemp
+          .createTempSync('baocode-listagents-e2e-')
+          .resolveSymbolicLinksSync();
+      final cwd = p.join(root, 'project');
+      final config = p.join(root, 'config');
+      Directory(cwd).createSync();
+      Directory(config).createSync();
+      addTearDown(() => Directory(root).deleteSync(recursive: true));
+
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var mainCalls = 0;
+      upstream.listen((request) async {
+        final raw = await utf8.decodeStream(request);
+        final decoded = jsonDecode(raw) as Map<String, Object?>;
+        final res = request.response
+          ..statusCode = 200
+          ..bufferOutput = false
+          ..headers.contentType = ContentType('text', 'event-stream');
+        if (decoded['tools'] == null) {
+          res.write(
+            'data: {"type":"response.created","response":{"id":"r_title","model":"gpt-6.3-astra"}}\n\n'
+            'data: {"type":"response.output_text.delta","delta":"Agents","output_index":0}\n\n'
+            'data: {"type":"response.completed","response":{"id":"r_title","status":"completed","usage":{"input_tokens":5,"output_tokens":1}}}\n\n',
+          );
+          await res.close();
+          return;
+        }
+        mainCalls++;
+        if (mainCalls == 1) {
+          // Exact bug report failure: ListAgents finishes content_block_stop,
+          // then upstream disconnects before response.completed.
+          res.write(
+            'data: {"type":"response.created","response":{"id":"resp_aborted","model":"gpt-6.3-astra"}}\n\n'
+            'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_aborted","name":"ListAgents","arguments":""}}\n\n'
+            'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}\n\n'
+            'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_aborted","name":"ListAgents","arguments":"{}"}}\n\n',
+          );
+          await res.flush();
+          await res.close();
+          return;
+        }
+        if (mainCalls == 2) {
+          // Retry succeeds with a fresh ListAgents call + response.completed.
+          res.write(
+            'data: {"type":"response.created","response":{"id":"resp_good","model":"gpt-6.3-astra"}}\n\n'
+            'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_good","name":"ListAgents","arguments":""}}\n\n'
+            'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{}"}\n\n'
+            'data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_good","name":"ListAgents","arguments":"{}"}}\n\n'
+            'data: {"type":"response.completed","response":{"id":"resp_good","status":"completed","usage":{"input_tokens":10,"output_tokens":5}}}\n\n',
+          );
+          await res.close();
+          return;
+        }
+        res.write(
+          'data: {"type":"response.created","response":{"id":"resp_final","model":"gpt-6.3-astra"}}\n\n'
+          'data: {"type":"response.output_text.delta","delta":"All agents checked.","output_index":0}\n\n'
+          'data: {"type":"response.completed","response":{"id":"resp_final","status":"completed","usage":{"input_tokens":12,"output_tokens":4}}}\n\n',
+        );
+        await res.close();
+      });
+      addTearDown(() => upstream.close(force: true));
+
+      final provider = ModelProvider(
+        id: 'resp',
+        name: 'ThirdPartyAstra',
+        protocol: ProviderProtocol.openaiResponses,
+        baseUrl: 'http://127.0.0.1:${upstream.port}/v1',
+        models: const [ProviderModel(id: 'gpt-6.3-astra')],
+      );
+      final proxy = ModelProxy(
+        provider: (id) => id == 'resp' ? provider : null,
+        key: (_) async => 'sk-test',
+        findProxy: (_) => 'DIRECT',
+        token: 'tok',
+      );
+      addTearDown(proxy.close);
+
+      final endpoint = await proxy.endpoint('resp');
+      ClaudeEnvironment.use({
+        'HOME': root,
+        'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',
+        ClaudeEnvironment.dataPathVariable: config,
+      });
+      addTearDown(() => ClaudeEnvironment.use(null));
+      NetworkProxy.instance.follow(
+        ValueNotifier(0),
+        (key) => key == ProxyMode.settingKey ? ProxyMode.off.value : null,
+      );
+
+      final providers = ModelProviders.memory(providers: [provider]);
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        KernelContext(
+          cwd: cwd,
+          settings: {'model': modelRef('resp', 'gpt-6.3-astra')},
+        ),
+        start: DartCoreTransport.start,
+        providers: providers,
+        providerEnvironment: (_, _) async => {
+          'ANTHROPIC_BASE_URL': endpoint.baseUrl,
+          'ANTHROPIC_AUTH_TOKEN': endpoint.token,
+          'ANTHROPIC_API_KEY': '',
+          'ANTHROPIC_MODEL': 'gpt-6.3-astra',
+          'API_TIMEOUT_MS': '5000',
+          'NO_PROXY': '127.0.0.1,localhost',
+          'no_proxy': '127.0.0.1,localhost',
+        },
+      );
+      addTearDown(kernel.dispose);
+
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      kernel.send(
+        const KernelTurn(
+          id: '33333333-3333-4333-8333-333333333333',
+          text: 'List running agents',
+        ),
+      );
+      for (var i = 0; i < 200 && transcript.lastTurnEndSeq == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+
+      expect(transcript.lastTurnEndSeq, greaterThan(0));
+      expect(mainCalls, 3);
+      // Orphan aborted tool_use must have been removed via tombstone.
+      final toolCalls = transcript.liveItems
+          .map((e) => e.$2)
+          .whereType<ToolCallItem>()
+          .toList();
+      expect(toolCalls, hasLength(1));
+      expect(toolCalls.single.status, ToolStatus.succeeded);
+      expect(
+        transcript.liveItems
+            .map((e) => e.$2)
+            .whereType<AssistantTextItem>()
+            .last
+            .text,
+        'All agents checked.',
+      );
+      // JSONL on disk must have ONLY the committed ListAgents call (no orphan branch).
+      final jsonlFiles = Directory(config)
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.jsonl'))
+          .toList();
+      expect(jsonlFiles, hasLength(1));
+      final jsonl = jsonlFiles.single.readAsStringSync();
+      expect(jsonl, isNot(contains('call_aborted')));
+      expect(jsonl, contains('call_good'));
+      expect(jsonl, contains('tool_result'));
     });
   });
 }

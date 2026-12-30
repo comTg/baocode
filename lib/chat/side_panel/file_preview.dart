@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:bao_editor/monaco/flutter/editor_decorations.dart';
 import 'package:bao_editor/monaco/flutter/editor_document_model.dart';
+import 'package:bao_editor/monaco/flutter/editor_view_painters.dart'
+    show revealPulseIntensity;
 import 'package:bao_editor/monaco/flutter/language_overrides.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show SelectedContent;
@@ -15,6 +16,7 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 import '../../base/shown_when_ready.dart';
 import '../../base/smooth_scroll.dart';
 import '../../ide/editor_word_wrap.dart';
+import '../../ide/file_encoding.dart';
 import '../../ide/file_service.dart';
 import '../../ide/ide_agent_edits.dart';
 import '../../ide/ide_code_diff.dart';
@@ -36,7 +38,9 @@ import '../../platform/app_platform.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
+import '../../workspace/islands.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../../workspace/window_controls.dart';
 import '../composer/composer_files.dart'
@@ -90,8 +94,8 @@ class FilePreview extends StatefulWidget {
   final FileOpenRequest request;
 
   /// Open in Default App, for a file it does not show (a binary, one too
-  /// large) of a host whose files are not this machine's (a linked
-  /// desktop's: downloaded first); this machine's own open as they are.
+  /// large) of a host whose files are not this computer's (a linked
+  /// desktop's: downloaded first); this computer's own open as they are.
   final ValueChanged<String>? onOpenInDefaultApp;
 
   /// The agent's change pending in the file, shown in its text where it is
@@ -214,17 +218,6 @@ class _FilePreviewState extends State<FilePreview> {
   /// A markdown file's text rather than it rendered.
   bool _source = false;
 
-  /// [_source] is on for what changed to show, not as the user has it: the
-  /// next file is not shown so for it.
-  bool _sourceForChanges = false;
-
-  /// Not read yet since [_start].
-  bool _started = false;
-
-  void _showChanges() {
-    if (!_source) _source = _sourceForChanges = true;
-  }
-
   /// A markdown file's text, rendered: its edit's, as it is edited.
   EditorDocumentModel? _markdown;
   int _load = 0;
@@ -238,9 +231,6 @@ class _FilePreviewState extends State<FilePreview> {
 
   /// The file's text in the editor, once read; none for changes.
   SidePanelFileEdit? _edit;
-
-  /// The text the lines asked for were marked in: unmarked once edited.
-  Object? _markedIn;
   final _editor = GlobalKey<IdeCodeEditorState>();
 
   /// Notepad++-style tail (`tail -f`) state.
@@ -250,6 +240,8 @@ class _FilePreviewState extends State<FilePreview> {
   Timer? _tailDebounce;
   Timer? _tailPoll;
   bool _tailReading = false;
+  String _encoding = TextEncodings.utf8Id;
+  bool _encodingGuessed = false;
 
   /// [FilePreview.agentEdit] in the editor, and where it is among its parts.
   IdeAgentDiff? _agent;
@@ -272,14 +264,23 @@ class _FilePreviewState extends State<FilePreview> {
         _ => false,
       };
 
+  bool get _isLog => p.extension(_request.path).toLowerCase() == '.log';
+
   /// The file's own text shows, to edit: not its changes, nor the index's,
   /// nor what is only shown ([FileOpenRequest.readOnly]).
   bool get _editable =>
       !_request.diff && _request.modified == null && !_request.readOnly;
 
+  /// Whether the file's text is shown in [IdeCodeEditor]: editable files, and
+  /// read-only `.log` files so they can be monitored with tail (`tail -f`).
+  bool get _usesEditor =>
+      !_request.diff &&
+      _request.modified == null &&
+      (!_request.readOnly || _isLog);
+
   /// Whether tail monitoring can be toggled on the currently shown view.
   bool get _canTail =>
-      _editable &&
+      _usesEditor &&
       _loaded is _Text &&
       !_image &&
       (_markdown == null || _source);
@@ -287,7 +288,7 @@ class _FilePreviewState extends State<FilePreview> {
   @override
   void initState() {
     super.initState();
-    if (widget.edit case final edit? when _editable) _attach(edit);
+    if (widget.edit case final edit? when _usesEditor) _attach(edit);
     EditorLanguageOverrides.instance.addListener(_languageModesChanged);
     EditorWordWrap.on.addListener(_editChanged);
     IdeLanguageNames.ensureLoaded(() {
@@ -326,19 +327,16 @@ class _FilePreviewState extends State<FilePreview> {
   void didUpdateWidget(FilePreview oldWidget) {
     super.didUpdateWidget(oldWidget);
     final old = oldWidget.request;
-    if (_sourceForChanges &&
-        (old.path != _request.path || old.diff != _request.diff)) {
-      _source = _sourceForChanges = false;
-    }
     if (old.path != _request.path ||
         old.diff != _request.diff ||
         old.agentChange != _request.agentChange ||
+        old.readOnly != _request.readOnly ||
         old.original != _request.original ||
         old.modified != _request.modified ||
         oldWidget.files != widget.files) {
       _dropMarkdown();
       _detach();
-      if (widget.edit case final edit? when _editable) _attach(edit);
+      if (widget.edit case final edit? when _usesEditor) _attach(edit);
       _start();
     } else if (oldWidget.reveal != widget.reveal && !_image) {
       // Asked for again (the agent wrote it again, say): read anew, what
@@ -419,11 +417,13 @@ class _FilePreviewState extends State<FilePreview> {
     _tailPaused = false;
     _force = force;
     final load = ++_load;
-    _started = true;
     _loaded = null;
     _colors = const [];
-    // The agent's change shows in the text.
-    if (_request.agentChange && isMarkdownPath(_request.path)) _showChanges();
+    // Diffs and agent changes show in the markdown source.
+    if ((_request.agentChange || _request.diff) &&
+        isMarkdownPath(_request.path)) {
+      _source = true;
+    }
     _dropMarkdown();
     if (_image) return;
     // Its tab's edit shows as it is while the file is read anew.
@@ -444,11 +444,25 @@ class _FilePreviewState extends State<FilePreview> {
   Future<void> _read(int load) async {
     final request = _request;
     String? text;
+    var encoding = _edit?.encoding ?? TextEncodings.utf8Id;
+    var encodingGuessed = false;
     Object? error;
     try {
-      text =
-          await (request.modified?.call() ??
-              widget.files.read(request.path, force: _force));
+      if (request.modified case final modified?) {
+        text = await modified();
+      } else {
+        final decoded = await readEncodedThrough(
+          widget.files,
+          request.path,
+          force: _force,
+          encoding: FileEncodingOverrides.instance.of(request.path),
+          defaultEncoding: FileEncodingSettings.defaultEncoding.value,
+          autoGuess: FileEncodingSettings.autoGuess.value,
+        );
+        text = decoded.text;
+        encoding = decoded.encoding;
+        encodingGuessed = decoded.guessed;
+      }
     } catch (e) {
       error = e;
     }
@@ -476,14 +490,10 @@ class _FilePreviewState extends State<FilePreview> {
       loaded = _Text(diffLines(text), noOriginal: request.diff);
     }
     setState(() {
-      // The changes first, where there is something to compare with; read
-      // again, as the user has it.
-      if (_started && loaded is _Diff && isMarkdownPath(request.path)) {
-        _showChanges();
-      }
-      _started = false;
       _loaded = loaded;
-      if (_editable && text != null) _edited(text);
+      _encoding = encoding;
+      _encodingGuessed = encodingGuessed;
+      if (_usesEditor && text != null) _edited(text, encoding: encoding);
       if (_isMarkdown && text != null) {
         _dropMarkdown();
         _markdown = _edit?.controller.document ?? EditorDocumentModel(text);
@@ -494,15 +504,20 @@ class _FilePreviewState extends State<FilePreview> {
   }
 
   /// The file's [text], read: in its edit, made now unless there is one.
-  void _edited(String text) {
+  void _edited(String text, {String encoding = TextEncodings.utf8Id}) {
     if (_edit case final edit?) {
-      edit.reload(text, reveal: !_tailing);
+      edit.reload(
+        text,
+        reveal: !_tailing && _request.range == null,
+        encoding: encoding,
+      );
       return;
     }
     final edit = SidePanelFileEdit(
       path: _request.path,
       files: widget.files,
       text: text,
+      encoding: encoding,
     );
     // Where it was left; the lines asked for, if any, shown after.
     final view = widget.viewState;
@@ -528,12 +543,11 @@ class _FilePreviewState extends State<FilePreview> {
     return (snapshot.lineStarts[first], snapshot.contentEnds[last]);
   }
 
-  /// Marks the lines asked for and scrolls to them, the caret at their
-  /// start; the agent's change's part asked for, unmarked.
+  /// Scrolls to the lines asked for and highlights them with a breathing
+  /// selection tint; the agent's change's part asked for, unmarked.
   void _reveal() {
     final edit = _edit;
     if (edit != null && _request.agentChange) {
-      _markedIn = null;
       if (_isMarkdown && !_source) setState(() => _source = true);
       _hunks.reveal(line: _request.range?.start);
       return;
@@ -541,11 +555,16 @@ class _FilePreviewState extends State<FilePreview> {
     final range = _range;
     if (edit == null || range == null) return;
     final (start, end) = range;
-    _markedIn = edit.controller.document.snapshot;
-    edit.controller.select(start, start);
+    edit.controller.select(start, start, reveal: false);
     // Once built, the first time.
     WidgetsBinding.instance.addPostFrameCallback(
-      (_) => _editor.currentState?.revealRange(start, end),
+      (_) => _editor.currentState?.revealRange(
+        start,
+        end,
+        center: true,
+        animate: true,
+        pulse: true,
+      ),
     );
   }
 
@@ -637,9 +656,16 @@ class _FilePreviewState extends State<FilePreview> {
     if (!mounted || !_tailing || _tailReading) return;
     _tailReading = true;
     final path = _request.path;
-    String? text;
+    DecodedFileText decoded;
     try {
-      text = await widget.files.read(path, force: true);
+      decoded = await readEncodedThrough(
+        widget.files,
+        path,
+        force: true,
+        encoding: FileEncodingOverrides.instance.of(path),
+        defaultEncoding: FileEncodingSettings.defaultEncoding.value,
+        autoGuess: FileEncodingSettings.autoGuess.value,
+      );
     } catch (_) {
       return;
     } finally {
@@ -648,7 +674,7 @@ class _FilePreviewState extends State<FilePreview> {
     if (!mounted || !_tailing || _request.path != path) return;
     final edit = _edit;
     if (edit == null) return;
-    if (edit.reload(text, reveal: false)) {
+    if (edit.reload(decoded.text, reveal: false, encoding: decoded.encoding)) {
       if (!_tailPaused) _editor.currentState?.scrollToBottom();
     }
   }
@@ -657,9 +683,7 @@ class _FilePreviewState extends State<FilePreview> {
     if (!_tailing) return;
     final view = _editor.currentState?.view;
     if (view == null) return;
-    final atBottom = view.isAtBottom(
-      tolerance: math.max(8.0, view.lineHeight),
-    );
+    final atBottom = view.isAtBottom(tolerance: math.max(8.0, view.lineHeight));
     if (!atBottom && !_tailPaused) {
       setState(() => _tailPaused = true);
     } else if (atBottom && _tailPaused) {
@@ -673,11 +697,122 @@ class _FilePreviewState extends State<FilePreview> {
     _editor.currentState?.scrollToBottom();
   }
 
+  void _openEncodingPicker(BuildContext context) {
+    final path = _request.path;
+    final current = _edit?.encoding ?? _encoding;
+    final canReopen = _request.modified == null;
+    final canSave = _editable && _edit != null;
+    changeFileEncoding(
+      context,
+      currentEncoding: current,
+      canReopen: canReopen,
+      canSave: canSave,
+      guessedEncoding: _encodingGuessed ? current : null,
+      onReopen: (encodingId) =>
+          unawaited(_reopenWithEncoding(path, encodingId)),
+      onSave: (encodingId) => unawaited(_saveWithEncoding(path, encodingId)),
+    );
+  }
+
+  Future<void> _reopenWithEncoding(String path, String? encodingId) async {
+    if (!mounted || _request.path != path) return;
+    final edit = _edit;
+    if (edit != null && edit.dirty) {
+      final l10n = context.l10n;
+      final chosen = await showIdeDialog(
+        context,
+        message: l10n.encodingDirtyReopenTitle,
+        detail: l10n.encodingDirtyReopenMessage,
+        buttons: [l10n.encodingDiscardAndReopen],
+      );
+      if (chosen != 0 || !mounted || _request.path != path) return;
+    }
+    FileEncodingOverrides.instance.set(path, encodingId);
+    final load = ++_load;
+    DecodedFileText decoded;
+    try {
+      decoded = await readEncodedThrough(
+        widget.files,
+        path,
+        force: _force,
+        encoding: encodingId,
+        defaultEncoding: FileEncodingSettings.defaultEncoding.value,
+        autoGuess: FileEncodingSettings.autoGuess.value,
+      );
+    } catch (_) {
+      return;
+    }
+    if (!mounted || load != _load || _request.path != path) return;
+    setState(() {
+      _encoding = decoded.encoding;
+      _encodingGuessed = decoded.guessed;
+      if (_edit case final activeEdit?) {
+        activeEdit.reloadWithEncoding(decoded.text, decoded.encoding);
+      }
+      _loaded = _Text(diffLines(decoded.text), noOriginal: _request.diff);
+      if (_isMarkdown) {
+        _dropMarkdown();
+        _markdown =
+            _edit?.controller.document ?? EditorDocumentModel(decoded.text);
+      }
+    });
+    if (_edit == null) {
+      unawaited(_colorize(load, _loaded!, null, decoded.text));
+    }
+  }
+
+  Future<void> _saveWithEncoding(String path, String encodingId) async {
+    final edit = _edit;
+    if (!mounted || _request.path != path || edit == null) return;
+    final normalized = TextEncodings.normalizeId(encodingId);
+    await edit.saveWithEncoding(normalized);
+    if (!mounted || _request.path != path) return;
+    if (edit.error == null) {
+      FileEncodingOverrides.instance.set(
+        path,
+        normalized == TextEncodings.utf8Id ? null : normalized,
+      );
+      setState(() {
+        _encoding = normalized;
+        _encodingGuessed = false;
+      });
+    }
+  }
+
+  /// Encoding and language-mode actions for right-click menus instead of
+  /// cluttering the narrow preview header bar.
+  List<IdeMenuAction> _modeMenuActions(BuildContext context) {
+    if (_image || !widget.language) return const [];
+    final l10n = context.l10n;
+    final path = _request.path;
+    final encoding = TextEncodings.labelShortOf(_edit?.encoding ?? _encoding);
+    final language = IdeLanguageNames.forPath(path);
+    return [
+      if (_loaded != null && _loaded is! _Failed)
+        IdeMenuAction(
+          '${l10n.wbSelectEncoding} ($encoding)',
+          onSelected: () => _openEncodingPicker(context),
+        ),
+      IdeMenuAction(
+        '${l10n.languageModeChange} ($language)',
+        onSelected: () => unawaited(changeLanguageMode(context, path)),
+      ),
+    ];
+  }
+
+  void _showHeaderMenu(BuildContext context, Offset position) {
+    final actions = _modeMenuActions(context);
+    if (actions.isEmpty) return;
+    unawaited(showIdeMenu(context, position: position, entries: actions));
+  }
+
   @override
   Widget build(BuildContext context) {
     _syncAgent();
     return ColoredBox(
-      color: AppColors.code,
+      color: ThemeSurfaceStyle.current != null && Islands.on(context)
+          ? Colors.transparent
+          : AppColors.code,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -698,84 +833,81 @@ class _FilePreviewState extends State<FilePreview> {
         ? paths.relative(path, from: root)
         : path;
     final range = _request.range;
-    return Container(
-      height: 30,
-      padding: const EdgeInsets.only(left: 12, right: 6),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppColors.partBorder)),
-      ),
-      child: Row(
-        children: [
-          FileIcon(path, size: 14),
-          const SizedBox(width: 6),
-          Expanded(
-            // The whole path, which the bar may cut short.
-            child: IdeHover(
-              message: path,
-              followMouse: true,
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(text: shown),
-                    if (range != null &&
-                        !_request.diff &&
-                        !_request.agentChange)
-                      TextSpan(
-                        text: '  ${range.label}',
-                        style: TextStyle(color: AppColors.textFaint),
-                      ),
-                  ],
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTapUp: (details) =>
+          _showHeaderMenu(context, details.globalPosition),
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.only(left: 12, right: 6),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: AppColors.partBorder)),
+        ),
+        child: Row(
+          children: [
+            FileIcon(path, size: 14),
+            const SizedBox(width: 6),
+            Expanded(
+              // The whole path, which the bar may cut short.
+              child: IdeHover(
+                message: path,
+                followMouse: true,
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(text: shown),
+                      if (range != null &&
+                          !_request.diff &&
+                          !_request.agentChange)
+                        TextSpan(
+                          text: '  ${range.label}',
+                          style: TextStyle(color: AppColors.textFaint),
+                        ),
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: AppColors.textMuted, fontSize: 12),
               ),
             ),
-          ),
-          if (!_image && widget.language)
-            _TextButton(
-              label: IdeLanguageNames.forPath(path),
-              tooltip: l10n.languageModeChange,
-              onPressed: () => unawaited(changeLanguageMode(context, path)),
-            ),
-          if (_isMarkdown && _markdown != null)
-            _TextButton(
-              label: _source
-                  ? l10n.sidePanelPreview
-                  : _loaded is _Diff
-                  ? l10n.sidePanelChanges
-                  : l10n.sidePanelSource,
-              onPressed: () => setState(() {
-                _source = !_source;
-                _sourceForChanges = false;
-                if (!_source && _tailing) {
-                  _stopTailWatch();
-                  _tailing = false;
-                  _tailPaused = false;
-                }
-              }),
-            ),
-          if ((widget.agentEdit, _agent) case (final edit?, _?)
-              when !_isMarkdown || _source)
-            IdeAgentEditActions(edit: edit, hunks: _hunks),
-          if (_canTail &&
-              (_tailing || p.extension(path).toLowerCase() == '.log'))
-            IdeTailActionButton(
-              tailing: _tailing,
-              dirty: _edit?.dirty ?? false,
-              onPressed: _toggleTail,
-            ),
-          // Its lines, the editor's or only shown, wrapped or not: the
-          // editors' one setting.
-          if (_loaded is _Text && !_image && (_markdown == null || _source))
-            IdeActionButton(
-              icon: Codicons.wordWrap,
-              tooltip: l10n.menuWordWrap,
-              checked: EditorWordWrap.on.value,
-              onPressed: EditorWordWrap.toggle,
-            ),
-          ...widget.actions,
-        ],
+            if (_isMarkdown && _markdown != null)
+              _TextButton(
+                label: _source
+                    ? l10n.sidePanelPreview
+                    : _loaded is _Diff
+                    ? l10n.sidePanelChanges
+                    : l10n.sidePanelSource,
+                onPressed: () => setState(() {
+                  _source = !_source;
+                  if (!_source && _tailing) {
+                    _stopTailWatch();
+                    _tailing = false;
+                    _tailPaused = false;
+                  }
+                }),
+              ),
+            if ((widget.agentEdit, _agent) case (final edit?, _?)
+                when !_isMarkdown || _source)
+              IdeAgentEditActions(edit: edit, hunks: _hunks),
+            if (_canTail && (_tailing || _isLog))
+              IdeTailActionButton(
+                tailing: _tailing,
+                dirty: _edit?.dirty ?? false,
+                onPressed: _toggleTail,
+              ),
+            // Its lines, the editor's or only shown, wrapped or not: the
+            // editors' one setting.
+            if (_loaded is _Text && !_image && (_markdown == null || _source))
+              IdeActionButton(
+                icon: Codicons.wordWrap,
+                tooltip: l10n.menuWordWrap,
+                checked: EditorWordWrap.on.value,
+                onPressed: EditorWordWrap.toggle,
+              ),
+            ...widget.actions,
+          ],
+        ),
       ),
     );
   }
@@ -859,16 +991,28 @@ class _FilePreviewState extends State<FilePreview> {
           lineHeight: _lineHeight(context),
           reveal: widget.reveal,
           target: range == null ? null : range.start - 1,
+          targetEnd: range == null ? null : range.end - 1,
           width: _widthOf(context, lines, () => lines) + gutter + 20,
           onCopy: (first, last, text) => _copied(first + 1, last + 1, text),
-          row: (context, i, sideways) => _LineRow(
+          row: (context, i, sideways, pulse) => _LineRow(
             number: i + 1,
             text: lines[i],
             colors: _colors.elementAtOrNull(i),
             gutter: gutter,
             sideways: sideways,
             wrap: wrap,
-            marked: range != null && i + 1 >= range.start && i + 1 <= range.end,
+            marked:
+                pulse != null &&
+                range != null &&
+                i + 1 >= range.start &&
+                i + 1 <= range.end,
+            pulse:
+                pulse != null &&
+                    range != null &&
+                    i + 1 >= range.start &&
+                    i + 1 <= range.end
+                ? pulse
+                : null,
           ),
         );
     }
@@ -894,7 +1038,11 @@ class _FilePreviewState extends State<FilePreview> {
       onEdited: edit?.controller.syncFromDocument,
       // Pictures and files pasted: copied beside it, linked to.
       onPaste: editable ? () => _markdownPaste().paste(_request.path) : null,
-      initialLine: _request.range?.start ?? widget.viewState.previewLine,
+      initialLine: _request.range == null ? widget.viewState.previewLine : null,
+      initialRange: _request.range == null
+          ? null
+          : (_request.range!.start, _request.range!.end),
+      reveal: widget.reveal,
       onLeave: (line) {
         if (line != null) widget.onPreviewLeft?.call(line);
       },
@@ -926,20 +1074,16 @@ class _FilePreviewState extends State<FilePreview> {
     child: child,
   );
 
-  /// The file's text in the IDE's editor, the lines asked for marked until
-  /// it is edited; saved with the IDE's keys.
+  /// The file's text in the IDE's editor; saved with the IDE's keys.
   Widget _editing(SidePanelFileEdit edit) {
-    final range = _range;
-    final marked =
-        range != null &&
-        !_request.agentChange &&
-        identical(_markedIn, edit.controller.document.snapshot);
     final editor = IdeCodeEditor(
       key: _editor,
       controller: edit.controller,
       path: _request.path,
-      readOnly: _tailing,
-      readOnlyHint: _tailing ? context.l10n.tailReadOnlyHint : null,
+      readOnly: _request.readOnly || _tailing,
+      readOnlyHint: !_request.readOnly && _tailing
+          ? context.l10n.tailReadOnlyHint
+          : null,
       highlights: widget.highlights,
       interfaceSized: false,
       formatter: widget.formatter,
@@ -953,32 +1097,22 @@ class _FilePreviewState extends State<FilePreview> {
             enabled: _tailing || !edit.dirty,
             onSelected: _toggleTail,
           ),
-      ],
-      decorations: [
-        if (marked)
-          EditorDecoration(
-            start: range.$1,
-            end: range.$2,
-            isWholeLine: true,
-            backgroundColor: themeColors['editor.rangeHighlightBackground'],
-          ),
+        ..._modeMenuActions(context),
       ],
     );
-    return _saved(
-      edit,
-      _tailing && _tailPaused
-          ? Stack(
-              children: [
-                Positioned.fill(child: editor),
-                Positioned(
-                  right: 18,
-                  bottom: 16,
-                  child: IdeTailJumpButton(onPressed: _resumeTail),
-                ),
-              ],
-            )
-          : editor,
-    );
+    final view = _tailing && _tailPaused
+        ? Stack(
+            children: [
+              Positioned.fill(child: editor),
+              Positioned(
+                right: 18,
+                bottom: 16,
+                child: IdeTailJumpButton(onPressed: _resumeTail),
+              ),
+            ],
+          )
+        : editor;
+    return _editable ? _saved(edit, view) : view;
   }
 
   /// What [FilePreview.selectedAt] finds at [focus], in it.
@@ -1027,10 +1161,10 @@ class _FilePreviewState extends State<FilePreview> {
 
   // --- A markdown file's pastes and drops ------------------------------------------
 
-  /// Its preview: a new one for another file, or the same asked for again
-  /// (scrolled back to the lines asked for).
+  /// Its preview: a new one for another file; the same file stays mounted so
+  /// jumping to another line glides smoothly.
   GlobalKey<IdeMarkdownPreviewState> get _previewKey {
-    final shows = (_request.path, widget.reveal);
+    final shows = _request.path;
     if (shows != _previewShows) {
       _previewShows = shows;
       _previewKeyNow = GlobalKey();
@@ -1038,7 +1172,7 @@ class _FilePreviewState extends State<FilePreview> {
     return _previewKeyNow;
   }
 
-  (String, int)? _previewShows;
+  String? _previewShows;
   GlobalKey<IdeMarkdownPreviewState> _previewKeyNow = GlobalKey();
 
   /// Pastes and drops of pictures and files: copied beside the file (to
@@ -1199,6 +1333,7 @@ class _Lines extends StatefulWidget {
     required this.lineHeight,
     this.wrap = false,
     this.target,
+    this.targetEnd,
     this.reveal = 0,
     this.onCopy,
   });
@@ -1212,11 +1347,13 @@ class _Lines extends StatefulWidget {
     BuildContext context,
     int index,
     ScrollController sideways,
+    Animation<double>? pulse,
   )
   row;
   final double width;
   final double lineHeight;
   final int? target;
+  final int? targetEnd;
   final int reveal;
   final void Function(int first, int last, String text)? onCopy;
 
@@ -1224,7 +1361,7 @@ class _Lines extends StatefulWidget {
   State<_Lines> createState() => _LinesState();
 }
 
-class _LinesState extends State<_Lines> {
+class _LinesState extends State<_Lines> with SingleTickerProviderStateMixin {
   final _scroll = SmoothScrollController();
   final _sideways = ScrollController();
 
@@ -1233,6 +1370,18 @@ class _LinesState extends State<_Lines> {
   late final _selection = _LinesSelection(
     (first, last, text) => widget.onCopy?.call(first, last, text),
   );
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1800),
+  );
+  bool _cleared = false;
+
+  void _clearHighlight() {
+    if (_cleared) return;
+    _pulse.stop();
+    _pulse.value = 0;
+    setState(() => _cleared = true);
+  }
 
   @override
   void initState() {
@@ -1245,36 +1394,85 @@ class _LinesState extends State<_Lines> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.reveal != widget.reveal ||
         oldWidget.target != widget.target ||
+        oldWidget.targetEnd != widget.targetEnd ||
         oldWidget.wrap != widget.wrap ||
         oldWidget.lineHeight != widget.lineHeight) {
       _reveal();
     }
   }
 
-  /// A few lines over the target, once laid out.
+  /// Smoothly centers the target lines and plays a breathing highlight.
   void _reveal() {
     final target = widget.target;
     if (target == null) return;
+    _cleared = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
+      final animate =
+          TickerMode.valuesOf(context).enabled &&
+          !MediaQuery.disableAnimationsOf(context);
+      if (animate) {
+        _pulse.forward(from: 0);
+      } else {
+        _pulse.value = 1;
+      }
       if (widget.wrap) {
         if (_list.isAttached) {
-          _list.jumpToItem(
-            index: math.max(0, target - 3),
-            scrollController: _scroll,
-            alignment: 0,
-          );
+          final index = target.clamp(0, math.max(0, widget.count - 1)).toInt();
+          if (animate) {
+            _list.animateToItem(
+              index: index,
+              scrollController: _scroll,
+              alignment: 0.35,
+              duration: (estimatedDistance) {
+                final ms =
+                    (240 + (estimatedDistance.abs() / 2200 * 180).clamp(0, 180))
+                        .round();
+                return Duration(milliseconds: ms);
+              },
+              curve: (_) => Curves.easeOutCubic,
+            );
+          } else {
+            _list.jumpToItem(
+              index: index,
+              scrollController: _scroll,
+              alignment: 0.35,
+            );
+          }
         }
         return;
       }
       final position = _scroll.position;
-      final offset = (target - 3) * widget.lineHeight;
-      _scroll.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
+      final targetEnd = (widget.targetEnd ?? target).clamp(
+        target,
+        math.max(target, widget.count - 1),
+      );
+      final rangeTop = target * widget.lineHeight;
+      final rangeHeight = (targetEnd - target + 1) * widget.lineHeight;
+      final viewport = position.viewportDimension;
+      final desired = rangeHeight <= viewport
+          ? rangeTop - (viewport - rangeHeight) / 2
+          : rangeTop - widget.lineHeight * 2;
+      final offset = desired.clamp(0.0, position.maxScrollExtent);
+      if (!animate || (offset - position.pixels).abs() < 1.0) {
+        _scroll.jumpTo(offset);
+        return;
+      }
+      final distance = (offset - position.pixels).abs();
+      final ms = (240 + (distance / 2200 * 180).clamp(0, 180)).round();
+      unawaited(
+        _scroll.animateTo(
+          offset,
+          duration: Duration(milliseconds: ms),
+          curve: Curves.easeOutCubic,
+        ),
+      );
     });
   }
 
   @override
   void dispose() {
+    _pulse.dispose();
     _scroll.dispose();
     _sideways.dispose();
     _list.dispose();
@@ -1291,50 +1489,66 @@ class _LinesState extends State<_Lines> {
         Widget row(BuildContext context, int index) => _SelectableRow(
           index: index,
           lines: _selection,
-          child: widget.row(context, index, _sideways),
+          child: widget.row(
+            context,
+            index,
+            _sideways,
+            _cleared ? null : _pulse,
+          ),
         );
         const padding = EdgeInsets.symmetric(vertical: 6);
         // Both scrollbars at the edges of the view, not of the lines as
         // wide as the longest; drawn as the editor's are.
-        return SelectionArea(
-          child: SelectionContainer(
-            delegate: _selection,
-            child: ScrollbarTheme(
-              data: _editorScrollbars(context),
-              child: HoverScrollbar(
-                controller: _scroll,
-                thickness: 14,
-                notificationPredicate: (notification) =>
-                    notification.metrics.axis == Axis.vertical,
-                child: widget.wrap
-                    ? SuperListView.builder(
-                        controller: _scroll,
-                        listController: _list,
-                        padding: padding,
-                        itemCount: widget.count,
-                        itemBuilder: row,
-                      )
-                    : HoverScrollbar(
-                        controller: _sideways,
-                        thickness: 12,
-                        notificationPredicate: (notification) =>
-                            notification.metrics.axis == Axis.horizontal,
-                        child: SingleChildScrollView(
-                          controller: _sideways,
-                          scrollDirection: Axis.horizontal,
-                          child: SizedBox(
-                            width: width,
-                            height: constraints.maxHeight,
-                            child: ListView.builder(
-                              controller: _scroll,
-                              padding: padding,
-                              itemExtent: widget.lineHeight,
-                              itemCount: widget.count,
-                              itemBuilder: row,
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _clearHighlight(),
+          onPointerSignal: (_) => _clearHighlight(),
+          child: NotificationListener<UserScrollNotification>(
+            onNotification: (_) {
+              _clearHighlight();
+              return false;
+            },
+            child: SelectionArea(
+              child: SelectionContainer(
+                delegate: _selection,
+                child: ScrollbarTheme(
+                  data: _editorScrollbars(context),
+                  child: HoverScrollbar(
+                    controller: _scroll,
+                    thickness: 14,
+                    notificationPredicate: (notification) =>
+                        notification.metrics.axis == Axis.vertical,
+                    child: widget.wrap
+                        ? SuperListView.builder(
+                            controller: _scroll,
+                            listController: _list,
+                            padding: padding,
+                            itemCount: widget.count,
+                            itemBuilder: row,
+                          )
+                        : HoverScrollbar(
+                            controller: _sideways,
+                            thickness: 12,
+                            notificationPredicate: (notification) =>
+                                notification.metrics.axis == Axis.horizontal,
+                            child: SingleChildScrollView(
+                              controller: _sideways,
+                              scrollDirection: Axis.horizontal,
+                              child: SizedBox(
+                                width: width,
+                                height: constraints.maxHeight,
+                                child: ListView.builder(
+                                  controller: _scroll,
+                                  padding: padding,
+                                  itemExtent: widget.lineHeight,
+                                  itemCount: widget.count,
+                                  itemBuilder: row,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1467,6 +1681,7 @@ class _LineRow extends StatelessWidget {
     this.colors,
     this.marked = false,
     this.wrap = false,
+    this.pulse,
   });
 
   final int number;
@@ -1478,16 +1693,14 @@ class _LineRow extends StatelessWidget {
   final bool wrap;
   final List<TextSpan>? colors;
   final bool marked;
+  final Animation<double>? pulse;
 
   @override
   Widget build(BuildContext context) {
     final style = AppFonts.codeStyle(12).copyWith(height: 1.5);
-    final background = marked
-        ? themeColors['editor.rangeHighlightBackground']
-        : Colors.transparent;
     final shown = text.replaceAll('\t', '    ');
-    return ColoredBox(
-      color: background,
+    final row = ColoredBox(
+      color: Colors.transparent,
       child: Stack(
         children: [
           Row(
@@ -1516,27 +1729,31 @@ class _LineRow extends StatelessWidget {
             bottom: 0,
             child: AnimatedBuilder(
               animation: sideways,
-              builder: (context, child) => Transform.translate(
-                offset: Offset(sideways.hasClients ? sideways.offset : 0, 0),
-                child: child,
-              ),
+              builder: (context, child) {
+                final dx = sideways.hasClients ? sideways.offset : 0.0;
+                final surface = ThemeSurfaceStyle.current;
+                final gutterBg = surface != null && Islands.on(context)
+                    ? (dx > 0.5 ? surface.cardSurfaceMid : Colors.transparent)
+                    : AppColors.code;
+                return Transform.translate(
+                  offset: Offset(dx, 0),
+                  child: ColoredBox(color: gutterBg, child: child),
+                );
+              },
               // Keep the line numbers visible while the source scrolls
               // underneath them.
-              child: ColoredBox(
-                color: Color.alphaBlend(background, AppColors.code),
-                child: SelectionContainer.disabled(
-                  child: SizedBox(
-                    width: gutter + 20,
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 20),
-                      child: Text(
-                        '$number',
-                        textAlign: TextAlign.right,
-                        style: style.copyWith(
-                          color: marked
-                              ? themeColors['editorLineNumber.activeForeground']
-                              : themeColors['editorLineNumber.foreground'],
-                        ),
+              child: SelectionContainer.disabled(
+                child: SizedBox(
+                  width: gutter + 20,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 20),
+                    child: Text(
+                      '$number',
+                      textAlign: TextAlign.right,
+                      style: style.copyWith(
+                        color: marked
+                            ? themeColors['editorLineNumber.activeForeground']
+                            : themeColors['editorLineNumber.foreground'],
                       ),
                     ),
                   ),
@@ -1547,26 +1764,58 @@ class _LineRow extends StatelessWidget {
         ],
       ),
     );
+    if (pulse == null) return row;
+    return CustomPaint(
+      foregroundPainter: _LineRowPulsePainter(
+        leftInset: gutter + 20,
+        color: themeColors['editor.rangeHighlightBackground'],
+        progress: pulse!,
+      ),
+      child: row,
+    );
   }
 }
 
-/// A button in the bar named by its [label], as the IDE's status bar's:
-/// the file's language (a click changes it), a markdown file's Edit or
-/// Preview. [tooltip] over it when given.
+class _LineRowPulsePainter extends CustomPainter {
+  _LineRowPulsePainter({
+    required this.leftInset,
+    required this.color,
+    required this.progress,
+  }) : super(repaint: progress);
+
+  final double leftInset;
+  final Color color;
+  final Animation<double> progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final intensity = revealPulseIntensity(progress.value);
+    if (intensity <= 0.001 || size.isEmpty) return;
+    final left = math.min(leftInset, size.width);
+    canvas.drawRect(
+      Rect.fromLTRB(left, 0, size.width, size.height),
+      Paint()..color = color.withValues(alpha: color.a * intensity),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_LineRowPulsePainter old) =>
+      old.leftInset != leftInset ||
+      old.color != color ||
+      old.progress != progress;
+}
+
+/// A button in the bar named by its [label] (e.g. a markdown file's
+/// Source or Preview toggle).
 class _TextButton extends StatelessWidget {
-  const _TextButton({
-    required this.label,
-    required this.onPressed,
-    this.tooltip,
-  });
+  const _TextButton({required this.label, required this.onPressed});
 
   final String label;
-  final String? tooltip;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final button = HoverBuilder(
+    return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -1586,10 +1835,6 @@ class _TextButton extends StatelessWidget {
         ),
       ),
     );
-    if (tooltip case final message?) {
-      return IdeHover(message: message, child: button);
-    }
-    return button;
   }
 }
 

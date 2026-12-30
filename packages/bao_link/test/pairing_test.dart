@@ -69,6 +69,36 @@ void main() {
     );
   });
 
+  test('safetyCodeV3 matches canonical baocode-sas-v3 format, is symmetric, and binds nonces', () {
+    final nA = Uint8List.fromList(List.generate(16, (i) => i + 1));
+    final nB = Uint8List.fromList(List.generate(16, (i) => 100 + i));
+    final ab = safetyCodeV3(desktop.publicKey, phone.publicKey, nA, nB);
+    final ba = safetyCodeV3(phone.publicKey, desktop.publicKey, nB, nA);
+    expect(ab, hasLength(2));
+    expect(ab.every((group) => RegExp(r'^\d{3}$').hasMatch(group)), isTrue);
+    expect(ab, ba);
+    // Changing either nonce changes the code.
+    final nB2 = Uint8List.fromList(nB)..[15] ^= 0x01;
+    expect(
+      safetyCodeV3(desktop.publicKey, phone.publicKey, nA, nB2),
+      isNot(ab),
+    );
+    // Equal keys still order deterministically by nonce.
+    final sameKey1 = safetyCodeV3(desktop.publicKey, desktop.publicKey, nA, nB);
+    final sameKey2 = safetyCodeV3(desktop.publicKey, desktop.publicKey, nB, nA);
+    expect(sameKey1, sameKey2);
+    // Non-16-byte nonces are strictly rejected.
+    expect(
+      () => safetyCodeV3(
+        desktop.publicKey,
+        phone.publicKey,
+        Uint8List(4),
+        Uint8List(4),
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test('identities go through JSON; one of before is none', () {
     final again = LinkIdentity.fromJson(desktop.toJson())!;
     expect(again.publicKey, desktop.publicKey);
@@ -102,30 +132,38 @@ void main() {
     );
   });
 
-  test('relay URLs: bare hosts are https, paths are not relays', () {
-    expect(parseRelayUrl('relay.example.com'), 'https://relay.example.com');
-    expect(parseRelayUrl(' http://10.0.0.1:3340 '), 'http://10.0.0.1:3340');
-    expect(parseRelayUrl('https://r.example/x'), isNull);
-    expect(parseRelayUrl('ftp://r.example'), isNull);
-    expect(parseRelayUrl(''), isNull);
-    expect(linkRelays(), defaultLinkRelays);
-    expect(linkRelays(['my.relay', 'bad url/x', defaultLinkRelays.first]), [
-      ...defaultLinkRelays,
-      'https://my.relay',
-    ]);
-    expect(defaultLinkRelays, isNotEmpty);
-    expect(
-      filterActiveRelays([
-        'https://relay-hk1.baocode.dev/',
+  test(
+    'relay URLs: bare hosts are https, ws/wss normalized, paths rejected',
+    () {
+      expect(parseRelayUrl('relay.example.com'), 'https://relay.example.com');
+      expect(parseRelayUrl(' http://10.0.0.1:3340 '), 'http://10.0.0.1:3340');
+      expect(
+        parseRelayUrl('wss://relay.example.com:8443/'),
+        'https://relay.example.com:8443',
+      );
+      expect(parseRelayUrl('WS://10.0.0.1:3340'), 'http://10.0.0.1:3340');
+      expect(parseRelayUrl('https://r.example/x'), isNull);
+      expect(parseRelayUrl('ftp://r.example'), isNull);
+      expect(parseRelayUrl(''), isNull);
+      expect(linkRelays(), defaultLinkRelays);
+      expect(linkRelays(['my.relay', 'bad url/x', defaultLinkRelays.first]), [
+        ...defaultLinkRelays,
+        'https://my.relay',
+      ]);
+      expect(defaultLinkRelays, isNotEmpty);
+      expect(
+        filterActiveRelays([
+          'https://relay-hk1.baocode.dev/',
+          'https://relay-us1.baocode.dev',
+          'https://relay-jp1.baocode.dev',
+        ]),
+        ['https://relay-hk1.baocode.dev'],
+      );
+      expect(filterActiveRelays(['https://relay-us1.baocode.dev']), [
         'https://relay-us1.baocode.dev',
-        'https://relay-jp1.baocode.dev',
-      ]),
-      ['https://relay-hk1.baocode.dev'],
-    );
-    expect(filterActiveRelays(['https://relay-us1.baocode.dev']), [
-      'https://relay-us1.baocode.dev',
-    ]);
-  });
+      ]);
+    },
+  );
 
   test('LAN addresses are told from those across the internet', () {
     expect(isLanAddress('192.168.1.5:47100'), isTrue);
@@ -146,5 +184,14 @@ void main() {
     );
     expect(LinkPath.fromJson(path.toJson()), path);
     expect(LinkPath.fromJson(null), LinkPath.none);
+  });
+
+  test('LinkPath.toString includes addr', () {
+    const path = LinkPath(
+      LinkPathKind.direct,
+      rtt: Duration(milliseconds: 12),
+      addr: '203.0.113.7:47100',
+    );
+    expect(path.toString(), contains('203.0.113.7:47100'));
   });
 }

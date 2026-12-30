@@ -857,6 +857,7 @@ class AntigravityAccounts extends CodexService {
     Map<String, Object?> body, {
     String? session,
     Duration timeout = const Duration(minutes: 5),
+    void Function(ProviderAccount account)? onAccount,
   }) async {
     await loadVersion();
     final tried = <String>{};
@@ -876,6 +877,7 @@ class AntigravityAccounts extends CodexService {
                   : 'No account can be used now.'),
         );
       }
+      onAccount?.call(account);
       tried.add(account.id);
       try {
         final projectId = await project(provider, account);
@@ -931,14 +933,14 @@ class AntigravityAccounts extends CodexService {
           if (status == 401 || status == 403 || status == 429) {
             final message = upstreamErrorMessage(status, text);
             markError(provider, account, message);
-            lastError = '${account.displayName}: $message';
+            lastError = '${account.maskedDisplayName}: $message';
             break;
           }
           markError(provider, account, null);
           return (status, text);
         }
       } on CodexException catch (error) {
-        lastError = '${account.displayName}: ${error.message}';
+        lastError = '${account.maskedDisplayName}: ${error.message}';
       } on SocketException catch (error) {
         throw UpstreamException('Could not connect: ${error.message}');
       } on HandshakeException catch (error) {

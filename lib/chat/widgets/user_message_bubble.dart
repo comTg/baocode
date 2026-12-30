@@ -1,24 +1,37 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:bao_markdown/bao_markdown.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import 'package:flutter_svg/flutter_svg.dart';
+
+import '../../ide/ide_hover.dart';
+import '../../ide/ide_menu.dart';
+import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
+import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_find.dart';
 import '../chat_models.dart';
 import '../composer/composer_embeds.dart';
 import '../composer/composer_files.dart'
     show codeAppendix, hasMoreNewlinesThan, splitCodeAppendix;
+import '../side_panel/file_link_menu.dart';
 import '../user_message_style.dart';
 import 'assistant_text.dart';
+import 'code_citation.dart';
 import 'fade_curve.dart';
 import 'image_thumbnails.dart';
 import 'inline_code.dart';
+import 'own_selection.dart';
 import 'selectable_token.dart';
 
 /// A sent user message, echoed as text: `@paths`, `[path:lines]` and a
@@ -42,14 +55,33 @@ class UserMessageBubble extends StatefulWidget {
     required this.text,
     this.images = const [],
     this.onEdit,
+    this.onRewind,
   });
 
   final String text;
   final List<ImageAttachment> images;
   final VoidCallback? onEdit;
 
+  /// Goes back to before this message without sending it; no button when
+  /// null (the conversation cannot rewind).
+  final VoidCallback? onRewind;
+
   /// Its corners; what answers it is inset this much at either side.
   static const radius = 8.0;
+
+  /// Rounded bubble decoration matching [UserMessageBubble]'s exact surface,
+  /// rim, and optical depth gradient, without the chat tail.
+  static Decoration plainDecoration({double radius = _MessageShape.radius}) {
+    final style = ThemeSurfaceStyle.current;
+    if (style != null) {
+      return _OpticalBubbleDecoration(style, fitted: false, radius: radius);
+    }
+    return BoxDecoration(
+      color: AppColors.bubbleFill,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: AppColors.bubbleBorder()),
+    );
+  }
 
   /// Lines a long message shows of itself until opened.
   static const collapsedLines = _collapsedLines;
@@ -217,6 +249,42 @@ TextSpan _messageSpan(
 
 class _UserMessageBubbleState extends State<UserMessageBubble> {
   Offset? _pressedAt;
+  bool _bubbleHover = false;
+  bool _actionHover = false;
+  bool _showRewind = false;
+
+  bool get _hovered => _bubbleHover || _actionHover;
+
+  void _setBubbleHover(bool value) {
+    if (_bubbleHover == value) return;
+    setState(() {
+      _bubbleHover = value;
+      if (value && widget.onRewind != null) _showRewind = true;
+    });
+  }
+
+  void _setActionHover(bool value) {
+    if (_actionHover == value) return;
+    setState(() {
+      _actionHover = value;
+      if (value && widget.onRewind != null) _showRewind = true;
+    });
+  }
+
+  void _handleRewindHidden() {
+    if (!mounted || _hovered || !_showRewind) return;
+    setState(() => _showRewind = false);
+  }
+
+  @override
+  void didUpdateWidget(UserMessageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onRewind == null && (_hovered || _showRewind)) {
+      _bubbleHover = false;
+      _actionHover = false;
+      _showRewind = false;
+    }
+  }
 
   /// The press went to an image or a tag (which opens it whole instead).
   /// It hears the press first, being deeper (see [PreviewPressScope]).
@@ -257,25 +325,132 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
 
   Widget _build(BuildContext context, UserMessageStyle style) {
     final fitted = style == UserMessageStyle.bubble;
-    final message = _buildBubble(context, fitted: fitted);
-    // As tall a tree either way, the bubble moving nowhere as the style
-    // changes. Fitted: at the right, as wide as its text up to most of the
-    // column; the Align takes the column's width, which centers what is
-    // narrower.
+    final onRewind = widget.onRewind;
+    final snapshot = MarkdownSnapshotScope.active(context);
+    final showRewindAction = !snapshot && onRewind != null && _showRewind;
+    final message = _buildBubble(
+      context,
+      fitted: fitted,
+      reserveStickyRewind: !fitted && !snapshot && onRewind != null,
+    );
+    if (onRewind == null) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: _WidthFactor(
+          maxWidthFactor: fitted ? _fittedWidth : 1,
+          child: message,
+        ),
+      );
+    }
+    final bubble = ChatMenuActionsRegion(
+      actions: (c) => [
+        IdeMenuAction(c.l10n.chatRewindToMessage, onSelected: onRewind),
+      ],
+      child: MouseRegion(
+        onEnter: (_) => _setBubbleHover(true),
+        onExit: (_) => _setBubbleHover(false),
+        child: message,
+      ),
+    );
+    // Layer the floating rewind circle outside the bubble's pointer listener
+    // so clicks never leak into onEdit or text selection, and keep the Stack's
+    // size equal to the bubble so UserMessageBubble.frameIn stays exact.
+    final layered = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        bubble,
+        if (showRewindAction)
+          Positioned(
+            top: _rewindTop,
+            // In bubble mode the circle sits flush with the bubble's tail edge
+            // (_MessageShape.tailWidth = 7px) so it floats across the rounded
+            // right rim while staying 100% inside the Stack hit-test box and
+            // adding zero static right-side gutter. In sticky mode it aligns
+            // with the reserved trailing lane inside the bubble padding so
+            // long text is never occluded.
+            right: fitted ? 0 : _stickyRewindInset,
+            child: OwnSelection(
+              child: MouseRegion(
+                onEnter: (_) => _setActionHover(true),
+                onExit: (_) => _setActionHover(false),
+                child: _RewindCircleButton(
+                  visible: _hovered && !snapshot,
+                  tooltip: context.l10n.chatRewindToMessage,
+                  onTap: onRewind,
+                  onHidden: _handleRewindHidden,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
     return Align(
       alignment: Alignment.centerRight,
       child: _WidthFactor(
         maxWidthFactor: fitted ? _fittedWidth : 1,
-        child: message,
+        child: layered,
       ),
     );
   }
 
+  /// Vertical anchor that centers the 28px circle on a single-line bubble
+  /// (height ≈ 41.25px) and pins it neatly to the first line of tall bubbles.
+  static const _rewindTop = 6.5;
+
+  /// Gap between the sticky bubble's trailing text edge and the rewind circle.
+  static const _stickyRewindGap = 8.0;
+
+  /// Distance from a sticky bubble's outer right edge to the rewind circle.
+  static const _stickyRewindInset = 12.0;
+
   /// The most of the column a [UserMessageStyle.bubble] bubble takes.
   static const _fittedWidth = 0.85;
 
-  Widget _buildBubble(BuildContext context, {required bool fitted}) {
+  Widget _buildBubble(
+    BuildContext context, {
+    required bool fitted,
+    bool reserveStickyRewind = false,
+  }) {
     final vocabulary = ComposerVocabulary.of(context);
+    final style = ThemeSurfaceStyle.current;
+    Widget body = Builder(
+      builder: (context) {
+        final holdsCurrent = ChatFindRow.holdsCurrent(context);
+        final snapshot = MarkdownSnapshotScope.active(context);
+        final massive =
+            !holdsCurrent &&
+            _isMassiveBody(splitCodeAppendix(widget.text).body);
+        return _Collapsed(
+          shrinkWrap: fitted,
+          collapsedHeight: _lineHeight * _collapsedLines,
+          // All of it while it holds the find's match at hand, or when
+          // rendering a static image snapshot (unless massive).
+          collapseAbove: holdsCurrent || (snapshot && !massive)
+              ? double.infinity
+              : _lineHeight * (_collapsedLines + 1),
+          child: InlineCodeText(
+            _messageSpan(
+              widget.text,
+              vocabulary,
+              widget.images,
+              maxBodyLines: massive ? 24 : null,
+              maxBodyChars: massive ? 4000 : null,
+            ),
+            maxLines: massive ? _collapsedLines + 2 : null,
+            overflow: massive ? TextOverflow.clip : null,
+          ),
+        );
+      },
+    );
+    if (reserveStickyRewind) {
+      body = Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: body),
+          const SizedBox(width: _stickyRewindGap + _RewindCircleButton.size),
+        ],
+      );
+    }
     return Listener(
       onPointerDown: _handleDown,
       onPointerUp: _handleUp,
@@ -290,7 +465,9 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
               : const BoxConstraints.tightFor(width: double.infinity),
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
           // As its editor and viewer: the chat input's.
-          decoration: fitted
+          decoration: style != null
+              ? _OpticalBubbleDecoration(style, fitted: fitted)
+              : fitted
               ? ShapeDecoration(
                   color: AppColors.bubbleFill,
                   shape: _MessageShape(
@@ -302,34 +479,290 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
                   borderRadius: BorderRadius.circular(UserMessageBubble.radius),
                   border: Border.all(color: AppColors.bubbleBorder()),
                 ),
-          child: Builder(
-            builder: (context) {
-              final holdsCurrent = ChatFindRow.holdsCurrent(context);
-              final massive =
-                  !holdsCurrent &&
-                  _isMassiveBody(splitCodeAppendix(widget.text).body);
-              return _Collapsed(
-                shrinkWrap: fitted,
-                collapsedHeight: _lineHeight * _collapsedLines,
-                // All of it while it holds the find's match at hand, which may
-                // be in the lines it hides.
-                collapseAbove: holdsCurrent
-                    ? double.infinity
-                    : _lineHeight * (_collapsedLines + 1),
-                content: InlineCodeText(
-                  _messageSpan(
-                    widget.text,
-                    vocabulary,
-                    widget.images,
-                    maxBodyLines: massive ? 24 : null,
-                    maxBodyChars: massive ? 4000 : null,
+          child: body,
+        ),
+      ),
+    );
+  }
+}
+
+/// Floating circular rewind button mounted only while hovered (or fading out).
+class _RewindCircleButton extends StatefulWidget {
+  const _RewindCircleButton({
+    required this.visible,
+    required this.tooltip,
+    required this.onTap,
+    required this.onHidden,
+  });
+
+  static const size = 28.0;
+  static const _iconSize = 14.0;
+  static const _iconAsset = 'assets/icons/lucide-undo-2.svg';
+
+  final bool visible;
+  final String tooltip;
+  final VoidCallback onTap;
+  final VoidCallback onHidden;
+
+  @override
+  State<_RewindCircleButton> createState() => _RewindCircleButtonState();
+}
+
+class _RewindCircleButtonState extends State<_RewindCircleButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 150),
+    reverseDuration: const Duration(milliseconds: 110),
+  )..addStatusListener(_handleStatus);
+  late final Animation<double> _opacity = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+  late final Animation<double> _scale = Tween<double>(
+    begin: 0.86,
+    end: 1.0,
+  ).animate(_opacity);
+
+  bool _hovered = false;
+  bool _pressed = false;
+  bool _disableAnimations = false;
+  bool _hideScheduled = false;
+
+  void _handleStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && !widget.visible) {
+      _scheduleHidden();
+    }
+  }
+
+  void _scheduleHidden() {
+    if (_hideScheduled) return;
+    _hideScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _hideScheduled = false;
+      if (mounted && !widget.visible) widget.onHidden();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (_disableAnimations) {
+      _controller.value = widget.visible ? 1.0 : 0.0;
+      if (!widget.visible) _scheduleHidden();
+    } else if (widget.visible) {
+      if (_controller.status != AnimationStatus.forward &&
+          _controller.status != AnimationStatus.completed) {
+        _controller.forward();
+      }
+    } else if (_controller.value == 0.0) {
+      _scheduleHidden();
+    } else if (_controller.status != AnimationStatus.reverse) {
+      _controller.reverse();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_RewindCircleButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible == oldWidget.visible) return;
+    if (_disableAnimations) {
+      _controller.value = widget.visible ? 1.0 : 0.0;
+      if (!widget.visible) _scheduleHidden();
+      return;
+    }
+    if (widget.visible) {
+      _controller.forward();
+    } else if (_controller.value == 0.0) {
+      _scheduleHidden();
+    } else {
+      _controller.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  BoxDecoration _decoration(BuildContext context, ThemeSurfaceStyle? style) {
+    final highContrast = themeColors.highContrast;
+    if (highContrast) {
+      final hoverBorder =
+          themeColors.get('contrastActiveBorder') ?? AppColors.borderStrong;
+      return BoxDecoration(
+        color: AppColors.surfaceRaised,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: _hovered ? hoverBorder : AppColors.borderStrong,
+          width: _hovered ? 2.0 : 1.0,
+        ),
+      );
+    }
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    if (style != null) {
+      final baseTop = Color.lerp(
+        style.popoverSurfaceTop,
+        style.bubbleSurfaceTop,
+        0.55,
+      )!.withValues(alpha: 1.0);
+      final baseBottom = Color.lerp(
+        style.popoverSurfaceBottom,
+        style.bubbleSurfaceBottom,
+        0.45,
+      )!.withValues(alpha: 1.0);
+      final top = _hovered
+          ? Color.lerp(baseTop, style.specularPeakColor, 0.08)!
+          : baseTop;
+      final bottom = _hovered
+          ? Color.lerp(baseBottom, style.specularPeakColor, 0.06)!
+          : baseBottom;
+      return BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [top, bottom],
+        ),
+        border: Border.all(
+          color: _hovered ? const Color(0x42D8DFFF) : const Color(0x28FFFFFF),
+          width: style.rimStrokeWidthFor(dpr),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0x66000000),
+            blurRadius: _hovered ? 4 : 3,
+            offset: const Offset(0, 1),
+          ),
+          BoxShadow(
+            color: const Color(0x7500020A),
+            blurRadius: _hovered ? 12 : 9,
+            spreadRadius: -1,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      );
+    }
+    final isDark =
+        ThemeData.estimateBrightnessForColor(AppColors.bubbleFill) ==
+        Brightness.dark;
+    final baseFill =
+        (isDark
+                ? Color.lerp(
+                    AppColors.bubbleFill,
+                    AppColors.surfaceRaised,
+                    0.35,
+                  )!
+                : AppColors.surfaceRaised)
+            .withValues(alpha: 1.0);
+    final fill = _hovered
+        ? Color.alphaBlend(AppColors.bubbleHover, baseFill)
+        : baseFill;
+    final borderColor = Color.lerp(
+      AppColors.bubbleBorder(),
+      AppColors.textPrimary,
+      isDark ? (_hovered ? 0.24 : 0.14) : (_hovered ? 0.16 : 0.08),
+    )!;
+    return BoxDecoration(
+      shape: BoxShape.circle,
+      color: fill,
+      border: Border.all(color: borderColor),
+      boxShadow: isDark
+          ? const [
+              BoxShadow(
+                color: Color(0x52000000),
+                blurRadius: 3,
+                offset: Offset(0, 1),
+              ),
+              BoxShadow(
+                color: Color(0x5C000000),
+                blurRadius: 10,
+                spreadRadius: -1,
+                offset: Offset(0, 3),
+              ),
+            ]
+          : const [
+              BoxShadow(
+                color: Color(0x16000000),
+                blurRadius: 3,
+                offset: Offset(0, 1),
+              ),
+              BoxShadow(
+                color: Color(0x1C000000),
+                blurRadius: 10,
+                spreadRadius: -1,
+                offset: Offset(0, 3),
+              ),
+            ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final highContrast = themeColors.highContrast;
+    final isDark =
+        style != null ||
+        ThemeData.estimateBrightnessForColor(AppColors.bubbleFill) ==
+            Brightness.dark;
+    final iconColor = highContrast || _hovered
+        ? AppColors.textPrimary
+        : AppColors.textPrimary.withValues(alpha: isDark ? 0.88 : 0.78);
+    return IgnorePointer(
+      ignoring: !widget.visible,
+      child: FadeTransition(
+        opacity: _opacity,
+        child: ScaleTransition(
+          scale: _scale,
+          child: IdeHover(
+            message: widget.tooltip,
+            excludeFromSemantics: true,
+            child: Semantics(
+              button: true,
+              label: widget.tooltip,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                onEnter: (_) => setState(() => _hovered = true),
+                onExit: (_) => setState(() {
+                  _hovered = false;
+                  _pressed = false;
+                }),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (_) => setState(() => _pressed = true),
+                  onTapUp: (_) => setState(() => _pressed = false),
+                  onTapCancel: () => setState(() => _pressed = false),
+                  onTap: widget.onTap,
+                  child: AnimatedScale(
+                    scale: _disableAnimations
+                        ? 1.0
+                        : (_pressed ? 0.92 : (_hovered ? 1.03 : 1.0)),
+                    duration: _disableAnimations
+                        ? Duration.zero
+                        : const Duration(milliseconds: 90),
+                    curve: Curves.easeOutCubic,
+                    child: Container(
+                      width: _RewindCircleButton.size,
+                      height: _RewindCircleButton.size,
+                      alignment: Alignment.center,
+                      decoration: _decoration(context, style),
+                      child: SvgPicture.asset(
+                        _RewindCircleButton._iconAsset,
+                        width: _RewindCircleButton._iconSize,
+                        height: _RewindCircleButton._iconSize,
+                        colorFilter: ColorFilter.mode(
+                          iconColor,
+                          BlendMode.srcIn,
+                        ),
+                      ),
+                    ),
                   ),
-                  maxLines: massive ? _collapsedLines + 2 : null,
-                  overflow: massive ? TextOverflow.clip : null,
                 ),
-                overlay: const _CollapsedOverlay(),
-              );
-            },
+              ),
+            ),
           ),
         ),
       ),
@@ -356,6 +789,15 @@ class UserMessagePreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fitted = UserMessageStyle.current.value == UserMessageStyle.bubble;
+    final style = ThemeSurfaceStyle.current;
+    final gradient = style == null
+        ? null
+        : LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [style.bubbleSurfaceTop, style.bubbleSurfaceBottom],
+          );
+    final border = style?.bubbleRimTop ?? AppColors.bubbleBorder();
     final bubble = Container(
       constraints: fitted
           ? const BoxConstraints()
@@ -363,15 +805,15 @@ class UserMessagePreview extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
       decoration: fitted
           ? ShapeDecoration(
-              color: AppColors.bubbleFill,
-              shape: _MessageShape(
-                side: BorderSide(color: AppColors.bubbleBorder()),
-              ),
+              color: style == null ? AppColors.bubbleFill : null,
+              gradient: gradient,
+              shape: _MessageShape(side: BorderSide(color: border)),
             )
           : BoxDecoration(
-              color: AppColors.bubbleFill,
+              color: style == null ? AppColors.bubbleFill : null,
+              gradient: gradient,
               borderRadius: BorderRadius.circular(UserMessageBubble.radius),
-              border: Border.all(color: AppColors.bubbleBorder()),
+              border: Border.all(color: border),
             ),
       child: InlineCodeText(
         _messageSpan(
@@ -513,6 +955,7 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
   Widget build(BuildContext context) {
     final UserMessageViewer(:text, :images, :controller) = widget;
     final vocabulary = ComposerVocabulary.of(context);
+    final style = ThemeSurfaceStyle.current;
     return Focus(
       focusNode: _focus,
       onKeyEvent: (node, event) {
@@ -523,8 +966,14 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
         }
         return KeyEventResult.ignored;
       },
-      child: Container(
-        decoration: BoxDecoration(
+      child: OpticalDialogSurface.wrap(
+        borderRadius: BorderRadius.circular(10),
+        topColor: style?.composerFrostedTop,
+        bottomColor: style?.composerFrostedBottom,
+        showTopHighlight: false,
+        showTopAura: false,
+        shadows: style?.elev2Shadows,
+        fallbackDecoration: BoxDecoration(
           // The editor's (see ChatComposer).
           color: AppColors.bubbleFill,
           borderRadius: BorderRadius.circular(10),
@@ -606,38 +1055,16 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
   }
 }
 
-/// Over the bottom of a collapsed message, where its text fades out: an
-/// expand icon.
-class _CollapsedOverlay extends StatelessWidget {
-  const _CollapsedOverlay();
-
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        child: Icon(
-          Icons.keyboard_arrow_down_rounded,
-          size: 18,
-          color: AppColors.textMuted,
-        ),
-      ),
-    );
-  }
-}
-
-/// Shows [content] in full up to [collapseAbove]; beyond that, only its top
-/// [collapsedHeight], fading out through its alpha at the bottom, with
-/// [overlay] over the fade. Decided in layout, so
-/// a long message never shows a frame at full height first.
-class _Collapsed extends MultiChildRenderObjectWidget {
-  _Collapsed({
+/// Shows [child] in full up to [collapseAbove]; beyond that, only its top
+/// [collapsedHeight], fading out subtly through its alpha at the bottom.
+/// Decided in layout, so a long message never shows a frame at full height first.
+class _Collapsed extends SingleChildRenderObjectWidget {
+  const _Collapsed({
     required this.shrinkWrap,
     required this.collapsedHeight,
     required this.collapseAbove,
-    required Widget content,
-    required Widget overlay,
-  }) : super(children: [content, overlay]);
+    required Widget child,
+  }) : super(child: child);
 
   /// As wide as the text, rather than as the room it has.
   final bool shrinkWrap;
@@ -657,12 +1084,7 @@ class _Collapsed extends MultiChildRenderObjectWidget {
   }
 }
 
-class _CollapsedParentData extends ContainerBoxParentData<RenderBox> {}
-
-class _RenderCollapsed extends RenderBox
-    with
-        ContainerRenderObjectMixin<RenderBox, _CollapsedParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, _CollapsedParentData> {
+class _RenderCollapsed extends RenderProxyBox {
   _RenderCollapsed(
     this._shrinkWrap,
     this._collapsedHeight,
@@ -690,53 +1112,54 @@ class _RenderCollapsed extends RenderBox
     markNeedsLayout();
   }
 
-  /// Height of the overlay, at the bottom of the shown part, over which the
-  /// text fades out.
-  static const _overlayHeight = 44.0;
+  /// Height of the subtle bottom fade mask over which the clipped text fades.
+  static const _fadeHeight = 20.0;
 
-  /// How far the overlay (its icon) and the mask reach past the clipped
-  /// text, into the bubble's bottom padding: on screen the clip edge can
-  /// fall mid-pixel, and the clip keeps that whole row of pixels while a mask
-  /// ending at the edge only partly covers it, leaving a row of glyphs at
-  /// close to full strength (seen on the web, at some scroll offsets).
-  static const _overlayOvershoot = 2.0;
+  /// How far the mask reaches past the clipped text, into the bubble's bottom
+  /// padding so sub-pixel clip edges never leak full-strength glyph slivers.
+  static const _maskOvershoot = 2.0;
 
-  /// How far above the clip edge the text is faded out completely: the fade
-  /// over the overlay is shifted up by this much, text below it hidden. The
-  /// eased end of a fade is faint but not zero, and on the last line that
-  /// faint trace shows as the tops of its glyphs.
-  static const _fadeOffset = 10.0;
+  /// Slight upward offset so the eased tail reaches zero alpha right at the
+  /// bottom clip edge.
+  static const _fadeOffset = 2.0;
 
   bool _collapsed = false;
 
   final _maskLayer = LayerHandle<ShaderMaskLayer>();
+  ui.Shader? _cachedShader;
+  Rect? _cachedFadeRect;
+
+  void _releaseShader() {
+    retireShader(_cachedShader);
+    _cachedShader = null;
+    _cachedFadeRect = null;
+  }
 
   @override
   bool get alwaysNeedsCompositing => _collapsed;
 
   @override
-  void dispose() {
+  void detach() {
     _maskLayer.layer = null;
-    super.dispose();
+    _releaseShader();
+    super.detach();
   }
 
-  RenderBox get _content => firstChild!;
-  RenderBox get _overlay => lastChild!;
-
   @override
-  void setupParentData(RenderBox child) {
-    if (child.parentData is! _CollapsedParentData) {
-      child.parentData = _CollapsedParentData();
-    }
+  void dispose() {
+    _maskLayer.layer = null;
+    _releaseShader();
+    super.dispose();
   }
 
   @override
   void performLayout() {
-    _content.layout(
+    final content = child!;
+    content.layout(
       BoxConstraints(maxWidth: constraints.maxWidth),
       parentUsesSize: true,
     );
-    final full = _content.size.height;
+    final full = content.size.height;
     final collapsed = full > _collapseAbove;
     if (collapsed != _collapsed) {
       _collapsed = collapsed;
@@ -744,48 +1167,37 @@ class _RenderCollapsed extends RenderBox
     }
     size = constraints.constrain(
       Size(
-        _shrinkWrap ? _content.size.width : constraints.maxWidth,
+        _shrinkWrap ? content.size.width : constraints.maxWidth,
         _collapsed ? _collapsedHeight : full,
       ),
-    );
-    final overlayHeight = _overlayHeight.clamp(0.0, size.height);
-    _overlay.layout(
-      BoxConstraints.tight(Size(size.width, overlayHeight + _overlayOvershoot)),
-    );
-    (_overlay.parentData! as _CollapsedParentData).offset = Offset(
-      0,
-      size.height - overlayHeight,
     );
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
+    final content = child!;
     if (!_collapsed) {
       _maskLayer.layer = null;
-      context.paintChild(_content, offset);
+      _releaseShader();
+      context.paintChild(content, offset);
       return;
     }
-    final overlayOffset = (_overlay.parentData! as _CollapsedParentData).offset;
-    // Over the overlay, shifted up by [_fadeOffset]; below it the gradient
-    // clamps to hidden, down through the overshoot.
+    if (size.isEmpty || !size.width.isFinite || !size.height.isFinite) return;
+    final fadeHeight = _fadeHeight.clamp(0.0, size.height);
     final fade = Rect.fromLTRB(
       0,
-      overlayOffset.dy - _fadeOffset,
+      size.height - fadeHeight - _fadeOffset,
       size.width,
       size.height - _fadeOffset,
     );
-    final samples = easedFade().toList().reversed;
+    if (_cachedShader == null || _cachedFadeRect != fade) {
+      _releaseShader();
+      _cachedFadeRect = fade;
+      _cachedShader = createBottomFadeShader(fade);
+    }
     _maskLayer.layer = (_maskLayer.layer ?? ShaderMaskLayer())
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          for (final (_, opacity) in samples)
-            Color.fromRGBO(255, 255, 255, opacity),
-        ],
-        stops: [for (final (t, _) in samples) 1 - t],
-      ).createShader(fade)
-      ..maskRect = offset & Size(size.width, size.height + _overlayOvershoot)
+      ..shader = _cachedShader
+      ..maskRect = offset & Size(size.width, size.height + _maskOvershoot)
       ..blendMode = BlendMode.dstIn;
     context.pushLayer(
       _maskLayer.layer!,
@@ -793,18 +1205,16 @@ class _RenderCollapsed extends RenderBox
         needsCompositing,
         offset,
         Offset.zero & size,
-        (context, offset) => context.paintChild(_content, offset),
+        (context, offset) => context.paintChild(content, offset),
       ),
       offset,
     );
-    context.paintChild(_overlay, offset + overlayOffset);
   }
 
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    // Hidden text is not hit; the overlay itself takes no pointers.
     if (!size.contains(position)) return false;
-    return _content.hitTest(result, position: position);
+    return child!.hitTest(result, position: position);
   }
 
   @override
@@ -813,15 +1223,15 @@ class _RenderCollapsed extends RenderBox
 
   @override
   double computeMinIntrinsicWidth(double height) =>
-      _content.getMinIntrinsicWidth(height);
+      child!.getMinIntrinsicWidth(height);
 
   @override
   double computeMaxIntrinsicWidth(double height) =>
-      _content.getMaxIntrinsicWidth(height);
+      child!.getMaxIntrinsicWidth(height);
 
   @override
   double computeMinIntrinsicHeight(double width) {
-    final full = _content.getMinIntrinsicHeight(width);
+    final full = child!.getMinIntrinsicHeight(width);
     return full > _collapseAbove ? _collapsedHeight : full;
   }
 
@@ -998,6 +1408,239 @@ class _MessageShape extends OutlinedBorder {
   @override
   int get hashCode => side.hashCode;
 }
+
+/// Paints a user message bubble (tailed or plain) with outset shadows,
+/// vertical obsidian depth gradient, inner top bezel highlight, and 1px
+/// hairline rim.
+class _OpticalBubbleDecoration extends Decoration {
+  const _OpticalBubbleDecoration(
+    this.style, {
+    required this.fitted,
+    this.radius = UserMessageBubble.radius,
+  });
+
+  final ThemeSurfaceStyle style;
+  final bool fitted;
+  final double radius;
+
+  @override
+  EdgeInsetsGeometry get padding => fitted
+      ? const EdgeInsets.only(right: _MessageShape.tailWidth)
+      : EdgeInsets.zero;
+
+  @override
+  BoxPainter createBoxPainter([VoidCallback? onChanged]) =>
+      _OpticalBubbleBoxPainter(style, fitted: fitted, radius: radius);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _OpticalBubbleDecoration &&
+      other.style == style &&
+      other.fitted == fitted &&
+      other.radius == radius;
+
+  @override
+  int get hashCode => Object.hash(style, fitted, radius);
+}
+
+class _OpticalBubbleBoxPainter extends BoxPainter {
+  _OpticalBubbleBoxPainter(
+    this.style, {
+    required this.fitted,
+    required this.radius,
+  });
+
+  final ThemeSurfaceStyle style;
+  final bool fitted;
+  final double radius;
+
+  static final _fillP = Paint();
+  static final _rimP = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0;
+  static final _lineP = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0;
+
+  static Path _outerPathFor(Rect rect) => _MessageShape._path(rect);
+
+  static Path _shadowPathFor(BoxShadow s, Rect rect) {
+    final shifted = rect.shift(s.offset).inflate(s.spreadRadius);
+    return shifted.width <= _MessageShape.tailWidth + 4 || shifted.height <= 4
+        ? Path()
+        : _MessageShape._path(shifted);
+  }
+
+  static const _tailedShadowShape = OpticalShadowShape(
+    tag: _MessageShape,
+    cornerInsets: EdgeInsets.fromLTRB(
+      _MessageShape.radius,
+      _MessageShape.radius,
+      _MessageShape.radius + _MessageShape.tailWidth,
+      16.0,
+    ),
+    edgeBandInsets: EdgeInsets.fromLTRB(
+      1.0,
+      1.0,
+      _MessageShape.tailWidth + 1.0,
+      1.0,
+    ),
+    extraPad: EdgeInsets.only(bottom: 1.0),
+    innerPath: _outerPathFor,
+    shadowPath: _shadowPathFor,
+  );
+
+  Size? _cachedSize;
+  double? _cachedRimStroke;
+  double? _shaderHeight;
+  Path? _outerPath;
+  Path? _rimPath;
+  Shader? _fillShader;
+  Shader? _rimShader;
+  Shader? _topGlowShader;
+  (double, double, int, int, double)? _topGlowKey;
+
+  static Shader _vShader(double height, Color top, Color bottom) =>
+      LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [top, bottom],
+      ).createShader(Rect.fromLTWH(0, 0, 1, height));
+
+  void _disposeShaders() {
+    _fillShader?.dispose();
+    _rimShader?.dispose();
+    _topGlowShader?.dispose();
+    _fillShader = _rimShader = _topGlowShader = null;
+    _shaderHeight = null;
+    _topGlowKey = null;
+  }
+
+  @override
+  void dispose() {
+    _disposeShaders();
+    super.dispose();
+  }
+
+  @override
+  void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
+    final size = configuration.size;
+    if (size == null ||
+        size.isEmpty ||
+        !size.width.isFinite ||
+        !size.height.isFinite) {
+      return;
+    }
+    final rect = Offset.zero & size;
+    final dpr = configuration.devicePixelRatio;
+    final rimStroke = style.rimStrokeWidthFor(dpr ?? 2.0);
+    final rimHalf = rimStroke * 0.5;
+    if (_fillShader == null ||
+        _rimShader == null ||
+        _shaderHeight != size.height) {
+      _disposeShaders();
+      _shaderHeight = size.height;
+      _fillShader = _vShader(
+        size.height,
+        style.bubbleSurfaceTop,
+        style.bubbleSurfaceBottom,
+      );
+      _rimShader = _vShader(
+        size.height,
+        style.bubbleRimTop,
+        style.bubbleRimBottom,
+      );
+    }
+    _fillP.shader = _fillShader;
+    _rimP
+      ..strokeWidth = rimStroke
+      ..shader = _rimShader;
+    try {
+      canvas
+        ..save()
+        ..translate(offset.dx, offset.dy);
+      final right = fitted ? size.width - _MessageShape.tailWidth : size.width;
+      final inset = fitted
+          ? _MessageShape.radius * 0.85
+          : math.max(radius * 0.7, 3.0);
+      if (fitted) {
+        if (_cachedSize != size ||
+            _cachedRimStroke != rimStroke ||
+            _outerPath == null ||
+            _rimPath == null) {
+          _cachedSize = size;
+          _cachedRimStroke = rimStroke;
+          _outerPath = _MessageShape._path(rect);
+          _rimPath = _MessageShape._path(rect.deflate(rimHalf));
+        }
+        final outerPath = _outerPath!;
+        paintOpticalOutsetPathShadows(
+          canvas,
+          outerPath,
+          rect,
+          style.elev2Shadows,
+          sliceShape: _tailedShadowShape,
+          devicePixelRatio: dpr,
+        );
+        canvas
+          ..drawPath(outerPath, _fillP)
+          ..drawPath(_rimPath!, _rimP);
+      } else {
+        final r = BorderRadius.all(Radius.circular(radius));
+        paintOpticalOutsetShadows(
+          canvas,
+          size,
+          borderRadius: r,
+          shadows: style.elev2Shadows,
+          devicePixelRatio: dpr,
+        );
+        final rr = r.toRRect(rect);
+        canvas
+          ..drawRRect(rr, _fillP)
+          ..drawRRect(rr.deflate(rimHalf), _rimP);
+      }
+      if (right - inset * 2 > 6 && style.innerTopHighlightColor.a > 0.001) {
+        final core = style.innerTopHighlightColor;
+        final flank = style.topHighlightFlankColor.a > 0.001
+            ? style.topHighlightFlankColor.withValues(
+                alpha: (style.topHighlightFlankColor.a * 0.85).clamp(0.0, 1.0),
+              )
+            : core.withValues(alpha: core.a * 0.55);
+        final clear = flank.withValues(alpha: 0);
+        final x1 = inset;
+        final x2 = right - inset;
+        final key = (x1, x2, core.toARGB32(), flank.toARGB32(), rimHalf);
+        if (_topGlowShader == null || _topGlowKey != key) {
+          _topGlowShader?.dispose();
+          _topGlowKey = key;
+          _topGlowShader = LinearGradient(
+            colors: [clear, flank, core, flank, clear],
+            stops: const [0.0, 0.24, 0.50, 0.76, 1.0],
+          ).createShader(Rect.fromLTRB(x1, 0, x2, 1));
+        }
+        _lineP
+          ..strokeWidth = rimStroke
+          ..shader = _topGlowShader;
+        try {
+          canvas.drawLine(Offset(x1, rimHalf), Offset(x2, rimHalf), _lineP);
+        } finally {
+          _lineP.shader = null;
+        }
+      }
+      canvas.restore();
+    } finally {
+      _fillP.shader = null;
+      _rimP.shader = null;
+    }
+  }
+}
+
+@visibleForTesting
+OpticalShadowShape get debugTailedBubbleShadowShape =>
+    _OpticalBubbleBoxPainter._tailedShadowShape;
+
+@visibleForTesting
+Path debugTailedBubblePath(Rect rect) => _MessageShape._path(rect);
 
 /// A message opening for editing: its editor ([child]), in the outline of
 /// the bubble it opens from ([from], see [UserMessageBubble.frameIn]), which

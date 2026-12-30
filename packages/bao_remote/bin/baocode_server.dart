@@ -25,10 +25,15 @@ import 'package:path/path.dart' as p;
 const _version = String.fromEnvironment('baocode.version');
 
 /// The binary the `code` command runs: this one, compiled; none when run
-/// from its sources (`dart bin/baocode_server.dart`).
-final String? _cliExecutable = Platform.script.path.endsWith('.dart')
+/// from its sources (`dart bin/baocode_server.dart`) or a VM kernel/snapshot.
+final String? _cliExecutable = _isVmScript(Platform.script.path)
     ? null
     : Platform.resolvedExecutable;
+
+bool _isVmScript(String path) =>
+    path.endsWith('.dart') ||
+    path.endsWith('.dill') ||
+    path.endsWith('.snapshot');
 
 Future<void> main(List<String> arguments) async {
   // `agent <claude's arguments>`: BaoCode's own core, run here as the CLI
@@ -36,18 +41,6 @@ Future<void> main(List<String> arguments) async {
   if (arguments.firstOrNull == ServerClaude.agentCommand) {
     exit(
       await runAgentCommandLine(
-        arguments.sublist(1),
-        input: stdin,
-        output: stdout,
-        errors: stderr,
-        cwd: Directory.current.path,
-        environment: Platform.environment,
-      ),
-    );
-  }
-  if (arguments.firstOrNull == ServerAgy.agyCommand) {
-    exit(
-      await runAgyCommandLine(
         arguments.sublist(1),
         input: stdin,
         output: stdout,
@@ -75,12 +68,14 @@ Future<void> main(List<String> arguments) async {
   final dataDir = at >= 0 && at + 1 < arguments.length
       ? arguments[at + 1]
       : defaultDataDir;
+  final muxAt = arguments.indexOf('--mux-port');
+  final rawMuxPort = muxAt >= 0 && muxAt + 1 < arguments.length
+      ? int.tryParse(arguments[muxAt + 1])
+      : null;
+  final muxPort = rawMuxPort != null && rawMuxPort >= 0 && rawMuxPort <= 65535
+      ? rawMuxPort
+      : null;
   Directory(dataDir).createSync(recursive: true);
-  final agyRoot = resolveSharedAgyRoot(
-    serverDataDir: dataDir,
-    defaultServerDataDir: defaultDataDir,
-    environment: Platform.environment,
-  );
   // A key Claude Code is given stays in memory where there is a place for
   // it, not on disk. A session's daemon outlives the login, whose
   // XDG_RUNTIME_DIR systemd removes as the last connection goes: /dev/shm.
@@ -127,9 +122,10 @@ Future<void> main(List<String> arguments) async {
                   serve: (peer) => RemoteServer(
                     peer,
                     dataDir: dataDir,
-                    agyRoot: agyRoot,
                     version: _version,
                     cliExecutable: _cliExecutable,
+                    sessionId: session.id,
+                    muxPort: session.muxPort,
                     log: say,
                   ),
                   log: say,
@@ -179,9 +175,9 @@ Future<void> main(List<String> arguments) async {
         serve: (peer) => RemoteServer(
           peer,
           dataDir: dataDir,
-          agyRoot: agyRoot,
           version: _version,
           cliExecutable: _cliExecutable,
+          sessionId: session.id,
           log: (message) => stderr.writeln('baocode-server: $message'),
         ),
       ),
@@ -196,11 +192,22 @@ Future<void> main(List<String> arguments) async {
   final server = RemoteServer(
     peer,
     dataDir: dataDir,
-    agyRoot: agyRoot,
     version: _version,
     cliExecutable: _cliExecutable,
+    muxPort: muxPort,
     log: log,
   );
+  if (muxPort != null) {
+    unawaited(
+      server.muxReady.then((_) {
+        if (server.muxPort case final port?) {
+          // Never log the bearer token; clients receive it over the
+          // authenticated RPC initialize response (RemoteHello.muxToken).
+          log('mux listening on 127.0.0.1:$port');
+        }
+      }, onError: (Object error) => log('mux failed to start: $error')),
+    );
+  }
   if (_cliExecutable case final executable?) {
     unawaited(pruneServerBuildsForExecutable(executable));
   }

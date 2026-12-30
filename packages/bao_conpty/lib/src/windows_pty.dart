@@ -29,6 +29,7 @@ final class WindowsPty extends Pty {
     this._console,
     this._inputHandle,
     this._outputHandle,
+    this._job,
   ) {
     _poll = ConsolePoll(
       available: _available,
@@ -139,7 +140,9 @@ final class WindowsPty extends Pty {
           nullptr,
           nullptr,
           0,
-          _extendedStartupInfoPresent | _createUnicodeEnvironment,
+          _extendedStartupInfoPresent |
+              _createUnicodeEnvironment |
+              _createSuspended,
           heap.utf16(windowsEnvironmentBlock(environment)).cast(),
           heap.utf16(cwd),
           startup,
@@ -159,18 +162,52 @@ final class WindowsPty extends Pty {
           detail: 'Windows error $lastError',
         );
       }
-      _closeHandle(info.ref.hThread);
-      final pty = WindowsPty._(
-        info.ref.dwProcessId,
-        info.ref.hProcess,
-        console,
-        inputWrite,
-        outputRead,
-      );
-      opened.clear();
-      console = 0;
-      await pty._serve();
-      return pty;
+      var processHandle = info.ref.hProcess;
+      var threadHandle = info.ref.hThread;
+      var job = 0;
+      try {
+        // Assign the suspended child to a dedicated Job Object before resuming
+        // so every process started in this terminal inherits the job atomically
+        // and is destroyed on kill() or if the parent app crashes.
+        job = _createKillOnCloseJob(processHandle);
+        if (_resumeThread(threadHandle) == _resumeThreadFailed) {
+          throw _error('$executable could not resume');
+        }
+        _closeHandle(threadHandle);
+        threadHandle = 0;
+        final pty = WindowsPty._(
+          info.ref.dwProcessId,
+          processHandle,
+          console,
+          inputWrite,
+          outputRead,
+          job,
+        );
+        // Transfer handle ownership to [pty]; if [_serve] throws, abort startup
+        // cleanly so neither the child nor any Win32 handles leak.
+        processHandle = 0;
+        job = 0;
+        opened.clear();
+        console = 0;
+        try {
+          await pty._serve();
+        } on Object {
+          pty._abortStartup();
+          rethrow;
+        }
+        return pty;
+      } on Object {
+        if (processHandle != 0) {
+          _terminateProcess(processHandle, 1);
+          _closeHandle(processHandle);
+        }
+        if (threadHandle != 0) _closeHandle(threadHandle);
+        if (job != 0) {
+          _terminateJobObject(job, 1);
+          _closeHandle(job);
+        }
+        rethrow;
+      }
     } finally {
       // After a failure. The output's read end goes first, or closing the
       // console could wait on it.
@@ -231,6 +268,7 @@ final class WindowsPty extends Pty {
   final int _console;
   final int _inputHandle;
   final int _outputHandle;
+  int _job;
 
   final _output = StreamController<Uint8List>();
   final _exitCode = Completer<int>();
@@ -263,12 +301,41 @@ final class WindowsPty extends Pty {
 
   Future<void> _serve() async {
     final writer = ReceivePort();
-    await Isolate.spawn(_writeConsole, (
-      writer.sendPort,
-      _inputHandle,
-    ), debugName: 'conpty input');
-    _writer = await writer.first as SendPort;
+    try {
+      await Isolate.spawn(_writeConsole, (
+        writer.sendPort,
+        _inputHandle,
+      ), debugName: 'conpty input');
+      _writer = await writer.first as SendPort;
+    } finally {
+      writer.close();
+    }
     _poll.start();
+  }
+
+  /// Cleans up the child process and every Win32 handle if [_serve] fails
+  /// after [WindowsPty._] has taken ownership of them.
+  void _abortStartup() {
+    _finished = true;
+    _poll.stop();
+    _io.free();
+    if (_job != 0) {
+      _terminateJobObject(_job, 1);
+      _closeHandle(_job);
+      _job = 0;
+    }
+    _terminateProcess(_process, 1);
+    _closeHandle(_process);
+    // Close the pipe ends before closing the console so ClosePseudoConsole
+    // never blocks on unread output.
+    _closeHandle(_outputHandle);
+    if (_writer != null) {
+      _writer!.send(null);
+      _writer = null;
+    } else {
+      _closeHandle(_inputHandle);
+    }
+    _closePseudoConsole(_console);
   }
 
   /// The bytes waiting in the output pipe; -1 once it is broken, the console
@@ -336,6 +403,10 @@ final class WindowsPty extends Pty {
   /// Closes the console: what still runs in it gets CTRL_CLOSE_EVENT; with
   /// [terminate], the process is ended too, as node-pty's kill does.
   ///
+  /// The job ends nothing here: it is for an app that dies without closing
+  /// its terminals, and what was started apart from one (no console of it)
+  /// goes on past it.
+  ///
   /// ClosePseudoConsole waits for the console to go (up to seconds before
   /// Windows 11 24H2), so it runs as the start routine of a thread of its
   /// own, not a Dart isolate's (see [ConsolePoll]): it takes one
@@ -345,6 +416,8 @@ final class WindowsPty extends Pty {
     if (_consoleClosing) return;
     _consoleClosing = true;
     _terminate = terminate;
+    // At once: the app may be gone before the console is.
+    if (_job != 0) _releaseJob(_job);
     resume();
     _flush?.cancel();
     _closer = _createThread(
@@ -380,6 +453,10 @@ final class WindowsPty extends Pty {
     _io.free();
     _writer?.send(null);
     _writer = null;
+    if (_job != 0) {
+      _closeHandle(_job);
+      _job = 0;
+    }
     _closeHandle(_process);
     // The exit code comes once a listener has had the end of the output.
     final closed = _output.close();
@@ -669,9 +746,116 @@ final class _Heap {
 const _waitObject0 = 0;
 const _heapZeroMemory = 0x00000008;
 const _startfUseStdHandles = 0x00000100;
+const _createSuspended = 0x00000004;
+const _resumeThreadFailed = 0xFFFFFFFF;
 const _extendedStartupInfoPresent = 0x00080000;
 const _createUnicodeEnvironment = 0x00000400;
 const _procThreadAttributePseudoConsole = 0x00020016;
+const _jobObjectExtendedLimitInformation = 9;
+const _jobObjectLimitBreakawayOk = 0x00000800;
+const _jobObjectLimitKillOnJobClose = 0x00002000;
+
+int _createKillOnCloseJob(int processHandle) {
+  final job = _createJobObjectW(nullptr, nullptr);
+  if (job == 0) return 0;
+  if (!_setJobLimits(
+        job,
+        _jobObjectLimitKillOnJobClose | _jobObjectLimitBreakawayOk,
+      ) ||
+      _assignProcessToJobObject(job, processHandle) == 0) {
+    _closeHandle(job);
+    return 0;
+  }
+  return job;
+}
+
+/// Takes `KILL_ON_JOB_CLOSE` off [job]: what is in it goes on once its
+/// handle is closed.
+void _releaseJob(int job) => _setJobLimits(job, _jobObjectLimitBreakawayOk);
+
+bool _setJobLimits(int job, int flags) {
+  final heap = _Heap();
+  try {
+    final size = sizeOf<_JobObjectExtendedLimitInformation>();
+    final info = heap<_JobObjectExtendedLimitInformation>(size);
+    info.ref.basicLimitInformation.limitFlags = flags;
+    return _setInformationJobObject(
+          job,
+          _jobObjectExtendedLimitInformation,
+          info.cast(),
+          size,
+        ) !=
+        0;
+  } finally {
+    heap.free();
+  }
+}
+
+final class _JobObjectBasicLimitInformation extends Struct {
+  @Int64()
+  external int perProcessUserTimeLimit;
+
+  @Int64()
+  external int perJobUserTimeLimit;
+
+  @Uint32()
+  external int limitFlags;
+
+  @IntPtr()
+  external int minimumWorkingSetSize;
+
+  @IntPtr()
+  external int maximumWorkingSetSize;
+
+  @Uint32()
+  external int activeProcessLimit;
+
+  @IntPtr()
+  external int affinity;
+
+  @Uint32()
+  external int priorityClass;
+
+  @Uint32()
+  external int schedulingClass;
+}
+
+final class _IoCounters extends Struct {
+  @Uint64()
+  external int readOperationCount;
+
+  @Uint64()
+  external int writeOperationCount;
+
+  @Uint64()
+  external int otherOperationCount;
+
+  @Uint64()
+  external int readTransferCount;
+
+  @Uint64()
+  external int writeTransferCount;
+
+  @Uint64()
+  external int otherTransferCount;
+}
+
+final class _JobObjectExtendedLimitInformation extends Struct {
+  external _JobObjectBasicLimitInformation basicLimitInformation;
+  external _IoCounters ioInfo;
+
+  @IntPtr()
+  external int processMemoryLimit;
+
+  @IntPtr()
+  external int jobMemoryLimit;
+
+  @IntPtr()
+  external int peakProcessMemoryUsed;
+
+  @IntPtr()
+  external int peakJobMemoryUsed;
+}
 
 final class _Coord extends Struct {
   @Int16()
@@ -919,6 +1103,36 @@ final _getExitCodeProcess = _kernel32
 final _terminateProcess = _kernel32
     .lookupFunction<Int32 Function(IntPtr, Uint32), int Function(int, int)>(
       'TerminateProcess',
+      isLeaf: true,
+    );
+
+final _resumeThread = _kernel32
+    .lookupFunction<Uint32 Function(IntPtr), int Function(int)>(
+      'ResumeThread',
+      isLeaf: true,
+    );
+
+final _createJobObjectW = _kernel32
+    .lookupFunction<
+      IntPtr Function(Pointer<Void>, Pointer<Uint16>),
+      int Function(Pointer<Void>, Pointer<Uint16>)
+    >('CreateJobObjectW', isLeaf: true);
+
+final _setInformationJobObject = _kernel32
+    .lookupFunction<
+      Int32 Function(IntPtr, Int32, Pointer<Void>, Uint32),
+      int Function(int, int, Pointer<Void>, int)
+    >('SetInformationJobObject', isLeaf: true);
+
+final _assignProcessToJobObject = _kernel32
+    .lookupFunction<Int32 Function(IntPtr, IntPtr), int Function(int, int)>(
+      'AssignProcessToJobObject',
+      isLeaf: true,
+    );
+
+final _terminateJobObject = _kernel32
+    .lookupFunction<Int32 Function(IntPtr, Uint32), int Function(int, int)>(
+      'TerminateJobObject',
       isLeaf: true,
     );
 

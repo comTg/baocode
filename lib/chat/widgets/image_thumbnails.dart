@@ -242,6 +242,8 @@ class ImageMenu implements ChatItemMenu {
 /// [image] as a file, to open in its app or show in the file manager;
 /// null where it cannot be one.
 String? _imageFile(ImageAttachment image, AppLocalizations l10n) {
+  final bytes = image.bytes;
+  if (bytes.isEmpty) return null;
   final name = image.name ?? l10n.shownImage;
   final extension = switch (image.mediaType) {
     'image/jpeg' => '.jpg',
@@ -251,7 +253,7 @@ String? _imageFile(ImageAttachment image, AppLocalizations l10n) {
     _ => '.png',
   };
   return ShownFiles.bytes(
-    image.bytes,
+    bytes,
     name: p.extension(name).isEmpty ? '$name$extension' : name,
   );
 }
@@ -404,6 +406,12 @@ class _ImagePreviewState extends State<_ImagePreview> {
                               child: Image(
                                 image: PictureImage(image.picture),
                                 fit: BoxFit.contain,
+                                errorBuilder: (context, error, stack) =>
+                                    const Icon(
+                                      Codicons.fileMedia,
+                                      size: 32,
+                                      color: Colors.white54,
+                                    ),
                               ),
                             ),
                           ),
@@ -531,6 +539,8 @@ class _PreviewClickState extends State<PreviewClick> {
         event.buttons == kPrimaryMouseButton;
     // Shift extends a selection.
     if (!primary || HardwareKeyboard.instance.isShiftPressed) return;
+    // The enclosing link's click.
+    if (context.getInheritedWidgetOfExactType<LinkedContent>() != null) return;
     _pressedAt = event.position;
     PreviewPressScope._press(context);
   }
@@ -556,6 +566,16 @@ class _PreviewClickState extends State<PreviewClick> {
       child: widget.child,
     ),
   );
+}
+
+/// Over what is inside a link (`[![alt](src)](href)`): a click on a picture
+/// there is the link's alone, [PreviewClick] leaving it be. Its right click
+/// still offers its own menu.
+class LinkedContent extends InheritedWidget {
+  const LinkedContent({super.key, required super.child});
+
+  @override
+  bool updateShouldNotify(LinkedContent oldWidget) => false;
 }
 
 /// Tells what is around images and tags a press on one of them (which opens

@@ -1605,6 +1605,7 @@ class AppLocalizationsZh extends AppLocalizations {
       'changes': '查看了改动',
       'list': '列出了对话',
       'models': '看了可用模型',
+      'merge': '合并了',
       'other': '统筹了',
     });
     return '$_temp0';
@@ -1621,6 +1622,7 @@ class AppLocalizationsZh extends AppLocalizations {
       'changes': '正在查看改动',
       'list': '正在列出对话',
       'models': '正在看可用模型',
+      'merge': '正在合并',
       'other': '正在统筹',
     });
     return '$_temp0';
@@ -1817,6 +1819,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarGroupingProject => '项目';
 
   @override
+  String get sidebarFolderTree => '文件夹层级';
+
+  @override
   String get sidebarGroupingDate => '日期';
 
   @override
@@ -1887,6 +1892,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarRunning => '运行中';
 
   @override
+  String get sidebarBackgroundCommand => '后台命令运行中';
+
+  @override
   String get sidebarUnread => '未读';
 
   @override
@@ -1918,7 +1926,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarExpandAll => '全部展开';
 
   @override
-  String get sidebarAttentionTitle => '最近关注';
+  String get sidebarAttentionTitle => '优先关注';
 
   @override
   String get sidebarAttentionNeedsYou => '需要关注';
@@ -1943,6 +1951,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sidebarAttentionNewReply => '新回复';
+
+  @override
+  String get sidebarAttentionSearchPlaceholder => '搜索对话…';
+
+  @override
+  String get sidebarAttentionFilterAll => '全部';
+
+  @override
+  String get sidebarAttentionNoMatch => '暂无匹配的对话';
 
   @override
   String get sidebarNoMatchingAgents => '没有匹配的智能体';
@@ -2171,6 +2188,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get iconPickerUploaded => '已上传';
 
   @override
+  String get iconPickerFoundInProject => '项目里找到的';
+
+  @override
   String get iconPickerDeleteFromLibrary => '从图库删除';
 
   @override
@@ -2392,6 +2412,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolEdited => '已编辑';
 
   @override
+  String get toolEditFailed => '编辑失败';
+
+  @override
+  String get toolEditDenied => '编辑被拒';
+
+  @override
+  String get toolWriting => '正在写入';
+
+  @override
+  String get toolWrote => '已写入';
+
+  @override
+  String get toolWriteFailed => '写入失败';
+
+  @override
+  String get toolWriteDenied => '写入被拒';
+
+  @override
   String get toolRunning => '正在运行';
 
   @override
@@ -2419,6 +2457,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get todoAllDone => '全部完成';
+
+  @override
+  String get todoBoardExpand => '展开计划';
+
+  @override
+  String get todoBoardCollapse => '收起计划';
 
   @override
   String get todoNone => '列表为空';
@@ -2603,6 +2647,108 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolAccessedMcpResource => '已访问 MCP 资源';
 
   @override
+  String get toolCheckingSwarmStatus => '正在查看蜂群状态';
+
+  @override
+  String get toolCheckedSwarmStatus => '已查看蜂群状态';
+
+  @override
+  String get toolAddingSwarmWorker => '正在添加蜂群成员';
+
+  @override
+  String get toolAddedSwarmWorker => '已添加蜂群成员';
+
+  @override
+  String get toolRemovingSwarmWorker => '正在移除蜂群成员';
+
+  @override
+  String get toolRemovedSwarmWorker => '已移除蜂群成员';
+
+  @override
+  String get toolSwitchingWorkerModel => '正在切换成员模型';
+
+  @override
+  String get toolSwitchedWorkerModel => '已切换成员模型';
+
+  @override
+  String get toolListingSwarmModels => '正在列出蜂群模型';
+
+  @override
+  String get toolListedSwarmModels => '已列出蜂群模型';
+
+  @override
+  String get toolNamingSwarm => '正在命名蜂群';
+
+  @override
+  String get toolNamedSwarm => '已命名蜂群';
+
+  @override
+  String get toolUpdatingSwarmChannel => '正在更新蜂群频道';
+
+  @override
+  String get toolUpdatedSwarmChannel => '已更新蜂群频道';
+
+  @override
+  String get toolRunningSwarm => '正在执行蜂群操作';
+
+  @override
+  String get toolSwarm => '蜂群';
+
+  @override
+  String get toolReadingSwarmBoard => '正在读取蜂群消息板';
+
+  @override
+  String get toolReadSwarmBoard => '已读取蜂群消息板';
+
+  @override
+  String get toolWaitingSwarmBoard => '正在等待蜂群消息';
+
+  @override
+  String get toolWaitedSwarmBoard => '已等待蜂群消息';
+
+  @override
+  String get toolReadingBoard => '正在读取消息板';
+
+  @override
+  String get toolReadBoard => '已读取消息板';
+
+  @override
+  String get toolCheckingTeamStatus => '正在查看团队状态';
+
+  @override
+  String get toolCheckedTeamStatus => '已查看团队状态';
+
+  @override
+  String get toolNamingBoard => '正在命名协作板';
+
+  @override
+  String get toolNamedBoard => '已命名协作板';
+
+  @override
+  String get toolPausingMember => '正在暂停';
+
+  @override
+  String get toolPausedMember => '已暂停';
+
+  @override
+  String get toolResumingMember => '正在恢复';
+
+  @override
+  String get toolResumedMember => '已恢复';
+
+  @override
+  String get toolStoppingWorker => '正在停止成员';
+
+  @override
+  String get toolStoppedWorker => '已停止成员';
+
+  @override
+  String get toolManagingTeam => '正在管理协作';
+
+  @override
+  String get toolManagedTeam => '已管理协作';
+
+  @override
   String get goalAdopt => '设为目标';
 
   @override
@@ -2682,6 +2828,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get chatQuoteAside => '顺带一提';
+
+  @override
+  String get chatOpenLink => '打开';
+
+  @override
+  String get chatCopyAsImageFailed => '无法将所选内容复制为图片。';
 
   @override
   String pastedTextGone(String path) {
@@ -2767,6 +2919,16 @@ class AppLocalizationsZh extends AppLocalizations {
       count,
       locale: localeName,
       other: '使用 $count 个工具',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stepsMessaged(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '收发 $count 条信息',
     );
     return '$_temp0';
   }
@@ -2933,27 +3095,31 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get composerSwitchKernel => '切换';
-
-  @override
-  String composerSwitchKernelTitle(String target) {
-    return '切换到 $target？';
+  String noticeKernelSwitch(String from, String to) {
+    return '上下文已从 $from 无损转到 $to';
   }
 
   @override
-  String get composerSwitchKernelDetail =>
-      '聊天记录和草稿会保留。发送下一条消息时，会一并带上与另一内核的近期对话。';
+  String noticeAccountSwitch(String target, String account) {
+    return '$target 账号已切换为 $account';
+  }
 
   @override
-  String get composerSwitchKernelIdle => '对话空闲后可切换内核。';
-
-  @override
-  String noticeKernelSwitch(String target) {
-    return '已无缝传递上下文到 $target';
+  String noticeAccountSwitchUnknown(String target) {
+    return '$target 账号已切换';
   }
 
   @override
   String get activityPlanning => '正在规划下一步';
+
+  @override
+  String get activityRetrying => '正在重试请求';
+
+  @override
+  String get activityRunningTool => '正在执行工具';
+
+  @override
+  String get activityWaitingSubagent => '正在等待子智能体';
 
   @override
   String get activityMusings =>
@@ -3023,10 +3189,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerPlaceholder => '规划、搜索、构建任何内容  ·  拖入或粘贴文件  / 命令';
 
   @override
-  String get composerCodexAgentDisabled =>
-      '在「设置 → 常规」中启用 Codex Agent 后即可继续此会话。';
-
-  @override
   String composerApprovalTitle(String agent) {
     return '$agent 应如何获得批准？';
   }
@@ -3062,34 +3224,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerApprovalFullAccessDetail => '不做任何检查，编辑和命令直接执行';
 
   @override
-  String get composerApprovalRememberFullAccess =>
-      '编辑和命令无需确认即可执行。此代理的新建和恢复会话也会沿用此模式，直到你切回逐项批准。';
-
-  @override
-  String get codexApprovalOnRequest => '按需批准';
-
-  @override
-  String get codexApprovalOnRequestDetail => '在沙箱内工作，需要额外权限时询问';
-
-  @override
-  String get codexApprovalUntrusted => '审批未信任命令';
-
-  @override
-  String get codexApprovalUntrustedDetail => '只有受信任的命令可以直接运行';
-
-  @override
-  String get codexApprovalAutoDetail => '由 Codex 审核支持自动审批的请求';
-
-  @override
-  String get codexApprovalSandboxOnly => '仅限沙箱';
-
-  @override
-  String get codexApprovalSandboxOnlyDetail => '在沙箱内运行，不申请额外权限';
-
-  @override
-  String get codexApprovalFullAccessDetail => '在沙箱外运行，无需询问';
-
-  @override
   String get composerContextUsage => '上下文用量';
 
   @override
@@ -3113,8 +3247,8 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String stripRunningElapsed(int seconds) {
-    return '运行中 · $seconds秒';
+  String stripRunningElapsed(String elapsed) {
+    return '运行中 · $elapsed';
   }
 
   @override
@@ -3125,16 +3259,6 @@ class AppLocalizationsZh extends AppLocalizations {
       other: '已更改 $count 个文件',
     );
     return '$_temp0';
-  }
-
-  @override
-  String stripHandedWaiting(int count) {
-    return '$count 等你回答';
-  }
-
-  @override
-  String stripHandedRunning(int count) {
-    return '$count 进行中';
   }
 
   @override
@@ -3158,10 +3282,36 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个子对话',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count 等你回答';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count 进行中';
+  }
+
+  @override
+  String get stripArchiveFinished => '归档已结束项';
+
+  @override
   String get stripUndoAll => '全部撤销';
 
   @override
   String get stripKeepAll => '全部保留';
+
+  @override
+  String get stripAlwaysAccept => '永久接受';
 
   @override
   String get stripKeep => '保留';
@@ -3293,6 +3443,11 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String healthFolderGone(String folder) {
     return '项目文件夹不存在：$folder';
+  }
+
+  @override
+  String healthPluginMissing(String name) {
+    return '$name 插件还没装好';
   }
 
   @override
@@ -3430,17 +3585,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String queuedMessages(int count) {
-    return '$count 条排队中';
-  }
-
-  @override
-  String queuedMessagesAfterTurn(int count) {
     return '$count 条排队中 · 当前任务结束后依次发送';
-  }
-
-  @override
-  String queuedMessagesDuringTurn(int count) {
-    return '$count 条排队中 · 将插入当前任务';
   }
 
   @override
@@ -3499,6 +3644,33 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get stopConfirmStop => '停止';
+
+  @override
+  String get stopConfirmOrchestratorMessage => '要停止全部编排器吗？';
+
+  @override
+  String stopConfirmOrchestratorDetail(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '当前有 $count 个编排成员仍在运行，停止后可随时继续。',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  ) {
+    return '当前运行中的 $orchestratorCount 个编排成员和 $backgroundCount 个后台任务都会一并停止。';
+  }
+
+  @override
+  String get stopConfirmOrchestratorStop => '全部停止';
+
+  @override
+  String get composerStopOrchestrator => '停止全部编排器';
 
   @override
   String get tabClose => '关闭';
@@ -3654,6 +3826,22 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String explorerCannotReadFolder(String error) {
     return '无法读取文件夹: $error';
+  }
+
+  @override
+  String get explorerSymbolicLink => '符号链接';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return '符号链接 → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => '失效的符号链接';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return '失效的符号链接 → $target';
   }
 
   @override
@@ -4127,6 +4315,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get themeSelectPlaceholder => '选择颜色主题';
 
   @override
+  String get themeObsidianIndigo => '曜石靛光 (Beta)';
+
+  @override
   String get dateNow => '现在';
 
   @override
@@ -4183,6 +4374,38 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get commonRefresh => '刷新';
+
+  @override
+  String get scmRefreshCurrentRepository => '刷新当前仓库状态';
+
+  @override
+  String get scmRescanProjectRepositories => '重新扫描项目仓库';
+
+  @override
+  String get scmRescanningProjectRepositories => '正在扫描项目仓库…';
+
+  @override
+  String get scmRescanProjectRepositoriesTooltip =>
+      '重新查找当前项目目录中的 Git 仓库，更新仓库列表。';
+
+  @override
+  String scmRescanRepositoriesFound(int count) {
+    return '发现 $count 个新仓库。';
+  }
+
+  @override
+  String get scmRescanRepositoriesUpToDate => '仓库列表已是最新。';
+
+  @override
+  String get scmRescanRepositoriesUpdated => '仓库列表已更新。';
+
+  @override
+  String get scmRescanRepositoriesNone => '未发现 Git 仓库。';
+
+  @override
+  String scmRescanRepositoriesFailed(String error) {
+    return '无法重新扫描项目仓库：$error';
+  }
 
   @override
   String get commonMoreActions => '更多操作...';
@@ -5025,6 +5248,14 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String langSourceReadFailed(String name) {
+    return '无法获取“$name”的库源码。';
+  }
+
+  @override
+  String get langSourceUnavailable => '语言服务器未提供源码或反编译内容。';
+
+  @override
   String get langNavigationUnavailable => '此文件没有可用于代码跳转的语言服务器。';
 
   @override
@@ -5424,13 +5655,8 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String workspaceCovered(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '下面还有 $count 个会话',
-    );
-    return '$_temp0';
+  String workspacePaneConversations(int count) {
+    return '此窗格共 $count 个会话';
   }
 
   @override
@@ -6077,6 +6303,13 @@ class AppLocalizationsZh extends AppLocalizations {
       '以紧凑形式显示文件夹，将仅包含单个子文件夹的层级合并为一行（例如 java/com/example）。（explorer.compactFolders）';
 
   @override
+  String get editorPreviewSetting => '预览标签';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      '在资源管理器中单击文件时以预览标签打开，再次打开其他文件会替换它；双击标签或编辑后固定。（workbench.editor.enablePreview）';
+
+  @override
   String get gitAutoFetchSetting => 'Git 自动获取';
 
   @override
@@ -6312,6 +6545,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get menuMore => '更多…';
+
+  @override
+  String get sidebarPlugins => '插件';
 
   @override
   String get sidebarSearch => '搜索';
@@ -6884,39 +7120,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get quotaBarRefresh => '刷新额度数据';
 
   @override
-  String get qoderUsagePlan => '套餐';
-
-  @override
-  String get qoderUsageAddOn => '加购';
-
-  @override
-  String get qoderUsageOrganization => '组织共享额度';
-
-  @override
-  String qoderUsageCredits(String bucket, String amount) {
-    return '$bucket剩余 $amount Credits';
-  }
-
-  @override
-  String get qoderUsageLoading => '正在查额度…';
-
-  @override
-  String get qoderUsageExceeded => '账号额度已用尽';
-
-  @override
-  String qoderUsageRounds(int count) {
-    return '本对话 $count 轮';
-  }
-
-  @override
-  String get qoderUsageRoundsUnavailable => '对话轮次暂不可用';
-
-  @override
-  String qoderUsageFactor(String factor) {
-    return 'Credits 消耗参考倍率：$factor×。实际扣费取决于使用的模型和用量。';
-  }
-
-  @override
   String modelsQuotaResetsIn(String time) {
     return '$time后重置';
   }
@@ -7061,207 +7264,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String modelsApiKeyError(String error) {
     return 'Key 保存失败：$error';
   }
-
-  @override
-  String qoderProtocolDescription(String cli, String tokenVariable) {
-    return '仅支持运行 BaoCode 桌面版的主机上的本地项目，不支持 SSH 远程项目。请在该主机安装官方 $cli CLI，先运行 $cli login，或在 BaoCode 进程环境中设置 $tokenVariable。然后从上游获取模型，并用模型菜单中的“测试”验证。';
-  }
-
-  @override
-  String qoderDesktopOnly(String protocol) {
-    return '$protocol 仅支持 BaoCode 桌面版的本地项目，不支持 SSH 远程项目。';
-  }
-
-  @override
-  String get qoderSwitchProtocolConfirm => '切换上游协议？';
-
-  @override
-  String get qoderSwitchProtocolDetail => '此操作会清空该上游的模型列表及其角色分配。';
-
-  @override
-  String get qoderSwitchProtocol => '切换协议';
-
-  @override
-  String qoderNoModels(String edition) {
-    return '尚无模型，请从 $edition CLI 获取。';
-  }
-
-  @override
-  String get qoderDefaultModelHint =>
-      '无法获取模型目录时可使用 CLI 默认模型。添加后请测试该模型，确认 CLI 和登录可用。';
-
-  @override
-  String grokProtocolDescription(String cli, String login) {
-    return '仅支持运行 BaoCode 桌面版的主机上的本地项目，不支持 SSH 远程项目。请在该主机安装官方 $cli CLI，并使用 $login 登录。然后从上游获取模型，并用模型菜单中的“测试”验证。';
-  }
-
-  @override
-  String grokDesktopOnly(String protocol) {
-    return '$protocol 仅支持 BaoCode 桌面版的本地项目，不支持 SSH 远程项目。';
-  }
-
-  @override
-  String grokNoModels(String edition) {
-    return '尚无模型，请从 $edition CLI 获取。';
-  }
-
-  @override
-  String get agyCli => 'Antigravity ACP';
-
-  @override
-  String get agyProtocolDescription =>
-      'BaoCode 通过 ACP（Agent Client Protocol）驱动本机的 Antigravity CLI，不经本地代理。';
-
-  @override
-  String get agyCliDescription =>
-      'Google 官方的 Antigravity CLI，由 BaoCode 安装并保持最新。BaoCode 只通过官方 ACP 和它通信，完全符合官方 ACP 策略，不会导致封号。';
-
-  @override
-  String agyVersion(String version) {
-    return '版本 $version';
-  }
-
-  @override
-  String get agyNotInstalled => '未安装';
-
-  @override
-  String agyUpdateAvailable(String version) {
-    return '有新版本 $version';
-  }
-
-  @override
-  String get agyInstall => '安装';
-
-  @override
-  String get agyUpdate => '更新';
-
-  @override
-  String agyInstalling(int percent) {
-    return '正在安装… $percent%';
-  }
-
-  @override
-  String get agyAccount => 'Google 账号';
-
-  @override
-  String get agyAccountDescription =>
-      '登录会打开浏览器。登录状态和终端里的 agy 共用：退出登录时终端那边也会退出。';
-
-  @override
-  String get agySignIn => '登录';
-
-  @override
-  String get agySignOut => '退出登录';
-
-  @override
-  String get agySigningIn => '等待浏览器完成登录…';
-
-  @override
-  String get agyCheckingAccount => '正在检查账号状态…';
-
-  @override
-  String agySignedIn(int count) {
-    return '已登录：$count 个模型';
-  }
-
-  @override
-  String agySignedInAs(String account, int count) {
-    return '已登录：$account · $count 个模型';
-  }
-
-  @override
-  String get agyNotSignedIn => '未登录';
-
-  @override
-  String agyRemoteInstallTitle(String host) {
-    return '在 $host 上安装 Antigravity CLI';
-  }
-
-  @override
-  String agyRemoteInstallHint(String host) {
-    return '未在 $host 上检测到 Antigravity CLI（约 103 MB）。安装时会先尝试由服务器直连下载，无法直连时自动改为本机下载（同架构复用缓存）并分块上传。';
-  }
-
-  @override
-  String agyRemoteInstallingTitle(String host) {
-    return '正在 $host 上安装 Antigravity CLI';
-  }
-
-  @override
-  String agyRemoteInstallProbing(String host) {
-    return '正在探测 $host 直连下载…';
-  }
-
-  @override
-  String agyRemoteInstallDirect(String host) {
-    return '正在 $host 上直连下载…';
-  }
-
-  @override
-  String agyRemoteInstallDirectProgress(String host, int percent) {
-    return '正在 $host 上直连下载… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallLocal(String host) {
-    return '$host 无法直连 Google，正在本机下载…';
-  }
-
-  @override
-  String agyRemoteInstallLocalProgress(String host, int percent) {
-    return '$host 无法直连 Google，正在本机下载… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallUploading(String host, int percent) {
-    return '正在将 Antigravity CLI 传到 $host… $percent%';
-  }
-
-  @override
-  String agyRemoteSignInTitle(String host) {
-    return '在 $host 上登录 Antigravity';
-  }
-
-  @override
-  String agyRemoteSignInPrompt(String host) {
-    return '$host 上的 Antigravity CLI 尚未登录。在浏览器中完成 Google 授权后即可继续对话。';
-  }
-
-  @override
-  String get agyRemoteSignInPreparing => '正在准备 Google 登录链接…';
-
-  @override
-  String get agyRemoteSignInWaitingBrowser => '已在浏览器中打开 Google 登录页，等待授权完成…';
-
-  @override
-  String get agyRemoteSignInPasteHint =>
-      '已在浏览器中打开 Google 登录页。完成授权后，请将页面显示的授权码或完整回调链接粘贴到下方。';
-
-  @override
-  String get agyRemoteSignInStart => '去浏览器登录';
-
-  @override
-  String get agyRemoteOpenLink => '打开链接';
-
-  @override
-  String get agyRemoteCopyLink => '复制链接';
-
-  @override
-  String get agyRemoteLinkCopied => '已复制';
-
-  @override
-  String get agyRemoteCodePlaceholder => '粘贴授权码或回调链接';
-
-  @override
-  String get agyRemoteCodeSubmit => '完成登录';
-
-  @override
-  String agyRemoteErrorTitle(String host) {
-    return '$host 上的 Antigravity 暂不可用';
-  }
-
-  @override
-  String get agyRemoteRetry => '重试';
 
   @override
   String get modelsTest => '测试连接';
@@ -7558,6 +7560,20 @@ class AppLocalizationsZh extends AppLocalizations {
   String get modelsContextInvalid => '请输入 token 数，如 200K。';
 
   @override
+  String get modelsMaxOutputTokens => '最大输出 Token';
+
+  @override
+  String get modelsMaxOutputTokensHint => 'token 数，如 64K；留空使用默认';
+
+  @override
+  String get modelsMaxOutputInvalid => '请输入 token 数，如 64K。';
+
+  @override
+  String modelsMaxOutputBadge(String tokens) {
+    return '输出 $tokens';
+  }
+
+  @override
   String get modelsEffortOptions => '推理强度档位';
 
   @override
@@ -7756,7 +7772,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String updateManual(String reason) {
-    return 'BaoCode 无法在当前位置自动更新（$reason），请从 GitHub Releases 下载新版本。';
+    return 'BaoCode 无法在当前位置自动更新（$reason），请从 baocode.dev 下载新版本。';
   }
 
   @override
@@ -7907,6 +7923,30 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String appearanceSettingsColorThemeLabel(String theme) {
     return '颜色主题：$theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredLightTheme => '日间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredLightThemeDescription =>
+      '处于自动模式且系统为浅色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredLightThemeLabel(String theme) {
+    return '日间首选主题：$theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredDarkTheme => '夜间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredDarkThemeDescription =>
+      '处于自动模式且系统为深色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredDarkThemeLabel(String theme) {
+    return '夜间首选主题：$theme';
   }
 
   @override
@@ -8158,6 +8198,36 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get minimapSideRight => '右侧';
+
+  @override
+  String get minimapMarkMessage => '标记待审查';
+
+  @override
+  String get minimapUnmarkMessage => '取消标记';
+
+  @override
+  String get appearanceSettingsMarkedMessageHue => '标记消息颜色';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      '缩略图上被标记为待审查的消息所用的颜色，由主题强调色的色相旋转得到：默认分裂互补（150°），也可选互补（180°）、三元色（120°）、四分色（90°）。';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return '标记消息颜色：$hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => '分裂互补（150°）';
+
+  @override
+  String get markedMessageHueComplementary => '互补（180°）';
+
+  @override
+  String get markedMessageHueTriadic => '三元色（120°）';
+
+  @override
+  String get markedMessageHueTetradic => '四分色（90°）';
 
   @override
   String get appearanceSettingsCodeFont => '代码字体';
@@ -8419,31 +8489,6 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String remoteUploadingClaude(String host, int percent) {
     return '正在把 Claude Code 传到 $host… $percent%';
-  }
-
-  @override
-  String remoteStatusInstallingAgy(String kind, String host, int percent) {
-    return '$kind: $host（正在安装 Antigravity CLI $percent%）';
-  }
-
-  @override
-  String remoteStatusInstallingAgyUnsized(String kind, String host) {
-    return '$kind: $host（正在安装 Antigravity CLI...）';
-  }
-
-  @override
-  String remoteInstallingAgy(String host) {
-    return '正在 $host 上安装 Antigravity CLI…';
-  }
-
-  @override
-  String remoteInstallingAgyProgress(String host, int percent) {
-    return '正在 $host 上安装 Antigravity CLI… $percent%';
-  }
-
-  @override
-  String remoteUploadingAgy(String host, int percent) {
-    return '正在把 Antigravity CLI 传到 $host… $percent%';
   }
 
   @override
@@ -9121,13 +9166,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarThisMachine => '本机';
 
   @override
-  String get sidebarSwitchHost => '切换电脑或 SSH 主机';
-
-  @override
-  String get sidebarFavoriteHost => '收藏设备';
-
-  @override
-  String get sidebarUnfavoriteHost => '取消收藏';
+  String get sidebarSwitchHost => '在本机和 SSH 主机之间切换';
 
   @override
   String get sidebarAddSshHost => '添加 SSH 主机...';
@@ -10175,6 +10214,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stashSortManual => '自定义（拖动排序）';
 
   @override
+  String get stashGroupingDefault => '默认';
+
+  @override
   String get stashSortUpdated => '最近编辑';
 
   @override
@@ -10883,7 +10925,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh 远程 服务器 主机 跳板机 私钥 密码 内核 技能 skills remote server host';
+      'ssh 远程 服务器 主机 跳板机 私钥 密码 内核 技能 模型 claude skills model models remote server host';
 
   @override
   String get sshSettingsDescription => '远程项目连接的服务器：地址、登录方式、跳板机，以及每台用的内核。';
@@ -10916,6 +10958,21 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sshSettingsDisconnectDetail => '这台主机上正在运行的对话和终端会结束。';
+
+  @override
+  String get sshCliAutoChannel => '自动更新渠道';
+
+  @override
+  String get sshCliUpdates => 'CLI 更新';
+
+  @override
+  String get sshCliOnlyStable => '仅跟随稳定版';
+
+  @override
+  String get sshCliAlwaysLatest => '始终跟随最新版';
+
+  @override
+  String get sshCliCurrent => '已是最新版本';
 
   @override
   String sshSettingsCore(String core) {
@@ -11587,11 +11644,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stashNewsMarked => '标为未读';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news（与你无关）';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -11600,9 +11652,6 @@ class AppLocalizationsZh extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => '所有新动态';
 
   @override
   String get stashMarkSeen => '标为已读';
@@ -12859,37 +12908,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get gitCloneCommand => '克隆仓库…';
 
   @override
-  String get gitReviewWithAi => '用 AI 审查改动';
-
-  @override
-  String get gitReviewStop => '停止审查';
-
-  @override
-  String get gitReviewBeforeCommit => '提交前用 AI 审查';
-
-  @override
-  String get gitReviewRunning => '正在审查改动…';
-
-  @override
-  String get gitReviewClean => '没有发现问题';
-
-  @override
-  String gitReviewFound(int count) {
-    return '发现 $count 个问题';
-  }
-
-  @override
-  String get gitReviewCommitAnyway => '仍然提交';
-
-  @override
-  String get gitReviewCommitAndPushAnyway => '仍然提交并推送';
-
-  @override
-  String gitReviewFailed(String error) {
-    return '审查失败：$error';
-  }
-
-  @override
   String get gitAskAiCommit => '问 AI 这个提交';
 
   @override
@@ -13024,7 +13042,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidePanelUsage => '用量';
 
   @override
-  String get ustatKeywords => '用量 统计 调用 token 缓存 看板 上游 模型';
+  String get ustatKeywords => '用量 统计 调用 token 缓存 看板 上游 模型 原始内容';
 
   @override
   String get ustatAll => '全部';
@@ -13495,6 +13513,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get autoResetCreditsToggle => '自动使用重置卡';
 
   @override
+  String get modelsUseCreditsAfterFiveHours => '五小时额度用尽后使用额外点数';
+
+  @override
+  String get modelsUseCreditsAfterFiveHoursDescription =>
+      '五小时窗口已满但账号仍有额外点数且服务端允许请求时，本地继续选用该账号；仍遵守服务端拒绝和 429 冷却。';
+
+  @override
   String modelsResetCredits(int count) {
     return '可重置 $count 次';
   }
@@ -13717,20 +13742,20 @@ class AppLocalizationsZh extends AppLocalizations {
       '把 Claude Code 在对话之外发的请求（建议下一条提示、起标题、总结网页等）也算进图表和合计。不显示时照样记录。';
 
   @override
-  String get ustatTrace => '调试抓包';
+  String get ustatTrace => '原始内容';
 
   @override
   String get ustatTraceDescription =>
-      '同时完整保存每次发往自定义上游的请求：Claude Code 发来的原文、发给上游的请求、上游的原始返回、返回给 Claude Code 的内容；Claude Code 自带模型只能保存它的返回。密钥会打码。占用空间很大，用完请关闭。';
+      '保存每次请求的原始内容：发往自定义上游时包含请求原文、发给上游的内容、上游返回与最终返回；Claude Code 自带模型仅保存它的返回。密钥会打码，占用空间较大，可在下方清理或按需关闭。';
 
   @override
-  String get ustatTraceTitle => '原始报文';
+  String get ustatTraceTitle => '原始内容';
 
   @override
   String get ustatTraceLoading => '读取中…';
 
   @override
-  String get ustatTraceGone => '原始报文已被清理。';
+  String get ustatTraceGone => '原始内容已被清理。';
 
   @override
   String get ustatTraceNone => '这一段没有内容（请求在此之前已结束）。';
@@ -13787,14 +13812,14 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String ustatSpaceTraces(String size, int count) {
-    return '；其中调试报文 $size（$count 条）';
+    return '；其中原始内容 $size（$count 条）';
   }
 
   @override
-  String get ustatClearTraces => '仅清理调试报文';
+  String get ustatClearTraces => '仅清理原始内容';
 
   @override
-  String get ustatClearTracesDetail => '调用记录保留，只删除本机保存的原始请求与返回。';
+  String get ustatClearTracesDetail => '调用记录保留，只删除本机保存的原始内容。';
 
   @override
   String get ustatColumnTotal => '合计';
@@ -14047,6 +14072,16 @@ class AppLocalizationsZh extends AppLocalizations {
       '将本机的用户级 skills（~/.claude/skills）映射到远端临时目录供 SSH 内核使用，不改动远端原有配置。若远端已有同名 skill，优先保留远端版本。';
 
   @override
+  String get remoteBuiltinModels => '显示远端 Claude Code 模型';
+
+  @override
+  String get remoteBuiltinModelsDetail =>
+      '服务器使用 Claude Code CLI 内核时，在模型选择器中显示服务器自带的 Claude Code 模型分组。关闭后仅保留“设置 → 模型”中的上游与插件模型，但仍继续通过服务器上的 Claude Code CLI 运行。';
+
+  @override
+  String get remoteBuiltinModelsBuiltinCoreHint => '当前使用内置内核，本就不展示服务端模型。';
+
+  @override
   String get sidePanelPorts => '端口';
 
   @override
@@ -14137,6 +14172,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get rewindFilesRemember => '记住我的选择';
 
   @override
+  String get chatRewindToMessage => '回退到此处';
+
+  @override
+  String get rewindHereConfirmTitle => '回退到此处？';
+
+  @override
+  String get rewindHereConfirmDetail => '这条消息及之后的对话会被丢弃，消息会回到输入框，不会自动发送。';
+
+  @override
+  String get rewindHereRevertFiles => '这条消息之后的文件改动会一并撤回。';
+
+  @override
+  String get rewindHereKeepFiles => '这条消息之后的文件改动会保留。';
+
+  @override
+  String get rewindHereFailed => '无法回退到这条消息。';
+
+  @override
   String get generalSettingsRewindFiles => '修改历史消息';
 
   @override
@@ -14151,6 +14204,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get generalSettingsRewindKeep => '保留改动';
+
+  @override
+  String get generalSettingsAutoKeepChanges => '永久接受文件更改';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      '自动保留智能体的文件更改，不再显示更改列表和保留/撤销确认。修改历史消息时仍可撤回文件。';
 
   @override
   String get settingsTransferTitle => '迁移到另一台电脑';
@@ -14201,13 +14261,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String settingsTransferFailed(String error) {
     return '没能完成：$error';
   }
-
-  @override
-  String get generalSettingsCodexAgent => '启用 Codex Agent';
-
-  @override
-  String get generalSettingsCodexAgentDescription =>
-      '允许在新会话或已有会话中使用本机的 Codex CLI。关闭后不能向 Codex 发送新消息，侧栏也会隐藏会话前的 Agent 图标。';
 
   @override
   String get generalSettingsSessionTools => 'Agent 可以统筹其他对话';
@@ -14584,6 +14637,1703 @@ class AppLocalizationsZh extends AppLocalizations {
   String get termCopyOnSelection => '选中时自动复制';
 
   @override
+  String get wbSelectEncoding => '选择编码';
+
+  @override
+  String get cmdChangeEncoding => '更改文件编码';
+
+  @override
+  String get encodingSelectAction => '选择操作';
+
+  @override
+  String get encodingReopenWith => '通过编码重新打开';
+
+  @override
+  String get encodingReopenWithDescription => '使用指定编码重新打开当前文件';
+
+  @override
+  String get encodingSaveWith => '通过编码保存';
+
+  @override
+  String get encodingSaveWithDescription => '使用指定编码保存当前文件';
+
+  @override
+  String get encodingSelectToReopen => '选择用于重新打开文件的编码';
+
+  @override
+  String get encodingSelectToSave => '选择用于保存文件的编码';
+
+  @override
+  String get encodingAutoDetect => '自动检测';
+
+  @override
+  String get encodingGuessed => '从内容推测';
+
+  @override
+  String get encodingDirtyReopenTitle => '通过编码重新打开';
+
+  @override
+  String get encodingDirtyReopenMessage => '此文件有未保存的更改。使用其他编码重新打开将放弃这些更改。';
+
+  @override
+  String get encodingDiscardAndReopen => '放弃并重新打开';
+
+  @override
+  String get generalSettingsFileEncoding => '默认文件编码';
+
+  @override
+  String get generalSettingsFileEncodingDescription =>
+      '读写文件时使用的默认字符集编码（files.encoding）。';
+
+  @override
+  String generalSettingsFileEncodingLabel(String encoding) {
+    return '默认文件编码：$encoding';
+  }
+
+  @override
+  String get generalSettingsAutoGuessEncoding => '自动推测文件编码';
+
+  @override
+  String get generalSettingsAutoGuessEncodingDescription =>
+      '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
+
+  @override
+  String get claudeSettingsGuardTitle => '检测到 Claude Code 配置被修改';
+
+  @override
+  String get claudeSettingsGuardLead =>
+      '你的 Claude Code 配置文件中存在外部接管或覆盖项。直接修改该文件（或让第三方工具接管）会导致上下文大小、模型、思考强度等选项失效或异常。';
+
+  @override
+  String claudeSettingsGuardSourceNote(String source) {
+    return '疑似由 $source 写入。请通过 BaoCode 的「设置 → 模型」统一管理上游，避免修改 Claude Code 原生配置文件。';
+  }
+
+  @override
+  String get claudeSettingsGuardGuidance =>
+      '建议不要直接修改 Claude Code 配置文件，改在 BaoCode 的「设置 → 模型」中添加和切换自定义上游。';
+
+  @override
+  String get claudeSettingsGuardBackupNote =>
+      '点击「恢复默认」会先将原文件备份为 settings.json.bak，并仅移除上述接管与覆盖项，保留插件、权限、钩子等其他设置。';
+
+  @override
+  String get claudeSettingsGuardKindGateway => '网关与鉴权接管';
+
+  @override
+  String get claudeSettingsGuardKindModel => '模型与选择器接管';
+
+  @override
+  String get claudeSettingsGuardKindBehavior => '上下文与思考覆盖';
+
+  @override
+  String get claudeSettingsGuardRestore => '恢复默认';
+
+  @override
+  String get claudeSettingsGuardOpenModels => '前往模型设置';
+
+  @override
+  String get claudeSettingsGuardIgnore => '暂不处理';
+
+  @override
+  String claudeSettingsGuardRestoreFailed(String error) {
+    return '无法恢复默认配置：$error';
+  }
+
+  @override
+  String claudeSettingsGuardBanner(int count) {
+    return '检测到 ~/.claude/settings.json 中存在 $count 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
+  }
+
+  @override
+  String get claudeSettingsGuardReview => '查看并恢复';
+
+  @override
+  String get claudeSettingsGuardReviewEnv => '查看详情';
+
+  @override
+  String get claudeSettingsGuardEnvTitle => '本机 / 系统环境变量';
+
+  @override
+  String get claudeSettingsGuardEnvNote =>
+      '以上变量来自系统或终端环境（如 Windows 用户/系统环境变量或 shell 配置文件），BaoCode 无法自动移除，请手动删除后重启 BaoCode。';
+
+  @override
+  String claudeSettingsGuardEnvBanner(int count) {
+    return '检测到本机环境变量中存在 $count 项外部接管或覆盖配置，可能干扰 Claude Code 模型或上下文选择。';
+  }
+
+  @override
+  String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
+    return '检测到 ~/.claude/settings.json 中有 $fileCount 项、本机环境变量中有 $envCount 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
+  }
+
+  @override
+  String get remoteFilterConfig => 'Config';
+
+  @override
+  String remoteGitHostsCollapsed(int count) {
+    return '$count 个 Git 主机已折叠';
+  }
+
+  @override
+  String get remoteSourceConfig => '来自 ~/.ssh/config';
+
+  @override
+  String get remoteSourceWsl => 'WSL 子系统';
+
+  @override
+  String get remoteConfigManagedHint => '连接地址与登录凭据由 ~/.ssh/config 管理。';
+
+  @override
+  String get remoteWslHint => '直接连接本机 WSL 发行版，无需 SSH 凭据。';
+
+  @override
+  String get remoteOpenSshConfig => '打开 ~/.ssh/config';
+
+  @override
+  String get remoteDialogShortcutHint => '↑↓ 切换 · ↵ 连接';
+
+  @override
+  String get modelPickerBuiltin => '内置';
+
+  @override
+  String get modelPickerManagePlugins => '管理插件…';
+
+  @override
+  String get modelPickerDefaultModel => '默认';
+
+  @override
+  String get modelPickerLoadingModels => '正在加载模型…';
+
+  @override
+  String get modelPickerConfigurePlugin => '配置插件…';
+
+  @override
+  String get pluginsInstallButton => '安装插件';
+
+  @override
+  String get pluginsUnsupported => '插件仅在桌面端应用中可用。';
+
+  @override
+  String get pluginsSectionInstalled => '已安装';
+
+  @override
+  String get pluginsSectionExtensions => 'Claude Code 扩展';
+
+  @override
+  String get pluginsSectionAvailable => '可安装';
+
+  @override
+  String get pluginsEmptyInstalled => '尚未安装插件。';
+
+  @override
+  String get pluginsEmptyDetailTitle => '选择一个插件';
+
+  @override
+  String get pluginsEmptyDetailHint =>
+      '从列表中选择一个插件进行查看或配置，或从 GitHub、npm 或本地文件夹安装。';
+
+  @override
+  String get pluginsCatalogLoading => '正在加载可安装插件…';
+
+  @override
+  String get pluginsCatalogEmpty => '暂无可安装的插件。';
+
+  @override
+  String get pluginsNoMatches => '没有匹配搜索条件的插件。';
+
+  @override
+  String get pluginsSourceOfficial => '官方';
+
+  @override
+  String get pluginsSourceGitHub => 'GitHub';
+
+  @override
+  String get pluginsSourceNpm => 'npm';
+
+  @override
+  String get pluginsSourceLocalLink => '本地链接';
+
+  @override
+  String get pluginsSourceLocal => '本地';
+
+  @override
+  String get pluginsCliReady => '就绪';
+
+  @override
+  String get pluginsCliNotFound => '未找到 CLI';
+
+  @override
+  String get pluginsCliSectionHeading => 'CLI 状态与设置';
+
+  @override
+  String get pluginsCliInstallLabel => '安装命令';
+
+  @override
+  String pluginsCliExecutable(String path) {
+    return '可执行文件：$path';
+  }
+
+  @override
+  String get pluginsCliOpenHomepage => '打开主页';
+
+  @override
+  String get pluginsCliLoginHintLabel => '登录提示';
+
+  @override
+  String get pluginsHealthReady => '正常';
+
+  @override
+  String get pluginsHealthStarting => '启动中';
+
+  @override
+  String get pluginsHealthIdle => '空闲';
+
+  @override
+  String get pluginsHealthFailed => '异常';
+
+  @override
+  String pluginsToggleSemantic(String name) {
+    return '启用 $name';
+  }
+
+  @override
+  String get pluginsConfigHeading => '配置';
+
+  @override
+  String get pluginsConfigSaved => '已保存';
+
+  @override
+  String pluginsConfigInvalidNumber(String field) {
+    return '$field 必须是有效的数字。';
+  }
+
+  @override
+  String get pluginsConfigSelectPlaceholder => '请选择…';
+
+  @override
+  String get pluginsSecretSavedPlaceholder => '已保存 — 留空则保持不变';
+
+  @override
+  String get pluginsSecretClearedHint => '保存后将清除';
+
+  @override
+  String get pluginsSecretClear => '清除';
+
+  @override
+  String get pluginsActionCheckStatus => '检查状态';
+
+  @override
+  String get pluginsActionCheckingStatus => '正在检查状态…';
+
+  @override
+  String get pluginsActionReload => '重载';
+
+  @override
+  String get pluginsActionReloading => '正在重载…';
+
+  @override
+  String get pluginsActionUpdate => '更新';
+
+  @override
+  String get pluginsActionUpdating => '正在更新…';
+
+  @override
+  String get pluginsActionLogs => '日志';
+
+  @override
+  String get pluginsActionUninstall => '卸载';
+
+  @override
+  String get pluginsActionUninstalling => '正在卸载…';
+
+  @override
+  String get pluginsCopied => '已复制';
+
+  @override
+  String get pluginsProtocolAcp => 'ACP';
+
+  @override
+  String get pluginsProtocolNative => '原生';
+
+  @override
+  String get pluginsCapabilitiesHeading => '能力';
+
+  @override
+  String get pluginsInstall => '安装';
+
+  @override
+  String get pluginsInstalling => '正在安装…';
+
+  @override
+  String get pluginsStageRuntime => '正在准备运行环境…';
+
+  @override
+  String get pluginsStageFetching => '正在下载插件…';
+
+  @override
+  String get pluginsStageExtracting => '正在解压文件…';
+
+  @override
+  String get pluginsStageDependencies => '正在安装依赖…';
+
+  @override
+  String get pluginsStageInstalling => '正在完成安装…';
+
+  @override
+  String get pluginsStageDone => '完成';
+
+  @override
+  String get pluginsRuntimeError => '无法准备插件运行环境。';
+
+  @override
+  String get pluginsErrorGeneric => '操作失败，请重试。';
+
+  @override
+  String get pluginsInstallDialogTitle => '安装插件';
+
+  @override
+  String get pluginsInstallSourceLabel => '插件来源';
+
+  @override
+  String get pluginsInstallSourcePlaceholder =>
+      'github:owner/repo、npm:pkg 或 /path/to/plugin';
+
+  @override
+  String get pluginsInstallSourceHint =>
+      '支持 GitHub URL（含 /tree/<ref>/<subdir>）、github:owner/repo[/subdir][#ref]、npm:package 以及本地文件夹。';
+
+  @override
+  String get pluginsInstallBrowseFolder => '选择文件夹…';
+
+  @override
+  String get pluginsConfigBrowseFile => '选择文件…';
+
+  @override
+  String pluginsInstallSourceSummary(String source) {
+    return '来源：$source';
+  }
+
+  @override
+  String get pluginsInstallLinkLocal => '链接本地文件夹（用于开发）';
+
+  @override
+  String get pluginsInstallUntrustedWarning =>
+      '此插件将以你当前的用户权限在你的计算机上运行。已禁用自动安装脚本。请仅安装来自可信来源的插件。';
+
+  @override
+  String get pluginsInstallTrustCheckbox => '我信任此来源';
+
+  @override
+  String get pluginsInstallTrustAndInstall => '信任并安装';
+
+  @override
+  String pluginsLogsTitle(String name) {
+    return '$name 日志';
+  }
+
+  @override
+  String get pluginsLogsEmpty => '该插件暂无日志记录。';
+
+  @override
+  String pluginsUninstallTitle(String name) {
+    return '卸载 $name？';
+  }
+
+  @override
+  String pluginsUninstallBody(String name) {
+    return '将移除 $name，若其进程正在运行则会先停止。';
+  }
+
+  @override
+  String pluginsUninstallLinkedBody(String name) {
+    return '将取消链接 $name，若其进程正在运行则会先停止。不会删除你磁盘上的源目录。';
+  }
+
+  @override
+  String get pluginsUninstallDeleteData => '同时删除插件数据与已保存的设置';
+
+  @override
+  String get pluginsClose => '关闭插件';
+
+  @override
+  String get pluginsCreateWithChat => '在对话中创建';
+
+  @override
+  String get pluginsCreatePrompt => '帮我开发并接入一个新的 BaoCode 插件，目标 Agent 是：';
+
+  @override
+  String get pluginsSearchPlaceholder => '搜索插件…';
+
+  @override
+  String get pluginsRemoteOnlyNote =>
+      '当前显示此远程主机上的 Claude Code 扩展。Agent 插件仅在本机管理。';
+
+  @override
+  String get pluginsEmptyWelcomeTitle => '用插件扩展 BaoCode';
+
+  @override
+  String get pluginsEmptyWelcomeBody =>
+      '从列表中选择一个插件进行查看或安装，也可以从 GitHub、npm 或本地文件夹安装，或在对话中创建你自己的插件。';
+
+  @override
+  String get pluginsSignIn => '登录';
+
+  @override
+  String get pluginsPromptConfirm => '确认';
+
+  @override
+  String get pluginsPromptShowSecret => '显示';
+
+  @override
+  String get pluginsPromptHideSecret => '隐藏';
+
+  @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field 为必填项。';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field 必须是整数。';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field 不能小于 $min。';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field 不能大于 $max。';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field 必须在 $min 到 $max 之间。';
+  }
+
+  @override
+  String get pluginsStatusHeading => '状态';
+
+  @override
+  String get pluginsStatusLoading => '正在加载状态…';
+
+  @override
+  String get pluginsStatusEmpty => '暂无状态信息。';
+
+  @override
+  String pluginsStatusUpdatedAt(String time) {
+    return '更新于 $time';
+  }
+
+  @override
+  String get pluginsQuotaEmpty => '暂无用量数据。';
+
+  @override
+  String pluginsQuotaRemaining(int percent) {
+    return '剩余 $percent%';
+  }
+
+  @override
+  String pluginsQuotaResets(String time) {
+    return '$time 重置';
+  }
+
+  @override
+  String get pluginsActionsHeading => '操作';
+
+  @override
+  String get pluginsActionRunning => '正在执行…';
+
+  @override
+  String pluginsActionConfirmTitle(String action) {
+    return '确认$action';
+  }
+
+  @override
+  String get pluginsActionCancelled => '操作已取消。';
+
+  @override
+  String get pluginsActionFailed => '操作失败。';
+
+  @override
+  String get pluginsBundledHeading => '内置资源';
+
+  @override
+  String get pluginsBundledSkills => '技能';
+
+  @override
+  String pluginsBundledMcpServers(int count) {
+    return '$count 个 MCP 服务器';
+  }
+
+  @override
+  String get pluginsConfigOtherGroup => '常规';
+
+  @override
+  String get pluginsRemoteSupported => '支持远程';
+
+  @override
+  String get pluginsCapSwarm => '多 Agent 协作';
+
+  @override
+  String get pluginsCapSubagents => '子 Agent';
+
+  @override
+  String get pluginsCapQuota => '配额';
+
+  @override
+  String get pluginsCapAccounts => '多账号';
+
+  @override
+  String get pluginsAccountUse => '使用';
+
+  @override
+  String get pluginsAccountActive => '当前';
+
+  @override
+  String get pluginsAccountRenameTitle => '重命名账号';
+
+  @override
+  String get pluginsAccountRenamePlaceholder => '账号备注名';
+
+  @override
+  String get pluginsAccountMoveUp => '上移';
+
+  @override
+  String get pluginsAccountMoveDown => '下移';
+
+  @override
+  String pluginsAccountRemoveConfirm(String label) {
+    return '确定移除账号「$label」吗？BaoCode 中保存的该账号凭据将被删除。';
+  }
+
+  @override
+  String get pluginsCapAuxiliary => '辅助提示';
+
+  @override
+  String get pluginsCapRemote => '远程主机';
+
+  @override
+  String get pluginsCapAuth => '身份验证';
+
+  @override
+  String get pluginsCapActions => '操作';
+
+  @override
+  String get pluginsCapStatusPanel => '状态面板';
+
+  @override
+  String get pluginsCapSkills => '内置技能';
+
+  @override
+  String get pluginsCapMcpServers => '内置 MCP 服务器';
+
+  @override
+  String get pluginsCapClaudeStream => '流式透传';
+
+  @override
+  String get pluginsCapModel => '模型';
+
+  @override
+  String get pluginsCapMode => '模式';
+
+  @override
+  String get pluginsCapPermission => '权限';
+
+  @override
+  String get pluginsCapEffort => '推理强度';
+
+  @override
+  String get pluginsCapContextSize => '上下文长度';
+
+  @override
+  String get pluginsCapFast => '快速模式';
+
+  @override
+  String get pluginsCapCommands => '斜杠命令';
+
+  @override
+  String get pluginsCapSuggestFiles => '文件引用';
+
+  @override
+  String get pluginsCapContext => '上下文用量';
+
+  @override
+  String get pluginsCapUsage => '用量';
+
+  @override
+  String get pluginsCapUsageLimit => '用量限额';
+
+  @override
+  String get pluginsCapBackgroundTasks => '后台任务';
+
+  @override
+  String get pluginsCapQueue => '消息队列';
+
+  @override
+  String get pluginsCapRevertChanges => '撤销更改';
+
+  @override
+  String get pluginsCapWatchEdits => '文件编辑';
+
+  @override
+  String get pluginsCapRewind => '回退';
+
+  @override
+  String get pluginsCapFork => '分支会话';
+
+  @override
+  String get pluginsCapRename => '重命名会话';
+
+  @override
+  String get pluginsCapImages => '图片';
+
+  @override
+  String get pluginsCapLoadHistory => '会话历史';
+
+  @override
+  String get pluginsCapMcp => 'MCP 服务器';
+
+  @override
+  String get pluginsCapConfirmModelSwitch => '切换模型提示';
+
+  @override
+  String get pluginsCapModelFallback => '模型回退';
+
+  @override
+  String get pluginsCapStartPlans => '计划模式';
+
+  @override
+  String get pluginsCapCatalog => '会话列表';
+
+  @override
+  String get pluginsFilterAll => '全部';
+
+  @override
+  String get pluginsFilterEnabled => '已启用';
+
+  @override
+  String get pluginsFilterAvailable => '可安装';
+
+  @override
+  String get pluginsSectionEnabled => '已启用';
+
+  @override
+  String get pluginsEmptyEnabled => '暂无已启用的插件。';
+
+  @override
+  String get pluginsClearSearch => '清除搜索';
+
+  @override
+  String get pluginsCliPrerequisites => '前置条件';
+
+  @override
+  String get pluginsCliToolHeading => '命令行工具';
+
+  @override
+  String pluginsCliMissingTitle(String binary) {
+    return '未检测到 $binary';
+  }
+
+  @override
+  String get pluginsCliRecheck => '重新检测';
+
+  @override
+  String get pluginsCliSetupGuide => '安装与登录说明';
+
+  @override
+  String get pluginsAdvancedHeading => '高级选项';
+
+  @override
+  String pluginsAdvancedCount(int count) {
+    return '$count 项';
+  }
+
+  @override
+  String get pluginsMoreInfoHeading => '更多信息';
+
+  @override
+  String get pluginsInfoVersion => '版本';
+
+  @override
+  String get pluginsInfoSource => '来源';
+
+  @override
+  String get pluginsInfoHomepage => '主页';
+
+  @override
+  String get pluginsDefaultPathHint => '默认从 PATH 查找';
+
+  @override
+  String pluginsInstallSemantic(String name) {
+    return '安装 $name';
+  }
+
+  @override
+  String pluginsEnabledMissingCliToast(String name, String binary) {
+    return '已启用 $name，尚未检测到 $binary';
+  }
+
+  @override
+  String get pluginsToastConfigure => '去设置';
+
+  @override
+  String pluginsToastInstalled(String name) {
+    return '已安装 $name';
+  }
+
+  @override
+  String pluginsToastUninstalled(String name) {
+    return '已卸载 $name';
+  }
+
+  @override
+  String get pluginsSandboxDangerHint => '将允许智能体读写工作区外的任意文件并无限制执行命令。';
+
+  @override
+  String customizeSearchKind(String kind) {
+    return '搜索$kind…';
+  }
+
+  @override
+  String get customizeSaveIn => '保存位置';
+
+  @override
+  String get customizeReadOnlyShort => '只读';
+
+  @override
+  String get mcpConnectionHeading => '连接状态';
+
+  @override
+  String get mcpToolsHeading => '工具';
+
+  @override
+  String get stashResetFilters => '重置';
+
+  @override
+  String stashListHint(String modifier) {
+    return '$modifier 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用';
+  }
+
+  @override
+  String get orchestratorSavedModesHeading => '已保存的编排模式';
+
+  @override
+  String orchestratorSavedModesCount(int count) {
+    return '$count 个';
+  }
+
+  @override
+  String get orchestratorEditModeAction => '编辑';
+
+  @override
+  String get orchestratorEditModeTooltip => '在对话中调整此编排模式';
+
+  @override
+  String get orchestratorDeleteModeTooltip => '删除此编排模式';
+
+  @override
+  String orchestratorDeleteModeConfirm(String name) {
+    return '删除编排模式「$name」？';
+  }
+
+  @override
+  String get orchestratorDeleteModeDetail => '删除后无法撤销，不会影响已有对话记录。';
+
+  @override
+  String get orchestratorCreateModeAction => '新建编排模式…';
+
+  @override
+  String get orchestratorDesigningMode => '设计编排模式';
+
+  @override
+  String get orchestratorDesignPlaceholderEmpty =>
+      '描述你想要的协作分工，或让 AI 结合当前项目给出方案…';
+
+  @override
+  String get orchestratorDesignPlaceholderRefine => '继续告诉 AI 怎么调整角色、模型或规则…';
+
+  @override
+  String get orchestratorWarRoomPlaceholder => '直接发消息给指挥官，或使用 @角色 向团队成员插话…';
+
+  @override
+  String get orchestratorTeamMembersLabel => '当前群成员：';
+
+  @override
+  String get orchestratorTeamBarHint => '点成员即可 @ 发言';
+
+  @override
+  String get orchestratorChimeInLabel => '插话给：';
+
+  @override
+  String get orchestratorCoordinatorName => '指挥官';
+
+  @override
+  String get orchestratorFallbackActive => '已替补接力';
+
+  @override
+  String get orchestratorExitDesignAction => '退出设计';
+
+  @override
+  String swarmStallUnanswered(String members, int seq) {
+    return '蜂群停滞：$members 未响应 #$seq，全员互等中';
+  }
+
+  @override
+  String swarmStallUnread(int count) {
+    return '蜂群停滞：协调者有 $count 条未读消息，全员已休眠';
+  }
+
+  @override
+  String swarmStallReported(int seq) {
+    return '蜂群停滞：监控在 #$seq 报告停滞，等待推进';
+  }
+
+  @override
+  String swarmStallMemberQuota(String member) {
+    return '蜂群停滞：@$member 额度耗尽，需切换模型';
+  }
+
+  @override
+  String swarmStallMemberFailed(String member) {
+    return '蜂群停滞：@$member 执行出错，全员已停';
+  }
+
+  @override
+  String get swarmStallResume => '唤醒继续';
+
+  @override
+  String get swarmStallDismiss => '忽略';
+
+  @override
+  String get orchestratorCoordinatorBlockedQuota => '指挥官已停止：额度受限';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return '指挥官已停止：额度受限（预计 $time恢复）';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth => '指挥官已停止：登录失效或认证失败';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => '切换模型';
+
+  @override
+  String get orchestratorCoordinatorRetry => '重试';
+
+  @override
+  String get modelsDisplayNames => '模型显示名';
+
+  @override
+  String get modelsDisplayNamesDescription => '桌面端和手机端统一的模型显示名；留空时按默认规则自动精简。';
+
+  @override
+  String get modelsDisplayNamesEdit => '编辑';
+
+  @override
+  String modelsDisplayNamesCount(int count) {
+    return '已自定义 $count 项';
+  }
+
+  @override
+  String get modelsDisplayNamesSearch => '筛选模型…';
+
+  @override
+  String get modelsDisplayNamesCustomHeading => '自定义规则';
+
+  @override
+  String get modelsDisplayNamesAddRule => '添加规则';
+
+  @override
+  String get modelsDisplayNamesKeyPlaceholder => '模型 ID 或原名';
+
+  @override
+  String get modelsDisplayNamesValuePlaceholder => '显示名';
+
+  @override
+  String get modelsDisplayNamesResetAll => '全部重置';
+
+  @override
+  String get modelsDisplayNamesEmpty => '尚未发现模型，可在下方按模型 ID 或原名添加显示名规则。';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return '主控 $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return '主控 $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    return '$count 次未定价';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return '未分类 $tokens';
+  }
+
+  @override
+  String pluginsModelProxyTitle(String plugin) {
+    return '允许「$plugin」使用应用模型？';
+  }
+
+  @override
+  String get pluginsModelProxyDescription =>
+      '请求经本地网关转发，上游 API Key 留在 BaoCode，不会交给插件。\n用量独立计入该插件，可随时在插件详情页撤销。';
+
+  @override
+  String get pluginsModelProxyDeny => '拒绝';
+
+  @override
+  String pluginsModelProxyAllow(int count) {
+    return '允许所选 ($count)';
+  }
+
+  @override
+  String get pluginsModelProxyHeading => '应用模型访问';
+
+  @override
+  String get pluginsModelProxyRevokeAll => '撤销全部';
+
+  @override
+  String get pluginsModelProxyFootnote =>
+      '仅开启的服务商对插件可见，新增服务商默认不授权；用量在「设置 → 用量」按插件独立记录。';
+
+  @override
+  String get pluginsModelProxyEmpty => '暂无已启用的模型服务商';
+
+  @override
+  String pluginsModelProxyModelCount(int count) {
+    return '$count 个模型';
+  }
+
+  @override
+  String pluginsModelProxyAccountPool(String protocol, int count) {
+    return '$protocol 账号池 · $count 个账号';
+  }
+
+  @override
+  String get sidebarTags => '标签';
+
+  @override
+  String get sidebarAddTag => '添加标签…';
+
+  @override
+  String get sidebarNewTag => '新建标签…';
+
+  @override
+  String get sidebarEditTags => '编辑标签…';
+
+  @override
+  String get tagPickerTitle => '标签';
+
+  @override
+  String get tagPickerEditTitle => '编辑标签';
+
+  @override
+  String get tagPickerNameHint => '标签名（留空为纯色点）';
+
+  @override
+  String get tagPickerAdd => '添加';
+
+  @override
+  String get tagPickerClear => '清除';
+
+  @override
+  String get tagPickerEdit => '编辑';
+
+  @override
+  String get tagPickerExisting => '已有标签';
+
+  @override
+  String get tagPickerColorDot => '纯色点';
+
+  @override
+  String get tagPickerColorRed => '红色';
+
+  @override
+  String get tagPickerColorOrange => '橙色';
+
+  @override
+  String get tagPickerColorYellow => '黄色';
+
+  @override
+  String get tagPickerColorGreen => '绿色';
+
+  @override
+  String get tagPickerColorCyan => '青色';
+
+  @override
+  String get tagPickerColorBlue => '蓝色';
+
+  @override
+  String get tagPickerColorPurple => '紫色';
+
+  @override
+  String get tagPickerColorMagenta => '品红';
+
+  @override
+  String get tagPickerColorNeutral => '中性灰';
+
+  @override
+  String get cmdShowTodoTree => '显示待办树';
+
+  @override
+  String get todoTreeTitle => '待办树';
+
+  @override
+  String get todoTreeGroupByFile => '按文件分组';
+
+  @override
+  String get todoTreeGroupByTag => '按标签分组';
+
+  @override
+  String get todoTreeConfigureTags => '配置标签';
+
+  @override
+  String get todoTreeTagsLabel => '标签（逗号分隔）';
+
+  @override
+  String get todoTreeApplyTags => '应用标签';
+
+  @override
+  String get todoTreeResetTags => '恢复默认标签';
+
+  @override
+  String get todoTreeFilterPlaceholder => '筛选待办...';
+
+  @override
+  String get todoTreeClearFilter => '清除筛选';
+
+  @override
+  String get todoTreeEmpty => '未找到 TODO 注释。';
+
+  @override
+  String get todoTreeNoMatches => '没有匹配的 TODO 注释。';
+
+  @override
+  String get todoTreeLimitHit => '已达到结果上限';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    return '$files 个文件中共 $items 项';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    return '$tags 个标签中共 $items 项';
+  }
+
+  @override
+  String voiceModelDownloading(String model) {
+    return '正在下载 $model…';
+  }
+
+  @override
+  String voiceModelUnpacking(String model) {
+    return '正在解压 $model…';
+  }
+
+  @override
+  String voiceAutoDetectLanguage(String language) {
+    return '自动检测 · $language';
+  }
+
+  @override
+  String get voiceListening => '正在聆听…';
+
+  @override
+  String get voiceFinalizing => '正在整理…';
+
+  @override
+  String get voiceReleaseSpaceHint => '松开空格完成 · Esc 取消';
+
+  @override
+  String get voiceMicPermissionDenied => '麦克风权限被拒绝，请在系统隐私设置中允许 BaoCode 使用麦克风。';
+
+  @override
+  String get voiceNoMicDevice => '未检测到可用的麦克风设备。';
+
+  @override
+  String get voiceNoLinuxAudioBackend =>
+      '未找到 Linux 录音工具，请安装 PipeWire (pw-record)、PulseAudio (parec) 或 ALSA (arecord)。';
+
+  @override
+  String voiceInputFailed(String error) {
+    return '语音输入失败：$error';
+  }
+
+  @override
+  String get sidebarTagFilterEmpty => '没有匹配所选标签的对话';
+
+  @override
+  String get sidebarTagFilterClear => '清除筛选';
+
+  @override
+  String get sidebarSchedules => '定时任务';
+
+  @override
+  String get schedulesClose => '关闭定时任务';
+
+  @override
+  String get schedulesFilterAll => '全部';
+
+  @override
+  String get schedulesFilterEnabled => '启用中';
+
+  @override
+  String get schedulesFilterPaused => '已暂停';
+
+  @override
+  String get schedulesSearchPlaceholder => '筛选定时任务…';
+
+  @override
+  String get schedulesNewButton => '新建任务';
+
+  @override
+  String get schedulesEmptyTitle => '暂无定时任务';
+
+  @override
+  String get schedulesEmptyBody =>
+      '按循环 Cron 或一次性计划自动向会话发送提示词。可在此直接新建，或让 Agent 通过 baocode-schedule 创建。';
+
+  @override
+  String get schedulesNoMatches => '没有匹配的定时任务';
+
+  @override
+  String get schedulesClearFilters => '清除筛选';
+
+  @override
+  String get schedulesRunNow => '立即运行';
+
+  @override
+  String get schedulesEdit => '编辑';
+
+  @override
+  String get schedulesDelete => '删除';
+
+  @override
+  String schedulesToggleSemantic(String name) {
+    return '切换定时任务 $name';
+  }
+
+  @override
+  String get schedulesDeleteTitle => '删除定时任务';
+
+  @override
+  String schedulesDeleteConfirm(String name) {
+    return '确定删除“$name”？此操作无法撤销。';
+  }
+
+  @override
+  String get schedulesOpenSession => '打开绑定会话';
+
+  @override
+  String schedulesSessionMissing(String id) {
+    return '会话不可用 ($id)';
+  }
+
+  @override
+  String get schedulesTargetNewChat => '新建会话';
+
+  @override
+  String get schedulesTargetSession => '指定会话';
+
+  @override
+  String schedulesNextRun(String time) {
+    return '下次 $time';
+  }
+
+  @override
+  String schedulesLastRun(String time) {
+    return '上次 $time';
+  }
+
+  @override
+  String get schedulesDueSoon => '等待空闲执行';
+
+  @override
+  String get schedulesCompleted => '已完成';
+
+  @override
+  String schedulesRunCount(int count) {
+    return '已运行 $count 次';
+  }
+
+  @override
+  String schedulesRunCountCapped(int count, int max) {
+    return '$count/$max 次';
+  }
+
+  @override
+  String schedulesRunDelivered(String name) {
+    return '已触发“$name”';
+  }
+
+  @override
+  String get schedulesRunDeferred => '目标会话正忙，空闲后将自动执行';
+
+  @override
+  String schedulesRunFailed(String error) {
+    return '触发失败：$error';
+  }
+
+  @override
+  String get schedulesCannotResumeTooltip => '已完成或已过期，请编辑时间后重新启用';
+
+  @override
+  String get schedulesDetailPrompt => '提示词';
+
+  @override
+  String get schedulesDetailDirectory => '工作目录';
+
+  @override
+  String get schedulesDetailId => '任务 ID';
+
+  @override
+  String get schedulesDetailLastError => '最近错误';
+
+  @override
+  String get schedulesEditorCreateTitle => '新建定时任务';
+
+  @override
+  String get schedulesEditorEditTitle => '编辑定时任务';
+
+  @override
+  String get schedulesEditorSave => '保存';
+
+  @override
+  String get schedulesEditorCreate => '创建';
+
+  @override
+  String get schedulesFieldName => '名称';
+
+  @override
+  String get schedulesFieldNamePlaceholder => '可选，留空则从提示词自动生成';
+
+  @override
+  String get schedulesFieldPrompt => '提示词';
+
+  @override
+  String get schedulesFieldPromptPlaceholder => '触发时发送到会话的指令内容…';
+
+  @override
+  String get schedulesFieldKind => '调度方式';
+
+  @override
+  String get schedulesKindCron => '循环 (Cron)';
+
+  @override
+  String get schedulesKindOnce => '一次性';
+
+  @override
+  String get schedulesFieldCron => 'Cron 表达式';
+
+  @override
+  String get schedulesFieldCronPlaceholder => '分 时 日 月 周（如 */15 * * * *）';
+
+  @override
+  String get schedulesNextRunsLabel => '未来触发';
+
+  @override
+  String get schedulesFieldMaxRuns => '最大次数';
+
+  @override
+  String get schedulesFieldMaxRunsPlaceholder => '不限制';
+
+  @override
+  String get schedulesFieldRunAt => '执行时间';
+
+  @override
+  String get schedulesFieldRunAtPlaceholder => 'YYYY-MM-DD HH:mm';
+
+  @override
+  String get schedulesFieldRunAtInvalid => '请输入未来的日期时间（YYYY-MM-DD HH:mm）';
+
+  @override
+  String get schedulesFieldRunAtPast => '执行时间需至少晚于当前 5 秒';
+
+  @override
+  String get schedulesFieldTarget => '投递目标';
+
+  @override
+  String get schedulesFieldSession => '目标会话';
+
+  @override
+  String get schedulesFieldDirectory => '工作目录';
+
+  @override
+  String get schedulesFieldDirectoryPlaceholder => '本地项目路径（可选）';
+
+  @override
+  String get schedulesPickDirectory => '选择文件夹';
+
+  @override
+  String get schedulesNoSessions => '暂无可用的本地会话';
+
+  @override
+  String get schedulesNoProjects => '使用当前工作区';
+
+  @override
+  String get schedulesRemoteDirUnsupported => '定时任务暂不支持远程 SSH 目录';
+
+  @override
+  String get schedulesPresetEvery15m => '每 15 分钟';
+
+  @override
+  String get schedulesPresetHourly => '每小时';
+
+  @override
+  String get schedulesPresetDaily9 => '每天 09:00';
+
+  @override
+  String get schedulesPresetWeekdays9 => '工作日 09:00';
+
+  @override
+  String get schedulesPresetMonday9 => '每周一 09:00';
+
+  @override
+  String get schedulesOnceIn5m => '5 分钟后';
+
+  @override
+  String get schedulesOnceIn15m => '15 分钟后';
+
+  @override
+  String get schedulesOnceIn30m => '30 分钟后';
+
+  @override
+  String get schedulesOnceIn1h => '1 小时后';
+
+  @override
+  String get schedulesOnceTomorrow9 => '明天 09:00';
+
+  @override
+  String get schedulesHumanEveryMinute => '每分钟';
+
+  @override
+  String schedulesHumanEveryNMinutes(int count) {
+    return '每 $count 分钟';
+  }
+
+  @override
+  String get schedulesHumanHourly => '每小时';
+
+  @override
+  String schedulesHumanHourlyAt(String minute) {
+    return '每小时 :$minute';
+  }
+
+  @override
+  String schedulesHumanEveryNHours(int count) {
+    return '每 $count 小时';
+  }
+
+  @override
+  String schedulesHumanDaily(String time) {
+    return '每天 $time';
+  }
+
+  @override
+  String schedulesHumanWeekdays(String time) {
+    return '工作日 $time';
+  }
+
+  @override
+  String schedulesHumanWeekends(String time) {
+    return '周末 $time';
+  }
+
+  @override
+  String schedulesHumanWeekly(String weekday, String time) {
+    return '每$weekday $time';
+  }
+
+  @override
+  String schedulesHumanMonthly(int day, String time) {
+    return '每月 $day 日 $time';
+  }
+
+  @override
+  String schedulesHumanOnce(String time) {
+    return '一次性 · $time';
+  }
+
+  @override
+  String schedulesTimeToday(String time) {
+    return '今天 $time';
+  }
+
+  @override
+  String schedulesTimeTomorrow(String time) {
+    return '明天 $time';
+  }
+
+  @override
+  String schedulesTimeInMinutes(int count) {
+    return '$count 分钟后';
+  }
+
+  @override
+  String get schedulesTimeInLessThanMinute => '1 分钟内';
+
+  @override
+  String schedulesTimeMinutesAgo(int count) {
+    return '$count 分钟前';
+  }
+
+  @override
+  String get schedulesTimeJustNow => '刚刚';
+
+  @override
+  String get schedulesWeekdaySun => '周日';
+
+  @override
+  String get schedulesWeekdayMon => '周一';
+
+  @override
+  String get schedulesWeekdayTue => '周二';
+
+  @override
+  String get schedulesWeekdayWed => '周三';
+
+  @override
+  String get schedulesWeekdayThu => '周四';
+
+  @override
+  String get schedulesWeekdayFri => '周五';
+
+  @override
+  String get schedulesWeekdaySat => '周六';
+
+  @override
+  String get schedulesCronNoMatch => '该表达式在未来没有匹配日期';
+
+  @override
+  String get schedulesMaxRunsInvalid => '请输入大于 0 的整数';
+
+  @override
+  String get sidePanelOrchestrator => '编排';
+
+  @override
+  String orchestratorRunningCount(int count) {
+    return '$count 个在运行';
+  }
+
+  @override
+  String get orchestratorOpenSidePanel => '打开编排面板';
+
+  @override
+  String get orchestratorStatusQuotaBlocked => '额度受限';
+
+  @override
+  String get orchestratorStatusAuthBlocked => '需登录';
+
+  @override
+  String get orchestratorStatusStalled => '协作停滞';
+
+  @override
+  String orchestratorStatusErrors(int count) {
+    return '$count 异常';
+  }
+
+  @override
+  String get webhookEnabled => 'Webhook / 推送通知';
+
+  @override
+  String get webhookEnabledDescription => '向外部端点或推送应用发送仅含状态的通知，独立于本地系统弹窗。';
+
+  @override
+  String get webhookPreset => '通道预设';
+
+  @override
+  String webhookPresetLabel(String name) {
+    return 'Webhook 通道：$name';
+  }
+
+  @override
+  String get webhookPresetGeneric => '通用 Webhook';
+
+  @override
+  String get webhookPresetNtfy => 'ntfy';
+
+  @override
+  String get webhookPresetServerChan => 'Server酱';
+
+  @override
+  String get webhookPresetBark => 'Bark';
+
+  @override
+  String get webhookPresetGotify => 'Gotify';
+
+  @override
+  String get webhookUrl => 'Endpoint URL';
+
+  @override
+  String get webhookUrlDescription => '仅存于系统钥匙串，绝不写入 settings.json。';
+
+  @override
+  String get webhookUrlHint => 'https://ntfy.sh/your-topic';
+
+  @override
+  String get webhookToken => 'Auth Token';
+
+  @override
+  String get webhookTokenDescription => '可选鉴权令牌，仅存于系统钥匙串。';
+
+  @override
+  String get webhookTokenHint => '可选';
+
+  @override
+  String get webhookTokenShow => '显示令牌';
+
+  @override
+  String get webhookTokenHide => '隐藏令牌';
+
+  @override
+  String get webhookWhen => '触发时机';
+
+  @override
+  String webhookWhenLabel(String name) {
+    return '发送时机：$name';
+  }
+
+  @override
+  String get webhookEventInteraction => '审批与输入';
+
+  @override
+  String get webhookEventInteractionDetail => '对话停下来等待提问、权限或计划确认时。';
+
+  @override
+  String get webhookEventTurn => '回合完成与异常';
+
+  @override
+  String get webhookEventTurnDetail => '普通回合完成或异常中断时（忽略手动停止）。';
+
+  @override
+  String get webhookEventSwarm => '编排 / 蜂群';
+
+  @override
+  String get webhookEventSwarmDetail => '协作蜂群完成或因待确认、异常而阻塞时。';
+
+  @override
+  String get webhookEventSchedule => '定时任务';
+
+  @override
+  String get webhookEventScheduleDetail => '内置定时任务派发成功或失败时。';
+
+  @override
+  String get webhookIncludeTitle => '包含会话 / 任务标题';
+
+  @override
+  String get webhookIncludeTitleDescription =>
+      '默认关闭以保护隐私。开启后将脱敏常见密钥并截断为最多 80 字符。';
+
+  @override
+  String get webhookAllowPrivateNetwork => '允许局域网自托管地址';
+
+  @override
+  String get webhookAllowPrivateNetworkDescription =>
+      '允许访问 RFC1918 / ULA / CGNAT 内网地址（如自托管 ntfy 或 Gotify）；回环与云元数据仍永久拦截。';
+
+  @override
+  String get webhookTest => '测试发送';
+
+  @override
+  String get webhookTestButton => '发送测试通知';
+
+  @override
+  String get webhookTestSummary => '来自 BaoCode 的测试通知';
+
+  @override
+  String webhookTestSuccess(int status) {
+    return '已发送（HTTP $status）。';
+  }
+
+  @override
+  String webhookTestFailedHttp(int status) {
+    return '发送失败（HTTP $status）。';
+  }
+
+  @override
+  String webhookTestFailedRedirect(int status) {
+    return '已拦截重定向（HTTP $status）。';
+  }
+
+  @override
+  String get webhookTestFailedTimeout => '请求超时。';
+
+  @override
+  String get webhookTestFailedNetwork => '网络错误。';
+
+  @override
+  String get webhookTestFailedMissingUrl => '请先填写 Endpoint URL。';
+
+  @override
+  String get webhookErrorKeychain => '系统钥匙串不可用，凭据未写入 settings.json。';
+
+  @override
+  String get webhookErrorInvalidUrl => '请输入有效的 http:// 或 https:// URL。';
+
+  @override
+  String get webhookErrorControlChars => '内容不能包含控制字符。';
+
+  @override
+  String get webhookErrorUnsupportedScheme => '仅支持 http:// 与 https:// 协议。';
+
+  @override
+  String get webhookErrorUserInfo => 'URL 不能包含用户名或密码。';
+
+  @override
+  String get webhookErrorHttpsRequired => '公网地址必须使用 HTTPS。';
+
+  @override
+  String get webhookErrorLoopback => '回环地址（localhost、127.0.0.0/8、::1）永久拦截。';
+
+  @override
+  String get webhookErrorMetadata => '链路本地与云元数据地址永久拦截。';
+
+  @override
+  String get webhookErrorReserved => '未指定、组播或保留地址已拦截。';
+
+  @override
+  String get webhookErrorPrivateNetwork => '未开启局域网访问时拦截内网地址。';
+
+  @override
+  String get webhookSummaryInteractionRequired => '等待审批/输入';
+
+  @override
+  String get webhookSummaryTurnDone => '回合已完成';
+
+  @override
+  String get webhookSummaryTurnError => '回合异常中断';
+
+  @override
+  String get webhookSummarySwarmDone => '蜂群任务已完成';
+
+  @override
+  String get webhookSummarySwarmBlocked => '蜂群任务阻塞';
+
+  @override
+  String get webhookSummaryScheduleDone => '定时任务已派发';
+
+  @override
+  String get webhookSummaryScheduleFailed => '定时任务执行失败';
+
+  @override
+  String get sidebarFavoriteHost => '收藏设备';
+
+  @override
+  String get sidebarUnfavoriteHost => '取消收藏';
+
+  @override
   String get settingsSectionDevices => '设备连接';
 
   @override
@@ -14827,245 +16577,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkDeleteDetail => '会话会在那台电脑上删除，无法从这里恢复。';
-
-  @override
-  String get claudeSettingsGuardTitle => '检测到 Claude Code 配置被修改';
-
-  @override
-  String get claudeSettingsGuardLead =>
-      '你的 Claude Code 配置文件中存在外部接管或覆盖项。直接修改该文件（或让第三方工具接管）会导致上下文大小、模型、思考强度等选项失效或异常。';
-
-  @override
-  String claudeSettingsGuardSourceNote(String source) {
-    return '疑似由 $source 写入。请通过 BaoCode 的「设置 → 模型」统一管理上游，避免修改 Claude Code 原生配置文件。';
-  }
-
-  @override
-  String get claudeSettingsGuardGuidance =>
-      '建议不要直接修改 Claude Code 配置文件，改在 BaoCode 的「设置 → 模型」中添加和切换自定义上游。';
-
-  @override
-  String get claudeSettingsGuardBackupNote =>
-      '点击「恢复默认」会先将原文件备份为 settings.json.bak，并仅移除上述接管与覆盖项，保留插件、权限、钩子等其他设置。';
-
-  @override
-  String get claudeSettingsGuardKindGateway => '网关与鉴权接管';
-
-  @override
-  String get claudeSettingsGuardKindModel => '模型与选择器接管';
-
-  @override
-  String get claudeSettingsGuardKindBehavior => '上下文与思考覆盖';
-
-  @override
-  String get claudeSettingsGuardRestore => '恢复默认';
-
-  @override
-  String get claudeSettingsGuardOpenModels => '前往模型设置';
-
-  @override
-  String get claudeSettingsGuardIgnore => '暂不处理';
-
-  @override
-  String claudeSettingsGuardRestoreFailed(String error) {
-    return '无法恢复默认配置：$error';
-  }
-
-  @override
-  String claudeSettingsGuardBanner(int count) {
-    return '检测到 ~/.claude/settings.json 中存在 $count 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
-  }
-
-  @override
-  String get claudeSettingsGuardReview => '查看并恢复';
-
-  @override
-  String get claudeSettingsGuardReviewEnv => '查看详情';
-
-  @override
-  String get claudeSettingsGuardEnvTitle => '本机 / 系统环境变量';
-
-  @override
-  String get claudeSettingsGuardEnvNote =>
-      '以上变量来自系统或终端环境（如 Windows 用户/系统环境变量或 shell 配置文件），BaoCode 无法自动移除，请手动删除后重启 BaoCode。';
-
-  @override
-  String claudeSettingsGuardEnvBanner(int count) {
-    return '检测到本机环境变量中存在 $count 项外部接管或覆盖配置，可能干扰 Claude Code 模型或上下文选择。';
-  }
-
-  @override
-  String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
-    return '检测到 ~/.claude/settings.json 中有 $fileCount 项、本机环境变量中有 $envCount 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
-  }
-
-  @override
-  String get scheduleTitle => '定时';
-
-  @override
-  String get scheduleClose => '关闭定时';
-
-  @override
-  String get scheduleNew => '新建任务';
-
-  @override
-  String get scheduleBack => '全部任务';
-
-  @override
-  String get scheduleName => '名称';
-
-  @override
-  String get schedulePrompt => '要 agent 做什么？';
-
-  @override
-  String get scheduleRepeat => '重复';
-
-  @override
-  String get scheduleOnce => '仅一次';
-
-  @override
-  String get scheduleHourly => '每小时';
-
-  @override
-  String get scheduleDaily => '每天';
-
-  @override
-  String get scheduleWeekdays => '工作日';
-
-  @override
-  String get scheduleWeekly => '每周';
-
-  @override
-  String get scheduleCron => 'Cron';
-
-  @override
-  String scheduleWeekday(String day) {
-    String _temp0 = intl.Intl.selectLogic(day, {
-      '1': '周一',
-      '2': '周二',
-      '3': '周三',
-      '4': '周四',
-      '5': '周五',
-      '6': '周六',
-      'other': '周日',
-    });
-    return '$_temp0';
-  }
-
-  @override
-  String get scheduleDate => '日期';
-
-  @override
-  String get scheduleTime => '时间';
-
-  @override
-  String get scheduleMinute => '分钟';
-
-  @override
-  String scheduleNext(String time) {
-    return '下次 $time';
-  }
-
-  @override
-  String get scheduleProject => '项目';
-
-  @override
-  String get scheduleNewChat => '每次新会话';
-
-  @override
-  String get scheduleSearchChats => '搜索会话';
-
-  @override
-  String get scheduleCreate => '创建';
-
-  @override
-  String get scheduleRunNow => '立即运行';
-
-  @override
-  String scheduleDeleteTitle(String name) {
-    return '删除“$name”？';
-  }
-
-  @override
-  String get scheduleElsewhere => '这些任务由另一个 BaoCode 运行。';
-
-  @override
-  String get scheduleStarting => '正在启动';
-
-  @override
-  String get scheduleRunning => '运行中';
-
-  @override
-  String get scheduleWaiting => '等你回复';
-
-  @override
-  String get scheduleDone => '已完成';
-
-  @override
-  String get scheduleFailed => '失败';
-
-  @override
-  String get scheduleSkipped => '已跳过';
-
-  @override
-  String get scheduleStopped => '已中断';
-
-  @override
-  String get scheduleReasonBusy => '上一轮还没跑完';
-
-  @override
-  String get scheduleReasonWaiting => '上一轮在等你回复';
-
-  @override
-  String get scheduleReasonMissed => '错过超过一周';
-
-  @override
-  String get scheduleReasonQuit => 'BaoCode 已退出';
-
-  @override
-  String get scheduleReasonProjectGone => '项目文件夹不存在';
-
-  @override
-  String get scheduleReasonSessionGone => '会话已删除';
-
-  @override
-  String get scheduleReasonAgentGone => 'agent 不可用';
-
-  @override
-  String get scheduleReasonModelGone => '模型不可用';
-
-  @override
-  String get scheduleReasonUnreachable => '连不上远程主机';
-
-  @override
-  String get scheduleReasonError => '无法启动';
-
-  @override
-  String quitConfirmScheduled(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count 个定时任务要到下次打开 BaoCode 才会运行。',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String scheduleEveryWeekday(String day) {
-    return '每$day';
-  }
-
-  @override
-  String get scheduleNewWorktree => '每次新会话和 worktree';
-
-  @override
-  String get scheduleReasonWorktree => '无法创建 worktree';
-
-  @override
-  String get scheduleAskCreate => '创建定时任务';
-
-  @override
-  String get scheduleAskUpdate => '修改定时任务';
 
   @override
   String get generalSettingsLoginItem => '登录系统时启动到托盘';

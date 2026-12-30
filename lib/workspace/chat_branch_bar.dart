@@ -27,6 +27,8 @@ import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 class ChatBranchBar extends StatefulWidget {
@@ -412,10 +414,7 @@ class _ChatBranchBarState extends State<ChatBranchBar> {
     final l10n = context.l10n;
     if (widget.workspace) {
       if (widget.repositories.isEmpty) {
-        return ChatBranchLabel(
-          icon: Codicons.folderLibrary,
-          label: widget.name,
-        );
+        return _Label(icon: Codicons.folderLibrary, label: widget.name);
       }
       return _buildWorkspacePicker(context);
     }
@@ -437,7 +436,6 @@ class _ChatBranchBarState extends State<ChatBranchBar> {
     final current = state.head.branch;
     final folder = widget.repositories.first.$1;
     return ComposerPicker(
-      resetScope: widget.session,
       foreground: AppColors.textFaint,
       options: [
         for (final branch in _branchesOf(git))
@@ -486,7 +484,6 @@ class _ChatBranchBarState extends State<ChatBranchBar> {
     String nameOf(String folder) => p.basename(folder);
     const create = KernelOptionGroup('create', '');
     return ComposerPicker(
-      resetScope: widget.session,
       foreground: AppColors.textFaint,
       options: [
         for (final (folder, git) in widget.repositories)
@@ -604,21 +601,26 @@ class _FolderLabelState extends State<_FolderLabel> {
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: _copy,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
               color: hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(5),
             ),
-            child: ChatBranchLabel(
+            child: _Label(
               icon: _copied
                   ? Codicons.check
                   : host == null
                   ? Codicons.folder
                   : Codicons.remote,
               label: host == null ? widget.name : '${widget.name} · $host',
+              lit: ThemeSurfaceStyle.current != null && hovered,
             ),
           ),
         ),
@@ -627,20 +629,18 @@ class _FolderLabelState extends State<_FolderLabel> {
   }
 }
 
-/// A footer pill with nothing to open: a read-only checkout or a folder.
-class ChatBranchLabel extends StatelessWidget {
-  const ChatBranchLabel({
-    super.key,
-    this.icon = Codicons.gitBranch,
-    required this.label,
-  });
+/// The pill's look with nothing to open: the name of a workspace without a
+/// repository.
+class _Label extends StatelessWidget {
+  const _Label({required this.icon, required this.label, this.lit = false});
 
   final IconData icon;
   final String label;
+  final bool lit;
 
   @override
   Widget build(BuildContext context) {
-    final color = AppColors.textFaint;
+    final color = lit ? AppColors.textPrimary : AppColors.textFaint;
     return Container(
       height: 22,
       padding: const EdgeInsets.symmetric(horizontal: 6),

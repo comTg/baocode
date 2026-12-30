@@ -13,6 +13,7 @@ import '../../link/link_host.dart';
 import '../../link/phone_downloads.dart';
 import '../../link/qr_view.dart';
 import '../../platform/app_platform.dart';
+import '../../platform/event_log.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
@@ -35,6 +36,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     with WidgetsBindingObserver {
   bool _copied = false;
   Timer? _copiedTimer;
+  bool _pairingBusy = false;
 
   /// The relays' settings shown: folded at first, as few change them.
   bool _relaysOpen = false;
@@ -55,12 +57,22 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
   Timer? _ticker;
 
   LinkHost get _host => widget.host;
+  MeshSettingsBridge? _attachedMesh;
+
+  void _syncMeshListener() {
+    final next = _host.meshSettings;
+    if (identical(_attachedMesh, next)) return;
+    _attachedMesh?.removeListener(_changed);
+    _attachedMesh = next;
+    _attachedMesh?.addListener(_changed);
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _host.addListener(_changed);
+    _syncMeshListener();
     unawaited(_host.refresh());
     if (AppPlatform.isMacOS) {
       unawaited(_host.screenHost.refreshPermissions());
@@ -71,6 +83,16 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     _ticker = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_host.offer != null || _host.phones.any(_connected)) setState(() {});
     });
+  }
+
+  Future<void> _beginPairing() async {
+    if (_pairingBusy) return;
+    setState(() => _pairingBusy = true);
+    try {
+      await _host.beginPairing();
+    } finally {
+      if (mounted) setState(() => _pairingBusy = false);
+    }
   }
 
   bool _connected(PairedPhone phone) => _host.isConnected(phone.id);
@@ -86,15 +108,28 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
   }
 
   @override
+  void didUpdateWidget(MobileSettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.host, widget.host)) {
+      oldWidget.host.removeListener(_changed);
+      widget.host.addListener(_changed);
+    }
+    _syncMeshListener();
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _host.removeListener(_changed);
+    _attachedMesh?.removeListener(_changed);
+    _attachedMesh = null;
     _copiedTimer?.cancel();
     _ticker?.cancel();
     super.dispose();
   }
 
   void _changed() {
+    _syncMeshListener();
     if (mounted) setState(() {});
   }
 
@@ -210,6 +245,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
           children: _remoteScreenRows(l10n),
         ),
         SettingsGroup(title: l10n.mobilePair, children: [_pairing(context)]),
+        if (host.meshSettings case final mesh?) _meshGroup(context, mesh),
         SettingsGroup(
           title: l10n.mobilePhones,
           children: [
@@ -588,7 +624,10 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
                 label: l10n.mobilePairNewCode,
                 icon: Codicons.refresh,
                 secondary: true,
-                onPressed: () => unawaited(host.beginPairing()),
+                spinning: _pairingBusy,
+                onPressed: _pairingBusy
+                    ? null
+                    : () => unawaited(_beginPairing()),
               ),
               if (!expired)
                 IdeButton(
@@ -743,9 +782,8 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
             IdeActionButton(
               icon: Codicons.refresh,
               tooltip: l10n.mobileScreenRefreshPermissions,
-              onPressed: busy
-                  ? null
-                  : () => unawaited(screenHost.refreshVirtualDisplayStatus()),
+              spinning: busy,
+              onPressed: busy ? null : screenHost.refreshVirtualDisplayStatus,
             ),
           ],
         ),
@@ -793,10 +831,90 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
           IdeActionButton(
             icon: Codicons.refresh,
             tooltip: l10n.mobileScreenRefreshPermissions,
-            onPressed: () => unawaited(_host.screenHost.refreshPermissions()),
+            onPressed: _host.screenHost.refreshPermissions,
           ),
         ],
       ),
+    );
+  }
+
+  Widget _meshGroup(BuildContext context, MeshSettingsBridge mesh) {
+    final code = mesh.activePairingCode;
+    final entries = mesh.meshPolicyEntries;
+    return SettingsGroup(
+      title: 'Mesh Devices & Pairing (v3)',
+      description:
+          'Generate an 8-character pairing code for another computer or '
+          'revoke granted Mesh device permissions immediately.',
+      children: [
+        SettingsRow(
+          label: code == null ? 'Pairing code' : 'Code: $code',
+          description: code == null
+              ? '${mesh.connectedMeshPeerCount} Mesh peer(s) connected'
+              : 'Share this code with the other device to verify SAS pairing',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (code != null) ...[
+                IdeHover(
+                  message: 'Copy pairing code',
+                  child: IdeButton(
+                    label: 'Copy',
+                    icon: Codicons.copy,
+                    secondary: true,
+                    onPressed: () => _copy(code),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IdeButton(
+                  label: 'Clear',
+                  secondary: true,
+                  onPressed: mesh.clearPairingCode,
+                ),
+                const SizedBox(width: 6),
+              ],
+              IdeButton(
+                label: code == null ? 'Generate code' : 'New code',
+                icon: Codicons.key,
+                onPressed: () => unawaited(
+                  mesh.generatePairingCode().catchError((Object error) {
+                    appEvent('mesh', 'generatePairingCode failed: $error');
+                    return null;
+                  }),
+                ),
+              ),
+            ],
+          ),
+        ),
+        for (final entry in entries)
+          SettingsRow(
+            label: entry.peerId.length > 16
+                ? '${entry.peerId.substring(0, 8)}...${entry.peerId.substring(entry.peerId.length - 8)}'
+                : entry.peerId,
+            description: entry.revoked
+                ? 'Revoked'
+                : entry.capabilities.isEmpty
+                ? 'No active capabilities'
+                : entry.capabilities.join(', '),
+            trailing: entry.revoked
+                ? null
+                : IdeHover(
+                    message: 'Revoke access and disconnect active streams immediately',
+                    child: IdeButton(
+                      label: 'Revoke',
+                      icon: Codicons.circleSlash,
+                      secondary: true,
+                      onPressed: () => unawaited(
+                        mesh.revokeMeshPeer(entry.peerId).catchError((
+                          Object error,
+                        ) {
+                          appEvent('mesh', 'revokeMeshPeer failed: $error');
+                        }),
+                      ),
+                    ),
+                  ),
+          ),
+      ],
     );
   }
 

@@ -1,24 +1,33 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as paths;
+import 'package:baocode/chat/composer/composer_files.dart';
+import 'package:baocode/chat/composer/file_drop.dart';
 import 'package:baocode/workspace/islands.dart';
+import 'package:baocode/chat/widgets/hover_scroll_text.dart';
+import 'package:baocode/chat/widgets/inline_rename_field.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
-import 'package:baocode/chat/composer/session_model_picker.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/ide/ide_command_center.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_commands.dart' show ideUsesMacKeys;
 import 'package:baocode/ide/ide_list.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
 import 'package:baocode/main.dart';
+import 'package:baocode/orchestrator/orchestrator_host.dart';
+import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/search/search_palette.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/sidebar/sidebar.dart';
@@ -26,7 +35,9 @@ import 'package:baocode/sidebar/sidebar_times.dart';
 import 'package:baocode/theme/code_font.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/svg_icons.dart';
+import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/theme/workbench_theme.dart';
+import 'package:baocode/workspace/agent_title.dart' show AgentTitler;
 import 'package:baocode/workspace/chat_grid_view.dart';
 import 'package:baocode/workspace/chat_drag.dart';
 import 'package:baocode/workspace/editor_launcher.dart';
@@ -48,6 +59,36 @@ Future<Workspace> pumpApp(WidgetTester tester, {double width = 1400}) async {
 
 Finder inSidebar(Finder finder) =>
     find.descendant(of: find.byType(Sidebar), matching: finder);
+
+Future<void> dropAt(
+  Offset position,
+  List<ComposerFile> files, {
+  Offset? hover,
+}) async {
+  Future<Object?> send(String method, Offset at) => FileDrops.handle(
+    MethodCall(method, {
+      'x': at.dx,
+      'y': at.dy,
+      'files': [
+        for (final file in files)
+          {'path': file.path, 'directory': file.directory},
+      ],
+    }),
+  );
+  if (hover != null) expect(await send('dragUpdate', hover), isTrue);
+  expect(await send('drop', position), isTrue);
+}
+
+List<List<ComposerFile>> recordWindowDrops() {
+  final previous = FileDrops.unhandledDropOf(0);
+  addTearDown(() => FileDrops.setUnhandledDrop(0, previous));
+  final drops = <List<ComposerFile>>[];
+  FileDrops.setUnhandledDrop(0, (files) {
+    drops.add(files);
+    return true;
+  });
+  return drops;
+}
 
 String chatTitle(WidgetTester tester) =>
     tester.widget<ChatScreen>(find.byType(ChatScreen)).title;
@@ -93,6 +134,8 @@ Future<Workspace> pumpKept(
   WidgetTester tester,
   KeptCatalog catalog, {
   PreferenceStore? preferences,
+  AgentTitler? titler,
+  Future<List<Map<String, Object?>>> Function(SessionRecord)? readHistory,
 }) async {
   tester.view.physicalSize = const Size(1400, 900);
   tester.view.devicePixelRatio = 1;
@@ -104,10 +147,18 @@ Future<Workspace> pumpKept(
     icon: Icons.auto_awesome_rounded,
     description: '',
     catalog: catalog,
-    create: (context) =>
-        ClaudeCodeKernel(claude, context, start: MockClaudeCodeTransport.start),
+    create: (context) => ClaudeCodeKernel(
+      claude,
+      context,
+      start: MockClaudeCodeTransport.start,
+      readHistory: readHistory,
+    ),
   );
-  final workspace = Workspace(kernels: [claude], preferences: preferences);
+  final workspace = Workspace(
+    kernels: [claude],
+    preferences: preferences,
+    titler: titler,
+  );
   await tester.pumpWidget(BaoCodeApp(workspace: workspace));
   await tester.runAsync(workspace.load);
   await tester.pump();
@@ -179,75 +230,370 @@ Future<void> runUntilQuestion(WidgetTester tester, ChatSession session) async {
 }
 
 void main() {
-  testWidgets('history rows show their kernel logo and name', (tester) async {
-    await pumpApp(tester);
-
-    for (final (title, label, asset) in const [
-      (
-        'Optimize virtual list scrolling',
-        'Claude Code',
-        'assets/model_icons/claudecode.svg',
-      ),
-      (
-        'Rewrite the agents quickstart',
-        'Codex',
-        'assets/provider_logos/codex.svg',
-      ),
-    ]) {
-      final row = find.ancestor(
-        of: inSidebar(find.text(title)),
-        matching: find.byType(IdeListRow),
-      );
-      final tooltip = find.descendant(of: row, matching: find.byTooltip(label));
-      final logo = tester.widget<SvgPicture>(
-        find.descendant(of: tooltip, matching: find.byType(SvgPicture)),
-      );
-      expect((logo.bytesLoader as SvgAssetLoader).assetName, asset);
-    }
-  });
-
-  testWidgets('switches between Codex and Claude chats from the sidebar', (
+  testWidgets('folder tree places a workspace beside its member project', (
     tester,
   ) async {
-    final workspace = await pumpApp(tester);
-    final codex = threadNamed(workspace, 'Rewrite the agents quickstart');
-    final claude = threadNamed(workspace, 'Rate limit per API key');
-    final defaultModel = workspace.newAgentModel;
-    final picker = find.byType(SessionModelPicker);
-    ChatSession? shownSession() =>
-        tester.widget<ChatScreen>(find.byType(ChatScreen)).session;
-
-    await clickChat(tester, codex.title);
+    final parent = paths.absolute('work', 'alpha');
+    final member = paths.join(parent, 'client');
+    final other = paths.absolute('work', 'beta');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a', member, 1), kept('b', other, 2)]),
+      preferences: MemoryPreferenceStore({
+        'workspaces': [
+          {
+            'id': 'single',
+            'name': 'Client workspace',
+            'path': paths.absolute('storage', 'single'),
+            'folders': [member],
+          },
+          {
+            'id': 'multi',
+            'name': 'Combined workspace',
+            'path': paths.absolute('storage', 'multi'),
+            'folders': [member, other],
+          },
+        ],
+      }),
+    );
+    workspace.sidebarGrouping = 'folders';
     await tester.pump();
-    expect(chatTitle(tester), codex.title);
-    expect(shownSession(), same(codex.session));
-    expect(codex.session.models?.selected.id, 'gpt-5.5-codex');
-    expect(find.textContaining('GPT-5.5 Codex'), findsOneWidget);
-
-    await tester.tap(picker);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('GPT-5.5 mini'));
-    await tester.pumpAndSettle();
-    expect(codex.session.models?.selected.id, 'gpt-5.5-mini');
-    expect(workspace.newAgentModel, defaultModel);
-
-    await clickChat(tester, claude.title);
+    Finder label(String name) => inSidebar(find.text(name));
+    expect(label('Client workspace'), findsOneWidget);
+    expect(label('client'), findsOneWidget);
+    expect(label('alpha'), findsOneWidget);
+    await tester.tap(label('alpha'));
     await tester.pump();
-    expect(chatTitle(tester), claude.title);
-    expect(shownSession(), same(claude.session));
-    expect(find.textContaining('GPT-5.5'), findsNothing);
-
-    await tester.tap(picker);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Haiku 4.5'));
-    await tester.pumpAndSettle();
-    expect(claude.session.models?.selected.id, 'haiku');
-
-    await clickChat(tester, codex.title);
+    expect(label('Client workspace'), findsNothing);
+    expect(label('client'), findsNothing);
+    expect(label('Combined workspace'), findsOneWidget);
+    expect(label('beta'), findsOneWidget);
+    await tester.tap(label('alpha'));
     await tester.pump();
-    expect(chatTitle(tester), codex.title);
-    expect(shownSession(), same(codex.session));
-    expect(find.textContaining('GPT-5.5 mini'), findsOneWidget);
+    expect(label('Client workspace'), findsOneWidget);
+    expect(label('Chat a'), findsOneWidget);
+  });
+
+  testWidgets('folder tree folds paths and retains nested project chats', (
+    tester,
+  ) async {
+    final root = paths.absolute('work', 'alpha');
+    final client = paths.join(root, 'client');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a', paths.join(client, 'one'), 1),
+        kept('b', paths.join(client, 'two'), 2),
+        kept('c', client, 3),
+        kept('d', paths.join(root, 'server'), 4),
+        kept('e', paths.absolute('work', 'beta'), 5),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    await tester.pump();
+    Finder label(String text) => inSidebar(find.text(text));
+    expect(label('alpha'), findsOneWidget);
+    expect(label('client'), findsOneWidget);
+    expect(
+      tester.getTopLeft(label('one')).dx,
+      greaterThan(tester.getTopLeft(label('client')).dx),
+    );
+    await tester.tap(label('client'));
+    await tester.pump();
+    expect(label('two'), findsNothing);
+    expect(label('server'), findsOneWidget);
+    await tester.tap(label('alpha'));
+    await tester.pump();
+    expect(label('client'), findsNothing);
+    expect(label('beta'), findsOneWidget);
+    await tester.tap(label('alpha'));
+    await tester.pump();
+    expect(label('one'), findsNothing);
+    await tester.tap(label('client'));
+    await tester.pump();
+    expect(label('Chat a'), findsOneWidget);
+    workspace.sidebarGrouping = 'project';
+    await tester.pump();
+    expect(label('alpha'), findsNothing);
+    expect(label('two'), findsOneWidget);
+  });
+
+  testWidgets('folder tree filters visibleThreads when parent folder folds', (
+    tester,
+  ) async {
+    final root = paths.absolute('work', 'alpha');
+    final client = paths.join(root, 'client');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a', paths.join(client, 'one'), 1),
+        kept('b', paths.join(client, 'two'), 2),
+        kept('c', paths.absolute('work', 'beta'), 3),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    await tester.pump();
+    List<String?> visibleIds() => tester
+        .widget<Sidebar>(find.byType(Sidebar))
+        .link!
+        .visibleThreads!
+        .map((thread) => thread.record?.id)
+        .toList();
+    expect(visibleIds(), containsAll(['a', 'b', 'c']));
+    await tester.tap(inSidebar(find.text('client')));
+    await tester.pump();
+    expect(visibleIds(), isNot(contains('a')));
+    expect(visibleIds(), isNot(contains('b')));
+    expect(visibleIds(), contains('c'));
+    await tester.tap(inSidebar(find.text('client')));
+    await tester.pump();
+    expect(visibleIds(), containsAll(['a', 'b', 'c']));
+    await tester.tap(inSidebar(find.text('work')));
+    await tester.pump();
+    expect(visibleIds(), isNot(contains('a')));
+    expect(visibleIds(), isNot(contains('b')));
+    expect(visibleIds(), isNot(contains('c')));
+    await tester.tap(inSidebar(find.text('work')));
+    await tester.pump();
+    expect(visibleIds(), containsAll(['a', 'b', 'c']));
+  });
+
+  testWidgets(
+    'folder tree header aggregates counts, statuses, located highlight, '
+    'hover feedback, and path tooltip',
+    (tester) async {
+      final root = paths.absolute('work', 'alpha');
+      final one = paths.join(root, 'one');
+      final two = paths.join(root, 'two');
+      final other = paths.absolute('work', 'beta');
+      final workspace = await pumpKept(
+        tester,
+        KeptCatalog([
+          kept('a', one, 1),
+          kept('b', one, 2),
+          kept('c', two, 3),
+          kept('d', other, 4),
+        ]),
+      );
+      workspace.sidebarGrouping = 'folders';
+      workspace.select(keptThread(workspace, 'b'));
+      await tester.pumpAndSettle();
+
+      final alphaLabel = inSidebar(find.text('alpha'));
+      final alphaSurface = find.ancestor(
+        of: alphaLabel,
+        matching: find.byType(OpticalControlSurface),
+      );
+      expect(
+        tester.widget<OpticalControlSurface>(alphaSurface).enabled,
+        isTrue,
+      );
+
+      // Hover feedback + full path tooltip.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(alphaLabel));
+      await tester.pump(ideHoverDelay + const Duration(milliseconds: 150));
+      expect(
+        tester.widget<OpticalControlSurface>(alphaSurface).hovered,
+        isTrue,
+      );
+      expect(find.text(root), findsOneWidget);
+      await mouse.removePointer();
+      await tester.pump();
+
+      // Start a descendant running and fold alpha.
+      final threadC = keptThread(workspace, 'c');
+      threadC.session.send(const ComposerMessage(text: 'working'));
+      await tester.pump();
+      expect(threadC.shownStatus, ThreadStatus.running);
+      await tester.tap(alphaLabel);
+      await tester.pump();
+
+      final alphaHeader = find.ancestor(
+        of: alphaLabel,
+        matching: find.byType(OpticalControlSurface),
+      );
+      expect(
+        find.descendant(of: alphaHeader, matching: find.text('3')),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<OpticalControlSurface>(alphaHeader).selected,
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: alphaHeader,
+          matching: find.byType(StatusIndicator),
+        ),
+        findsOneWidget,
+      );
+      threadC.session.stop();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets('folder tree aligns selection slide with indented rows', (
+    tester,
+  ) async {
+    final root = paths.absolute('work', 'alpha');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a', paths.join(root, 'one'), 1),
+        kept('b', paths.join(root, 'two'), 2),
+        kept('c', paths.absolute('work', 'beta'), 3),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    await tester.pumpAndSettle();
+
+    Finder rowOf(String title) => find.ancestor(
+      of: inSidebar(find.text(title)),
+      matching: find.byType(IdeListRow),
+    );
+    final slideFill = inSidebar(
+      find.byKey(const ValueKey('sidebar.selectionSlide.fill')),
+    );
+
+    await tester.tap(inSidebar(find.text('Chat a')));
+    await tester.pumpAndSettle();
+    final rectA = tester.getRect(rowOf('Chat a'));
+    final rectC = tester.getRect(rowOf('Chat c'));
+    expect(rectA.left, greaterThan(rectC.left));
+
+    // Slide from indented Chat a to outer Chat c starts aligned with Chat a.
+    await tester.tap(inSidebar(find.text('Chat c')));
+    await tester.pump();
+    final slideRect = tester.getRect(slideFill);
+    expect(slideRect.left, closeTo(rectA.left, 0.5));
+    expect(slideRect.right, closeTo(rectA.right, 0.5));
+
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final midRect = tester.getRect(slideFill);
+    expect(midRect.left, lessThan(slideRect.left - 0.5));
+    expect(midRect.left, greaterThan(rectC.left + 0.5));
+
+    await tester.pumpAndSettle();
+    expect(slideFill, findsNothing);
+  });
+
+  testWidgets('folder tree normalizes Windows separators and drive casing', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a', r'c:/work/alpha/one', 1),
+        kept('b', r'C:\work\alpha\two', 2),
+        kept('c', r'c:\work/beta', 3),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    await tester.pump();
+
+    Finder label(String text) => inSidebar(find.text(text));
+    expect(label('alpha'), findsOneWidget);
+    expect(label('one'), findsOneWidget);
+    expect(label(Project.at(r'C:\work\alpha\two').name), findsOneWidget);
+    expect(label('beta'), findsOneWidget);
+    double left(String name) => tester.getTopLeft(label(name)).dx;
+    expect(left('alpha'), left('beta'));
+    expect(left('one'), greaterThan(left('alpha')));
+    expect(
+      tester.widget<Text>(label('alpha')).style,
+      tester.widget<Text>(label('beta')).style,
+    );
+
+    await tester.tap(label('alpha'));
+    await tester.pump();
+    expect(left('alpha'), left('beta'));
+    expect(label('one'), findsNothing);
+    expect(label(Project.at(r'C:\work\alpha\two').name), findsNothing);
+    expect(label('beta'), findsOneWidget);
+    expect(
+      workspace.isCollapsed(Workspace.folderGroup(r'c:/work/alpha/')),
+      isTrue,
+    );
+    expect(
+      workspace.isCollapsed(Workspace.folderGroup(r'C:\work\alpha')),
+      isTrue,
+    );
+  });
+
+  testWidgets('folder tree aggregates child project summary on parent project '
+      'fold', (tester) async {
+    final parent = paths.absolute('work', 'alpha');
+    final child = paths.join(parent, 'client');
+    final other = paths.absolute('work', 'beta');
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('own', parent, 1),
+        kept('c1', child, 2),
+        kept('c2', child, 3),
+        kept('b', other, 4),
+      ]),
+    );
+    workspace.sidebarGrouping = 'folders';
+    // Current session lives inside the nested child project.
+    workspace.select(keptThread(workspace, 'c1'));
+    await tester.pumpAndSettle();
+
+    // Start another descendant thread running.
+    final threadC2 = keptThread(workspace, 'c2');
+    threadC2.session.send(const ComposerMessage(text: 'working'));
+    await tester.pump();
+    expect(threadC2.shownStatus, ThreadStatus.running);
+
+    final parentLabel = inSidebar(find.text('alpha'));
+    await tester.tap(parentLabel);
+    await tester.pump();
+
+    expect(inSidebar(find.text('client')), findsNothing);
+    expect(inSidebar(find.text('Chat own')), findsNothing);
+    expect(inSidebar(find.text('Chat c1')), findsNothing);
+    final parentHeader = find.ancestor(
+      of: parentLabel,
+      matching: find.byType(OpticalControlSurface),
+    );
+    // Count includes own (1) + child project (2) = 3.
+    expect(
+      find.descendant(of: parentHeader, matching: find.text('3')),
+      findsOneWidget,
+    );
+    expect(tester.widget<OpticalControlSurface>(parentHeader).selected, isTrue);
+    expect(
+      find.descendant(of: parentHeader, matching: find.byType(StatusIndicator)),
+      findsOneWidget,
+    );
+
+    threadC2.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('prunes stale folder collapsed keys on refresh', (tester) async {
+    final keepRoot = paths.absolute('work', 'alpha');
+    final keepMember = paths.join(keepRoot, 'one');
+    final keepSibling = paths.join(keepRoot, 'two');
+    final staleFolder = Workspace.folderGroup(paths.absolute('work', 'gone'));
+    final legacyWindows = 'folder:c:/work/alpha';
+    final keepFolder = Workspace.folderGroup(keepRoot);
+    final store = MemoryPreferenceStore({
+      'sidebar': {
+        'collapsed': [keepFolder, staleFolder, legacyWindows],
+      },
+    });
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a', keepMember, 1), kept('b', keepSibling, 2)]),
+      preferences: store,
+    );
+    expect(workspace.isCollapsed(keepFolder), isTrue);
+    expect(workspace.isCollapsed(staleFolder), isFalse);
+    expect(workspace.isCollapsed(legacyWindows), isFalse);
   });
 
   testWidgets('lists agents by project and opens the one clicked', (
@@ -278,6 +624,364 @@ void main() {
       findsNothing,
     );
     expect(inSidebar(find.text('3')), findsOneWidget);
+  });
+
+  testWidgets('New Chat takes a folder only when it opens a local project', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(tester, KeptCatalog([]));
+    final drops = recordWindowDrops();
+    final folder = ComposerFile(paths.absolute('drop-first'), directory: true);
+    Offset button() => tester.getCenter(inSidebar(find.text('New Chat')));
+
+    await dropAt(button(), [folder]);
+    await tester.pump();
+    expect(workspace.projects.single.path, folder.path);
+    expect(workspace.threads, isEmpty);
+    expect(drops, isEmpty);
+
+    final other = ComposerFile(paths.absolute('drop-other'), directory: true);
+    await dropAt(button(), [other]);
+    expect(drops, [
+      [other],
+    ]);
+    expect(workspace.projects.single.path, folder.path);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+    'the project list adds distinct folders without switching chats',
+    (tester) async {
+      final workspace = await pumpApp(tester);
+      final drops = recordWindowDrops();
+      final current = workspace.selected;
+      final threads = workspace.threads;
+      final before = workspace.projects.map((project) => project.path);
+      final a = paths.absolute('drop-a');
+      final b = paths.absolute('drop-b');
+
+      await dropAt(tester.getCenter(inSidebar(find.text('baocode'))), [
+        ComposerFile(paths.join(a, 'child', '..'), directory: true),
+        ComposerFile(b, directory: true),
+        ComposerFile(a, directory: true),
+      ]);
+      await tester.pump();
+      await dropAt(tester.getCenter(inSidebar(find.text('drop-a'))), [
+        ComposerFile(paths.join(a, '.'), directory: true),
+      ]);
+      await tester.pump();
+
+      expect(
+        workspace.projects.map((project) => project.path),
+        unorderedEquals([...before, a, b]),
+      );
+      expect(inSidebar(find.text('drop-a')), findsOneWidget);
+      expect(inSidebar(find.text('drop-b')), findsOneWidget);
+      expect(drops, isEmpty);
+      expect(workspace.threads, threads);
+      expect(workspace.current, same(current));
+      expect(workspace.layout, WorkspaceLayout.chat);
+      expect(chatTitle(tester), current.title);
+    },
+  );
+
+  testWidgets('project rows forward only files to the window in drop order', (
+    tester,
+  ) async {
+    final workspace = await pumpApp(tester);
+    final drops = recordWindowDrops();
+    final before = workspace.projects.map((project) => project.path);
+    final first = ComposerFile(paths.absolute('first.txt'));
+    final second = ComposerFile(paths.absolute('second.txt'));
+    final folder = ComposerFile(paths.absolute('drop-mixed'), directory: true);
+    Offset row() => tester.getCenter(inSidebar(find.text('baocode')));
+
+    await dropAt(row(), [first, folder, second]);
+    await tester.pump();
+    expect(
+      workspace.projects.map((project) => project.path),
+      unorderedEquals([...before, folder.path]),
+    );
+    expect(drops, [
+      [first, second],
+    ]);
+    final projects = workspace.projects;
+    await dropAt(row(), [second]);
+    await tester.pump();
+    expect(drops, [
+      [first, second],
+      [second],
+    ]);
+    expect(workspace.projects, projects);
+  });
+
+  testWidgets('only the project list takes folders, including blank space', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+    );
+    final drops = recordWindowDrops();
+    final folder = ComposerFile(paths.absolute('drop-blank'), directory: true);
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+    await dropAt(list.bottomCenter - const Offset(0, 24), [folder]);
+    await tester.pump();
+    expect(inSidebar(find.text('drop-blank')), findsOneWidget);
+    expect(drops, isEmpty);
+
+    final projects = workspace.projects;
+    final outside = ComposerFile(
+      paths.absolute('drop-outside'),
+      directory: true,
+    );
+    // The last drag update was over the list, but release is outside it.
+    await dropAt(
+      tester.getCenter(inSidebar(find.bySemanticsLabel('By project'))),
+      [outside],
+      hover: tester.getCenter(inSidebar(find.text('drop-blank'))),
+    );
+    await tester.pump();
+    expect(drops, [
+      [outside],
+    ]);
+
+    workspace.sidebarGrouping = SidebarGrouping.time.name;
+    await tester.pump();
+    await dropAt(list.center, [outside]);
+    expect(drops, [
+      [outside],
+      [outside],
+    ]);
+    expect(workspace.projects, projects);
+
+    workspace.sidebarGrouping = SidebarGrouping.folders.name;
+    await tester.pump();
+    await dropAt(list.center, [outside]);
+    await tester.pump();
+    expect(
+      workspace.projects.map((project) => project.path),
+      contains(outside.path),
+    );
+    expect(drops, hasLength(2));
+  });
+
+  testWidgets('dropping a hidden project restores it; hiding skips it', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1), kept('b1', '/work/b', 2)]),
+    );
+    final drops = recordWindowDrops();
+    final a = workspace.projects.firstWhere((p) => p.path == '/work/a');
+    final b = workspace.projects.firstWhere((p) => p.path == '/work/b');
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+
+    workspace.hideProject(a);
+    await tester.pump();
+    expect(inSidebar(find.text('a')), findsNothing);
+
+    await dropAt(list.center, [const ComposerFile('/work/a', directory: true)]);
+    await tester.pump();
+    expect(workspace.isHidden(a), isFalse);
+    expect(inSidebar(find.text('a')), findsOneWidget);
+    expect(drops, isEmpty);
+
+    // While a project is in its delayed-hide window, dropping it is skipped.
+    final cancel = workspace.hideProjectLater(b);
+    await tester.pump();
+    expect(workspace.isHidden(b), isTrue);
+    await dropAt(list.center, [const ComposerFile('/work/b', directory: true)]);
+    await tester.pump();
+    expect(workspace.isHidden(b), isTrue);
+    expect(inSidebar(find.text('b')), findsNothing);
+    cancel();
+    await tester.pump();
+    expect(workspace.isHidden(b), isFalse);
+  });
+
+  testWidgets('dropping multiple new folders preserves drop order and drive', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+    );
+    final first = paths.absolute('drop-first-order');
+    final second = paths.absolute('drop-second-order');
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+
+    await dropAt(list.center, [
+      ComposerFile(first, directory: true),
+      ComposerFile(second, directory: true),
+      ComposerFile(first, directory: true),
+    ]);
+    await tester.pump();
+
+    final projectPaths = workspace.projects.map((p) => p.path).toList();
+    expect(projectPaths.take(2), [first, second]);
+
+    workspace.addProjectFolders([r'c:\work\win-proj']);
+    expect(workspace.projects.first.path, r'C:\work\win-proj');
+  });
+
+  testWidgets('dropping an app folder neither lists nor persists it', (
+    tester,
+  ) async {
+    final store = MemoryPreferenceStore();
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+      preferences: store,
+    );
+    final appRoot = paths.absolute('app-internal-root');
+    final botDir = paths.join(appRoot, 'bots', 'helper');
+    workspace.appFolderRoot = appRoot;
+    final drops = recordWindowDrops();
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+
+    await dropAt(list.center, [
+      ComposerFile(appRoot, directory: true),
+      ComposerFile(botDir, directory: true),
+    ]);
+    await tester.pump();
+
+    expect(
+      workspace.projects.map((p) => p.path),
+      isNot(anyOf(contains(appRoot), contains(botDir))),
+    );
+    final sidebar = store.preferences['sidebar'] as Map<String, Object?>?;
+    final folders = (sidebar?['folders'] as List<Object?>?) ?? const [];
+    expect(folders, isNot(anyOf(contains(appRoot), contains(botDir))));
+    expect(drops, isEmpty);
+  });
+
+  testWidgets('SSH host view forwards dropped local folders to the window', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+    );
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+    workspace.addSshHost('devbox');
+    workspace.sidebarHost = 'devbox';
+    await tester.pump();
+    expect(workspace.listsHost(null), isFalse);
+    expect(inSidebar(find.byType(FileDropRegion)), findsNothing);
+
+    final drops = recordWindowDrops();
+    final folder = ComposerFile(paths.absolute('drop-remote'), directory: true);
+    final before = workspace.projects.map((p) => p.path).toList();
+
+    await dropAt(list.center, [folder]);
+    await tester.pump();
+
+    expect(drops, [
+      [folder],
+    ]);
+    expect(workspace.projects.map((p) => p.path).toList(), before);
+  });
+
+  testWidgets('enabled New Chat folder drop overlay lets taps pass through', (
+    tester,
+  ) async {
+    const windowChannel = MethodChannel('baocode/window');
+    var picked = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(windowChannel, (call) async {
+          if (call.method == 'pickDirectory') {
+            picked++;
+            return null;
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(windowChannel, null),
+    );
+
+    final empty = await pumpKept(tester, KeptCatalog([]));
+    expect(empty.sidebarProjectsHere, isEmpty);
+    expect(inSidebar(find.byType(FileDropRegion)), findsWidgets);
+
+    await tester.tap(inSidebar(find.text('New Chat')));
+    await tester.pump();
+    expect(picked, 1);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+    'enabled list folder drop overlay lets project taps pass through',
+    (tester) async {
+      await pumpKept(
+        tester,
+        KeptCatalog([kept('a1', '/work/a', 1), kept('b1', '/work/b', 2)]),
+      );
+      expect(inSidebar(find.byType(FileDropRegion)), findsOneWidget);
+      expect(inSidebar(find.text('Chat a1')), findsOneWidget);
+
+      await tester.tap(inSidebar(find.text('a')));
+      await tester.pump();
+      expect(inSidebar(find.text('Chat a1')), findsNothing);
+
+      await tester.tap(inSidebar(find.text('a')));
+      await tester.pump();
+      expect(inSidebar(find.text('Chat a1')), findsOneWidget);
+    },
+  );
+
+  testWidgets('folder drop highlight shows on drag over and clears on exit', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/work/a', 1)]),
+    );
+    final list = tester.getRect(inSidebar(find.byType(ListView)));
+    final folder = ComposerFile(paths.absolute('drop-hover'), directory: true);
+    Finder dropHighlight() => inSidebar(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).border is Border &&
+            (widget.decoration as BoxDecoration).color != null,
+      ),
+    );
+    final baseCount = tester.widgetList(dropHighlight()).length;
+
+    await FileDrops.handle(
+      MethodCall('dragUpdate', {
+        'x': list.center.dx,
+        'y': list.center.dy,
+        'files': [
+          {'path': folder.path, 'directory': true},
+        ],
+      }),
+    );
+    await tester.pump();
+    expect(tester.widgetList(dropHighlight()).length, baseCount + 1);
+
+    await FileDrops.handle(const MethodCall('dragExit'));
+    await tester.pump();
+    expect(tester.widgetList(dropHighlight()).length, baseCount);
+
+    // Highlight also clears when the target becomes disabled mid-drag.
+    await FileDrops.handle(
+      MethodCall('dragUpdate', {
+        'x': list.center.dx,
+        'y': list.center.dy,
+        'files': [
+          {'path': folder.path, 'directory': true},
+        ],
+      }),
+    );
+    await tester.pump();
+    expect(tester.widgetList(dropHighlight()).length, baseCount + 1);
+
+    workspace.sidebarGrouping = SidebarGrouping.time.name;
+    await tester.pump();
+    expect(tester.widgetList(dropHighlight()).length, baseCount);
   });
 
   testWidgets('typed in the focused list, speed search finds a project; '
@@ -440,7 +1144,7 @@ void main() {
     expect(dot(), findsNothing);
 
     // Grouped by status, it is at the top.
-    await tester.tap(inSidebar(find.text('By project')));
+    await tester.tap(inSidebar(find.bySemanticsLabel('By project')));
     await tester.pump();
     await tester.tap(find.text('Status'));
     await tester.pump(const Duration(milliseconds: 200));
@@ -479,7 +1183,7 @@ void main() {
     threadNamed(workspace, 'Rate limit per API key').updatedAt = now;
     threadNamed(workspace, 'Migrate auth middleware to JWT').updatedAt =
         DateTime(now.year, now.month, now.day - 1, 12);
-    await tester.tap(inSidebar(find.text('By project')));
+    await tester.tap(inSidebar(find.bySemanticsLabel('By project')));
     await tester.pump();
     await tester.tap(find.text('Date'));
     await tester.pump(const Duration(milliseconds: 200));
@@ -487,7 +1191,12 @@ void main() {
       expect(inSidebar(find.text(label)), findsOneWidget);
     }
 
-    await tester.tap(inSidebar(find.text('Search')));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(IdeCommandCenter),
+        matching: find.text('Search'),
+      ),
+    );
     await tester.pumpAndSettle();
     final palette = find.byType(SearchPalette);
     Finder inPalette(Finder finder) =>
@@ -786,6 +1495,8 @@ void main() {
     final workspace = await pumpApp(tester);
     final thread = threadNamed(workspace, 'Rate limit per API key');
     Finder row() => inSidebar(find.textContaining(thread.title));
+    // No kernel mark on the rows.
+    expect(inSidebar(find.byIcon(thread.kernel.icon)), findsNothing);
 
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     addTearDown(mouse.removePointer);
@@ -1052,7 +1763,7 @@ void main() {
   testWidgets('its icon buttons have the workbench hover, with the key that '
       'does the same', (tester) async {
     await pumpApp(tester);
-    final button = inSidebar(find.bySemanticsLabel('Hide sidebar'));
+    final button = find.bySemanticsLabel('Hide sidebar');
     expect(button, findsOneWidget);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     addTearDown(mouse.removePointer);
@@ -1508,6 +2219,246 @@ void main() {
     }
   });
 
+  /// The mark on [title]'s row.
+  ThreadStatus statusOf(WidgetTester tester, String title) => tester
+      .widget<StatusIndicator>(
+        find.descendant(
+          of: find.ancestor(
+            of: inSidebar(find.text(title)),
+            matching: find.byType(IdeListRow),
+          ),
+          matching: find.byType(StatusIndicator),
+        ),
+      )
+      .status;
+
+  /// The tree connector on the row of [text]; none without one.
+  SidebarAsideLine? lineAt(WidgetTester tester, String text) => tester
+      .widgetList<CustomPaint>(
+        find.ancestor(
+          of: inSidebar(find.text(text)),
+          matching: find.byType(CustomPaint),
+        ),
+      )
+      .map((paint) => paint.foregroundPainter)
+      .whereType<SidebarAsideTreeLinePainter>()
+      .firstOrNull
+      ?.line;
+
+  testWidgets('a conversation an agent started is listed under the one that '
+      'did: waiting on the user told on the parent folded, on its own where '
+      'the parent is not listed, archived with it', (tester) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('boss', '/tmp/a', 1),
+        kept('kid', '/tmp/b', 2),
+        kept('other', '/tmp/b', 3),
+      ]),
+    );
+    final boss = keptThread(workspace, 'boss');
+    final kid = keptThread(workspace, 'kid');
+    // Its title, with its project's where it is not its parent's.
+    final kidRow = inSidebar(find.textContaining('Chat kid'));
+    double left(String title) =>
+        tester.getTopLeft(inSidebar(find.textContaining(title))).dx;
+    // The mock gives the session it runs an id of its own: attached once
+    // that is known.
+    kid.session.send(const ComposerMessage(text: 'go'));
+    await tester.pump();
+    workspace.attachChild(kid, boss);
+    await tester.pump();
+    expect(left('Chat kid'), greaterThan(left('Chat boss')));
+    expect(lineAt(tester, 'Chat boss'), isNull);
+
+    await runUntilQuestion(tester, kid.session);
+    expect(statusOf(tester, 'Chat boss'), ThreadStatus.idle);
+    workspace.toggleAsidesFolded(boss);
+    await tester.pump();
+    expect(kidRow, findsNothing);
+    expect(statusOf(tester, 'Chat boss'), ThreadStatus.needsInput);
+    workspace.toggleAsidesFolded(boss);
+    kid.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+
+    // Both archived, together there.
+    workspace.setArchived(boss, true);
+    workspace.showArchived = true;
+    await tester.pump();
+    expect(kid.archived, isTrue);
+    expect(left('Chat kid'), greaterThan(left('Chat boss')));
+    expect(tester.getTopLeft(kidRow).dy, greaterThan(top(tester, 'Chat boss')));
+
+    // The parent in the archive alone: on its own among the others.
+    workspace.setArchived(kid, false);
+    await tester.pump();
+    expect(left('Chat kid'), left('Chat other'));
+
+    workspace.setArchived(boss, false);
+    await tester.pump();
+    expect(left('Chat kid'), greaterThan(left('Chat boss')));
+
+    // The parent's project off the sidebar: on its own again.
+    workspace.hideProject(boss.project);
+    await tester.pump();
+    expect(inSidebar(find.text('Chat boss')), findsNothing);
+    expect(left('Chat kid'), left('Chat other'));
+  });
+
+  testWidgets('a conversation lists its five most recent asides, the last '
+      'active first, the rest on asking; kept between runs', (tester) async {
+    final store = MemoryPreferenceStore();
+    final catalog = KeptCatalog([
+      for (var i = 1; i <= 9; i++) kept('a$i', '/tmp/a', i),
+    ]);
+    var workspace = await pumpKept(tester, catalog, preferences: store);
+    // Started in another order than they were last active in.
+    for (final i in [4, 8, 2, 6, 9, 3, 7, 5]) {
+      workspace.attachChild(
+        keptThread(workspace, 'a$i'),
+        keptThread(workspace, 'a1'),
+      );
+    }
+    await tester.pump();
+    List<String> listed() => [
+      for (final thread
+          in tester.widget<Sidebar>(find.byType(Sidebar)).link!.visibleThreads!)
+        ?thread.record?.id,
+    ];
+    const recent = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
+    final group = Workspace.asidesGroup('a1');
+    expect(listed(), recent);
+    for (var i = 1; i < 6; i++) {
+      expect(
+        top(tester, 'Chat a$i'),
+        lessThan(top(tester, 'Chat a${i + 1}')),
+        reason: '$i',
+      );
+    }
+    expect(inSidebar(find.text('Chat a7')), findsNothing);
+    expect(lineAt(tester, 'Chat a6'), SidebarAsideLine.last);
+
+    // The toggle stays after the five.
+    final toggle = top(tester, 'Show more (3)');
+    expect(toggle, greaterThan(top(tester, 'Chat a6')));
+    expect(lineAt(tester, 'Show more (3)'), isNull);
+    expect(
+      tester.getTopLeft(inSidebar(find.text('Show more (3)'))).dx,
+      greaterThan(tester.getTopLeft(inSidebar(find.text('Chat a1'))).dx),
+    );
+    await tester.tap(inSidebar(find.text('Show more (3)')));
+    await tester.pump();
+    expect(workspace.isExpanded(group), isTrue);
+    expect(listed(), [...recent, 'a7', 'a8', 'a9']);
+    expect(top(tester, 'Show less'), toggle);
+    expect(top(tester, 'Chat a7'), greaterThan(toggle));
+    // The trunk runs on through the toggle.
+    expect(lineAt(tester, 'Chat a6'), SidebarAsideLine.middle);
+    expect(lineAt(tester, 'Show less'), SidebarAsideLine.through);
+    expect(lineAt(tester, 'Chat a9'), SidebarAsideLine.last);
+
+    // The next run.
+    await tester.pumpWidget(const SizedBox());
+    workspace = await pumpKept(tester, catalog, preferences: store);
+    expect(workspace.isExpanded(group), isTrue);
+    expect(inSidebar(find.text('Chat a9')), findsOneWidget);
+    await tester.tap(inSidebar(find.text('Show less')));
+    await tester.pump();
+    expect(workspace.isExpanded(group), isFalse);
+    expect(listed(), recent);
+
+    // The open one shows wherever it is.
+    workspace.select(keptThread(workspace, 'a8'));
+    await tester.pump();
+    expect(listed(), [...recent, 'a8']);
+    expect(inSidebar(find.text('Show more (2)')), findsOneWidget);
+    expect(lineAt(tester, 'Show more (2)'), SidebarAsideLine.through);
+    workspace.select(keptThread(workspace, 'a1'));
+    await tester.pump();
+
+    // Folded, there is nothing to ask for.
+    workspace.toggleAsidesFolded(keptThread(workspace, 'a1'));
+    await tester.pump();
+    expect(listed(), ['a1']);
+    expect(inSidebar(find.textContaining('Show more')), findsNothing);
+  });
+
+  testWidgets('a conversation past its project\'s five most recent stays '
+      'listed while an aside of its is open or at work', (tester) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        for (var i = 1; i <= 7; i++) kept('a$i', '/tmp/a', i),
+        kept('kid', '/tmp/a', 60),
+      ]),
+    );
+    final kid = keptThread(workspace, 'kid');
+    workspace.attachChild(kid, keptThread(workspace, 'a7'));
+    await tester.pump();
+    expect(inSidebar(find.text('Chat a7')), findsNothing);
+    expect(inSidebar(find.text('Chat kid')), findsNothing);
+
+    workspace.select(kid);
+    await tester.pump();
+    expect(inSidebar(find.text('Chat a7')), findsOneWidget);
+    expect(inSidebar(find.text('Chat kid')), findsOneWidget);
+    workspace.select(keptThread(workspace, 'a1'));
+    await tester.pump();
+    expect(inSidebar(find.text('Chat a7')), findsNothing);
+
+    kid.session.send(const ComposerMessage(text: 'go'));
+    await tester.pump();
+    // Attached anew: the mock gave its session an id of its own.
+    workspace.attachChild(kid, keptThread(workspace, 'a7'));
+    await tester.pump();
+    expect(inSidebar(find.text('Chat a7')), findsOneWidget);
+    expect(inSidebar(find.text('Chat kid')), findsOneWidget);
+    kid.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('the asides\' toggle scrolls with its project in a capped '
+      'section', (tester) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        for (var i = 1; i <= 9; i++) kept('a$i', '/tmp/a', i),
+        kept('z1', '/tmp/z', 30),
+      ]),
+    );
+    for (var i = 2; i <= 9; i++) {
+      workspace.attachChild(
+        keptThread(workspace, 'a$i'),
+        keptThread(workspace, 'a1'),
+      );
+    }
+    tester.view.physicalSize = const Size(1400, 340);
+    await tester.pumpAndSettle();
+    final section = inSidebar(
+      find.byKey(
+        ValueKey('sidebar.sectionList.${Workspace.projectGroup('/tmp/a')}'),
+      ),
+    );
+    expect(section, findsOneWidget);
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(of: section, matching: find.byType(Scrollable)),
+        )
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    final extent = position.maxScrollExtent;
+    final toggle = inSidebar(find.text('Show more (3)'));
+    final at = top(tester, 'Show more (3)');
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(workspace.isExpanded(Workspace.asidesGroup('a1')), isTrue);
+    // Three rows more, in the section, the toggle where it was.
+    expect(position.maxScrollExtent, extent + 3 * IdeListColors.rowHeight);
+    expect(top(tester, 'Show less'), at);
+  });
+
   testWidgets('a project shows its five most recent agents, the rest on '
       'asking', (tester) async {
     final workspace = await pumpKept(
@@ -1545,101 +2496,6 @@ void main() {
           .map((thread) => thread.record?.id),
       ['a1', 'a2', 'a3', 'a4', 'a5', 'a7'],
     );
-  });
-
-  testWidgets('a conversation lists its five most recent asides, the last '
-      'active first, the rest on asking; kept between runs', (tester) async {
-    final store = MemoryPreferenceStore();
-    final catalog = KeptCatalog([
-      for (var i = 1; i <= 9; i++) kept('a$i', '/tmp/a', i),
-    ]);
-    var workspace = await pumpKept(tester, catalog, preferences: store);
-    // Started in another order than they were last active in.
-    for (final i in [4, 8, 2, 6, 9, 3, 7, 5]) {
-      workspace.attachChild(
-        keptThread(workspace, 'a$i'),
-        keptThread(workspace, 'a1'),
-      );
-    }
-    await tester.pump();
-    List<String> listed() => [
-      for (final thread
-          in tester.widget<Sidebar>(find.byType(Sidebar)).link!.visibleThreads!)
-        ?thread.record?.id,
-    ];
-    const recent = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
-    final group = Workspace.asidesGroup('a1');
-    expect(listed(), recent);
-    for (var i = 1; i < 6; i++) {
-      expect(
-        top(tester, 'Chat a$i'),
-        lessThan(top(tester, 'Chat a${i + 1}')),
-        reason: '$i',
-      );
-    }
-    expect(inSidebar(find.text('Chat a7')), findsNothing);
-
-    // The toggle stays after the five.
-    final toggle = top(tester, 'Show more (3)');
-    expect(toggle, greaterThan(top(tester, 'Chat a6')));
-    await tester.tap(inSidebar(find.text('Show more (3)')));
-    await tester.pump();
-    expect(workspace.isExpanded(group), isTrue);
-    expect(listed(), [...recent, 'a7', 'a8', 'a9']);
-    expect(top(tester, 'Show less'), toggle);
-    expect(top(tester, 'Chat a7'), greaterThan(toggle));
-
-    // The next run.
-    await tester.pumpWidget(const SizedBox());
-    workspace = await pumpKept(tester, catalog, preferences: store);
-    expect(workspace.isExpanded(group), isTrue);
-    expect(inSidebar(find.text('Chat a9')), findsOneWidget);
-    await tester.tap(inSidebar(find.text('Show less')));
-    await tester.pump();
-    expect(workspace.isExpanded(group), isFalse);
-    expect(listed(), recent);
-
-    // The open one shows wherever it is.
-    workspace.select(keptThread(workspace, 'a8'));
-    await tester.pump();
-    expect(listed(), [...recent, 'a8']);
-    expect(inSidebar(find.text('Show more (2)')), findsOneWidget);
-    workspace.select(keptThread(workspace, 'a1'));
-    await tester.pump();
-
-    // Folded, there is nothing to ask for.
-    workspace.toggleAsidesFolded(keptThread(workspace, 'a1'));
-    await tester.pump();
-    expect(listed(), ['a1']);
-    expect(inSidebar(find.textContaining('Show more')), findsNothing);
-  });
-
-  testWidgets('show less stays where show more was in a long project', (
-    tester,
-  ) async {
-    await pumpKept(
-      tester,
-      KeptCatalog([for (var i = 1; i <= 40; i++) kept('a$i', '/tmp/a', i)]),
-    );
-    final more = inSidebar(find.text('Show more (36)')).hitTestable();
-    final less = inSidebar(find.text('Show less')).hitTestable();
-    final last = inSidebar(find.text('Chat a40')).hitTestable();
-    final original = tester.getTopLeft(more);
-    final click = tester.getCenter(more);
-
-    await tester.tapAt(click);
-    await tester.pumpAndSettle();
-    expect(last, findsNothing); // The end is still well below the viewport.
-    expect(tester.getTopLeft(less), original);
-    expect(
-      tester.getTopLeft(inSidebar(find.text('Chat a5'))).dy,
-      greaterThan(original.dy),
-    );
-
-    await tester.tapAt(click);
-    await tester.pumpAndSettle();
-    expect(inSidebar(find.text('Chat a5')), findsNothing);
-    expect(tester.getTopLeft(more), original);
   });
 
   testWidgets('an agent at work shows past the five most recent', (
@@ -1965,7 +2821,7 @@ void main() {
       for (final project in workspace.sidebarProjectsHere) project.name,
     ];
     Future<void> pick(String item) async {
-      await tester.tap(inSidebar(find.text('By project')));
+      await tester.tap(inSidebar(find.bySemanticsLabel('By project')));
       await tester.pump();
       await tester.tap(find.text(item));
       await tester.pump(const Duration(milliseconds: 200));
@@ -1997,7 +2853,7 @@ void main() {
 
     // Grouped by date, there is no project order to pick.
     await pick('Date');
-    await tester.tap(inSidebar(find.text('By date')));
+    await tester.tap(inSidebar(find.bySemanticsLabel('By date')));
     await tester.pump();
     expect(find.text('Manual'), findsNothing);
   });
@@ -2749,6 +3605,132 @@ void main() {
     expect(keptThread(workspace, 'a3').archived, isFalse);
   });
 
+  testWidgets('closing the context menu keeps the active chat selected and '
+      'preserves multi-selection', (tester) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('a1', '/tmp/a', 1),
+        kept('a2', '/tmp/a', 2),
+        kept('a3', '/tmp/a', 3),
+      ]),
+    );
+    IdeListRow rowOf(String title) => tester.widget<IdeListRow>(
+      find.ancestor(
+        of: inSidebar(find.text(title)),
+        matching: find.byType(IdeListRow),
+      ),
+    );
+
+    // Single selection: right-clicking another row highlights it temporarily
+    // without replacing the active chat selection.
+    await clickChat(tester, 'Chat a1');
+    await tester.pumpAndSettle();
+    expect(rowOf('Chat a1').selected, isTrue);
+    expect(rowOf('Chat a2').selected, isFalse);
+
+    await tester.tap(
+      inSidebar(find.text('Chat a2')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Rename'), findsOneWidget);
+    expect(workspace.selected, same(keptThread(workspace, 'a1')));
+    expect(rowOf('Chat a1').selected, isTrue);
+    expect(rowOf('Chat a2').selected, isFalse);
+    expect(rowOf('Chat a2').highlighted, isTrue);
+
+    // Clicking outside closes the menu and clears the temporary highlight.
+    await tester.tapAt(const Offset(500, 300));
+    await tester.pumpAndSettle();
+    expect(find.text('Rename'), findsNothing);
+    expect(workspace.selected, same(keptThread(workspace, 'a1')));
+    expect(rowOf('Chat a1').selected, isTrue);
+    expect(rowOf('Chat a2').selected, isFalse);
+    expect(rowOf('Chat a2').highlighted, isFalse);
+
+    // Escape closes the menu without clearing the active chat selection.
+    await tester.tap(
+      inSidebar(find.text('Chat a2')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Rename'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Rename'), findsNothing);
+    expect(workspace.selected, same(keptThread(workspace, 'a1')));
+    expect(rowOf('Chat a1').selected, isTrue);
+    expect(rowOf('Chat a2').selected, isFalse);
+    expect(rowOf('Chat a2').highlighted, isFalse);
+
+    // Multi-selection: right-clicking outside targets only that row and keeps
+    // the existing multi-selection intact; right-clicking inside targets the
+    // whole batch.
+    await clickChat(tester, 'Chat a2');
+    await clickChat(tester, 'Chat a3', holding: multiSelectKey);
+    await tester.pumpAndSettle();
+    expect(rowOf('Chat a2').selected, isTrue);
+    expect(rowOf('Chat a3').selected, isTrue);
+
+    await tester.tap(
+      inSidebar(find.text('Chat a1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Rename'), findsOneWidget);
+    expect(find.text('Pin 2 Agents'), findsNothing);
+    expect(rowOf('Chat a1').selected, isFalse);
+    expect(rowOf('Chat a1').highlighted, isTrue);
+    expect(rowOf('Chat a2').selected, isTrue);
+    expect(rowOf('Chat a3').selected, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Rename'), findsNothing);
+    expect(rowOf('Chat a1').highlighted, isFalse);
+    expect(rowOf('Chat a2').selected, isTrue);
+    expect(rowOf('Chat a3').selected, isTrue);
+
+    await tester.tap(
+      inSidebar(find.text('Chat a3')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Pin 2 Agents'), findsOneWidget);
+    expect(find.text('Rename'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Pin 2 Agents'), findsNothing);
+    expect(rowOf('Chat a2').selected, isTrue);
+    expect(rowOf('Chat a3').selected, isTrue);
+
+    // When list selection is empty and unfocused (fallback highlight on the
+    // active chat), right-clicking another row keeps that fallback highlight.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    final activeTitle = workspace.selected.title;
+    final otherTitle = activeTitle == 'Chat a1' ? 'Chat a2' : 'Chat a1';
+    expect(rowOf(activeTitle).focused, isFalse);
+    expect(rowOf(activeTitle).selected, isTrue);
+    await tester.tap(
+      inSidebar(find.text(otherTitle)),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Rename'), findsOneWidget);
+    expect(rowOf(activeTitle).selected, isTrue);
+    expect(rowOf(otherTitle).selected, isFalse);
+    expect(rowOf(otherTitle).highlighted, isTrue);
+    await tester.tapAt(const Offset(500, 300));
+    await tester.pumpAndSettle();
+    expect(rowOf(activeTitle).selected, isTrue);
+    expect(rowOf(otherTitle).selected, isFalse);
+    expect(rowOf(otherTitle).highlighted, isFalse);
+  });
+
   testWidgets(
     'a mixed-project batch can pin but cannot move into one project',
     (tester) async {
@@ -2967,4 +3949,952 @@ void main() {
     );
     expect(tester.widget<IdeListRow>(rowA2).paintSelection, isTrue);
   });
+
+  testWidgets(
+    'an expanded long project scrolls in a capped section leaving up to six other projects visible',
+    (tester) async {
+      final workspace = await pumpKept(
+        tester,
+        KeptCatalog([
+          for (var i = 0; i < 40; i++) kept('a$i', '/tmp/p0', i + 1),
+          for (var p = 1; p <= 7; p++) kept('o$p', '/tmp/p$p', 100 + p),
+        ]),
+      );
+      for (var p = 1; p <= 7; p++) {
+        workspace.toggleCollapsed(Workspace.projectGroup('/tmp/p$p'));
+      }
+      await tester.pump();
+
+      await tester.tap(inSidebar(find.textContaining('Show more')));
+      await tester.pumpAndSettle();
+
+      final group0 = Workspace.projectGroup('/tmp/p0');
+      final sectionFinder = inSidebar(
+        find.byKey(ValueKey('sidebar.sectionList.$group0')),
+      );
+      expect(sectionFinder, findsOneWidget);
+      expect(inSidebar(find.text('Show less')), findsOneWidget);
+
+      // Up to six other projects stay directly visible beneath the expanded one.
+      final sidebarBottom = tester.getBottomLeft(find.byType(Sidebar)).dy;
+      for (var p = 1; p <= 6; p++) {
+        final header = inSidebar(find.text('p$p'));
+        expect(header, findsOneWidget);
+        expect(tester.getBottomLeft(header).dy, lessThan(sidebarBottom));
+      }
+
+      // Scrolling over the section scrolls the section first, keeping the outer
+      // list anchored; once the section hits its bottom, further wheel events
+      // chain to the outer list.
+      final outerScrollable = tester.state<ScrollableState>(
+        inSidebar(find.byType(Scrollable)).first,
+      );
+      final innerScrollable = tester.state<ScrollableState>(
+        find.descendant(of: sectionFinder, matching: find.byType(Scrollable)),
+      );
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      final center = tester.getCenter(sectionFinder);
+      await tester.sendEventToBinding(pointer.hover(center));
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
+      await tester.pumpAndSettle();
+      expect(innerScrollable.position.pixels, greaterThan(0));
+      expect(outerScrollable.position.pixels, 0);
+
+      innerScrollable.position.jumpTo(innerScrollable.position.maxScrollExtent);
+      await tester.pump();
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
+      await tester.pumpAndSettle();
+      expect(outerScrollable.position.pixels, greaterThan(0));
+
+      // Collapsing back via Show less removes the capped section.
+      await tester.tap(inSidebar(find.text('Show less')));
+      await tester.pumpAndSettle();
+      expect(sectionFinder, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'selecting and reordering inside a capped project section reveal and map rows accurately',
+    (tester) async {
+      final workspace = await pumpKept(
+        tester,
+        KeptCatalog([
+          for (var i = 0; i < 40; i++) kept('a$i', '/tmp/p0', i + 1),
+          for (var p = 1; p <= 6; p++) kept('o$p', '/tmp/p$p', 100 + p),
+        ]),
+      );
+      final group0 = Workspace.projectGroup('/tmp/p0');
+      workspace.toggleExpanded(group0);
+      await tester.pumpAndSettle();
+
+      final sectionFinder = inSidebar(
+        find.byKey(ValueKey('sidebar.sectionList.$group0')),
+      );
+      expect(sectionFinder, findsOneWidget);
+
+      // Selecting an off-screen agent scrolls the inner section to reveal it.
+      workspace.select(keptThread(workspace, 'a35'));
+      await tester.pumpAndSettle();
+      expect(inSidebar(find.text('Chat a35')), findsOneWidget);
+
+      // Reordering inside the scrolled section uses inner scroll coordinates.
+      await clickChat(tester, 'Chat a35');
+      await mouseDrag(
+        tester,
+        tester.getCenter(inSidebar(find.text('Chat a35'))),
+        () =>
+            tester.getTopLeft(inSidebar(find.text('Chat a32'))) +
+            const Offset(20, 2),
+      );
+      final project = keptThread(workspace, 'a0').project;
+      final ordered = workspace.inProjectOrder(project, [
+        for (var i = 0; i < 40; i++) keptThread(workspace, 'a$i'),
+      ]);
+      expect(
+        ordered.indexOf(keptThread(workspace, 'a35')),
+        lessThan(ordered.indexOf(keptThread(workspace, 'a32'))),
+      );
+    },
+  );
+
+  testWidgets('a lone project is not height-capped when expanded', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([for (var i = 0; i < 40; i++) kept('a$i', '/tmp/p0', i + 1)]),
+    );
+    final group0 = Workspace.projectGroup('/tmp/p0');
+    workspace.toggleExpanded(group0);
+    await tester.pumpAndSettle();
+    expect(
+      inSidebar(find.byKey(ValueKey('sidebar.sectionList.$group0'))),
+      findsNothing,
+    );
+  });
+
+  testWidgets(
+    'hovering a conversation row immediately scrolls overflowing titles (project and pinned) and stops on exit',
+    (tester) async {
+      const longProjectTitle =
+          'ERP system workspace migration kickoff with extended verification checklist';
+      const longPinnedTitle =
+          'Pinned conversation title far too long for sidebar row width';
+      final now = DateTime.now();
+      final workspace = await pumpKept(
+        tester,
+        KeptCatalog([
+          SessionRecord(
+            id: 'long-proj',
+            title: longProjectTitle,
+            updatedAt: now.subtract(const Duration(minutes: 2)),
+            cwd: '/tmp/alpha',
+          ),
+          SessionRecord(
+            id: 'short-proj',
+            title: 'Short title',
+            updatedAt: now.subtract(const Duration(minutes: 3)),
+            cwd: '/tmp/alpha',
+          ),
+          SessionRecord(
+            id: 'long-pinned',
+            title: longPinnedTitle,
+            updatedAt: now.subtract(const Duration(minutes: 1)),
+            cwd: '/tmp/alpha',
+          ),
+        ]),
+      );
+      workspace.setPinned(keptThread(workspace, 'long-pinned'), true);
+      await tester.pump();
+
+      Finder scrollForRow(Finder textFinder) {
+        final row = find.ancestor(
+          of: inSidebar(textFinder),
+          matching: find.byType(IdeListRow),
+        );
+        return find.descendant(
+          of: find.descendant(of: row, matching: find.byType(HoverScrollText)),
+          matching: find.byType(SingleChildScrollView),
+        );
+      }
+
+      // Not hovered: no horizontal scroll view mounted.
+      expect(scrollForRow(find.text(longProjectTitle)), findsNothing);
+      expect(scrollForRow(find.textContaining(longPinnedTitle)), findsNothing);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+
+      // Hovering overflowing project row begins scrolling immediately.
+      await mouse.moveTo(
+        tester.getCenter(inSidebar(find.text(longProjectTitle))),
+      );
+      await tester.pump();
+      await tester.pump();
+      final projScroll = scrollForRow(find.text(longProjectTitle));
+      expect(projScroll, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        tester.widget<SingleChildScrollView>(projScroll).controller!.offset,
+        greaterThan(0),
+      );
+
+      // Hovering overflowing pinned row (rich title + project label) scrolls too.
+      await mouse.moveTo(
+        tester.getCenter(inSidebar(find.textContaining(longPinnedTitle))),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(projScroll, findsNothing);
+      final pinnedScroll = scrollForRow(find.textContaining(longPinnedTitle));
+      expect(pinnedScroll, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        tester.widget<SingleChildScrollView>(pinnedScroll).controller!.offset,
+        greaterThan(0),
+      );
+
+      // Short title row does not scroll when hovered.
+      await mouse.moveTo(tester.getCenter(inSidebar(find.text('Short title'))));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(pinnedScroll, findsNothing);
+      expect(scrollForRow(find.text('Short title')), findsNothing);
+
+      // Leaving sidebar leaves all rows truncated cleanly.
+      await mouse.moveTo(const Offset(900, 450));
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'nested child conversations draw middle and last tree connector lines and update on fold or detach',
+    (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final now = DateTime.now();
+      late final KernelDescriptor claude;
+      claude = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        catalog: KeptCatalog([
+          SessionRecord(
+            id: 'parent',
+            title: 'Parent thread',
+            updatedAt: now.subtract(const Duration(minutes: 1)),
+            cwd: '/tmp/alpha',
+          ),
+          SessionRecord(
+            id: 'child-1',
+            title: 'First child',
+            updatedAt: now.subtract(const Duration(minutes: 2)),
+            cwd: '/tmp/alpha',
+          ),
+          SessionRecord(
+            id: 'child-2',
+            title: 'Second child',
+            updatedAt: now.subtract(const Duration(minutes: 3)),
+            cwd: '/tmp/alpha',
+          ),
+        ]),
+        create: (context) => ClaudeCodeKernel(
+          claude,
+          context,
+          start: MockClaudeCodeTransport.start,
+        ),
+      );
+      final workspace = Workspace(kernels: [claude]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 260,
+              child: Sidebar(workspace: workspace, onCollapse: () {}),
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(workspace.load);
+      await tester.pump();
+
+      final parent = keptThread(workspace, 'parent');
+      final child1 = keptThread(workspace, 'child-1');
+      final child2 = keptThread(workspace, 'child-2');
+      workspace.attachSideForTesting(child1, parent, at: 'item-1');
+      workspace.attachSideForTesting(child2, parent, at: 'item-2');
+      await tester.pump();
+
+      SidebarAsideTreeLinePainter? painterFor(String title) {
+        final row = find.ancestor(
+          of: inSidebar(find.text(title)),
+          matching: find.byType(IdeListRow),
+        );
+        final paint = find.ancestor(
+          of: row,
+          matching: find.byType(CustomPaint),
+        );
+        for (final widget in tester.widgetList<CustomPaint>(paint)) {
+          if (widget.foregroundPainter
+              case final SidebarAsideTreeLinePainter p) {
+            return p;
+          }
+        }
+        return null;
+      }
+
+      // Parent has no tree line; children get middle and last connectors.
+      expect(painterFor('Parent thread'), isNull);
+      expect(painterFor('First child')?.line, SidebarAsideLine.middle);
+      expect(painterFor('Second child')?.line, SidebarAsideLine.last);
+
+      // Tree trunk sits inside the indent between parent and child titles.
+      final sidebarLeft = tester.getTopLeft(find.byType(Sidebar)).dx;
+      final parentX =
+          tester.getTopLeft(inSidebar(find.text('Parent thread'))).dx -
+          sidebarLeft;
+      final child1X =
+          tester.getTopLeft(inSidebar(find.text('First child'))).dx -
+          sidebarLeft;
+      final child2X =
+          tester.getTopLeft(inSidebar(find.text('Second child'))).dx -
+          sidebarLeft;
+      expect(child1X, greaterThan(parentX));
+      expect(child2X, equals(child1X));
+      expect(SidebarAsideTreeLinePainter.trunkX, greaterThan(parentX));
+      expect(SidebarAsideTreeLinePainter.branchEndX, lessThan(child1X));
+
+      // Folding asides while keeping the first child open turns it into last.
+      workspace.select(child1);
+      workspace.toggleAsidesFolded(parent);
+      await tester.pump();
+      expect(inSidebar(find.text('Second child')), findsNothing);
+      expect(painterFor('First child')?.line, SidebarAsideLine.last);
+
+      // Unfolding restores middle/last, and detaching removes the connector.
+      workspace.toggleAsidesFolded(parent);
+      await tester.pump();
+      expect(painterFor('First child')?.line, SidebarAsideLine.middle);
+      expect(painterFor('Second child')?.line, SidebarAsideLine.last);
+
+      workspace.detach(child1);
+      await tester.pump();
+      expect(painterFor('First child'), isNull);
+      expect(
+        tester.getTopLeft(inSidebar(find.text('First child'))).dx - sidebarLeft,
+        equals(parentX),
+      );
+      expect(painterFor('Second child')?.line, SidebarAsideLine.last);
+    },
+  );
+
+  testWidgets(
+    'sidebar shows running spinner throughout orchestrator mode while '
+    'coordinator or any worker runs',
+    (tester) async {
+      final previousHostBuilder = OrchestratorRuntime.defaultHostBuilder;
+      addTearDown(() {
+        OrchestratorRuntime.defaultHostBuilder = previousHostBuilder;
+      });
+
+      final workspace = await pumpApp(tester);
+      late WorkspaceOrchestratorHost orchHost;
+      OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) {
+        orchHost = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: sessionId,
+          cwd: cwd,
+          stallDelay: const Duration(seconds: 60),
+          liveThrottleDuration: Duration.zero,
+        );
+        return orchHost;
+      };
+
+      final coord = workspace.selected;
+      final coordRow = find.ancestor(
+        of: inSidebar(find.text(coord.title)),
+        matching: find.byType(IdeListRow),
+      );
+      Finder coordLoader() =>
+          find.descendant(of: coordRow, matching: find.byType(PixelLoader));
+
+      // Entering orchestrator mode before any turn/worker runs stays idle.
+      coord.session.enterOrchestratorMode();
+      await tester.pump();
+      expect(coord.session.isOrchestratorMode, isTrue);
+      expect(coord.runsInBackground, isFalse);
+      expect(coord.shownStatus, ThreadStatus.idle);
+      expect(coordLoader(), findsNothing);
+
+      // Coordinator streaming shows the sidebar spinner.
+      coord.session.send(const ComposerMessage(text: '并行处理两个子任务'));
+      await tester.pump();
+      expect(coord.status, ThreadStatus.running);
+      expect(coord.shownStatus, ThreadStatus.running);
+      expect(coordLoader(), findsOneWidget);
+
+      // Stopping coordinator before spawning workers returns the row to idle.
+      coord.session.stop();
+      for (var i = 0; i < 20 && coord.session.isStreaming; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pump();
+      expect(coord.session.isStreaming, isFalse);
+      expect(coord.status, isNot(ThreadStatus.running));
+      expect(coord.runsInBackground, isFalse);
+      expect(coord.shownStatus, ThreadStatus.idle);
+      expect(coordLoader(), findsNothing);
+
+      // Spawn a hidden worker with a distinct session id and start its turn
+      // while coordinator is idle (mirroring coordinator finishing its turn
+      // and waiting for board wake).
+      final workerKernel = _OrchSidebarWorkerKernel('orch-worker-sidebar-1');
+      final workerDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt,
+        description: '',
+        create: (_) => workerKernel,
+      );
+      final worker = workspace.startAgent(
+        coord.project,
+        kernel: workerDesc,
+        hideFromSidebar: true,
+        parentSessionId: coord.id,
+      );
+      final workerSessionId =
+          worker.session.sessionId ?? 'orch-worker-sidebar-1';
+      await coord.session.orchestrator.recordSpawn(
+        name: 'worker-1',
+        sessionId: workerSessionId,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Implement fix',
+      );
+      orchHost.attachWorkerThread('worker-1', worker);
+      worker.session.send(const ComposerMessage(text: '开始执行子任务'));
+      await tester.pump();
+      expect(workspace.listsInSidebar(worker), isFalse);
+      expect(workspace.listsInSidebar(coord), isTrue);
+      expect(coord.session.isStreaming, isFalse);
+      expect(coord.status, isNot(ThreadStatus.running));
+      expect(coord.session.hasRunningOrchestratorMembers, isTrue);
+      expect(coord.runsInBackground, isTrue);
+      expect(coord.shownStatus, ThreadStatus.running);
+      expect(coordLoader(), findsOneWidget);
+
+      // Stopping all workers clears the sidebar spinner once worker stops.
+      coord.session.stopOrchestratorMembers();
+      await tester.pump();
+      expect(coord.session.hasRunningOrchestratorMembers, isFalse);
+      expect(coord.runsInBackground, isFalse);
+      expect(coord.shownStatus, ThreadStatus.idle);
+      expect(coordLoader(), findsNothing);
+
+      // Waking the worker while coordinator is idle brings the spinner back.
+      worker.session.send(const ComposerMessage(text: '继续第二阶段'));
+      await tester.pump();
+      expect(coord.session.isStreaming, isFalse);
+      expect(coord.runsInBackground, isTrue);
+      expect(coord.shownStatus, ThreadStatus.running);
+      expect(coordLoader(), findsOneWidget);
+
+      // Exiting orchestrator mode while a worker is still live keeps showing
+      // running until that worker actually stops.
+      coord.session.exitOrchestratorMode();
+      await tester.pump();
+      expect(coord.session.isOrchestratorMode, isFalse);
+      expect(coord.shownStatus, ThreadStatus.running);
+      expect(coordLoader(), findsOneWidget);
+
+      workerKernel.finishLastTurn();
+      await tester.pump();
+      expect(coord.runsInBackground, isFalse);
+      expect(coord.shownStatus, ThreadStatus.idle);
+      expect(coordLoader(), findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets('sidebar inline rename summarizes into the field and saves on '
+      'Enter (#1640)', (tester) async {
+    final summary = Completer<String?>();
+    final asked = <String>[];
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/tmp/a', 1)]),
+      readHistory: (_) async => [
+        {
+          'type': 'user',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': 'Fix login redirect loop'},
+            ],
+          },
+          'uuid': 'u1',
+          'sessionId': 'a1',
+          'cwd': '/tmp/a',
+          'timestamp': '2026-10-01T00:00:00.000Z',
+        },
+      ],
+      titler: (message, {model, location, session}) {
+        asked.add(message);
+        return summary.future;
+      },
+    );
+    final thread = keptThread(workspace, 'a1');
+    await tester.tap(
+      inSidebar(find.text('Chat a1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarize into a new title'), findsOneWidget);
+    await tester.tap(find.text('Rename'));
+    await tester.pump();
+
+    final sparkle = find.descendant(
+      of: inSidebar(find.byType(InlineRenameField)),
+      matching: find.byIcon(Codicons.sparkle),
+    );
+    expect(sparkle, findsOneWidget);
+    await tester.tap(sparkle);
+    await tester.pump();
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+
+    summary.complete('Login redirect fix');
+    await tester.pump();
+    final field = tester.widget<TextField>(
+      inSidebar(find.byType(TextField)).last,
+    );
+    expect(field.controller!.text, 'Login redirect fix');
+    expect(asked, ['Fix login redirect loop']);
+    // Kept in the field until submitted.
+    expect(thread.title, 'Chat a1');
+
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(thread.title, 'Login redirect fix');
+    thread.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('sidebar context menu regenerates title directly, waits for '
+      'closed history, guards duplicate taps, and handles failures (#1640)', (
+    tester,
+  ) async {
+    var calls = 0;
+    final pending = <Completer<String?>>[];
+    final historyGate = Completer<List<Map<String, Object?>>>();
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/tmp/a', 1), kept('a2', '/tmp/a', 2)]),
+      readHistory: (_) => historyGate.future,
+      titler: (message, {model, location, session}) {
+        calls++;
+        final completer = Completer<String?>();
+        pending.add(completer);
+        return completer.future;
+      },
+    );
+    final thread = keptThread(workspace, 'a1');
+    expect(thread.isOpen, isFalse);
+
+    // Right-clicking unopened a1 offers summarize without opening it first.
+    expect(thread.isOpen, isFalse);
+    await tester.tap(
+      inSidebar(find.text('Chat a1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarize into a new title'), findsOneWidget);
+    expect(thread.isOpen, isFalse);
+
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(thread.isOpen, isTrue);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+
+    // Re-opening the menu while generating shows Summarizing… and ignores tap.
+    await tester.tap(
+      inSidebar(find.text('Chat a1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarizing…'), findsOneWidget);
+    await tester.tap(find.text('Summarizing…'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    historyGate.complete([
+      {
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'Improve sidebar title menu'},
+          ],
+        },
+        'uuid': 'u1',
+        'sessionId': 'a1',
+        'cwd': '/tmp/a',
+        'timestamp': '2026-10-01T00:00:00.000Z',
+      },
+    ]);
+    await tester.pump();
+    expect(calls, 1);
+
+    pending.last.complete('Sidebar title menu');
+    await tester.pump();
+    expect(thread.title, 'Sidebar title menu');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    // Null or error leaves the current title intact, shows a notice toast, and
+    // clears the spinner.
+    await tester.tap(
+      inSidebar(find.text('Sidebar title menu')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(calls, 2);
+    pending.last.complete(null);
+    await tester.pump();
+    expect(thread.title, 'Sidebar title menu');
+    expect(find.text('No title could be had. Try again'), findsOneWidget);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    await tester.tap(
+      inSidebar(find.text('Sidebar title menu')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(calls, 3);
+    pending.last.completeError(StateError('boom'));
+    await tester.pump();
+    expect(thread.title, 'Sidebar title menu');
+    expect(find.text('No title could be had. Try again'), findsOneWidget);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    // A manual rename while regeneration is in flight is not overwritten.
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(
+      inSidebar(find.text('Sidebar title menu')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(calls, 4);
+    workspace.rename(thread, 'Manual user title');
+    await tester.pump();
+    pending.last.complete('Stale generated title');
+    await tester.pump();
+    expect(thread.title, 'Manual user title');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    // Wait for the previous menu fade-out to complete.
+    await tester.pump(const Duration(milliseconds: 200));
+    // Multi-selection hides the single-thread summarize action.
+    await clickChat(tester, 'Manual user title');
+    await tester.pump();
+    await tester.sendKeyDownEvent(multiSelectKey);
+    await clickChat(tester, 'Chat a2');
+    await tester.sendKeyUpEvent(multiSelectKey);
+    await tester.pump();
+    await tester.tap(
+      inSidebar(find.text('Chat a2')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump();
+    expect(find.text('Summarize into a new title'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    thread.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('hides summarize action and sparkle without titler or on an '
+      'empty chat in both sidebar and title bar (#1640)', (tester) async {
+    final workspace = await pumpApp(tester);
+    final thread = threadNamed(workspace, 'Rate limit per API key');
+    await tester.tap(
+      inSidebar(find.textContaining(thread.title)),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarize into a new title'), findsNothing);
+    await tester.tap(find.text('Rename'));
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: inSidebar(find.byType(InlineRenameField)),
+        matching: find.byIcon(Codicons.sparkle),
+      ),
+      findsNothing,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    // Top title bar matches when titler is null.
+    await clickChat(tester, thread.title);
+    await tester.pump();
+    final title = find.descendant(
+      of: find.byType(ChatScreen),
+      matching: find.text(thread.title),
+    );
+    await tester.tap(title);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(title);
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: find.descendant(
+          of: find.byType(ChatScreen),
+          matching: find.byType(InlineRenameField),
+        ),
+        matching: find.byIcon(Codicons.sparkle),
+      ),
+      findsNothing,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('hides summarize action and sparkle on an empty chat even with '
+      'a titler configured (#1640)', (tester) async {
+    final withTitler = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/tmp/a', 1)]),
+      titler: (message, {model, location, session}) async => 'Unused',
+    );
+    final empty = withTitler.create(project: const Project('a', '/tmp/a'));
+    withTitler.rename(empty, 'Empty chat');
+    withTitler.select(empty);
+    await tester.pump();
+    await tester.tap(
+      inSidebar(find.textContaining('Empty chat')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarize into a new title'), findsNothing);
+    await tester.tap(find.text('Rename'));
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: inSidebar(find.byType(InlineRenameField)),
+        matching: find.byIcon(Codicons.sparkle),
+      ),
+      findsNothing,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    // Top title bar matches on the same empty chat.
+    final title = find.descendant(
+      of: find.byType(ChatScreen),
+      matching: find.text('Empty chat'),
+    );
+    await tester.tap(title);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(title);
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: find.descendant(
+          of: find.byType(ChatScreen),
+          matching: find.byType(InlineRenameField),
+        ),
+        matching: find.byIcon(Codicons.sparkle),
+      ),
+      findsNothing,
+    );
+    empty.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('regenerated title survives non-manual title updates, keeps '
+      'running status and aside indent intact, and yields to manual rename '
+      '(#1640)', (tester) async {
+    final pending = <Completer<String?>>[];
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('parent', '/tmp/a', 1), kept('aside-1', '/tmp/a', 2)]),
+      readHistory: (_) async => [
+        {
+          'type': 'user',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': 'Investigate sidebar title replay'},
+            ],
+          },
+          'uuid': 'u1',
+          'sessionId': 'aside-1',
+          'cwd': '/tmp/a',
+          'timestamp': '2026-10-01T00:00:00.000Z',
+        },
+      ],
+      titler: (message, {model, location, session}) {
+        final completer = Completer<String?>();
+        pending.add(completer);
+        return completer.future;
+      },
+    );
+
+    // 1. A non-manual automatic title update arriving while regeneration is
+    // in flight must not cause the user-requested title to be discarded, and
+    // a running thread must keep its leading running indicator alongside the
+    // trailing regeneration spinner.
+    final fresh = workspace.create(project: const Project('a', '/tmp/a'));
+    fresh.session.send(
+      const ComposerMessage(text: 'Investigate sidebar title race'),
+    );
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    // Once its CLI tells its id, _titleAfter enters [titler].
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(pending.length, 1);
+    expect(fresh.status, ThreadStatus.running);
+    expect(fresh.title, 'Investigate sidebar title race');
+
+    await tester.tap(
+      inSidebar(find.text('Investigate sidebar title race')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(pending.length, 2);
+    // Leading PixelLoader and trailing loading spinner are both visible.
+    expect(inSidebar(find.byType(PixelLoader)), findsOneWidget);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+
+    // Automatic titler finishes first and updates thread.title (non-manual).
+    pending[0].complete('Auto first title');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(fresh.title, 'Auto first title');
+
+    // User-triggered regeneration finishes next and must still apply.
+    pending[1].complete('User regenerated title');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(fresh.title, 'User regenerated title');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+    fresh.session.stop();
+    await tester.pump();
+
+    // 2. Regenerating an idle aside row must not shift its title indent, and
+    // an explicit manual rename in flight must still prevent overwriting.
+    final parent = keptThread(workspace, 'parent');
+    final aside = keptThread(workspace, 'aside-1');
+    workspace.attachSideForTesting(aside, parent, at: 'item-1');
+    await tester.pump();
+
+    final asideDxBefore = tester
+        .getTopLeft(inSidebar(find.text('Chat aside-1')))
+        .dx;
+    await tester.tap(
+      inSidebar(find.text('Chat aside-1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(pending.length, 3);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+    expect(
+      tester.getTopLeft(inSidebar(find.text('Chat aside-1'))).dx,
+      asideDxBefore,
+    );
+
+    workspace.rename(aside, 'Pinned manual name');
+    await tester.pump();
+    pending[2].complete('Stale aside title');
+    await tester.pump();
+    expect(aside.title, 'Pinned manual name');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    aside.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+}
+
+class _OrchSidebarWorkerKernel implements AgentKernel {
+  _OrchSidebarWorkerKernel(this.sessionId);
+
+  @override
+  final String sessionId;
+
+  @override
+  late final KernelDescriptor descriptor = KernelDescriptor(
+    id: 'claude-code',
+    label: 'Claude Code',
+    icon: Icons.bolt,
+    description: '',
+    create: (_) => this,
+  );
+
+  final _events = StreamController<KernelEvent>.broadcast();
+  final _stopped = Completer<void>();
+  int _seq = 0;
+  String? _activeTurnId;
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {
+    _activeTurnId = turn.id;
+    _events.add(TurnStarted(++_seq, turn.id));
+  }
+
+  void finishLastTurn() {
+    final turnId = _activeTurnId;
+    if (turnId == null || _events.isClosed) return;
+    _activeTurnId = null;
+    _events.add(TurnEnded(++_seq, turnId));
+  }
+
+  @override
+  void cancel() {
+    final turnId = _activeTurnId;
+    if (turnId == null || _events.isClosed) return;
+    _activeTurnId = null;
+    _events.add(TurnEnded(++_seq, turnId, interrupted: true));
+  }
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release({bool force = false}) {}
+
+  @override
+  void restart() {}
+
+  @override
+  Future<void> get stopped => _stopped.future;
+
+  @override
+  void dispose() {
+    if (!_stopped.isCompleted) _stopped.complete();
+    unawaited(_events.close());
+  }
 }

@@ -1,9 +1,6 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:bao_remote/claude.dart'
-    show estimateTokens, estimateToolResultTokens, jsonTokens, mediaTokens;
-
 import 'usage_record.dart';
 import 'usage_trace.dart';
 
@@ -24,6 +21,15 @@ abstract final class UsageHeaders {
   /// session Claude Code's process gave itself.
   static const session = 'x-baocode-session';
 
+  /// BaoCode's own: coordinator session id that a child worker's usage rolls up
+  /// into.
+  static const parentSession = 'x-baocode-parent-session';
+
+  /// BaoCode's own: JSON-encoded [UsageScope] (`psid`, `wk`, `wn`) carrying
+  /// explicit orchestrator worker attribution through the local model proxy.
+  /// Never forwarded upstream.
+  static const usageScope = 'x-baocode-usage-scope';
+
   /// Claude Code's variable that has it send them to a gateway (what the
   /// proxy is to it).
   static const gatewayHintsVariable = 'CLAUDE_CODE_GATEWAY_HINT_HEADERS';
@@ -38,7 +44,71 @@ abstract final class UsageHeaders {
     contextCompacted,
     toolDurations,
     session,
+    parentSession,
+    usageScope,
   };
+}
+
+/// Explicit orchestrator attribution carried from worker launch to proxy and
+/// usage meters so historical calls never depend on mutable runtime maps.
+class UsageScope {
+  const UsageScope({this.parentSessionId, this.workerId, this.workerName});
+
+  final String? parentSessionId;
+  final String? workerId;
+  final String? workerName;
+
+  bool get isEmpty =>
+      (parentSessionId == null || parentSessionId!.isEmpty) &&
+      (workerId == null || workerId!.isEmpty) &&
+      (workerName == null || workerName!.isEmpty);
+
+  String toHeaderValue() => _escapeNonAsciiJson(
+    jsonEncode({
+      if (parentSessionId case final psid? when psid.trim().isNotEmpty)
+        'psid': psid.trim(),
+      if (workerId case final wk? when wk.trim().isNotEmpty) 'wk': wk.trim(),
+      if (workerName case final wn? when wn.trim().isNotEmpty) 'wn': wn.trim(),
+    }),
+  );
+
+  /// Escapes control characters and non-ASCII UTF-16 code units as `\uXXXX`
+  /// so the value stays strictly within printable ASCII (`0x20..0x7E`) for
+  /// `dart:io` HTTP headers while remaining standard RFC 8259 JSON.
+  static String _escapeNonAsciiJson(String json) {
+    final out = StringBuffer();
+    for (var i = 0; i < json.length; i++) {
+      final code = json.codeUnitAt(i);
+      if (code < 0x20 || code >= 0x7F) {
+        out
+          ..write(r'\u')
+          ..write(code.toRadixString(16).padLeft(4, '0'));
+      } else {
+        out.writeCharCode(code);
+      }
+    }
+    return out.toString();
+  }
+
+  static UsageScope? parseHeaderValue(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      String? text(String key) => switch (decoded[key]) {
+        final String s when s.trim().isNotEmpty => s.trim(),
+        _ => null,
+      };
+      final scope = UsageScope(
+        parentSessionId: text('psid'),
+        workerId: text('wk'),
+        workerName: text('wn'),
+      );
+      return scope.isEmpty ? null : scope;
+    } on FormatException {
+      return null;
+    }
+  }
 }
 
 /// What a request's body and headers tell of it, before it goes.
@@ -70,6 +140,85 @@ class UsageRequestInfo {
   final Map<String, int> toolResults;
   final Map<String, int> toolTimes;
   final String? task;
+}
+
+/// About how many tokens [text] comes to: four characters of Latin text a
+/// token, about one of CJK.
+int estimateTokens(String text) {
+  var ascii = 0;
+  var other = 0;
+  for (var i = 0; i < text.length; i++) {
+    if (text.codeUnitAt(i) < 0x80) {
+      ascii++;
+    } else {
+      other++;
+    }
+  }
+  return (ascii / 4 + other * 0.8).ceil();
+}
+
+/// The tokens [value] (JSON) comes to as text: its strings, its keys.
+int _jsonTokens(Object? value) {
+  var ascii = 0;
+  var other = 0;
+  void walk(Object? value) {
+    switch (value) {
+      case final String text:
+        for (var i = 0; i < text.length; i++) {
+          if (text.codeUnitAt(i) < 0x80) {
+            ascii++;
+          } else {
+            other++;
+          }
+        }
+        ascii += 2;
+      case final Map<Object?, Object?> map:
+        for (final MapEntry(:key, :value) in map.entries) {
+          ascii += '$key'.length + 3;
+          walk(value);
+        }
+      case final List<Object?> list:
+        for (final item in list) {
+          walk(item);
+          ascii++;
+        }
+      case null:
+        ascii += 4;
+      default:
+        ascii += '$value'.length;
+    }
+  }
+
+  walk(value);
+  return (ascii / 4 + other * 0.8).ceil();
+}
+
+/// A picture or a document: about what one comes to, whatever its size.
+const _mediaTokens = 1500;
+
+/// About how many tokens a tool call's result [content] comes to: an image
+/// or a document as one ([_mediaTokens]), not its base64 as text.
+int estimateToolResultTokens(Object? content) {
+  switch (content) {
+    case null:
+      return 0;
+    case final String text:
+      return estimateTokens(text);
+    case final List<Object?> parts:
+      var tokens = 0;
+      for (final part in parts) {
+        if (part case {'type': 'image' || 'document'}) {
+          tokens += _mediaTokens;
+        } else if (part case {'text': final String text}) {
+          tokens += estimateTokens(text);
+        } else {
+          tokens += _jsonTokens(part);
+        }
+      }
+      return tokens;
+    case final Object other:
+      return _jsonTokens(other);
+  }
 }
 
 /// Claude Code's prompt for a compaction, for a request that does not say
@@ -224,7 +373,7 @@ UsageRequestInfo analyzeRequest(
         case 'tool_use' || 'server_tool_use':
           final name = '${block['name'] ?? 'tool'}';
           if (block['id'] case final String id) names[id] = name;
-          final tokens = jsonTokens(block['input']) + estimateTokens(name);
+          final tokens = _jsonTokens(block['input']) + estimateTokens(name);
           tally.toolUse += tokens;
           tally.uses[name] = (tally.uses[name] ?? 0) + tokens;
         case 'tool_result' || 'web_search_tool_result':
@@ -234,9 +383,9 @@ UsageRequestInfo analyzeRequest(
           tally.results[name] = (tally.results[name] ?? 0) + tokens;
           if (i > lastAssistant) fresh[name] = (fresh[name] ?? 0) + tokens;
         case 'image' || 'document':
-          tally.media += mediaTokens;
+          tally.media += _mediaTokens;
         default:
-          final tokens = jsonTokens(block);
+          final tokens = _jsonTokens(block);
           if (assistantRole) {
             tally.assistant += tokens;
           } else {
@@ -256,7 +405,7 @@ UsageRequestInfo analyzeRequest(
   for (final tool in tools) {
     if (tool is! Map) continue;
     final name = '${tool['name'] ?? tool['type'] ?? 'tool'}';
-    final tokens = jsonTokens(tool);
+    final tokens = _jsonTokens(tool);
     tally.tool(name, tokens);
   }
   return UsageRequestInfo(
@@ -457,6 +606,10 @@ class UsageMeter {
     this.fast = false,
     this.stream = true,
     this.session,
+    this.sessionTitle,
+    this.parentSessionId,
+    this.workerId,
+    this.workerName,
     this.requestBytes = 0,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now {
@@ -472,6 +625,10 @@ class UsageMeter {
   final bool fast;
   final bool stream;
   final String? session;
+  final String? sessionTitle;
+  final String? parentSessionId;
+  final String? workerId;
+  final String? workerName;
   final UsageRequestInfo info;
   final int requestBytes;
   final DateTime Function() _clock;
@@ -488,6 +645,7 @@ class UsageMeter {
   /// The request followed whole, while debugging.
   UsageTrace? trace;
   var _input = 0, _output = 0, _cacheRead = 0, _cacheWrite = 0;
+  var _cacheWriteLong = 0;
   var _reasoning = 0;
   var _responseBytes = 0;
   String? _serviceTier;
@@ -667,6 +825,10 @@ class UsageMeter {
     if (at('cache_creation_input_tokens') case final n? when n > 0) {
       _cacheWrite = n;
     }
+    if (usage['cache_creation'] case final Map<Object?, Object?> creation) {
+      final long = (creation['ephemeral_1h_input_tokens'] as num?)?.toInt();
+      if (long != null && long > _cacheWriteLong) _cacheWriteLong = long;
+    }
     if (usage['service_tier'] case final String tier when tier.isNotEmpty) {
       _serviceTier = tier;
     }
@@ -741,6 +903,10 @@ class UsageMeter {
       serverTools: _serverToolsRun,
       stream: stream,
       session: session,
+      sessionTitle: sessionTitle,
+      parentSessionId: parentSessionId,
+      workerId: workerId,
+      workerName: workerName,
       requestClass: info.requestClass,
       agentId: info.agentId,
       parentAgentId: info.parentAgentId,
@@ -751,6 +917,7 @@ class UsageMeter {
       output: _output,
       cacheRead: _cacheRead,
       cacheWrite: _cacheWrite,
+      cacheWriteLong: _cacheWriteLong,
       reasoning: _reasoning,
       stopReason: _stopReason,
       context: info.context,

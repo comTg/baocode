@@ -16,8 +16,11 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
 import '../../theme/pixel_snapped_text_scaler.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_find.dart' show ChatFindMarks;
+import '../chat_word_wrap.dart';
 import '../side_panel/file_link.dart' show FileLineRange, FileLink;
 import '../side_panel/file_link_menu.dart' show ChatMenuActionsRegion;
 import '../side_panel/file_open.dart' show FileOpenScope;
@@ -270,12 +273,14 @@ class _MarkdownQuoteBlockState extends State<MarkdownQuoteBlock> {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    return MouseRegion(
+    final style = ThemeSurfaceStyle.current;
+    final card = MouseRegion(
       hitTestBehavior: HitTestBehavior.translucent,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: Container(
         decoration: BoxDecoration(
+          color: style != null ? colors['textCodeBlock.background'] : null,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: colors['chat.requestBorder']),
         ),
@@ -305,6 +310,7 @@ class _MarkdownQuoteBlockState extends State<MarkdownQuoteBlock> {
         ),
       ),
     );
+    return card;
   }
 }
 
@@ -459,7 +465,7 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
     final colors = themeColors;
     final line = colors['chat.requestBorder'];
     final background = colors['textCodeBlock.background'];
-    return MouseRegion(
+    final card = MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: wrapContextMenu(
@@ -483,12 +489,14 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
                       right: 6,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          // Opaque, to hide the text under it: the card's
-                          // color is often a see-through one.
-                          color: Color.alphaBlend(
-                            background,
-                            colors['editor.background'],
-                          ),
+                          // Opaque only while shown, to hide the text under
+                          // it: the card's color is often a see-through one.
+                          color: _hovered || _copied
+                              ? Color.alphaBlend(
+                                  background,
+                                  colors['editor.background'],
+                                )
+                              : Colors.transparent,
                           borderRadius: BorderRadius.circular(5),
                         ),
                         child: _copyButton(context),
@@ -510,6 +518,7 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
         ),
       ),
     );
+    return card;
   }
 
   Widget _copyButton(BuildContext context) => ChatUnselectable(
@@ -533,9 +542,11 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
           behavior: HitTestBehavior.opaque,
           onTap: () => setState(() => _expanded = !_expanded),
           child: Container(
-            // Faintly lit while hovered.
+            // Faintly lit while hovered; subtle glass header bar in optical mode.
             color: hovered
                 ? hover.withValues(alpha: hover.a * 0.6)
+                : ThemeSurfaceStyle.current != null
+                ? const Color(0x06FFFFFF)
                 : Colors.transparent,
             padding: const EdgeInsets.fromLTRB(6, 2, 6, 2),
             child: Row(
@@ -1146,13 +1157,21 @@ class MarkdownSnapshotScope extends InheritedWidget {
 /// Content that scrolls sideways when wider than there is room for (a code
 /// card's lines, a table), which the reader may wrap to the width there is
 /// instead via the right-click context menu once it overflows ([canWrap]).
+///
+/// Inside a chat history ([ChatSelectionItemScope]), wrapping follows the
+/// persistent global [ChatWordWrap] setting shared across all message content.
+/// Elsewhere (e.g. standalone markdown views, extension READMEs, or
+/// interaction previews), each block keeps its own local wrap state.
 mixin SidewaysWrap<T extends StatefulWidget> on State<T> {
   /// The horizontal scroll view's controller, checked on right-click to tell
   /// whether the content overflows.
   final ScrollController wrapScroll = ScrollController();
 
+  bool _localWrapped = false;
+  bool _globalWrap = false;
+
   /// Wrapped to the width there is, rather than scrolling sideways.
-  bool wrapped = false;
+  bool get wrapped => _globalWrap ? ChatWordWrap.on.value : _localWrapped;
 
   /// Whether content should wrap: toggled on by the user, or forced inside
   /// a [MarkdownSnapshotScope] so static image exports never clip sideways.
@@ -1164,10 +1183,40 @@ mixin SidewaysWrap<T extends StatefulWidget> on State<T> {
       wrapped ||
       (wrapScroll.hasClients && wrapScroll.position.maxScrollExtent > 0);
 
-  void toggleWrap() => setState(() => wrapped = !wrapped);
+  void _handleGlobalWrapChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _syncGlobalWrap(bool global) {
+    if (_globalWrap == global) return;
+    _globalWrap = global;
+    if (global) {
+      ChatWordWrap.on.addListener(_handleGlobalWrapChanged);
+    } else {
+      ChatWordWrap.on.removeListener(_handleGlobalWrapChanged);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncGlobalWrap(ChatSelectionItemScope.maybeOf(context) != null);
+  }
+
+  void toggleWrap() {
+    if (_globalWrap) {
+      final box = context.findRenderObject();
+      ChatWordWrap.toggle(anchor: box is RenderBox ? box : null);
+    } else {
+      setState(() => _localWrapped = !_localWrapped);
+    }
+  }
 
   @override
   void dispose() {
+    if (_globalWrap) {
+      ChatWordWrap.on.removeListener(_handleGlobalWrapChanged);
+    }
     wrapScroll.dispose();
     super.dispose();
   }
@@ -1270,11 +1319,15 @@ class CodeBlockIconButton extends StatelessWidget {
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
             width: 22,
             height: 22,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
               color: hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
@@ -1283,7 +1336,11 @@ class CodeBlockIconButton extends StatelessWidget {
             child: Icon(
               icon,
               size: 14,
-              color: hovered ? AppColors.text : AppColors.textMuted,
+              color: hovered
+                  ? (ThemeSurfaceStyle.current != null
+                        ? AppColors.textPrimary
+                        : AppColors.text)
+                  : AppColors.textMuted,
             ),
           ),
         ),

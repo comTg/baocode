@@ -21,7 +21,12 @@ import 'bots/bots.dart';
 import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart' show BrowserHistory;
 import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
+import 'chat/composer/session_model_picker.dart'
+    show ModelPickerRailOrderSetting;
+import 'chat/chat_message_marks.dart';
 import 'chat/chat_width.dart';
+import 'chat/marked_message_hue.dart';
+import 'chat/chat_word_wrap.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
 import 'chat/message_times.dart';
@@ -43,7 +48,9 @@ import 'diagnostics/diagnostics_upload.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
+import 'ide/editor_preview.dart';
 import 'ide/explorer_compact_folders.dart';
+import 'ide/file_encoding.dart';
 import 'ide/git/commit_message.dart' show CommitMessagePromptSetting;
 import 'ide/git/git_repository.dart';
 import 'ide/git/repository_scan.dart';
@@ -51,6 +58,7 @@ import 'ide/language_mode.dart';
 import 'ide/lsp/language_features.dart';
 import 'ide/lsp/lsp_process.dart';
 import 'ide/lsp/packs/language_packs.dart';
+import 'mcp/host_mcp_hub.dart';
 import 'ide/terminal/pty.dart';
 import 'ide/terminal/terminal_clipboard.dart' show TerminalCopyOnSelection;
 import 'ide/terminal/terminal_colors.dart';
@@ -62,7 +70,6 @@ import 'icons/site_icons.dart';
 import 'images/picture_bytes.dart';
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
-import 'kernel/claude_code/claude_onboarding.dart';
 import 'kernel/claude_code/claude_path_setting.dart';
 import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/claude_code/forked_runs.dart';
@@ -72,11 +79,14 @@ import 'kernel/claude_code/turn_stats_stub.dart'
     show turnStatsIn;
 import 'kernel/commit_attribution.dart';
 import 'kernel/extension_switches.dart';
+import 'kernel/plugins/kernel_plugin_manager.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
+import 'chat/auto_keep_changes_setting.dart';
 import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import 'kernel/queued_messages.dart';
 import 'keybindings/keybindings_sync.dart';
+import 'link/desktop_v3_bootstrap.dart';
 import 'link/link_host.dart';
 import 'link/link_quota.dart';
 import 'keybindings/keymap.dart';
@@ -85,10 +95,12 @@ import 'l10n/l10n.dart';
 import 'models/codex/codex_api.dart' show loadCodexVersion;
 import 'models/featured_upstreams.dart';
 import 'models/magpie_follow.dart';
+import 'models/model_display_name.dart' show ModelDisplayNamesSetting;
 import 'models/model_icons.dart';
 import 'models/model_providers.dart';
 import 'models/model_runtime.dart';
 import 'models/model_welcome.dart';
+import 'models/secret_store.dart';
 import 'network/network_proxy.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_settings.dart';
@@ -102,12 +114,13 @@ import 'platform/error_log.dart';
 import 'platform/event_log.dart';
 import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
-import 'platform/stay_awake.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
 import 'remote/remote_location.dart';
+import 'remote/remote_plugin_host.dart' show RemotePluginHost;
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
+import 'scheduler/builtin_scheduler.dart';
 import 'search/claude_conversation_search.dart';
 import 'search/conversation_search.dart';
 import 'channel/account/account_send.dart';
@@ -115,13 +128,6 @@ import 'channel/account/channel_account.dart';
 import 'channel/channel_gate.dart';
 import 'channel/channel_setup.dart';
 import 'channel/channel_setup_platform.dart';
-import 'schedule/awake_for_tasks.dart';
-import 'schedule/core_jobs.dart';
-import 'schedule/schedule_text.dart';
-import 'schedule/schedule_tools.dart';
-import 'schedule/task_lock.dart';
-import 'schedule/task_runner.dart';
-import 'schedule/task_scheduler.dart';
 import 'settings/app_locale.dart';
 import 'settings/app_settings.dart';
 import 'settings/data_dir_startup.dart';
@@ -135,6 +141,7 @@ import 'forge/forge_io_stub.dart'
     show IoForgeHttp;
 import 'stash/stash_controller.dart';
 import 'stash/stash_forge.dart';
+import 'voice/voice_runtime.dart';
 import 'stash/stash_disk.dart';
 import 'stash/stash_panel_view.dart';
 import 'stash/stash_settings.dart';
@@ -166,6 +173,7 @@ import 'workbench.dart';
 import 'workspace/editor_launcher.dart';
 import 'workspace/agent_title.dart';
 import 'workspace/main_window.dart';
+import 'workspace/pane_widths.dart';
 import 'workspace/preference_store.dart';
 import 'workspace/window_controls.dart';
 import 'workspace/welcome.dart';
@@ -205,6 +213,7 @@ Future<void> main(List<String> arguments) async {
   unawaited(reapClaudeProcesses());
   unawaited(reapLspProcesses());
   unawaited(reapPtyProcesses());
+  unawaited(reapKernelPluginProcesses());
   AppBinding.ensureInitialized();
   MemoryBudget.apply();
   if (!kIsWeb) {
@@ -224,7 +233,10 @@ Future<void> main(List<String> arguments) async {
   // they change on disk.
   final files = kIsWeb ? null : SettingsFiles.instance;
   await files?.load();
-  if (files != null) keepLanguageModes(files.storage);
+  if (files != null) {
+    keepLanguageModes(files.storage);
+    keepFileEncodings(files.storage);
+  }
   files?.watch();
   if (files != null) {
     // Settings → Network: the proxy every request and Claude Code go
@@ -235,6 +247,7 @@ Future<void> main(List<String> arguments) async {
     ).timeout(const Duration(seconds: 1), onTimeout: () {});
     followSettingsFiles(files);
     await LinuxCodeFonts.start();
+    await LinuxCodeFonts.loadUiFallbacks();
     // The channel build's first start: set up before anything else shows.
     await _beginChannelSetup(files);
     _openChannelGate(files);
@@ -242,11 +255,48 @@ Future<void> main(List<String> arguments) async {
   // Emoji as pictures: fetched into the cache the first run, in the
   // background, through the proxy.
   EmojiSheet.start(EmojiSheetStore.cache());
-  await prepareClaudeOnboarding();
   final locale = AppLocale(storage: files?.argv);
   // The agents to go on once the usage limit resets, kept beside
   // state.json: one due while the app was closed goes on as it opens.
+  BuiltinScheduler? scheduler;
   if (!kIsWeb) {
+    try {
+      scheduler = await BuiltinScheduler.start(
+        dataDir: DataDirectory.current.path,
+        bun: BunRuntime.instance,
+      );
+    } on Object catch (error, stack) {
+      debugPrint('Built-in scheduler failed to start: $error\n$stack');
+    }
+    final pluginManager = KernelPluginManager.current =
+        createKernelPluginManager(
+          settings: files?.settings,
+          secrets: SecretStore.instance,
+          bun: BunRuntime.instance,
+          readLocale: () =>
+              (locale.locale ?? AppLocale.systemLocale()).toLanguageTag(),
+          autoCheckRegistry: !kDebugMode,
+        )..remoteBridge = RemotePluginHost.instance;
+    unawaited(
+      pluginManager
+          .initialize()
+          .then((_) async {
+            final providers = ModelProviders.current;
+            final hasLegacy = providers.hasLegacyAgyProvider;
+            await providers.migrateLegacyAgy();
+            await pluginManager.ensureLegacyAntigravityMigrated(
+              hasLegacyProvider: hasLegacy,
+            );
+            await providers.pluginsInstalled(
+              await pluginManager.ensureLegacyPluginsInstalled(
+                providers.pluginsToInstall,
+              ),
+            );
+          })
+          .catchError((Object error, StackTrace stack) {
+            debugPrint('Kernel plugins failed to initialize: $error\n$stack');
+          }),
+    );
     ResumeAfterReset.current = ResumeAfterReset(
       store: PreferenceStore.file(
         p.join(DataDirectory.current.stateDir, ResumeAfterReset.fileName),
@@ -255,7 +305,6 @@ Future<void> main(List<String> arguments) async {
     unawaited(ResumeAfterReset.current.load());
   }
   final workspace = Workspace(
-    userSettings: files?.settings,
     preferences: kIsWeb
         ? PreferenceStore.file()
         : PreferenceStore.file(null, true),
@@ -274,7 +323,6 @@ Future<void> main(List<String> arguments) async {
     // A new user: ~/BaoCode, and the demo conversation there.
     welcome: kIsWeb ? null : Welcome.io(),
   )..load();
-  if (!kIsWeb) _startSchedule(workspace, files, locale);
   // Wire saved SSH servers and the active remote host before any background
   // remote session listing starts during `workspace.load()`, so startup
   // restores never race `WorkbenchState.initState()` and pop 2FA dialogs for
@@ -286,14 +334,17 @@ Future<void> main(List<String> arguments) async {
         workspace.sidebarHost;
   };
   // The conversations' titles and projects, kept with their calls.
-  // By any of its agents' sessions, in a mixed chat.
-  UsageLedger.titleOf = (session) =>
-      switch (workspace.threadOfSession(session)) {
-        final thread? when thread.titled => thread.title,
-        _ => null,
-      };
-  UsageLedger.projectOf = (session) =>
-      workspace.threadOfSession(session)?.project.name;
+  UsageLedger.titleOf = (session) => switch (workspace.threads
+      .where((thread) => thread.id == session)
+      .firstOrNull) {
+    final thread? when thread.titled => thread.title,
+    _ => null,
+  };
+  UsageLedger.projectOf = (session) => workspace.threads
+      .where((thread) => thread.id == session)
+      .firstOrNull
+      ?.project
+      .name;
   // Claude Code's skills, agents, commands, rules, servers, hooks and
   // plugins: the Customize view beside the chat, and Settings → Customize.
   final customizations = CustomizationStore();
@@ -337,12 +388,21 @@ Future<void> main(List<String> arguments) async {
       bots.phonesChanged();
     });
   }
+  if (link != null) {
+    attachDesktopV3Runtime(
+      workspace: workspace,
+      linkHost: link,
+      customizations: customizations,
+      bots: bots,
+    );
+  }
   unawaited(link?.load());
   // The first frame is in the kept theme, restored from storage as VS Code
   // does before the workbench shows; its file is read after. The setting
   // is settings.json's `workbench.colorTheme`, the theme's colors the
   // workspace's state.
   await workspace.restored;
+  scheduler?.attachWorkspace(workspace);
   // The app's windows: the chat's, and the IDE's own, one per folder,
   // where the system can open them (see lib/window/).
   final windows = AppWindows(
@@ -449,6 +509,8 @@ Future<void> main(List<String> arguments) async {
       setting: colorTheme.colorThemeSetting,
       data: colorTheme.colorThemeData,
       autoDetectColorScheme: colorTheme.autoDetectColorScheme,
+      preferredLightColorTheme: colorTheme.preferredLightColorTheme,
+      preferredDarkColorTheme: colorTheme.preferredDarkColorTheme,
     )
     ..storage = colorTheme
     // A theme of an extension applies once they are read.
@@ -493,12 +555,14 @@ Future<void> main(List<String> arguments) async {
               locale.setting ??
               switch (WidgetsBinding.instance.platformDispatcher.locale) {
                 Locale(languageCode: 'zh') => AppLocale.simplifiedChinese,
+                Locale(languageCode: 'vi') => AppLocale.vietnamese,
                 _ => AppLocale.english,
               },
         );
   if (themeExtensions != null) {
     unawaited(themeExtensions.apply());
     themeExtensions.followIconThemeSetting(files!.settings);
+    themeExtensions.followThemeSettings(files.settings, themes);
   }
   final app = BaoCodeApp(
     windows: windows,
@@ -578,6 +642,40 @@ void followSettingsFiles(SettingsFiles files) {
           debugPrint('${ResumeAfterResetSetting.settingKey} not kept: $error');
         }),
   );
+  // Order of the model picker's left source rail, set by dragging rows.
+  ModelPickerRailOrderSetting.current = () => ModelPickerRailOrderSetting.parse(
+    files.settings[ModelPickerRailOrderSetting.settingKey],
+  );
+  ModelPickerRailOrderSetting.changes = files.settings;
+  ModelPickerRailOrderSetting.write = (order) => unawaited(
+    files.settings
+        .update(
+          ModelPickerRailOrderSetting.settingKey,
+          order.isEmpty ? null : order,
+        )
+        .catchError((Object error) {
+          debugPrint(
+            '${ModelPickerRailOrderSetting.settingKey} not kept: $error',
+          );
+        }),
+  );
+  // User-defined display names for all models (built-in, provider, and
+  // plugin), stored independently from ProviderModel.label so upstream sync
+  // never overwrites manual renames.
+  ModelDisplayNamesSetting.watch(
+    files.settings,
+    () => files.settings[ModelDisplayNamesSetting.settingKey],
+  );
+  ModelDisplayNamesSetting.write = (displayNames) => unawaited(
+    files.settings
+        .update(
+          ModelDisplayNamesSetting.settingKey,
+          displayNames.isEmpty ? null : displayNames,
+        )
+        .catchError((Object error) {
+          debugPrint('${ModelDisplayNamesSetting.settingKey} not kept: $error');
+        }),
+  );
   // A message edited and sent again: whether the files changed after it
   // go back, asked unless set (there, or in its prompt).
   RewindFilesSetting.current = () =>
@@ -590,6 +688,22 @@ void followSettingsFiles(SettingsFiles files) {
         )
         .catchError((Object error) {
           debugPrint('${RewindFilesSetting.settingKey} not kept: $error');
+        }),
+  );
+  // Agent file changes: kept automatically when on, skipping pending review UI
+  // while still keeping per-turn rewind snapshots.
+  AutoKeepChangesSetting.current = () => AutoKeepChangesSetting.enabled(
+    files.settings[AutoKeepChangesSetting.settingKey],
+  );
+  AutoKeepChangesSetting.changes = files.settings;
+  AutoKeepChangesSetting.write = (on) => unawaited(
+    files.settings
+        .update(
+          AutoKeepChangesSetting.settingKey,
+          on ? AutoKeepChangesSetting.on : null,
+        )
+        .catchError((Object error) {
+          debugPrint('${AutoKeepChangesSetting.settingKey} not kept: $error');
         }),
   );
   // Settings → Customize's switches: the skills, MCP servers and tools
@@ -637,6 +751,8 @@ void followSettingsFiles(SettingsFiles files) {
   ClaudeCodeKernel.modelCache = files.storage;
   // Whether the welcome to setting a model up has shown by itself.
   ModelWelcome.storage = files.storage;
+  // The widths dragged to in Customize and Plugins.
+  PaneWidths.storage = files.storage;
   // Audits `~/.claude/settings.json` and inherited env vars for external
   // takeover/override entries; never modifies the file unless the user
   // explicitly chooses to restore defaults, and keeps the cached Claude Code
@@ -662,7 +778,7 @@ void followSettingsFiles(SettingsFiles files) {
   // user says.
   UsageLedger.current = UsageLedger(
     usageStorageIn(p.join(DataDirectory.current.path, 'usage')),
-  )..follow(files.settings);
+  )..follow(files.settings, storage: files.storage);
   unawaited(UsageLedger.current.prune());
   // The models' prices, the calls' costs worked out from them.
   UsagePrices.current = UsagePrices()..follow(files.settings);
@@ -701,6 +817,17 @@ void followSettingsFiles(SettingsFiles files) {
   // Settings → Appearance: whether the conversation has a minimap, how
   // opaque its glass is and how much it stretches.
   ChatMinimap.follow(files.settings, (key) => files.settings[key]);
+  // The messages marked for review, shown on the minimap.
+  ChatMessageMarks.follow(
+    files.settings,
+    () => files.settings[ChatMessageMarks.settingKey],
+  );
+  // Settings → Appearance: how far a marked message's colour turns from the
+  // theme's accent hue.
+  MarkedMessageHue.follow(
+    files.settings,
+    () => files.settings[MarkedMessageHue.settingKey],
+  );
   // Settings → Appearance: what an agent and a subagent show running.
   PixelLoaderRole.follow(files.settings, (key) => files.settings[key]);
   // Settings → Appearance: whether the windows are blurred underneath.
@@ -723,6 +850,8 @@ void followSettingsFiles(SettingsFiles files) {
     files.settings,
     () => files.settings[ReplyImageBranding.settingKey],
   );
+  // Whether overflowing code blocks and tables in chat messages wrap.
+  ChatWordWrap.follow(files.settings);
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.
   BrowserBridge.instance
@@ -760,6 +889,10 @@ void followSettingsFiles(SettingsFiles files) {
   EditorMinimap.follow(files.settings);
   // Whether the explorer compresses single-child folders into one row.
   ExplorerCompactFolders.follow(files.settings);
+  // Whether a file opened from the explorer is a preview tab.
+  EditorPreview.follow(files.settings);
+  // Default file character encoding (`files.encoding`) and auto-guessing.
+  FileEncodingSettings.follow(files.settings);
   // Whether selecting text in a terminal copies it to the clipboard.
   TerminalCopyOnSelection.follow(files.settings);
   // settings.json's git.autofetchInterval: seconds between background
@@ -832,44 +965,6 @@ ChannelSetup _channelSetup(
   lookUp: lookUpChannel,
   open: (url) => openExternal('$url'),
 );
-
-/// The user's scheduled tasks (docs/scheduled-tasks.md): run while the app
-/// is, once [workspace] has listed its conversations.
-void _startSchedule(
-  Workspace workspace,
-  SettingsFiles? files,
-  AppLocale locale,
-) {
-  final state = DataDirectory.current.stateDir;
-  final tasks = TaskScheduler.current = TaskScheduler(
-    store: PreferenceStore.file(p.join(state, TaskScheduler.fileName)),
-    lock: FileTaskLock(p.join(state, TaskScheduler.lockName)),
-  );
-  // One that came to a conversation is told of as any that ends is.
-  tasks.onFailed = (task, run) {
-    final settings = AttentionSettings.parse(
-      files?.settings.values ?? const {},
-    );
-    if (!settings.notifies(AttentionEvent.finished)) return;
-    final l10n = lookupAppLocalizations(
-      locale.locale ?? AppLocale.systemLocale(),
-    );
-    unawaited(
-      ChannelAttentionHost.instance.notify(
-        id: 'schedule-${task.id}',
-        title: task.name,
-        body: run.why(l10n) ?? run.label(l10n),
-      ),
-    );
-  };
-  unawaited(tasks.load());
-  unawaited(
-    workspace.loaded.then((_) => tasks.runner = WorkspaceTaskRunner(workspace)),
-  );
-  AwakeForTasks(tasks, StayAwake.platform());
-  ScheduleTools.register(tasks, workspace);
-  CoreSchedules.takeOver = (cwd) => takeOverCoreJobs(tasks, workspace, cwd);
-}
 
 /// The channel build's way in (lib/channel/): set up, then signed in to
 /// its channel's account site, whose key is its only upstream.
@@ -995,7 +1090,11 @@ class _BaoCodeAppState extends State<BaoCodeApp>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final Workspace _workspace =
       widget.workspace ??
-      (Workspace(preferences: PreferenceStore.file())..load());
+      (Workspace(
+        preferences: kIsWeb
+            ? PreferenceStore.file()
+            : PreferenceStore.file(null, true),
+      )..load());
 
   late final AppLocale _locale = widget.appLocale ?? AppLocale();
 
@@ -1004,6 +1103,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
   static final Listenable _codeFont = Listenable.merge([
     CodeFont.families,
     LinuxCodeFonts.resolved,
+    LinuxCodeFonts.resolvedUiFallbacks,
     CodeFont.size,
     CodeFont.ligatures,
     WindowBlur.enabled,
@@ -1031,12 +1131,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       // The unsaved files of all windows asked about at once, then the
       // agents at work; in the window in front.
       final updates = _settings.updates?.service;
-      if (!await _windows.confirmQuit(
-        // Those that go on once it is back up are nothing to ask about.
-        scheduled: updates?.armed ?? false
-            ? 0
-            : TaskScheduler.current?.waiting ?? 0,
-      )) {
+      if (!await _windows.confirmQuit()) {
         appEvent('app', 'quit cancelled');
         updates?.disarm();
         return AppExitResponse.cancel;
@@ -1051,17 +1146,32 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       // What is queued behind the turns stopped, back in the composers.
       await _workspace.keepQueued();
       await Future.wait([
+        BuiltinScheduler.stopCurrent().catchError((Object error) {
+          debugPrint('Built-in scheduler stop failed: $error');
+        }),
         stopClaudeProcesses(),
+        DesktopMcpHub.disposeShared().catchError((Object error) {
+          debugPrint('Host MCP hub stop failed: $error');
+        }),
         RemoteClaudeTransport.stopAll(),
         stopModelProxy(),
         stopLspProcesses(),
         ?widget.themeExtensions?.dispose(),
         stopPtyProcesses(),
+        VoiceRuntime.disposeShared(),
+        (KernelPluginManager.current?.disposeAll() ??
+                disposeAllPluginProcesses())
+            .catchError((Object error) {
+              debugPrint('Kernel plugins dispose failed: $error');
+            }),
         ?_settings.link?.stopAdvertising(),
+        ?_settings.link?.meshSettings?.shutdown(),
       ]);
       await _workspace.finishPendingDeletes();
       // The remote hosts' servers end, and all they run with them.
       await SshHosts.instance.closeAll();
+      // The pictures' files, now that the drafts holding some are kept.
+      await PictureStore.current?.clear();
       appExit(updating ? 'quit to update' : 'quit');
       // The line that says how the run ended, on the disk before it goes:
       // the next run reads it to tell a quit from a kill.
@@ -1163,6 +1273,13 @@ class _BaoCodeAppState extends State<BaoCodeApp>
     if (widget.windows == null) _windows.dispose();
     _lifecycle.dispose();
     _workspace.dispose();
+    if (KernelPluginManager.current case final plugins?) {
+      unawaited(
+        plugins.disposeAll().catchError((Object error) {
+          debugPrint('Kernel plugins dispose failed: $error');
+        }),
+      );
+    }
     if (widget.appLocale == null) _locale.dispose();
     super.dispose();
   }

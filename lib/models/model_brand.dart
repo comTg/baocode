@@ -1,24 +1,38 @@
+import 'dart:collection';
+
 import 'model_provider.dart';
+
+const _maxModelBrandCacheEntries = 4096;
 
 /// Which logo of [BrandLogos] a model and an upstream are shown with.
 abstract final class ModelBrand {
+  static final LinkedHashMap<String, String?> _brandCache =
+      LinkedHashMap<String, String?>();
+
   /// The maker of model [id], as its name says (`claude-sonnet-4-5`,
   /// `deepseek-ai/DeepSeek-V3`, `openai/gpt-5`); null when it does not.
   /// The family before the vendor: a relay's `meta-llama/…` is Meta's.
   static String? ofModel(String id) {
     final name = id.toLowerCase();
+    if (_brandCache.containsKey(name)) return _brandCache[name];
+    String? matched;
     for (final (pattern, brand) in _models) {
-      if (pattern.hasMatch(name)) return brand;
+      if (pattern.hasMatch(name)) {
+        matched = brand;
+        break;
+      }
     }
-    return null;
+    if (_brandCache.length >= _maxModelBrandCacheEntries) {
+      _brandCache.remove(_brandCache.keys.first);
+    }
+    _brandCache[name] = matched;
+    return matched;
   }
 
   /// [provider]'s maker, by where it is: Anthropic's API, OpenAI's,
   /// OpenRouter…; null for a relay of no maker's.
   static String? ofProvider(ModelProvider provider) {
     if (provider.protocol == ProviderProtocol.codex) return 'openai';
-    if (provider.protocol == ProviderProtocol.antigravity) return 'google';
-    if (provider.protocol.isGrok) return 'xai';
     if (provider.followsMagpie) return 'magpie';
     final uri = Uri.tryParse(provider.baseUrl.trim());
     if (uri == null) return null;
@@ -42,8 +56,8 @@ abstract final class ModelBrand {
   }
 
   /// A word of a model's name, after its start or a separator.
-  static RegExp _word(String pattern) =>
-      RegExp('(^|[/_.: -])(?:$pattern)', caseSensitive: false);
+  /// Matched against already-lowercased strings in [ofModel].
+  static RegExp _word(String pattern) => RegExp('(^|[/_.: -])(?:$pattern)');
 
   static final _models = [
     (_word('claude|anthropic'), 'claude'),

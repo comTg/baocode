@@ -42,10 +42,21 @@ class ForeignBrief {
     this.text,
     this.files = const [],
     this.skills = const [],
+    this.commands = const [],
+    this.commandsKnown = true,
     this.autoMemoryDir,
   });
 
   /// As [foreignAgentBrief] has it, with its arguments.
+  ///
+  /// - [extraSkillDirs]: additional `<skill>/SKILL.md` directories (e.g.
+  ///   enabled plugin skill folders or staged remote skill folders).
+  /// - [includeAgentsMd]: fall back to `AGENTS.md` / `.claude/AGENTS.md` when
+  ///   a folder has neither `CLAUDE.md` nor `.claude/CLAUDE.md`.
+  /// - [includeSyncedSkills]: include
+  ///   `<configDir>/skills/synced/<bucket>/<skill>/SKILL.md`.
+  /// - [includeConditionalRules]: emit path-scoped rules (`paths:`/`globs:`
+  ///   frontmatter) as concise path + glob pointers instead of dropping them.
   factory ForeignBrief.of({
     required Map<String, String> environment,
     required String cwd,
@@ -53,6 +64,10 @@ class ForeignBrief {
     bool readAdditional = false,
     Map<String, Object?> flagSettings = const {},
     bool prepareAutoMemory = true,
+    List<String> extraSkillDirs = const [],
+    bool includeAgentsMd = false,
+    bool includeSyncedSkills = false,
+    bool includeConditionalRules = false,
   }) {
     final paths = AgentPaths.from(environment);
     final settings = AgentSettings(paths: paths, cwd: cwd, flag: flagSettings);
@@ -69,6 +84,7 @@ class ForeignBrief {
       autoMemory: autoMemoryDir == null
           ? null
           : p.join(autoMemoryDir, 'MEMORY.md'),
+      includeAgentsMd: includeAgentsMd,
     );
     String? memoryInstructions;
     if (autoMemoryDir != null) {
@@ -82,19 +98,36 @@ class ForeignBrief {
       }
     }
     final overrides = settings.skillOverrides;
+    final loaded = loadPromptCommands(
+      paths: paths,
+      cwd: cwd,
+      plugins: loadPlugins(paths, settings),
+      additional: additional,
+      extraSkillDirs: extraSkillDirs,
+      includeSyncedSkills: includeSyncedSkills,
+    );
     final skills = [
-      for (final command in loadPromptCommands(
-        paths: paths,
-        cwd: cwd,
-        plugins: loadPlugins(paths, settings),
-        additional: additional,
-      ))
+      for (final command in loaded)
         if (command.isSkill &&
             command.modelInvocable &&
             command.source != 'bundled' &&
             overrides[command.name] != 'off' &&
             overrides[command.name] != 'user-invocable-only')
           command,
+    ];
+    final commands = [
+      for (final command in loaded)
+        if (command.userInvocable &&
+            command.source != 'bundled' &&
+            overrides[command.name] != 'off')
+          (
+            name: command.name,
+            description: command.description,
+            path: command.path,
+            argumentHint: command.argumentHint,
+            isSkill: command.isSkill,
+            pluginRoot: command.plugin?.root,
+          ),
     ];
     final files = [
       for (final file in memory)
@@ -103,6 +136,16 @@ class ForeignBrief {
             path: file.path,
             type: file.type.name,
             text: '## ${file.path} (${file.description})\n\n${file.content}',
+          )
+        else if (includeConditionalRules)
+          (
+            path: file.path,
+            type: file.type.name,
+            text:
+                '## ${file.path} (${file.description}; conditional rule)\n\n'
+                'Applies to: ${file.globs.join(', ')}\n'
+                'Read this file when working on matching files and follow its '
+                'rules.',
           ),
     ];
     final listed = [
@@ -139,6 +182,7 @@ class ForeignBrief {
       text: parts.isEmpty ? null : parts.join('\n\n'),
       files: files,
       skills: listed,
+      commands: commands,
       autoMemoryDir: autoMemoryDir,
     );
   }
@@ -150,8 +194,28 @@ class ForeignBrief {
   /// name), and its heading and content as told.
   final List<({String path, String type, String text})> files;
 
-  /// Each skill's line.
+  /// Each model-invocable skill's line (advertised in `# Skills`).
   final List<({String name, String text})> skills;
+
+  /// Each user-invocable slash command or skill (including skills with
+  /// `disable-model-invocation: true`, `user-invocable-only`, and custom
+  /// `.claude/commands/*.md` files), kept separate from [skills] so plugins
+  /// expose `/name` completion and expand on explicit invocation without
+  /// advertising model-disabled skills in the system prompt.
+  final List<
+    ({
+      String name,
+      String description,
+      String path,
+      String? argumentHint,
+      bool isSkill,
+      String? pluginRoot,
+    })
+  >
+  commands;
+
+  /// False when decoded from an older remote server that omitted `commands`.
+  final bool commandsKnown;
 
   /// The folder the agent's own memory of this project is kept in; null when
   /// auto memory is turned off.

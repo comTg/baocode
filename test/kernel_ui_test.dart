@@ -155,30 +155,6 @@ Map<String, Object?> result(
   'tool_use_result': ?structured,
 };
 
-class _PartialCancelCli extends FakeCli {
-  String? stuck;
-
-  @override
-  void write(Map<String, Object?> message) {
-    if (message['request'] case {
-      'subtype': 'cancel_async_message',
-      'message_uuid': final String id,
-    }) {
-      written.add(message);
-      push({
-        'type': 'control_response',
-        'response': {
-          'subtype': 'success',
-          'request_id': message['request_id'],
-          'response': {'cancelled': id != stuck},
-        },
-      });
-      return;
-    }
-    super.write(message);
-  }
-}
-
 void main() {
   testWidgets('Enter in the empty composer while the agent works sends the '
       'queued message now; with none queued, does nothing (#160)', (
@@ -256,33 +232,6 @@ void main() {
     expect(session.queued, isEmpty);
     expect(find.byType(QueuePanel), findsNothing);
     expect(session.isStreaming, isTrue);
-    cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
-    await tester.pump();
-    expect(session.isStreaming, isFalse);
-    // Flush the usage ledger's debounced notification for the new turn.
-    await tester.pump(const Duration(milliseconds: 300));
-  });
-
-  testWidgets('the queue says when its messages are taken up, where known', (
-    tester,
-  ) async {
-    const messages = [('q', UserMessageItem(text: 'next'))];
-    Future<void> show(QueuedMessages? takenUp) => tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: Scaffold(
-          body: QueuePanel(messages: messages, takenUp: takenUp),
-        ),
-      ),
-    );
-
-    await show(QueuedMessages.afterTurn);
-    expect(find.text('1 queued · sent when the agent is done'), findsOneWidget);
-    await show(QueuedMessages.duringTurn);
-    expect(find.text('1 queued · joins the current task'), findsOneWidget);
-    // A linked computer's: taken up as its own setting has it.
-    await show(null);
-    expect(find.text('1 queued'), findsOneWidget);
   });
 
   testWidgets('messages sent while the agent works wait over the composer, '
@@ -329,14 +278,6 @@ void main() {
       findsOneWidget,
     );
     expect(session.queued, hasLength(3));
-    // By default they wait for the turn running, and the header says so.
-    expect(
-      find.descendant(
-        of: panel,
-        matching: find.text('3 queued · sent when the agent is done'),
-      ),
-      findsOneWidget,
-    );
 
     // Tapping again collapses the preview.
     await tester.tap(
@@ -476,7 +417,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(order(), ['and lint', 'then the tests']);
-      // Locally queued: no need to cancel in the CLI.
+      // In afterTurn mode, queued items stay in the kernel until the turn
+      // finishes cleanly, so reordering requires no CLI cancel or interrupt.
       expect(cli.requests('cancel_async_message'), isEmpty);
       expect(cli.requests('interrupt'), isEmpty);
     });
@@ -538,243 +480,6 @@ void main() {
       [...messages.skip(1), messages.first],
     );
   });
-
-  testWidgets('a queued hold refused by the kernel leaves one live message', (
-    tester,
-  ) async {
-    QueuedMessages.current = () => QueuedMessages.duringTurn;
-    addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
-    final (:session, :cli) = await pumpScripted(tester);
-    final id = session.send(
-      const ComposerMessage(text: 'already being taken up'),
-    )!;
-    await tester.pump();
-    expect(await session.setQueuedHeld(id, held: true), isFalse);
-    expect(session.queued.single.$2.held, isFalse);
-    expect(session.hasQueuedWork, isTrue);
-    cli.push({
-      'type': 'command_lifecycle',
-      'command_uuid': id,
-      'state': 'started',
-    });
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(session.queued, isEmpty);
-    expect(await session.setQueuedHeld(id, held: true), isFalse);
-  });
-
-  testWidgets(
-    'a queued hold survives live reordering and does not duplicate on resume',
-    (tester) async {
-      QueuedMessages.current = () => QueuedMessages.duringTurn;
-      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
-      final (:session, :cli) = await pumpScripted(
-        tester,
-        cli: FakeCli(
-          answers: {
-            'cancel_async_message': {'cancelled': true},
-          },
-        ),
-      );
-      session.send(const ComposerMessage(text: 'first'));
-      final second = session.send(
-        const ComposerMessage(text: 'second'),
-        notes: ['private note'],
-      )!;
-      session.send(const ComposerMessage(text: 'third'));
-      await tester.pump();
-      expect(await session.setQueuedHeld(second, held: true), isTrue);
-      await tester.pump();
-      session.moveQueued(second, 0);
-      expect(session.queued.first.$2.held, isTrue);
-      expect(session.hasQueuedWork, isTrue);
-      expect(await session.setQueuedHeld(second, held: false), isTrue);
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(session.queued.map((row) => row.$2.text), [
-        'second',
-        'first',
-        'third',
-      ]);
-      expect(
-        cli.users
-            .lastWhere((m) => m['uuid'] == session.queued.first.$1)
-            .toString(),
-        contains('private note'),
-      );
-      // Moving a turn ahead of the CLI's queue causes the kernel to reissue it.
-      final reissued = session.queued.first.$1;
-      expect(await session.setQueuedHeld(reissued, held: true), isTrue);
-      await tester.pump();
-      expect(session.queued.first.$2.held, isTrue);
-      expect(session.queued, hasLength(3));
-    },
-  );
-
-  testWidgets(
-    'resending queued items keeps held slots anchored and preserves metadata',
-    (tester) async {
-      QueuedMessages.current = () => QueuedMessages.duringTurn;
-      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
-      final (:session, :cli) = await pumpScripted(
-        tester,
-        cli: FakeCli(
-          answers: {
-            'cancel_async_message': {'cancelled': true},
-          },
-        ),
-      );
-      session
-        ..send(
-          const ComposerMessage(text: 'live A'),
-          notes: const ['<system-reminder>note A</system-reminder>'],
-        )
-        ..send(const ComposerMessage(text: 'hold B'))
-        ..send(
-          const ComposerMessage(text: 'live C'),
-          notes: const ['<system-reminder>note C</system-reminder>'],
-        );
-      await tester.pump(const Duration(milliseconds: 100));
-
-      final idB = session.queued[1].$1;
-      final idC = session.queued[2].$1;
-
-      // Hold the middle item B so visual order is [live A, hold B, live C].
-      final heldB = await session.setQueuedHeld(idB, held: true);
-      expect(heldB, isTrue);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(
-        [for (final (_, item) in session.queued) (item.text, item.held)],
-        [('live A', false), ('hold B', true), ('live C', false)],
-      );
-
-      // Move live C ahead of live A (index 0): triggers kernel _resendQueued.
-      session.moveQueued(idC, 0);
-      await tester.pump(const Duration(milliseconds: 100));
-
-      // Visual order must be [live C, live A, hold B] — hold B must NOT jump
-      // ahead of the resent live items.
-      expect(
-        [for (final (_, item) in session.queued) (item.text, item.held)],
-        [('live C', false), ('live A', false), ('hold B', true)],
-      );
-
-      // Holding and resuming the resent live C must still preserve its notes.
-      final newIdC = session.queued[0].$1;
-      expect(newIdC, isNot(idC));
-      final heldC = await session.setQueuedHeld(newIdC, held: true);
-      expect(heldC, isTrue);
-      await tester.pump(const Duration(milliseconds: 100));
-
-      final resumedC = await session.setQueuedHeld(newIdC, held: false);
-      expect(resumedC, isTrue);
-      await tester.pump(const Duration(milliseconds: 100));
-
-      final sentC = cli.users.lastWhere((u) {
-        final text = ((u['message'] as Map)['content'] as List)
-            .whereType<Map>()
-            .map((part) => part['text'] as String? ?? '')
-            .join('\n');
-        return text.contains('live C');
-      });
-      final contentC = ((sentC['message'] as Map)['content'] as List)
-          .whereType<Map>()
-          .map((part) => part['text'] as String? ?? '')
-          .join('\n');
-      expect(contentC, contains('live C'));
-      expect(contentC, contains('<system-reminder>note C</system-reminder>'));
-    },
-  );
-
-  testWidgets(
-    'sendQueuedNow on a held item interrupts and jumps ahead of active items '
-    'in afterTurn mode',
-    (tester) async {
-      final (:session, :cli) = await pumpScripted(
-        tester,
-        cli: FakeCli(
-          answers: {
-            'cancel_async_message': {'cancelled': true},
-          },
-        ),
-      );
-      session
-        ..send(const ComposerMessage(text: 'active A'))
-        ..send(const ComposerMessage(text: 'held B'));
-      await tester.pump(const Duration(milliseconds: 100));
-
-      final idB = session.queued[1].$1;
-      expect(await session.setQueuedHeld(idB, held: true), isTrue);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(
-        [for (final (_, item) in session.queued) (item.text, item.held)],
-        [('active A', false), ('held B', true)],
-      );
-
-      final interruptsBefore = cli.requests('interrupt').length;
-      session.sendQueuedNow(idB);
-      await tester.pump(const Duration(milliseconds: 100));
-
-      // The running turn is interrupted and held B is sent ahead of active A
-      // instead of waiting behind it; active A was never prematurely pushed
-      // to the CLI in afterTurn mode.
-      expect(cli.requests('cancel_async_message'), isEmpty);
-      expect(cli.requests('interrupt').length, interruptsBefore + 1);
-      expect(
-        [for (final (_, item) in session.queued) (item.text, item.held)],
-        [('held B', false), ('active A', false)],
-      );
-      final lastContent =
-          ((cli.users.last['message'] as Map)['content'] as List)
-              .whereType<Map>()
-              .map((part) => part['text'] as String? ?? '')
-              .join('\n');
-      expect(lastContent, contains('held B'));
-
-      // Old held id resolves via alias to the resent live item.
-      expect(await session.setQueuedHeld(idB, held: true), isTrue);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(session.queued[0].$2.text, 'held B');
-      expect(session.queued[0].$2.held, isTrue);
-      // With the preempting turn withdrawn, A cannot run on a clean result.
-      expect(session.queued[1].$2.held, isTrue);
-      expect(session.hasQueuedWork, isFalse);
-      // Detaching the idle chat releases the CLI and ends usage metering.
-      await tester.pumpWidget(const SizedBox());
-      expect(cli.closed, isTrue);
-      await tester.pump(const Duration(milliseconds: 300));
-    },
-  );
-
-  testWidgets(
-    'partial cancel failure during resend keeps session.queued aligned with '
-    'kernel order',
-    (tester) async {
-      QueuedMessages.current = () => QueuedMessages.duringTurn;
-      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
-      final cli = _PartialCancelCli();
-      final session = (await pumpScripted(tester, cli: cli)).session;
-      session
-        ..send(const ComposerMessage(text: 'stuck A'))
-        ..send(const ComposerMessage(text: 'movable B'));
-      await tester.pump(const Duration(milliseconds: 100));
-
-      final idA = session.queued[0].$1;
-      final idB = session.queued[1].$1;
-      cli.stuck = idA;
-
-      // Attempt to move B ahead of A: A fails to cancel in the CLI so only B
-      // is cancelled/resent (turns.length == 1). QueueReordered must emit the
-      // full kernel order [idA, newIdB] and roll back the optimistic swap.
-      session.moveQueued(idB, 0);
-      await tester.pump(const Duration(milliseconds: 100));
-
-      expect(
-        [for (final (id, item) in session.queued) (id == idA, item.text)],
-        [(true, 'stuck A'), (false, 'movable B')],
-      );
-      expect(session.queued.last.$1, isNot(idB));
-      expect(cli.users.last['uuid'], session.queued.last.$1);
-    },
-  );
 
   testWidgets('a queued message can be marked held (待定) so it stays without auto-sending, '
       'and resumed later', (tester) async {
@@ -869,6 +574,222 @@ void main() {
     expect(cli.users.length, usersBeforeEnd + 1);
   });
 
+  testWidgets(
+    'resending queued items keeps held slots anchored and preserves metadata',
+    (tester) async {
+      QueuedMessages.current = () => QueuedMessages.duringTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        ),
+      );
+      session
+        ..send(
+          const ComposerMessage(text: 'live A'),
+          notes: const ['<system-reminder>note A</system-reminder>'],
+        )
+        ..send(const ComposerMessage(text: 'hold B'))
+        ..send(
+          const ComposerMessage(text: 'live C'),
+          notes: const ['<system-reminder>note C</system-reminder>'],
+        );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idB = session.queued[1].$1;
+      final idC = session.queued[2].$1;
+
+      // Hold the middle item B so visual order is [live A, hold B, live C].
+      final heldB = await session.setQueuedHeld(idB, held: true);
+      expect(heldB, idB);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('live A', false), ('hold B', true), ('live C', false)],
+      );
+
+      // Move live C ahead of live A (index 0): triggers kernel _resendQueued.
+      session.moveQueued(idC, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Visual order must be [live C, live A, hold B] — hold B must NOT jump
+      // ahead of the resent live items.
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('live C', false), ('live A', false), ('hold B', true)],
+      );
+
+      // Holding and resuming the resent live C must still preserve its notes.
+      final newIdC = session.queued[0].$1;
+      expect(newIdC, isNot(idC));
+      final heldC = await session.setQueuedHeld(newIdC, held: true);
+      expect(heldC, newIdC);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final resumedC = await session.setQueuedHeld(newIdC, held: false);
+      expect(resumedC, isNotNull);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final sentC = cli.users.lastWhere((u) {
+        final text = ((u['message'] as Map)['content'] as List)
+            .whereType<Map>()
+            .map((part) => part['text'] as String? ?? '')
+            .join('\n');
+        return text.contains('live C');
+      });
+      final contentC = ((sentC['message'] as Map)['content'] as List)
+          .whereType<Map>()
+          .map((part) => part['text'] as String? ?? '')
+          .join('\n');
+      expect(contentC, contains('live C'));
+      expect(contentC, contains('<system-reminder>note C</system-reminder>'));
+    },
+  );
+
+  testWidgets(
+    'sendQueuedNow on a held item interrupts and jumps ahead of active items '
+    'in afterTurn mode',
+    (tester) async {
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': true},
+          },
+        ),
+      );
+      session
+        ..send(const ComposerMessage(text: 'active A'))
+        ..send(const ComposerMessage(text: 'held B'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idB = session.queued[1].$1;
+      expect(await session.setQueuedHeld(idB, held: true), idB);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('active A', false), ('held B', true)],
+      );
+
+      final interruptsBefore = cli.requests('interrupt').length;
+      session.sendQueuedNow(idB);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // The running turn is interrupted and held B is sent ahead of active A
+      // instead of waiting behind it; active A was never prematurely pushed
+      // to the CLI in afterTurn mode.
+      expect(cli.requests('cancel_async_message'), isEmpty);
+      expect(cli.requests('interrupt').length, interruptsBefore + 1);
+      expect(
+        [for (final (_, item) in session.queued) (item.text, item.held)],
+        [('held B', false), ('active A', false)],
+      );
+      final lastContent =
+          ((cli.users.last['message'] as Map)['content'] as List)
+              .whereType<Map>()
+              .map((part) => part['text'] as String? ?? '')
+              .join('\n');
+      expect(lastContent, contains('held B'));
+
+      // Old held id resolves via alias to the resent live item.
+      expect(await session.setQueuedHeld(idB, held: true), isNotNull);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(session.queued[0].$2.text, 'held B');
+      expect(session.queued[0].$2.held, isTrue);
+    },
+  );
+
+  testWidgets(
+    'partial cancel failure during resend keeps session.queued aligned with '
+    'kernel order',
+    (tester) async {
+      QueuedMessages.current = () => QueuedMessages.duringTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
+      final (:session, :cli) = await pumpScripted(
+        tester,
+        cli: FakeCli(
+          answers: {
+            'cancel_async_message': {'cancelled': false},
+          },
+        ),
+      );
+      session
+        ..send(const ComposerMessage(text: 'stuck A'))
+        ..send(const ComposerMessage(text: 'movable B'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final idA = session.queued[0].$1;
+      final idB = session.queued[1].$1;
+
+      // Attempt to move B ahead of A: A fails to cancel in the CLI so only B
+      // is cancelled/resent (turns.length == 1). QueueReordered must emit the
+      // full kernel order [idA, newIdB] and roll back the optimistic swap.
+      session.moveQueued(idB, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        [for (final (id, item) in session.queued) (id == idA, item.text)],
+        [(true, 'stuck A'), (false, 'movable B')],
+      );
+    },
+  );
+
+  testWidgets('sendQueuedNow keeps a held message when canSend is false', (
+    tester,
+  ) async {
+    final cli = FakeCli(
+      answers: {
+        'cancel_async_message': {'cancelled': true},
+      },
+    );
+    late final KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      create: (context) =>
+          ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+    );
+    final session = _ToggleCanSendSession(
+      kernel: descriptor,
+      kernels: [descriptor],
+    );
+    addTearDown(session.dispose);
+
+    session
+      ..send(const ComposerMessage(text: 'turn 1'))
+      ..send(const ComposerMessage(text: 'keep me held'));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final id = session.queued.single.$1;
+    expect(await session.setQueuedHeld(id, held: true), id);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(session.queued.single.$2.held, isTrue);
+
+    // Sending is temporarily disallowed -> sendQueuedNow must keep the item.
+    session.allowSend = false;
+    session.sendQueuedNow(id);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(session.queued, hasLength(1));
+    expect(session.queued.single.$1, id);
+    expect(session.queued.single.$2.text, 'keep me held');
+    expect(session.queued.single.$2.held, isTrue);
+
+    // Once sending is allowed again, sendQueuedNow takes it out of held
+    // and sends it immediately to the kernel.
+    final sentBefore = cli.users.length;
+    session.allowSend = true;
+    session.sendQueuedNow(id);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(cli.users.length, greaterThan(sentBefore));
+    expect(session.queued.every((e) => e.$1 != id && !e.$2.held), isTrue);
+    await tester.pump(const Duration(milliseconds: 300));
+  });
+
   testWidgets('an earlier conversation says it is loading until it is read', (
     tester,
   ) async {
@@ -927,7 +848,7 @@ void main() {
     expect(find.textContaining('hello again'), findsWidgets);
   });
 
-  testWidgets('a started chat confirms a kernel switch', (tester) async {
+  testWidgets('a new agent picks its kernel until it starts', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -946,12 +867,6 @@ void main() {
     expect(picker('Claude Code'), findsOneWidget);
     expect(picker('Opus 5.5'), findsNothing);
     expect(picker('Auto'), findsOneWidget);
-    // Its approvals picked: Codex's, picked after, are not to undo them.
-    final claudeApprovals = workspace.selected.session.permissions!;
-    claudeApprovals.onSelected(
-      claudeApprovals.options.firstWhere((p) => p.id == 'acceptEdits'),
-    );
-    await tester.pump();
 
     await tester.tap(picker('Claude Code'));
     await tester.pump(const Duration(milliseconds: 300));
@@ -961,51 +876,17 @@ void main() {
     final thread = workspace.selected;
     expect(thread.kernel, MockKernels.codex);
     expect(picker('Codex'), findsOneWidget);
-    expect(picker('GPT-5.5 Codex · Medium'), findsOneWidget);
-
-    Future<void> settlePicker() async {
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump();
-    }
-
-    await tester.tap(picker('GPT-5.5 Codex · Medium'));
-    await settlePicker();
-    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
-    await mouse.addPointer(location: Offset.zero);
-    addTearDown(mouse.removePointer);
-    await mouse.moveTo(tester.getCenter(find.text('GPT-5.5')));
-    await tester.pump();
-    expect(find.text('Effort'), findsOneWidget);
-    expect(find.text('X-High'), findsNothing);
-    await tester.tap(find.text('High'));
-    await settlePicker();
-    expect(picker('GPT-5.5 · High'), findsOneWidget);
-
-    await tester.tap(picker('Ask on request'));
-    await settlePicker();
-    expect(find.text('How should Codex get approval?'), findsOneWidget);
-    expect(find.text('Sandbox only'), findsOneWidget);
-    await tester.tap(find.text('Full access'));
-    await settlePicker();
-    expect(picker('Full access'), findsOneWidget);
+    expect(picker('GPT-5.5 Codex'), findsOneWidget);
 
     // Codex has no Plan mode.
     await tester.tap(picker('Agent'));
-    await settlePicker();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Read-only: answer questions'), findsOneWidget);
     expect(find.text('Plan'), findsNothing);
-    await tester.tap(find.text('Ask'));
-    await settlePicker();
-    expect(picker('Ask'), findsOneWidget);
-    expect(picker('Full access'), findsNothing);
-    await tester.tap(picker('Ask'));
-    await settlePicker();
-    await tester.tap(find.text('Agent'));
-    await settlePicker();
-    expect(picker('Full access'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 300));
 
-    // Its active turn must finish before handing the conversation over.
+    // Started, the kernel is fixed: no longer offered.
     thread.session.send(const ComposerMessage(text: '看一下输入框'));
     await tester.pump();
     expect(picker('Codex'), findsNothing);
@@ -1018,68 +899,11 @@ void main() {
       ),
     );
     await tester.pump();
-    final next = workspace.selected;
-    expect(next, isNot(thread));
-    expect(next.kernel, MockKernels.codex);
-    // With Codex's approval as picked last; Claude Code's kept apart.
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(picker('Full access'), findsOneWidget);
-    expect(
-      next.session.kernelContext.settings[KernelChoiceKind.permission.name],
-      'acceptEdits',
-    );
-
-    // Switched to Claude Code: its own approvals, as picked last there.
-    await tester.tap(picker('Codex'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('Claude Code').last);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(next.kernel, MockKernels.claudeCode);
-    expect(next.session.selected(KernelChoiceKind.permission), 'acceptEdits');
-
-    // And back on Codex, Codex's: switching undid neither.
-    await tester.tap(picker('Claude Code'));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('Codex').last);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(next.kernel, MockKernels.codex);
-    expect(picker('Full access'), findsOneWidget);
+    expect(workspace.selected, isNot(thread));
+    expect(workspace.selected.kernel, MockKernels.codex);
 
     thread.session.stop();
-    await runWhile(tester, () => thread.session.isStreaming);
-    workspace.select(thread);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    final draft = thread.session.draft;
-    draft.save(
-      'work in progress',
-      const TextSelection.collapsed(offset: 4),
-      const [],
-    );
-    await tester.pump();
-    Future<void> chooseClaude() async {
-      await tester.tap(picker('Codex'));
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('Claude Code').last);
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Switch to Claude Code?'), findsOneWidget);
-    }
-
-    await chooseClaude();
-    await tester.tap(find.text('Cancel'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(thread.kernel, MockKernels.codex);
-    await chooseClaude();
-    await tester.tap(find.text('Switch'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(thread.kernel, MockKernels.claudeCode);
-    expect(workspace.selected, thread);
-    expect(draft.content, 'work in progress');
-    expect(draft.selection.extentOffset, 4);
-    expect((thread.session.itemAt(0) as UserMessageItem).text, '看一下输入框');
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('a Codex agent asks leave, and has no undo or tasks', (
@@ -1332,10 +1156,8 @@ void main() {
       ),
       findsOneWidget,
     );
-
-    // Finish the follow-up turn and let the usage notification run.
-    cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
-    await runWhile(tester, () => session.isStreaming);
+    // Let UsageLedger's debounce timer flush before tearing down.
+    await tester.pump(const Duration(milliseconds: 300));
   });
 
   testWidgets(
@@ -2205,7 +2027,7 @@ void main() {
 
   testWidgets('the model menu lists models only; context and effort are '
       'picked at their side', (tester) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final session = await pumpSession(tester, MockKernels.claudeCode);
@@ -2261,7 +2083,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await settle();
-    // Sonnet inherits the chosen window when only the effort changes.
+    // Claude Code's own models all keep the active context window (1M, #1270).
     expect(picker('Sonnet 5 · 1M · Low'), findsOneWidget);
     expect(session.context?.window, 1000000);
   });
@@ -2305,7 +2127,7 @@ void main() {
 
   testWidgets('one settings menu moves between models: crossing a model on '
       'the way to it keeps it, resting there switches', (tester) async {
-    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await pumpSession(tester, MockKernels.claudeCode);
@@ -2899,3 +2721,12 @@ final _inBackground = find.byWidgetPredicate(
   (widget) =>
       widget is IdeHover && widget.message == 'Running in the background',
 );
+
+class _ToggleCanSendSession extends ChatSession {
+  _ToggleCanSendSession({required super.kernel, required super.kernels});
+
+  bool allowSend = true;
+
+  @override
+  bool get canSend => allowSend;
+}

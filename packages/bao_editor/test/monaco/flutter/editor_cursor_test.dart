@@ -661,10 +661,7 @@ void main() {
       // Line 1 (<template>): block comment fallback `<!-- -->`
       c.select(4, 4);
       expect(c.toggleLineComment(), isTrue);
-      expect(
-        c.value.text,
-        '  <!-- <div>hi</div> -->\n  const x = 1;\n  color: red;',
-      );
+      expect(c.value.text, '  <!-- <div>hi</div> -->\n  const x = 1;\n  color: red;');
       expect(c.toggleLineComment(), isTrue);
       expect(c.value.text, '  <div>hi</div>\n  const x = 1;\n  color: red;');
 
@@ -678,10 +675,7 @@ void main() {
       // Line 3 (<style>): `/* */` CSS block comment fallback
       c.select(35, 35);
       expect(c.toggleLineComment(), isTrue);
-      expect(
-        c.value.text,
-        '  <div>hi</div>\n  const x = 1;\n  /* color: red; */',
-      );
+      expect(c.value.text, '  <div>hi</div>\n  const x = 1;\n  /* color: red; */');
       expect(c.toggleLineComment(), isTrue);
       expect(c.value.text, '  <div>hi</div>\n  const x = 1;\n  color: red;');
 
@@ -689,10 +683,7 @@ void main() {
       final constStart = c.value.text.indexOf('const');
       c.select(constStart, constStart + 5);
       expect(c.toggleBlockComment(), isTrue);
-      expect(
-        c.value.text,
-        '  <div>hi</div>\n  /* const */ x = 1;\n  color: red;',
-      );
+      expect(c.value.text, '  <div>hi</div>\n  /* const */ x = 1;\n  color: red;');
       expect(c.toggleBlockComment(), isTrue);
       expect(c.value.text, '  <div>hi</div>\n  const x = 1;\n  color: red;');
     });

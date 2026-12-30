@@ -8,13 +8,15 @@ import 'package:path/path.dart' as p;
 import '../../ide/file_service.dart' show ideIsImagePath;
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_quick_input.dart' show IdeKeycap;
+import '../../ide/host_paths.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
 import '../../theme/pixel_snapped_text_scaler.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchThemeScope, themeColors;
 import '../../workspace/editor_launcher.dart';
-import '../selection/chat_selection.dart' show ChatUnselectable;
+import '../selection/chat_selection.dart'
+    show ChatSelectionBlock, ChatUnselectable, MarkdownBlockSpan;
 import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../composer/composer_embeds.dart' show FileImageChip;
@@ -22,6 +24,7 @@ import '../side_panel/file_open.dart';
 import 'code_citation.dart';
 import 'content_image.dart';
 import 'hover_scrollbar.dart';
+import 'image_thumbnails.dart' show LinkedContent, PreviewClick;
 import 'inline_code.dart';
 import 'lazy_segment.dart';
 import 'markdown_cjk.dart';
@@ -38,12 +41,27 @@ import 'will_change_paint.dart';
 /// (and task lists), code blocks, quotes, tables, rules, and inline
 /// strong, emphasis, strikethrough, code, links and TeX math.
 class MarkdownView extends StatefulWidget {
-  const MarkdownView(this.data, {super.key, this.style});
+  const MarkdownView(
+    this.data, {
+    super.key,
+    this.style,
+    this.markTopBlocks = false,
+    this.blockRange,
+  });
 
   final String data;
 
   /// [baseStyle] when null.
   final TextStyle? style;
+
+  /// When true, wraps each visible top-level markdown block with a
+  /// [ChatSelectionBlock] carrying its [MarkdownBlockSpan] so selections can
+  /// snap cleanly to whole blocks.
+  final bool markTopBlocks;
+
+  /// Optional inclusive slice (`start..end`) of visible top-level blocks to
+  /// render instead of the entire document (used for block-aligned snapshots).
+  final ({int start, int end})? blockRange;
 
   static TextStyle get baseStyle =>
       TextStyle(color: AppColors.text, fontSize: 13.5, height: 1.6);
@@ -86,9 +104,56 @@ class MarkdownView extends StatefulWidget {
     return _imageSources(document(tags: true).parse(markdown));
   }
 
+  /// Image `src` attributes appearing in the inclusive top-level [blockRange]
+  /// of [markdown] (or the whole document when [blockRange] is null).
+  static List<String> imageSourcesInRange(
+    String markdown, {
+    ({int start, int end})? blockRange,
+  }) {
+    if (blockRange == null) return imageSources(markdown);
+    if (!markdown.contains('![') && !markdown.contains('<img')) {
+      return const [];
+    }
+    final nodes = _sliceTopLevelNodes(markdown, blockRange);
+    return nodes.isEmpty ? const [] : _imageSources(nodes);
+  }
+
+  /// Number of visible top-level blocks in [markdown].
+  @visibleForTesting
+  static int topLevelBlockCount(String markdown) =>
+      _allTopLevelNodes(markdown).length;
+
+  /// Approximate character length of the inclusive top-level [range] of
+  /// [markdown], used by pre-flight snapshot limits when slicing a small block
+  /// range out of a very large reply.
+  static int slicedTextLength(String markdown, ({int start, int end}) range) =>
+      _sliceTopLevelNodes(
+        markdown,
+        range,
+      ).fold(0, (sum, node) => sum + node.textContent.length);
+
+  static List<md.Node> _allTopLevelNodes(String markdown) => [
+    for (final seg in markdownSegments(markdown))
+      for (final node in _MarkdownViewState._parse(seg, keep: false))
+        if (_shows(node)) node,
+  ];
+
+  static List<md.Node> _sliceTopLevelNodes(
+    String markdown,
+    ({int start, int end}) range,
+  ) {
+    final all = _allTopLevelNodes(markdown);
+    if (all.isEmpty) return const [];
+    final start = range.start.clamp(0, all.length - 1);
+    final end = range.end.clamp(start, all.length - 1);
+    return all.sublist(start, end + 1);
+  }
+
+  static final _trailingNewlines = RegExp(r'\n+$');
+
   /// [markdown]'s text as a copy of it shown takes it, for what of it is
   /// not built: each block on a line of its own, a list's markers, a
-  /// table's cells apart by tabs, inline code a space each side.
+  /// table's cells apart by tabs, inline code without padding spaces.
   static String copyText(String markdown) {
     final lines = <String>[];
     final line = StringBuffer();
@@ -111,13 +176,15 @@ class MarkdownView extends StatefulWidget {
     void visit(md.Node node) {
       switch (node) {
         case md.Text(:final text):
-          write(text.replaceAll(_htmlComment, ''));
+          write(
+            text.contains('<!--') ? text.replaceAll(_htmlComment, '') : text,
+          );
         case md.Element(tag: 'pre'):
           end();
-          write(_unescape(node.textContent).replaceAll(RegExp(r'\n+$'), ''));
+          write(_unescape(node.textContent).replaceAll(_trailingNewlines, ''));
           end();
         case md.Element(tag: 'code'):
-          write(' ${_unescape(node.textContent)} ');
+          write(_unescape(node.textContent));
         case md.Element(tag: 'math' || 'img' || 'input' || 'hr'):
           break;
         case md.Element(tag: TagBlockSyntax.tag, :final children):
@@ -213,12 +280,18 @@ class _MarkdownViewState extends State<MarkdownView> {
   List<_Segment> _segments = const [];
   Object? _segmentsFrom;
 
-  /// Resolve at click time: more segments may have arrived, or a retry
-  /// found a relative image in a different workspace folder.
+  /// The nodes of a [MarkdownView.blockRange]'s slice, as built.
+  List<md.Node> _sliced = const [];
+
+  /// The message's image files, for a click on one to go through them.
+  /// Resolved as asked: more segments may have come since its picture was
+  /// built, or a retry found a relative one in another workspace folder.
   List<String> _gallery(FileOpenScope files) => [
-    for (final segment in _segments)
-      for (final src in _imageSources(segment.nodes))
-        ?markdownImagePath(src, files),
+    for (final nodes in [
+      _sliced,
+      for (final segment in _segments) segment.nodes,
+    ])
+      for (final src in _imageSources(nodes)) ?markdownImagePath(src, files),
   ];
 
   @override
@@ -236,6 +309,8 @@ class _MarkdownViewState extends State<MarkdownView> {
     final from = (
       widget.data,
       widget.style,
+      widget.markTopBlocks,
+      widget.blockRange,
       themeColors,
       WorkbenchThemeScope.restyles,
       snapRatio,
@@ -248,12 +323,26 @@ class _MarkdownViewState extends State<MarkdownView> {
   Widget _build(BuildContext context, double? snapRatio) {
     final from = (
       widget.style,
+      widget.markTopBlocks,
+      widget.blockRange,
       themeColors,
       WorkbenchThemeScope.restyles,
       snapRatio,
     );
     if (from != _segmentsFrom) _segments = const [];
     _segmentsFrom = from;
+    if (widget.blockRange case final range?) {
+      final sliced = MarkdownView._sliceTopLevelNodes(widget.data, range);
+      _segments = const [];
+      _sliced = sliced;
+      if (sliced.isEmpty) return const SizedBox.shrink();
+      return _buildBlocks(
+        context,
+        _Segment(widget.data, sliced),
+        blockOffset: widget.markTopBlocks ? range.start : null,
+      );
+    }
+    _sliced = const [];
     final old = _segments;
     final texts = markdownSegmentsGrown(widget.data, [
       for (final segment in old) segment.text,
@@ -266,23 +355,46 @@ class _MarkdownViewState extends State<MarkdownView> {
     ];
     final options = MarkdownOptions();
     final children = <Widget>[];
+    var blockOffset = 0;
     for (final (i, segment) in _segments.indexed) {
-      final first = segment.nodes.where(_shows).firstOrNull;
+      md.Node? first;
+      var visibleCount = 0;
+      for (final node in segment.nodes) {
+        if (!_shows(node)) continue;
+        first ??= node;
+        visibleCount++;
+      }
       if (first == null) continue;
       if (children.isNotEmpty) {
         children.add(SizedBox(height: _gapBefore(first, options)));
       }
-      final blocks = segment.widget ??= _buildBlocks(context, segment);
+      final offset = widget.markTopBlocks ? blockOffset : null;
+      if (segment.widget == null || segment.blockOffset != offset) {
+        segment
+          ..blockOffset = offset
+          ..widget = _buildBlocks(context, segment, blockOffset: offset);
+      }
+      final blocks = segment.widget!;
+      final Widget entry = _segments.length == 1
+          ? blocks
+          : LazySegment(
+              key: ValueKey(i),
+              text: segment.text,
+              keep: i == _segments.length - 1,
+              child: blocks,
+            );
       children.add(
-        _segments.length == 1
-            ? blocks
-            : LazySegment(
-                key: ValueKey(i),
-                text: segment.text,
-                keep: i == _segments.length - 1,
-                child: blocks,
-              ),
+        widget.markTopBlocks && _segments.length > 1
+            ? ChatSelectionBlock(
+                tag: MarkdownBlockSpan(
+                  blockOffset,
+                  blockOffset + visibleCount - 1,
+                ),
+                child: entry,
+              )
+            : entry,
       );
+      blockOffset += visibleCount;
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -317,7 +429,11 @@ class _MarkdownViewState extends State<MarkdownView> {
     return nodes;
   }
 
-  Widget _buildBlocks(BuildContext context, _Segment segment) {
+  Widget _buildBlocks(
+    BuildContext context,
+    _Segment segment, {
+    int? blockOffset,
+  }) {
     final _Segment(text: data, :nodes) = segment;
     final style = widget.style;
     final baseStyle = MarkdownView.baseStyle;
@@ -325,7 +441,11 @@ class _MarkdownViewState extends State<MarkdownView> {
     // inline code naming one once it is known to be there.
     final files = FileOpenScope.maybeOf(context);
     if (files == null) {
-      return MarkdownBlocks(nodes: nodes, style: style ?? baseStyle);
+      return MarkdownBlocks(
+        nodes: nodes,
+        style: style ?? baseStyle,
+        blockOffset: blockOffset,
+      );
     }
     Widget? icon(FileLink? link) {
       // Another machine's (see FileLink.machine): not looked for here.
@@ -380,9 +500,10 @@ class _MarkdownViewState extends State<MarkdownView> {
       nodes: nodes,
       style: style ?? baseStyle,
       options: options,
+      blockOffset: blockOffset,
     );
     // Code is a link, and a link's icon a file's, once the file (or the
-    // folder) is found.
+    // folder) is found; a picture found elsewhere on a retry is read there.
     if (!data.contains('`') &&
         !data.contains('](') &&
         !data.contains('![') &&
@@ -579,6 +700,7 @@ class _Segment {
 
   final String text;
   final List<md.Node> nodes;
+  int? blockOffset;
   Widget? widget;
 }
 
@@ -608,9 +730,10 @@ List<String> _imageSources(List<md.Node> nodes) {
   return sources;
 }
 
-/// An image not read automatically. A file outside the project or on
-/// another machine opens just like a file link, never as a gallery neighbour.
-/// Web images stay links too: fetching one could disclose what the agent read.
+/// An image the chat does not read by itself: a file outside the project or
+/// on another machine opens as a file link would, on a click, and is never
+/// a neighbour in the gallery. One on the web stays a link to it: fetching it
+/// could tell a server what the agent read. Its alt text otherwise.
 Widget _imageLink(
   BuildContext context,
   FileOpenScope files,
@@ -621,12 +744,14 @@ Widget _imageLink(
   VoidCallback? onTap;
   if (link == null) {
     final recognizer = _linkRecognizer(src);
-    onTap = recognizer?.onTap;
+    if (recognizer is TapGestureRecognizer) onTap = recognizer.onTap;
     recognizer?.dispose();
   } else if (!files.allowLocal) {
+    // Another computer's conversation names no file of this one: only its
+    // host is asked, and one marked as another machine's is left alone.
     if (link.machine == null) onTap = () => files.openLink(link);
   } else if (link.range == null && ideIsImagePath(link.path)) {
-    // The file viewer also handles SVG, which the inline decoder cannot.
+    // The file viewer also draws SVG, which the chat does not.
     final actions = files.linkActions(link, context: context);
     if (actions case (:final menu, onTap: final open?)) {
       return imageFileLink(alt: alt, menu: menu, onOpen: open);
@@ -636,14 +761,11 @@ Widget _imageLink(
   if (onTap == null) {
     return Text(label, style: TextStyle(color: AppColors.textMuted));
   }
-  return MouseRegion(
-    cursor: SystemMouseCursors.click,
-    child: GestureDetector(
-      onTap: onTap,
-      child: IdeHover(
-        message: src,
-        child: Text(label, style: TextStyle(color: AppColors.accent)),
-      ),
+  return PreviewClick(
+    onOpen: onTap,
+    child: IdeHover(
+      message: src,
+      child: Text(label, style: TextStyle(color: AppColors.accent)),
     ),
   );
 }
@@ -731,22 +853,40 @@ class MarkdownBlocks extends StatelessWidget {
     required this.nodes,
     required this.style,
     this.options = const MarkdownOptions(),
+    this.blockOffset,
   });
 
   final List<md.Node> nodes;
   final TextStyle style;
   final MarkdownOptions options;
 
+  /// When non-null, wraps each emitted top-level block with a
+  /// [ChatSelectionBlock] carrying `MarkdownBlockSpan(index, index)` starting
+  /// at [blockOffset]. Nested blocks (inside quotes or tag sections) leave
+  /// this null so they belong to their enclosing top-level block.
+  final int? blockOffset;
+
   @override
   Widget build(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
     final snappedStyle = PixelSnappedTextScaler.snapLineHeight(style, scaler);
     final children = <Widget>[];
+    var blockIndex = blockOffset;
     for (final node in nodes) {
       final block = _block(node, snappedStyle, options, scaler);
       if (block == null) continue;
       if (children.isNotEmpty) children.add(SizedBox(height: _gap(node)));
-      children.add(block);
+      if (blockIndex != null) {
+        children.add(
+          ChatSelectionBlock(
+            tag: MarkdownBlockSpan(blockIndex, blockIndex),
+            child: block,
+          ),
+        );
+        blockIndex++;
+      } else {
+        children.add(block);
+      }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1234,41 +1374,60 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
               node.attributes.containsKey('id')),
     ),
     'code' => switch (options.code?.call(_unescape(node.textContent))) {
-      // A file's: in the link's color, its icon first in the background.
-      final recognizer? => InlineCodeSpan(
-        style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
-        children: [
-          if (options.codeIcon?.call(_unescape(node.textContent))
-              case final icon?)
-            _linkIcon(
-              icon,
-              recognizer,
-              const EdgeInsets.only(left: 4, right: 3),
-            )
-          else
-            const TextSpan(text: ' '),
-          TextSpan(
-            text: '${_unescape(node.textContent)} ',
-            recognizer: recognizer,
-            mouseCursor: SystemMouseCursors.click,
-          ),
-        ],
-      ),
+      // A file's: as a tag naming it, its icon first.
+      final recognizer? => () {
+        final icon = options.codeIcon?.call(_unescape(node.textContent));
+        final link = FileLink.parseText(_unescape(node.textContent));
+        if (link != null && icon != null) {
+          return _fileTagSpan(link: link, icon: icon, recognizer: recognizer);
+        }
+        return InlineCodeSpan(
+          style: MarkdownView.codeStyle.copyWith(color: AppColors.accent),
+          children: [
+            if (icon != null)
+              _linkIcon(
+                icon,
+                recognizer,
+                const EdgeInsets.only(left: 3, right: 2),
+              )
+            else
+              inlineCodePad,
+            TextSpan(
+              text: _unescape(node.textContent),
+              recognizer: recognizer,
+              mouseCursor: SystemMouseCursors.click,
+            ),
+            inlineCodePad,
+          ],
+        );
+      }(),
       null => InlineCodeSpan(
-        text: ' ${_unescape(node.textContent)} ',
         style: MarkdownView.codeStyle,
+        children: [
+          inlineCodePad,
+          TextSpan(text: _unescape(node.textContent)),
+          inlineCodePad,
+        ],
       ),
     },
     'a' => switch ((options.link ?? _linkRecognizer)(node.attributes['href'])) {
-      final recognizer? => TextSpan(
-        style: TextStyle(color: AppColors.accent),
-        children: [
-          if (options.linkIcon?.call(node.attributes['href']) case final icon?)
-            _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
-          for (final span in inner(style.copyWith(color: AppColors.accent)))
-            _linked(span, recognizer),
-        ],
-      ),
+      final recognizer? => () {
+        final href = node.attributes['href'];
+        final icon = options.linkIcon?.call(href);
+        final link = FileLink.parseHref(href);
+        if (link != null && icon != null) {
+          return _fileTagSpan(link: link, icon: icon, recognizer: recognizer);
+        }
+        return TextSpan(
+          style: TextStyle(color: AppColors.accent),
+          children: [
+            if (icon != null)
+              _linkIcon(icon, recognizer, const EdgeInsets.only(right: 3)),
+            for (final span in inner(style.copyWith(color: AppColors.accent)))
+              _linked(span, recognizer),
+          ],
+        );
+      }(),
       null => TextSpan(
         style: TextStyle(color: AppColors.accent),
         children: inner(style.copyWith(color: AppColors.accent)),
@@ -1340,7 +1499,7 @@ InlineSpan _scriptSpan(
 /// Opens [href] in the default browser (or mail app). Only web and mail
 /// links: the text is the agent's, and `open` would as well run a local
 /// file or app.
-TapGestureRecognizer? _linkRecognizer(String? href) {
+GestureRecognizer? _linkRecognizer(String? href) {
   final uri = href == null ? null : Uri.tryParse(href.trim());
   if (uri == null || !const {'http', 'https', 'mailto'}.contains(uri.scheme)) {
     return null;
@@ -1374,26 +1533,57 @@ WidgetSpan _linkIcon(
   Widget icon,
   GestureRecognizer recognizer,
   EdgeInsets padding,
-) => WidgetSpan(
-  alignment: PlaceholderAlignment.middle,
-  child: _linkTarget(Padding(padding: padding, child: icon), recognizer),
-);
-
-/// The file menu and tap target shared by a link's icon and label.
-Widget _linkTarget(Widget child, GestureRecognizer recognizer) {
-  if (recognizer is TapGestureRecognizer && recognizer.onTap != null) {
-    child = MouseRegion(
+) {
+  icon = Padding(padding: padding, child: icon);
+  if (recognizer is FileLinkRecognizer) {
+    icon = FileLinkMenuRegion(menu: recognizer.menu, child: icon);
+  }
+  if (recognizer is TapGestureRecognizer) {
+    icon = MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: recognizer.onTap,
-        child: child,
+        child: icon,
       ),
     );
   }
-  return recognizer is FileLinkRecognizer
-      ? FileLinkMenuRegion(menu: recognizer.menu, child: child)
-      : child;
+  return WidgetSpan(alignment: PlaceholderAlignment.middle, child: icon);
+}
+
+/// [link] as a tag: the file's name only (not its folders), with the lines
+/// it names after it (`app_theme.dart:129`), in the same chip as inline code.
+InlineSpan _fileTagSpan({
+  required FileLink link,
+  required Widget icon,
+  required GestureRecognizer recognizer,
+}) {
+  final range = link.range;
+  final lines = range == null
+      ? null
+      : range.start == range.end
+      ? ' L${range.start}'
+      : ' L${range.start}-${range.end}';
+  final color = AppColors.inlineCode;
+  return InlineCodeSpan(
+    style: MarkdownView.codeStyle.copyWith(color: color),
+    children: [
+      _linkIcon(icon, recognizer, const EdgeInsets.only(left: 3, right: 2)),
+      TextSpan(
+        text: hostBasename(link.path),
+        recognizer: recognizer,
+        mouseCursor: SystemMouseCursors.click,
+      ),
+      if (lines != null)
+        TextSpan(
+          text: lines,
+          style: TextStyle(color: color.withValues(alpha: color.a * 0.72)),
+          recognizer: recognizer,
+          mouseCursor: SystemMouseCursors.click,
+        ),
+      inlineCodePad,
+    ],
+  );
 }
 
 /// [span] with every piece of its text tappable: a tap lands on the
@@ -1420,14 +1610,20 @@ InlineSpan _linked(InlineSpan span, GestureRecognizer recognizer) =>
               ? null
               : [for (final child in children) _linked(child, recognizer)],
         ),
-      // In `[![alt](src)](href)` only href opens. The picture listens to
-      // raw pointer events, so a parent tap recognizer alone won't stop it.
+      // An image or token in a link (`[![alt](src)](href)`): a click on it
+      // is the link's alone (see [LinkedContent]).
       WidgetSpan(:final child, :final alignment, :final baseline)
           when recognizer is TapGestureRecognizer && recognizer.onTap != null =>
         WidgetSpan(
           alignment: alignment,
           baseline: baseline,
-          child: _linkTarget(IgnorePointer(child: child), recognizer),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: recognizer.onTap,
+              child: LinkedContent(child: child),
+            ),
+          ),
         ),
       TextSpan(:final text, :final style, :final children) => TextSpan(
         text: text,

@@ -18,10 +18,11 @@ import 'package:baocode/chat/widgets/selectable_token.dart';
 import 'package:baocode/chat/widgets/step_header.dart';
 import 'package:baocode/chat/widgets/tool_call_row.dart';
 import 'package:baocode/images/picture_image.dart';
-import 'package:baocode/images/pixel_size.dart';
+import 'package:baocode/images/picture_store_io.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/workspace/editor_launcher.dart' show debugOpenExternal;
 import 'package:baocode/workspace/temp_folder_io.dart';
 import 'package:baocode/workspace/window_controls.dart';
 import 'package:flutter/material.dart';
@@ -45,6 +46,26 @@ Future<Uint8List> _png(int width, int height) async {
   return data!.buffer.asUint8List();
 }
 
+/// A PNG [side] by [side] of noise, large enough to go to a file.
+Future<Uint8List> _noise(int side) async {
+  final pixels = Uint8List(side * side * 4);
+  var seed = 1;
+  for (var i = 0; i < pixels.length; i++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    pixels[i] = i % 4 == 3 ? 255 : seed >> 16 & 255;
+  }
+  final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
+  final codec = await ui.ImageDescriptor.raw(
+    buffer,
+    width: side,
+    height: side,
+    pixelFormat: ui.PixelFormat.rgba8888,
+  ).instantiateCodec();
+  final image = (await codec.getNextFrame()).image;
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  return data!.buffer.asUint8List();
+}
+
 /// Lets the images on screen be decoded.
 Future<void> _decode(WidgetTester tester) async {
   await tester.runAsync(
@@ -54,82 +75,6 @@ Future<void> _decode(WidgetTester tester) async {
 }
 
 void main() {
-  test(
-    'the file image cache evicts the oldest large read before the count limit',
-    () async {
-      ChatFileImageCache.clear();
-      addTearDown(ChatFileImageCache.clear);
-      final existence = FileExistence((_) async => true);
-      addTearDown(existence.dispose);
-      final bytes = Uint8List(12 << 20);
-      final files = FileOpenScope(
-        root: '/p',
-        existence: existence,
-        onOpen: (_) {},
-        readBytes: (_) async => bytes,
-        child: const SizedBox(),
-      );
-      final first = ChatFileImageCache.readOf(files, '/p/a.png');
-      await first.future;
-      final second = ChatFileImageCache.readOf(files, '/p/b.png');
-      await second.future;
-      await ChatFileImageCache.readOf(files, '/p/c.png').future;
-      expect(ChatFileImageCache.readOf(files, '/p/b.png'), same(second));
-      final reloaded = ChatFileImageCache.readOf(files, '/p/a.png');
-      expect(reloaded, isNot(same(first)));
-      await reloaded.future;
-    },
-  );
-
-  testWidgets(
-    'tool thumbnails read only visible, permitted files and reuse the cache',
-    (tester) async {
-      ChatFileImageCache.clear();
-      final bytes = (await tester.runAsync(() => _png(120, 60)))!;
-      final existence = FileExistence((_) async => true);
-      addTearDown(existence.dispose);
-      final read = <String>[];
-      Future<Uint8List> load(String path) async {
-        read.add(path);
-        return bytes;
-      }
-
-      Widget panel(bool shown) => MaterialApp(
-        theme: buildAppTheme(),
-        home: Scaffold(
-          body: FileOpenScope(
-            root: '/p',
-            onOpen: (_) {},
-            existence: existence,
-            readBytes: load,
-            child: StepFileThumbnails(
-              shown: shown,
-              max: 2,
-              files: const [
-                '/outside/private.png',
-                '/p/text.txt',
-                '/p/1.png',
-                'file:///p/1.png',
-                '/p/2.png',
-                '/p/3.png',
-              ],
-            ),
-          ),
-        ),
-      );
-      await tester.pumpWidget(panel(false));
-      expect(read, isEmpty);
-      await tester.pumpWidget(panel(true));
-      await _decode(tester);
-      await tester.pumpWidget(panel(true));
-      await tester.pumpAndSettle();
-      expect(read, ['/p/1.png', '/p/2.png']);
-      expect(find.text('+1'), findsOneWidget);
-      final files = tester.widget<FileOpenScope>(find.byType(FileOpenScope));
-      expect(await files.image('/p/1.png', maxBytes: 1), isNull);
-    },
-  );
-
   group('a tool’s pictures', () {
     late Transcript transcript;
     late ClaudeTranslator translator;
@@ -642,9 +587,11 @@ void main() {
       String markdown, {
       List<String> seen = const [],
       List<String> shownRoots = const [],
+      String root = '/p',
       List<String> roots = const [],
       Future<bool> Function(String)? exists,
       String? host,
+      bool allowLocal = true,
       ValueChanged<FileOpenRequest>? onOpen,
       Future<Object?> Function(String path)? fileStamp,
       Future<Uint8List> Function(String path)? readBytes,
@@ -658,10 +605,11 @@ void main() {
           theme: buildAppTheme(),
           home: Scaffold(
             body: FileOpenScope(
-              root: '/p',
+              root: root,
               roots: roots,
               host: host,
               local: host == null,
+              allowLocal: allowLocal,
               onOpen: onOpen ?? (_) {},
               existence: existence,
               seen: seen,
@@ -727,14 +675,22 @@ void main() {
       expect(read, [shot]);
     });
 
-    testWidgets('files outside the project are not read automatically', (
-      tester,
-    ) async {
+    testWidgets('another file outside the project is no link', (tester) async {
       await pump(tester, '看 [钥匙](/u/.ssh/id.png) 和 ![](/u/a.png)');
       expect(find.byType(FileImageChip), findsNothing);
       expect(find.byType(ContentImage), findsNothing);
       expect(read, isEmpty);
+    });
+
+    testWidgets('files outside the project are not read automatically', (
+      tester,
+    ) async {
+      await pump(tester, '![](/u/a.png)');
+      expect(find.byType(ContentImage), findsNothing);
+      expect(read, isEmpty);
+      // A link to it, which a click reads.
       expect(find.text('a.png'), findsOneWidget);
+      expect(find.byIcon(Icons.image_outlined), findsOneWidget);
     });
 
     testWidgets('a screenshot in a sibling project opens only on click', (
@@ -759,14 +715,19 @@ void main() {
       expect(find.byType(InteractiveViewer), findsOneWidget);
     });
 
-    testWidgets('a linked image opens only the enclosing link', (tester) async {
-      final opened = <FileOpenRequest>[];
+    testWidgets('a picture in a web link opens the link alone', (tester) async {
+      final web = <String>[];
+      debugOpenExternal = (target) async {
+        web.add(target);
+        return true;
+      };
+      addTearDown(() => debugOpenExternal = null);
       await pump(
         tester,
-        '[![outside](/other/a.png)](report.md)\n\n'
-        '[![missing](gone.png)](report.md)\n\n'
-        '[![inside](a.png)](report.md)',
-        onOpen: opened.add,
+        '[![outside](/other/a.png)](https://example.com/1)\n\n'
+        '[![missing](gone.png)](https://example.com/2)\n\n'
+        '[![inside](a.png)](https://example.com/3)\n\n'
+        '[![badge](https://img.example.com/b.svg)](https://example.com/4)',
         readBytes: (path) async {
           read.add(path);
           if (path.endsWith('gone.png')) throw const FileSystemException();
@@ -774,28 +735,34 @@ void main() {
         },
       );
       read.clear();
-      for (final target in [
+      for (final (i, target) in [
         find.text('outside'),
         find.text('missing'),
         find.byType(ContentImage),
-      ]) {
-        final center = tester.getCenter(target);
-        final menu = fileLinkMenuAt(tester.element(target), center);
-        expect((menu as FileLinkMenu).path, '/p/report.md');
-        await tester.tapAt(center);
+        find.text('[badge]'),
+      ].indexed) {
+        await tester.tapAt(tester.getCenter(target));
         await tester.pumpAndSettle();
-        expect(opened.single.path, '/p/report.md');
-        opened.clear();
+        expect(web, ['https://example.com/${i + 1}']);
+        web.clear();
         expect(read, isEmpty);
         expect(find.byType(InteractiveViewer), findsNothing);
       }
+      // Its own menu still.
+      final image = find.byType(ContentImage);
+      final menu = fileLinkMenuAt(
+        tester.element(image),
+        tester.getCenter(image),
+      );
+      expect((menu as FileLinkMenu).path, '/p/a.png');
     });
 
     testWidgets('a picture linking to itself opens one preview', (
       tester,
     ) async {
+      // A file link shows as the file's tag, not the picture.
       await pump(tester, '[![shot](/other/a.png)](/other/a.png)');
-      await tester.tapAt(tester.getCenter(find.text('shot')));
+      await tester.tapOnText(find.textRange.ofSubstring('a.png'));
       await tester.pumpAndSettle();
       expect(read, ['/other/a.png']);
       expect(
@@ -838,6 +805,39 @@ void main() {
       expect(opened.single.local, isTrue);
       expect(opened.single.readOnly, isTrue);
       expect(read, isEmpty);
+    });
+
+    testWidgets("another computer's conversation opens no file of this one", (
+      tester,
+    ) async {
+      // As DesktopFileLinks has it, but with a reader to see what it reads.
+      final opened = <FileOpenRequest>[];
+      await pump(
+        tester,
+        '![marked](local:/etc/marked.png)\n\n'
+        '![absolute](/etc/absolute.png)\n\n'
+        '![url](file:///etc/url.png)\n\n'
+        '[![linked](local:/etc/linked.png)](local:/etc/linked.png)\n\n'
+        '[text](local:/etc/text.png)',
+        root: '.',
+        host: 'other',
+        allowLocal: false,
+        onOpen: opened.add,
+      );
+      expect(find.byType(ContentImage), findsNothing);
+      for (final label in ['[marked]', '[absolute]', '[url]', '[linked]']) {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+      await tester.tapOnText(find.textRange.ofSubstring('text'));
+      await tester.pumpAndSettle();
+      expect(read, isEmpty, reason: 'nothing read here');
+      expect(find.byType(InteractiveViewer), findsNothing);
+      // Only what is not marked asks its host, never for a file of this one.
+      expect(
+        [for (final request in opened) (request.path, request.local)],
+        [('/etc/absolute.png', false), ('/etc/url.png', false)],
+      );
     });
 
     testWidgets('an image that was not ready can be retried in place', (
@@ -945,6 +945,119 @@ void main() {
       await tester.pumpAndSettle();
       expect(opened.single.path, '/p/shots/gone.png');
       expect(find.byType(InteractiveViewer), findsNothing);
+    });
+
+    testWidgets('a tool’s saved picture not read yet can be read again', (
+      tester,
+    ) async {
+      var attempts = 0;
+      final existence = FileExistence((_) async => true);
+      addTearDown(existence.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: FileOpenScope(
+              root: '/p',
+              onOpen: (_) {},
+              existence: existence,
+              readBytes: (_) async {
+                if (++attempts == 1) throw Exception('not ready');
+                return base64Decode(_pixel);
+              },
+              child: const ToolFileImages(files: ['/p/late.png']),
+            ),
+          ),
+        ),
+      );
+      await _decode(tester);
+      await _decode(tester);
+      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+      await tester.tap(find.text('late.png'));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      expect(find.byType(ContentImage), findsOneWidget);
+    });
+
+    testWidgets('a picture whose file is gone shows broken, not an error', (
+      tester,
+    ) async {
+      final folder = Directory.systemTemp.createTempSync('image-gone-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      // Its files are real ones: made and written outside the fake clock.
+      final attachment = (await tester.runAsync(() async {
+        final store = PictureFolder(folder.path);
+        addTearDown(store.close);
+        final attachment = ImageAttachment(
+          bytes: await _noise(128),
+          mediaType: 'image/png',
+        );
+        store.keep(attachment.picture);
+        await store.settled;
+        folder
+            .listSync(recursive: true)
+            .whereType<File>()
+            .singleWhere((file) => !file.path.endsWith('lock'))
+            .deleteSync();
+        for (var i = 0; attachment.picture.inMemory != null && i < 400; i++) {
+          Uint8List(8 << 20)[0] = 1;
+          await Future<void>.delayed(Duration.zero);
+        }
+        return attachment;
+      }))!;
+      expect(attachment.picture.inMemory, isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: ContentImage(
+              image: attachment,
+              onOpen: () {},
+              menu: ImageMenu(attachment),
+            ),
+          ),
+        ),
+      );
+      await _decode(tester);
+      await _decode(tester);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+      // As big as it was.
+      final size = tester.getSize(find.byType(ContentImage));
+      expect(size.width, size.height);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('a picture too large to show inline is not kept for it', () async {
+      final existence = FileExistence((_) async => true);
+      addTearDown(existence.dispose);
+      var reads = 0;
+      final files = FileOpenScope(
+        root: '/p',
+        onOpen: (_) {},
+        existence: existence,
+        readBytes: (_) async {
+          reads++;
+          return base64Decode(_pixel);
+        },
+        child: const SizedBox.shrink(),
+      );
+      await ChatFileImageCache.update(
+        files,
+        '/p/large.png',
+        ImageAttachment(
+          bytes: Uint8List(ChatFileImageCache.maxBytes + 1),
+          mediaType: 'image/png',
+        ),
+      );
+      final kept = await ChatFileImageCache.readOf(
+        files,
+        '/p/large.png',
+      ).future;
+      expect(reads, 1, reason: 'read for itself, not the large one');
+      expect(kept!.bytes.length, lessThan(ChatFileImageCache.maxBytes));
     });
 
     testWidgets('of the web is not fetched: a link', (tester) async {
@@ -1110,6 +1223,97 @@ void main() {
     );
 
     testWidgets(
+      'Windows temp directory image with forward slashes renders inline',
+      (tester) async {
+        final readPaths = <String>[];
+        final bytes = base64Decode(_pixel);
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        const tempRoot = r'C:\Users\XPENG_USER\AppData\Local\Temp';
+        const message =
+            '飞书 CLI 的登录已过期，请扫码：\n\n'
+            '![飞书授权二维码](C:/Users/XPENG_USER/AppData/Local/Temp/locany-feishu-6ZLip26s/feishu-qr.png)';
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: FileOpenScope(
+                root: r'D:\work\proj',
+                paths: p.windows,
+                onOpen: (_) {},
+                existence: existence,
+                shownRoots: const [tempRoot],
+                readBytes: (path) async {
+                  readPaths.add(path);
+                  return bytes;
+                },
+                child: SingleChildScrollView(child: MarkdownView(message)),
+              ),
+            ),
+          ),
+        );
+        await _decode(tester);
+        await _decode(tester);
+        expect(readPaths, [
+          r'C:\Users\XPENG_USER\AppData\Local\Temp\locany-feishu-6ZLip26s\feishu-qr.png',
+        ]);
+        expect(find.byType(ContentImage), findsOneWidget);
+      },
+    );
+
+    testWidgets('system temp image renders inline through tempFolderRoots', (
+      tester,
+    ) async {
+      final tempImage = p.join(
+        Directory.systemTemp.path,
+        'locany-feishu-test',
+        'feishu-qr.png',
+      );
+      await pump(tester, '![飞书授权二维码]($tempImage)', shownRoots: tempFolderRoots);
+      expect(read, [p.normalize(tempImage)]);
+      expect(find.byType(ContentImage), findsOneWidget);
+    });
+
+    testWidgets(
+      'seen images match tilde and Git Bash Windows paths in resolveShown',
+      (tester) async {
+        final readPaths = <String>[];
+        final bytes = base64Decode(_pixel);
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        const target = r'C:\Users\XPENG_USER\Desktop\qr.png';
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: FileOpenScope(
+                root: r'D:\work\proj',
+                paths: p.windows,
+                home: r'C:\Users\XPENG_USER',
+                onOpen: (_) {},
+                existence: existence,
+                seen: const [target],
+                readBytes: (path) async {
+                  readPaths.add(path);
+                  return bytes;
+                },
+                child: SingleChildScrollView(
+                  child: MarkdownView(
+                    '![a](~/Desktop/qr.png)\n\n![b](/c/Users/XPENG_USER/Desktop/qr.png)',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await _decode(tester);
+        await _decode(tester);
+        expect(readPaths, [target]);
+        expect(find.byType(ContentImage), findsNWidgets(2));
+      },
+    );
+
+    testWidgets(
       'opening preview and copying refreshes overwritten image and updates mounted views',
       (tester) async {
         ChatFileImageCache.clear();
@@ -1175,6 +1379,7 @@ void main() {
             matching: find.byType(Image),
           ),
         );
+        // Shown by the picture, not by its bytes (see PictureImage).
         expect((previewImage.image as PictureImage).picture.now, v2);
         expect(
           tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
@@ -1354,97 +1559,6 @@ void main() {
         expect(calls.last.$2.take(4), [0x89, 0x50, 0x4E, 0x47]);
       },
       variant: const TargetPlatformVariant({TargetPlatform.macOS}),
-    );
-
-    testWidgets(
-      'Windows temp directory image with forward slashes renders inline',
-      (tester) async {
-        final readPaths = <String>[];
-        final bytes = base64Decode(_pixel);
-        final existence = FileExistence((_) async => true);
-        addTearDown(existence.dispose);
-        const tempRoot = r'C:\Users\XPENG_USER\AppData\Local\Temp';
-        const message =
-            '飞书 CLI 的登录已过期，请扫码：\n\n'
-            '![飞书授权二维码](C:/Users/XPENG_USER/AppData/Local/Temp/locany-feishu-6ZLip26s/feishu-qr.png)';
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildAppTheme(),
-            home: Scaffold(
-              body: FileOpenScope(
-                root: r'D:\work\proj',
-                paths: p.windows,
-                onOpen: (_) {},
-                existence: existence,
-                shownRoots: const [tempRoot],
-                readBytes: (path) async {
-                  readPaths.add(path);
-                  return bytes;
-                },
-                child: SingleChildScrollView(child: MarkdownView(message)),
-              ),
-            ),
-          ),
-        );
-        await _decode(tester);
-        await _decode(tester);
-        expect(readPaths, [
-          r'C:\Users\XPENG_USER\AppData\Local\Temp\locany-feishu-6ZLip26s\feishu-qr.png',
-        ]);
-        expect(find.byType(ContentImage), findsOneWidget);
-      },
-    );
-
-    testWidgets('system temp image renders inline through tempFolderRoots', (
-      tester,
-    ) async {
-      final tempImage = p.join(
-        Directory.systemTemp.path,
-        'locany-feishu-test',
-        'feishu-qr.png',
-      );
-      await pump(tester, '![飞书授权二维码]($tempImage)', shownRoots: tempFolderRoots);
-      expect(read, [p.normalize(tempImage)]);
-      expect(find.byType(ContentImage), findsOneWidget);
-    });
-
-    testWidgets(
-      'seen images match tilde and Git Bash Windows paths in resolveShown',
-      (tester) async {
-        final readPaths = <String>[];
-        final bytes = base64Decode(_pixel);
-        final existence = FileExistence((_) async => true);
-        addTearDown(existence.dispose);
-        const target = r'C:\Users\XPENG_USER\Desktop\qr.png';
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildAppTheme(),
-            home: Scaffold(
-              body: FileOpenScope(
-                root: r'D:\work\proj',
-                paths: p.windows,
-                home: r'C:\Users\XPENG_USER',
-                onOpen: (_) {},
-                existence: existence,
-                seen: const [target],
-                readBytes: (path) async {
-                  readPaths.add(path);
-                  return bytes;
-                },
-                child: SingleChildScrollView(
-                  child: MarkdownView(
-                    '![a](~/Desktop/qr.png)\n\n![b](/c/Users/XPENG_USER/Desktop/qr.png)',
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-        await _decode(tester);
-        await _decode(tester);
-        expect(readPaths, [target]);
-        expect(find.byType(ContentImage), findsNWidgets(2));
-      },
     );
   });
 }

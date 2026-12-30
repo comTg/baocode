@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -10,8 +11,11 @@ import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
 import 'package:baocode/link/chat_codec.dart';
 import 'package:baocode/link/link_host.dart';
+import 'package:baocode/link/link_platform.dart';
 import 'package:baocode/link/phone_push.dart';
+import 'package:baocode/link/screen_host_service.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/platform/event_log.dart';
 import 'package:baocode/workspace/project_workspace.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -991,9 +995,9 @@ void main() {
     final pending = host.pending!;
     expect(pending.needsApproval, isTrue);
     expect(pending.code, safetyCode(offer.key, phone.publicKey));
-    // No longer listed as pairing: one at a time.
+    // Anonymous nearby requests must not hide the QR / pairing advert.
     await host.advertising;
-    expect(platform.advertised.single.pairing, isFalse);
+    expect(platform.advertised.single.pairing, isTrue);
 
     // Matched on the phone: not kept until allowed here.
     var confirmed = false;
@@ -1016,10 +1020,9 @@ void main() {
     final stranger = LinkIdentity.generate();
     final peer = await connect(stranger);
     await peer.call(LinkMethods.hello, {'name': 'x', 'request': true});
-    // Another at the same time waits its turn.
-    final other = await connect(LinkIdentity.generate());
+    // Same peer cannot claim another queue slot.
     await expectLater(
-      other.call(LinkMethods.hello, {'name': 'y', 'request': true}),
+      peer.call(LinkMethods.hello, {'name': 'x2', 'request': true}),
       throwsA(isA<LinkRemoteException>().having((e) => e.code, 'code', 'busy')),
     );
     final confirm = peer.call(LinkMethods.confirm);
@@ -1034,6 +1037,341 @@ void main() {
     await peer.done;
     expect(host.phones, isEmpty);
     expect(host.offer, isNull);
+  });
+
+  test('bounded pending queue prevents LAN DoS and reserves priority slot '
+      'for QR token', () async {
+    final offer = (await host.beginPairing())!;
+    final squatters = <LinkPeer>[];
+    for (var i = 0; i < LinkHost.maxPendingRequests; i++) {
+      final squatter = await connect(LinkIdentity.generate());
+      squatters.add(squatter);
+      final res = await squatter.call(LinkMethods.hello, {
+        'name': 'lan-$i',
+        'request': true,
+      }) as Map;
+      expect(res['pairing'], isTrue);
+      expect(res['approval'], isTrue);
+    }
+    expect(host.pendingCount, LinkHost.maxPendingRequests);
+
+    // 9th anonymous LAN request is rejected with busy.
+    final overflow = await connect(LinkIdentity.generate());
+    await expectLater(
+      overflow.call(LinkMethods.hello, {'name': 'overflow', 'request': true}),
+      throwsA(isA<LinkRemoteException>().having((e) => e.code, 'code', 'busy')),
+    );
+    await overflow.close();
+
+    // A legitimate QR token pairing uses the dedicated priority slot and is
+    // not starved by 8 anonymous LAN requests.
+    final qrPeer = await connect(phone);
+    final hello = await qrPeer.call(LinkMethods.hello, {
+      'name': 'Owner iPhone',
+      'token': encodeKey(offer.token),
+      'ack': true,
+    }) as Map;
+    expect(hello['pairing'], isTrue);
+    expect(host.pending?.name, 'Owner iPhone');
+    expect(host.pending?.needsApproval, isFalse);
+
+    // Replaying the burned token is rejected immediately.
+    final replayer = await connect(LinkIdentity.generate());
+    await expectLater(
+      replayer.call(LinkMethods.hello, {
+        'name': 'Replay',
+        'token': encodeKey(offer.token),
+      }),
+      throwsA(
+        isA<LinkRemoteException>().having((e) => e.code, 'code', 'badToken'),
+      ),
+    );
+    await replayer.close();
+
+    await qrPeer.call(LinkMethods.confirm);
+    expect(host.phones.single.name, 'Owner iPhone');
+    for (final squatter in squatters) {
+      await squatter.done;
+    }
+    await qrPeer.close();
+  });
+
+  test('QR token disconnected before confirm does not become a dead code and '
+      'beginPairing clears stale queue', () async {
+    final offer = (await host.beginPairing())!;
+    final first = await connect(phone);
+    await first.call(LinkMethods.hello, {
+      'name': 'Dropped',
+      'token': encodeKey(offer.token),
+    });
+    // Advertising pauses while an active QR token attempt is in progress.
+    await host.advertising;
+    expect(platform.advertised.single.pairing, isFalse);
+    await first.close();
+    await _until(() => host.pending == null);
+    expect(host.offer, isNotNull);
+
+    // Same QR code can be scanned again after the dropped attempt.
+    final second = await connect(phone);
+    final hello = await second.call(LinkMethods.hello, {
+      'name': 'Recovered',
+      'token': encodeKey(offer.token),
+    }) as Map;
+    expect(hello['pairing'], isTrue);
+
+    // Starting a brand new pairing clears stale pending attempts.
+    final nextOffer = (await host.beginPairing())!;
+    expect(host.pending, isNull);
+    await second.done;
+    expect(nextOffer.token, isNot(equals(offer.token)));
+  });
+
+  test('anonymous queued request expires after pendingRequestTimeout and '
+      'approvePending works even with an active token attempt', () async {
+    host.dispose();
+    host = LinkHost(
+      workspace: workspace,
+      platform: platform,
+      pendingRequestTimeout: const Duration(milliseconds: 80),
+    );
+    await host.load();
+    await host.beginPairing();
+    final squatter = await connect(LinkIdentity.generate());
+    await squatter.call(LinkMethods.hello, {'name': 'stale', 'request': true});
+    expect(host.pendingCount, 1);
+    await squatter.done.timeout(const Duration(seconds: 2));
+    expect(host.pendingCount, 0);
+
+    // With a fresh longer timeout, approvePending still approves nearby queue
+    // even while a QR token pairing occupies _tokenPending.
+    host.dispose();
+    host = LinkHost(workspace: workspace, platform: platform);
+    await host.load();
+    final offer = (await host.beginPairing())!;
+    final nearby = await connect(LinkIdentity.generate());
+    await nearby.call(LinkMethods.hello, {'name': 'Nearby', 'request': true});
+    final nearbyConfirm = nearby.call(LinkMethods.confirm);
+    final tokenPeer = await connect(phone);
+    await tokenPeer.call(LinkMethods.hello, {
+      'name': 'TokenPeer',
+      'token': encodeKey(offer.token),
+    });
+    host.approvePending();
+    final answer = await nearbyConfirm as Map;
+    expect((answer['device'] as Map)['name'], 'Test Mac');
+    expect(host.phones.single.name, 'Nearby');
+    await tokenPeer.done;
+    await nearby.close();
+  });
+
+  test('unauthenticated inbound connection closes after authTimeout', () async {
+    host.dispose();
+    host = LinkHost(
+      workspace: workspace,
+      platform: platform,
+      authTimeout: const Duration(milliseconds: 80),
+    );
+    await host.load();
+    await host.setEnabled(true);
+    final idle = await connect(LinkIdentity.generate());
+    await idle.done.timeout(const Duration(seconds: 2));
+    expect(host.phones, isEmpty);
+  });
+
+  test('newly paired phone preserves acks flag from hello', () async {
+    final offer = (await host.beginPairing())!;
+    final peer = await connect(phone);
+    final updates = <Map<String, Object?>>[];
+    final sub = peer.events.listen((event) {
+      if (event.name == LinkEvents.session &&
+          event.data is Map<String, Object?>) {
+        updates.add(event.data! as Map<String, Object?>);
+      }
+    });
+    addTearDown(sub.cancel);
+    await peer.call(LinkMethods.hello, {
+      'name': 'Ack iPhone',
+      'token': encodeKey(offer.token),
+      'ack': true,
+    });
+    await peer.call(LinkMethods.confirm);
+    final state = LinkState.fromJson(
+      (await peer.call(LinkMethods.state))! as Map<String, Object?>,
+    );
+    final sessionId = state.sessions.first.id;
+    await peer.call(LinkMethods.open, {'session': sessionId});
+    await peer.call(LinkMethods.send, {'session': sessionId, 'text': 'hi'});
+    await _until(() => updates.isNotEmpty);
+    expect(updates.first['seq'], isA<int>());
+    await peer.close();
+  });
+
+  test('QR token with invalid length is rejected and offer expires', () async {
+    host.dispose();
+    host = LinkHost(
+      workspace: workspace,
+      platform: platform,
+      offerLifetime: const Duration(milliseconds: 80),
+    );
+    await host.load();
+    await host.beginPairing();
+    final peer = await connect(phone);
+    await expectLater(
+      peer.call(LinkMethods.hello, {
+        'name': 'ShortToken',
+        'token': encodeKey(Uint8List(8)),
+      }),
+      throwsA(
+        isA<LinkRemoteException>().having((e) => e.code, 'code', 'badToken'),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 140));
+    expect(host.offer, isNull);
+    await peer.close();
+  });
+
+  test('loading pinnedRelays filters retired relay URLs', () async {
+    host.dispose();
+    platform.kept = {
+      'relayMode': 'pinned',
+      'pinnedRelays': [
+        'https://relay-us1.baocode.dev',
+        'https://relay-jp1.baocode.dev',
+        'https://relay-hk1.baocode.dev',
+      ],
+    };
+    host = LinkHost(workspace: workspace, platform: platform);
+    await host.load();
+    expect(host.relays, ['https://relay-hk1.baocode.dev']);
+  });
+
+  test(
+    'phone-initiated unpair stops remote screen stream and revokes peer',
+    () async {
+      final screenHost = _RecordingScreenHost();
+      host.dispose();
+      host = LinkHost(
+        workspace: workspace,
+        platform: platform,
+        screenHost: screenHost,
+      );
+      await host.load();
+      final peer = await pair();
+      final phoneId = deviceIdOf(phone.publicKey);
+      await peer.call(LinkMethods.unpair);
+      expect(screenHost.stoppedPeers, [phoneId]);
+      expect(host.phones, isEmpty);
+      await expectLater(
+        peer.call(LinkMethods.state),
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'unpaired'),
+        ),
+      );
+      await expectLater(
+        peer.openChannel(LinkMethods.screenStream),
+        throwsA(anyOf(isA<LinkRemoteException>(), isA<LinkClosedException>())),
+      );
+      await peer.done;
+    },
+  );
+
+  test('desktop unpair stops screen stream, rejects during drain, and emits '
+      'unpaired before closing', () async {
+    final screenHost = _RecordingScreenHost();
+    host.dispose();
+    host = LinkHost(
+      workspace: workspace,
+      platform: platform,
+      screenHost: screenHost,
+    );
+    await host.load();
+    final peer = await pair();
+    final phoneId = deviceIdOf(phone.publicKey);
+    final told = peer.events.firstWhere((e) => e.name == LinkEvents.unpaired);
+    host.unpair(host.phones.single);
+    expect(screenHost.stoppedPeers, [phoneId]);
+    await told;
+    await peer.done;
+  });
+
+  test('away pauses state and session pushes until returning', () async {
+    final peer = await pair();
+    final events = <LinkEvent>[];
+    final sub = peer.events.listen(events.add);
+    addTearDown(sub.cancel);
+    final state = LinkState.fromJson(
+      (await peer.call(LinkMethods.state))! as Map<String, Object?>,
+    );
+    final sessionId = state.sessions.first.id;
+    await peer.call(LinkMethods.open, {'session': sessionId});
+    events.clear();
+
+    await peer.call(LinkMethods.away, {'away': true});
+    await peer.call(LinkMethods.send, {'session': sessionId, 'text': 'quiet'});
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect(
+      events.where(
+        (e) => e.name == LinkEvents.state || e.name == LinkEvents.session,
+      ),
+      isEmpty,
+    );
+
+    await peer.call(LinkMethods.away, {'away': false});
+    await _until(
+      () =>
+          events.any((e) => e.name == LinkEvents.session) &&
+          events.any((e) => e.name == LinkEvents.state),
+    );
+    await peer.close();
+  });
+
+  test('sensitive external paths are blocked by read and download', () async {
+    host.dispose();
+    host = LinkHost(
+      workspace: workspace,
+      platform: platform,
+      filesOf: (project) => (
+        files: _MemoryFiles({
+          '/tmp/a.log': 'started',
+          '/home/me/.ssh/id_ed25519': 'SECRET-SSH-KEY',
+          '/Users/me/Library/Application Support/baocode/state/mobile.json':
+              'SECRET-MOBILE-KEY',
+        }),
+        paths: p.posix,
+      ),
+    );
+    await host.load();
+    final peer = await pair();
+    for (final blocked in [
+      '/home/me/.ssh/id_ed25519',
+      '/tmp/../home/me/.ssh/id_ed25519',
+      '/Users/me/Library/Application Support/baocode/state/mobile.json',
+    ]) {
+      await expectLater(
+        peer.call(LinkMethods.read, {
+          'project': '~/code/baocode',
+          'path': blocked,
+        }),
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'notFound'),
+        ),
+      );
+      await expectLater(
+        peer.call(LinkMethods.download, {
+          'project': '~/code/baocode',
+          'path': blocked,
+        }),
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'notFound'),
+        ),
+      );
+    }
+    final ok = await peer.call(LinkMethods.read, {
+      'project': '~/code/baocode',
+      'path': '/tmp/a.log',
+    }) as Map;
+    expect(ok['text'], 'started');
+    await peer.close();
   });
 
   test('a phone away is pushed what its agents did, in its words', () async {
@@ -1222,6 +1560,254 @@ void main() {
     // LAN addresses remain first.
     expect(isLanAddress(offer.addrs.first), isTrue);
   });
+
+  test(
+    'LinkMethods.ping is rejected before auth and replies after auth',
+    () async {
+      await host.setEnabled(true);
+      final offer = (await host.beginPairing())!;
+      final client = await connect(phone);
+      addTearDown(client.close);
+
+      // Unauthenticated peer cannot ping.
+      await expectLater(
+        client.call(LinkMethods.ping),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unpaired,
+          ),
+        ),
+      );
+
+      // Pair the phone and verify ping succeeds with canonical payload.
+      await client.call(LinkMethods.hello, {
+        'name': 'iPhone',
+        'system': 'iOS 26',
+        'token': encodeKey(offer.token),
+      });
+      await client.call(LinkMethods.confirm);
+      await _until(() => host.isConnected(phone.id));
+
+      final reply = await client.call(LinkMethods.ping) as Map<String, Object?>;
+      expect(reply['ok'], isTrue);
+      expect(reply['ts'], isA<int>());
+      final rtt = await client.ping();
+      expect(rtt, isA<Duration>());
+    },
+  );
+
+  test('holdOpen is only enabled after authentication completes', () async {
+    final holdPlatform = _HoldOpenPlatform();
+    final holdHost = LinkHost(
+      workspace: workspace,
+      platform: holdPlatform,
+      pathSettle: const Duration(hours: 1),
+    );
+    addTearDown(holdHost.dispose);
+    await holdHost.load();
+    await holdHost.setEnabled(true);
+    final offer = (await holdHost.beginPairing())!;
+
+    // During nearby pairing request, holdOpen must remain untouched.
+    final nearbyPhone = LinkIdentity.generate();
+    final nearbyClient = await LinkPeer.connect(
+      await holdPlatform.phone(nearbyPhone).connect(offer.address),
+    );
+    addTearDown(nearbyClient.close);
+    await nearbyClient.call(LinkMethods.hello, {
+      'name': 'Nearby',
+      'system': 'iOS 26',
+      'request': true,
+    });
+    expect(holdPlatform.holdOpenCalls, isEmpty);
+
+    // Once approved and paired, holdOpen must be enabled.
+    final confirmFuture = nearbyClient.call(LinkMethods.confirm);
+    await _until(() => holdHost.pending != null);
+    holdHost.approvePending();
+    await confirmFuture;
+    expect(holdPlatform.holdOpenCalls, [true]);
+
+    // A returning paired phone gets holdOpen enabled after hello.
+    holdPlatform.holdOpenCalls.clear();
+    await nearbyClient.close();
+    await _until(() => !holdHost.isConnected(nearbyPhone.id));
+    final returningClient = await LinkPeer.connect(
+      await holdPlatform.phone(nearbyPhone).connect(offer.address),
+    );
+    addTearDown(returningClient.close);
+    await returningClient.call(LinkMethods.hello, {
+      'name': 'Nearby',
+      'system': 'iOS 26',
+    });
+    expect(holdPlatform.holdOpenCalls, [true]);
+  });
+
+  test('proxy change callback triggers gentle rebind, queues reentrant '
+      'changes, and recovers from failed status', () async {
+    final gate = Completer<void>();
+    var failFirst = true;
+    var blockSecond = false;
+    var secondStarted = false;
+    final proxyPlatform = _ProxyAwarePlatform(
+      onBind: () async {
+        if (failFirst) {
+          failFirst = false;
+          throw StateError('proxy unreachable');
+        }
+        if (blockSecond) {
+          blockSecond = false;
+          secondStarted = true;
+          await gate.future;
+        }
+      },
+    );
+    final proxyHost = LinkHost(
+      workspace: workspace,
+      platform: proxyPlatform,
+      pathSettle: const Duration(hours: 1),
+    );
+    addTearDown(proxyHost.dispose);
+    await proxyHost.load();
+    await proxyHost.setEnabled(true);
+    expect(proxyHost.status, LinkHostStatus.failed);
+
+    // Recover from failed status via proxy update.
+    proxyPlatform.triggerProxyChange();
+    await _until(() => proxyHost.status == LinkHostStatus.listening);
+
+    // Trigger two overlapping proxy changes: the second must rerun after the
+    // first completes instead of being dropped.
+    final before = proxyPlatform.binds;
+    blockSecond = true;
+    proxyPlatform.triggerProxyChange();
+    await _until(() => secondStarted);
+    proxyPlatform.triggerProxyChange();
+    gate.complete();
+    await _until(() => proxyPlatform.binds == before + 2);
+  });
+
+  test('notifyNetworkChanged respects denied guard, routes multi-pinned relays '
+      'to fallback, and reruns after in-flight heal probe', () async {
+    // 1) Denied relay must not trigger heal probing.
+    final deniedPlatform = _ProbeOverridePlatform();
+    deniedPlatform.network.relaysDenying[defaultLinkRelays.first] = 'banned';
+    final deniedHost = LinkHost(
+      workspace: workspace,
+      platform: deniedPlatform,
+      relayHeal: const Duration(hours: 1),
+    );
+    addTearDown(deniedHost.dispose);
+    await deniedHost.load();
+    await deniedHost.setEnabled(true);
+    await deniedHost.setPinnedRelays([defaultLinkRelays.first]);
+    deniedPlatform.probed.clear();
+    deniedHost.notifyNetworkChanged();
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(deniedPlatform.probed, isEmpty);
+
+    // 2) Multiple pinned relays must route to _fallBack (probing standby, not
+    // the active relay).
+    const r1 = 'https://relay-a.example.com';
+    const r2 = 'https://relay-b.example.com';
+    final multiPlatform = _ProbeOverridePlatform()..probeResult = false;
+    multiPlatform.network.relaysDown.add(r1);
+    final multiHost = LinkHost(
+      workspace: workspace,
+      platform: multiPlatform,
+      relayFailover: const Duration(hours: 1),
+      relayRecheck: const Duration(hours: 1),
+    );
+    addTearDown(multiHost.dispose);
+    await multiHost.load();
+    await multiHost.setEnabled(true);
+    await multiHost.setPinnedRelays([r1, r2]);
+    multiPlatform.probed.clear();
+    multiHost.notifyNetworkChanged();
+    await _until(() => multiPlatform.probed.contains(r2));
+    expect(multiPlatform.probed, isNot(contains(r1)));
+
+    // 3) Wake arriving mid-probe must trigger a fresh probe after the stale
+    // probe returns.
+    final firstProbe = Completer<bool>();
+    var calls = 0;
+    final stalePlatform = _GatedProbePlatform(
+      probe: (url) {
+        calls++;
+        if (calls == 1) return firstProbe.future;
+        return Future.value(false);
+      },
+    );
+    stalePlatform.network.relaysDown.add(defaultLinkRelays.first);
+    final staleHost = LinkHost(
+      workspace: workspace,
+      platform: stalePlatform,
+      relayHeal: const Duration(hours: 1),
+    );
+    addTearDown(staleHost.dispose);
+    await staleHost.load();
+    await staleHost.setEnabled(true);
+    await staleHost.setPinnedRelays([defaultLinkRelays.first]);
+    staleHost.notifyNetworkChanged();
+    expect(calls, 1, reason: 'first probe should start immediately');
+    staleHost.notifyNetworkChanged();
+    firstProbe.complete(false);
+    await _until(() => calls >= 2);
+  });
+
+  test(
+    'clock jump triggers networkChanged and immediate offline probe',
+    () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final wakePlatform = _ProbeOverridePlatform();
+      wakePlatform.network.relaysDown.add(defaultLinkRelays.first);
+      final wakeHost = LinkHost(
+        workspace: workspace,
+        platform: wakePlatform,
+        relayHeal: const Duration(hours: 1),
+        wakeCheckInterval: const Duration(milliseconds: 20),
+        wakeJumpThreshold: const Duration(seconds: 45),
+        clock: () => now,
+      );
+      addTearDown(wakeHost.dispose);
+      await wakeHost.load();
+      await wakeHost.setEnabled(true);
+      await wakeHost.setPinnedRelays([defaultLinkRelays.first]);
+      expect(wakePlatform.node!.networkChanges, 0);
+
+      // Simulate a 2-minute system sleep jump.
+      now = now.add(const Duration(minutes: 2));
+      await _until(() => wakePlatform.node!.networkChanges >= 1);
+      await _until(() => wakePlatform.probed.isNotEmpty);
+    },
+  );
+
+  test('save failure records a structured link event', () async {
+    final logDir = await Directory.systemTemp.createTemp('link_event_test');
+    addTearDown(() => logDir.delete(recursive: true));
+    final previous = EventLog.current;
+    final log = EventLog(logDir.path);
+    EventLog.current = log;
+    addTearDown(() {
+      EventLog.current = previous;
+      log.close();
+    });
+
+    final failingPlatform = _FailingWritePlatform();
+    final failingHost = LinkHost(
+      workspace: workspace,
+      platform: failingPlatform,
+    );
+    addTearDown(failingHost.dispose);
+    await failingHost.load();
+    log.flush();
+
+    final events = await File(log.path).readAsString();
+    expect(events, contains('[link] save mobile.json failed:'));
+    expect(events, contains('disk full'));
+  });
 }
 
 class _ProbeOverridePlatform extends FakeLinkPlatform {
@@ -1292,6 +1878,15 @@ class _MemoryFiles implements IdeFileService {
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
+class _RecordingScreenHost extends ScreenHostService {
+  final List<String> stoppedPeers = [];
+
+  @override
+  Future<void> stopForPeer(String peerId) async {
+    stoppedPeers.add(peerId);
+  }
+}
+
 /// Workspaces' folders under /data/workspaces, nothing written.
 class _WorkspaceDirectories extends ProjectWorkspaceDirectories {
   @override
@@ -1299,4 +1894,146 @@ class _WorkspaceDirectories extends ProjectWorkspaceDirectories {
 
   @override
   void write(ProjectWorkspace workspace) {}
+}
+
+class _ProxyAwarePlatform extends FakeLinkPlatform implements LinkProxyUpdates {
+  _ProxyAwarePlatform({this.onBind});
+
+  final Future<void> Function()? onBind;
+  void Function()? _onProxyChanged;
+
+  @override
+  set onProxyChanged(void Function()? callback) => _onProxyChanged = callback;
+
+  void triggerProxyChange() => _onProxyChanged?.call();
+
+  @override
+  Future<LinkNode> bind(
+    LinkIdentity identity, {
+    required List<String> relays,
+    required int port,
+    bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
+  }) async {
+    await onBind?.call();
+    return super.bind(
+      identity,
+      relays: relays,
+      port: port,
+      strictPort: strictPort,
+      portmap: portmap,
+      externalAddrs: externalAddrs,
+    );
+  }
+}
+
+class _GatedProbePlatform extends FakeLinkPlatform {
+  _GatedProbePlatform({required this.probe});
+
+  final Future<bool> Function(String url) probe;
+
+  @override
+  Future<bool> probeRelay(String url) {
+    probed.add(url);
+    return probe(url);
+  }
+}
+
+class _FailingWritePlatform extends FakeLinkPlatform {
+  @override
+  Future<void> write(Map<String, Object?> json) async {
+    throw const FileSystemException('disk full');
+  }
+}
+
+class _HoldOpenPlatform extends FakeLinkPlatform {
+  final List<bool> holdOpenCalls = [];
+
+  @override
+  Future<LinkNode> bind(
+    LinkIdentity identity, {
+    required List<String> relays,
+    required int port,
+    bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
+  }) async {
+    final inner = await super.bind(
+      identity,
+      relays: relays,
+      port: port,
+      strictPort: strictPort,
+      portmap: portmap,
+      externalAddrs: externalAddrs,
+    );
+    return _HoldOpenNode(inner, holdOpenCalls);
+  }
+}
+
+class _HoldOpenNode implements LinkNode {
+  _HoldOpenNode(this._inner, this.calls);
+
+  final LinkNode _inner;
+  final List<bool> calls;
+
+  @override
+  String get id => _inner.id;
+
+  @override
+  late final Stream<LinkConnection> incoming = _inner.incoming.map(
+    (conn) => _HoldOpenConnection(conn, calls),
+  );
+
+  @override
+  Future<LinkConnection> connect(
+    LinkAddress address, {
+    Duration timeout = const Duration(seconds: 15),
+  }) => _inner.connect(address, timeout: timeout);
+
+  @override
+  Future<LinkNodeInfo> info() => _inner.info();
+
+  @override
+  Stream<LinkNodeInfo> get changes => _inner.changes;
+
+  @override
+  void networkChanged() => _inner.networkChanged();
+
+  @override
+  Future<void> close() => _inner.close();
+}
+
+class _HoldOpenConnection implements LinkConnection, LinkConnectionHoldOpen {
+  _HoldOpenConnection(this._inner, this.calls);
+
+  final LinkConnection _inner;
+  final List<bool> calls;
+
+  @override
+  void setHoldOpen(bool enabled) => calls.add(enabled);
+
+  @override
+  String get remote => _inner.remote;
+
+  @override
+  Future<LinkStream> open() => _inner.open();
+
+  @override
+  Stream<LinkStream> get incoming => _inner.incoming;
+
+  @override
+  Future<String> get closed => _inner.closed;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<LinkPath> path() => _inner.path();
+
+  @override
+  Stream<LinkPath> get paths => _inner.paths;
+
+  @override
+  void close([int code = 0]) => _inner.close(code);
 }

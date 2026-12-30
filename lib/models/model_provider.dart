@@ -5,7 +5,6 @@
 library;
 
 import '../icons/project_icon.dart';
-import '../kernel/qoder/qoder_edition.dart';
 import 'magpie.dart';
 
 /// How an upstream is spoken to.
@@ -30,43 +29,27 @@ enum ProviderProtocol {
   /// Google's Antigravity, signed in with Google accounts (OAuth), not a
   /// key: through the local proxy, as Gemini's Code Assist; on BaoCode's
   /// own core only.
-  antigravity('antigravity'),
-
-  /// Google's Antigravity CLI (`agy`), which BaoCode installs and drives
-  /// over the Agent Client Protocol: its own agent runs the conversation's
-  /// turns on its models, signed in as agy is (see AgyTransport).
-  agy('antigravity-cli'),
-
-  /// Qoder's official international CLI (`qoder --acp`).
-  qoder('qoder-acp'),
-
-  /// Qoder CN's official CLI (`qodercn --acp`), signed in on this host.
-  qoderCn('qoder-cn-acp'),
-
-  /// xAI's Grok Build CLI (`grok --permission-mode default agent
-  /// --no-leader stdio`), over ACP, signed in as the CLI is on this host.
-  grok('grok-acp');
+  antigravity('antigravity');
 
   const ProviderProtocol(this.id);
 
   /// As settings.json has it.
   final String id;
 
-  QoderEdition? get qoderEdition => switch (this) {
-    qoder => QoderEdition.global,
-    qoderCn => QoderEdition.cn,
-    _ => null,
+  /// Legacy persisted protocol ids for the retired Antigravity CLI provider
+  /// (now migrated to the bundled `antigravity` agent plugin).
+  static const legacyAgyIds = {'antigravity-cli', 'agy'};
+
+  /// The ids this fork's own Qoder and Grok Build upstreams had, and the
+  /// bundled plugin that each is now. Qoder CN has none yet.
+  static const legacyPluginIds = {
+    'qoder-acp': 'qoder',
+    'qoder-cn-acp': null,
+    'grok-acp': 'grok',
   };
 
-  bool get isQoder => qoderEdition != null;
-
-  bool get isGrok => this == grok;
-
-  /// Runs a whole agent session through the vendor's CLI, not an HTTP API.
-  bool get isAcp => this == agy || isQoder || isGrok;
-
   /// Spoken to through the proxy ([ModelProxy]).
-  bool get proxied => this != anthropic && !isAcp;
+  bool get proxied => this != anthropic;
 
   /// Signed in to with accounts ([ModelProvider.accounts]), not a key and
   /// a base URL.
@@ -74,7 +57,7 @@ enum ProviderProtocol {
 
   /// Whether an upstream may be switched to it: Antigravity no longer, as
   /// Google's terms forbid it outside its own tools; those that speak it
-  /// already keep it. Its CLI ([agy]), Google's own tool, may be.
+  /// already keep it.
   bool get selectable => this != antigravity;
 
   /// Those a model may be spoken to at instead of its upstream's
@@ -182,9 +165,11 @@ class ProviderModel {
     required this.id,
     this.label,
     this.contextWindow,
+    this.maxOutputTokens,
     this.efforts,
     this.contexts,
     this.images = true,
+    this.fast = false,
     this.enabled = true,
     this.custom = false,
     this.missing = false,
@@ -232,6 +217,11 @@ class ProviderModel {
   /// picked; [defaultContext] when null.
   final int? contextWindow;
 
+  /// The most tokens a request of it answers with, unless the model's own
+  /// default says otherwise: null to leave the default to the model (its
+  /// upstream, or the API).
+  final int? maxOutputTokens;
+
   /// The efforts offered in the picker; [defaultEfforts] when null.
   final List<String>? efforts;
 
@@ -240,6 +230,9 @@ class ProviderModel {
 
   /// Whether it takes images.
   final bool images;
+
+  /// Whether the upstream advertises the `priority` service tier (Fast).
+  final bool fast;
 
   /// Offered in the picker.
   final bool enabled;
@@ -313,9 +306,11 @@ class ProviderModel {
     String? id,
     String? Function()? label,
     int? Function()? contextWindow,
+    int? Function()? maxOutputTokens,
     List<String>? Function()? efforts,
     List<int>? Function()? contexts,
     bool? images,
+    bool? fast,
     bool? enabled,
     bool? custom,
     bool? missing,
@@ -326,9 +321,13 @@ class ProviderModel {
     id: id ?? this.id,
     label: label == null ? this.label : label(),
     contextWindow: contextWindow == null ? this.contextWindow : contextWindow(),
+    maxOutputTokens: maxOutputTokens == null
+        ? this.maxOutputTokens
+        : maxOutputTokens(),
     efforts: efforts == null ? this.efforts : efforts(),
     contexts: contexts == null ? this.contexts : contexts(),
     images: images ?? this.images,
+    fast: fast ?? this.fast,
     enabled: enabled ?? this.enabled,
     custom: custom ?? this.custom,
     missing: missing ?? this.missing,
@@ -343,9 +342,11 @@ class ProviderModel {
     'id': id,
     if (label case final label? when label.trim().isNotEmpty) 'label': label,
     'contextWindow': ?contextWindow,
+    'maxOutputTokens': ?maxOutputTokens,
     'efforts': ?efforts,
     'contexts': ?contexts,
     if (!images) 'images': false,
+    if (fast) 'fast': true,
     if (!enabled) 'enabled': false,
     if (custom) 'custom': true,
     if (missing) 'missing': true,
@@ -365,6 +366,10 @@ class ProviderModel {
         final int tokens when tokens > 0 => tokens,
         _ => null,
       },
+      maxOutputTokens: switch (json['maxOutputTokens']) {
+        final int tokens when tokens > 0 => tokens,
+        _ => null,
+      },
       efforts: switch (json['efforts']) {
         final List list => [
           for (final level in list)
@@ -380,6 +385,7 @@ class ProviderModel {
         _ => null,
       },
       images: json['images'] != false,
+      fast: json['fast'] == true,
       enabled: json['enabled'] != false,
       custom: json['custom'] == true,
       missing: json['missing'] == true,
@@ -397,9 +403,11 @@ class ProviderModel {
       other.id == id &&
       other.label == label &&
       other.contextWindow == contextWindow &&
+      other.maxOutputTokens == maxOutputTokens &&
       _sameList(other.efforts, efforts) &&
       _sameList(other.contexts, contexts) &&
       other.images == images &&
+      other.fast == fast &&
       other.enabled == enabled &&
       other.custom == custom &&
       other.missing == missing &&
@@ -412,9 +420,11 @@ class ProviderModel {
     id,
     label,
     contextWindow,
+    maxOutputTokens,
     efforts == null ? null : Object.hashAll(efforts!),
     contexts == null ? null : Object.hashAll(contexts!),
     images,
+    fast,
     enabled,
     custom,
     missing,
@@ -581,6 +591,10 @@ class ProviderAccount {
     _ => id,
   };
 
+  /// [displayName] masked for user-facing attribution (e.g.
+  /// `alice.smith@gmail.com` → `al***th@gmail.com`).
+  String get maskedDisplayName => maskSubscriptionAccount(displayName);
+
   ProviderAccount copyWith({
     String? email,
     String? plan,
@@ -676,6 +690,7 @@ class ModelProvider {
     this.balance = AccountBalance.roundRobin,
     this.autoResetCredits = false,
     this.resetCreditsFiveHours = false,
+    this.useCreditsAfterFiveHours = false,
     this.icon,
     this.follows,
   });
@@ -747,6 +762,11 @@ class ModelProvider {
   final bool autoResetCredits;
   final bool resetCreditsFiveHours;
 
+  /// Codex: when the five-hour window is full but the backend still allows
+  /// requests and the account has usable extra credits, keep it eligible
+  /// locally instead of excluding it until reset.
+  final bool useCreditsAfterFiveHours;
+
   /// What the picker heads its models with, picked in the icon picker
   /// (the site's icon among its choices); its maker's logo, as its base URL
   /// says, when null ([ModelBrand.ofProvider]).
@@ -781,10 +801,8 @@ class ModelProvider {
             '';
 
   /// Whether it has what it is reached with: a base URL, or an account.
-  bool get connected => protocol.usesAccounts
-      ? accounts.isNotEmpty
-      // ACP agents are reached on the project host, not at an HTTP address.
-      : protocol.isAcp || host.isNotEmpty;
+  bool get connected =>
+      protocol.usesAccounts ? accounts.isNotEmpty : host.isNotEmpty;
 
   ProviderAccount? account(String id) =>
       accounts.where((account) => account.id == id).firstOrNull;
@@ -883,18 +901,23 @@ class ModelProvider {
           : null);
 
   /// How [model] is spoken to: at its own endpoint, if it has one, else
-  /// as the upstream is. Account-backed and ACP upstreams keep their own
-  /// protocol for every model, including after switching from an HTTP upstream.
+  /// as the upstream is. A ChatGPT (Codex) upstream's all go as it does.
   ProviderProtocol protocolOf(ProviderModel model) =>
-      protocol.usesAccounts || protocol.isAcp
-      ? protocol
-      : model.protocol ?? protocol;
+      protocol.usesAccounts ? protocol : model.protocol ?? protocol;
+
+  /// Whether [model] supports the session-level Fast switch: Responses and
+  /// Codex always do; a Magpie Messages model does when Magpie advertises the
+  /// `priority` service tier for it (#1541).
+  bool supportsFast(ProviderModel model) => switch (protocolOf(model)) {
+    ProviderProtocol.openaiResponses || ProviderProtocol.codex => true,
+    ProviderProtocol.anthropic => followsMagpie && model.fast,
+    _ => false,
+  };
 
   /// Where [model] is spoken to in full, when not where [baseUrl] says:
   /// its own address, else the upstream's [endpointUrl] if it speaks the
-  /// upstream's protocol. Account-backed and ACP upstreams ignore overrides.
-  String? endpointOf(ProviderModel model) =>
-      protocol.usesAccounts || protocol.isAcp
+  /// upstream's protocol. A ChatGPT (Codex) upstream's all go as it does.
+  String? endpointOf(ProviderModel model) => protocol.usesAccounts
       ? null
       : model.endpointUrl ??
             (protocolOf(model) == protocol ? endpointUrl : null);
@@ -933,15 +956,14 @@ class ModelProvider {
   /// [endpointOf]) too: Claude Code is given a base URL, and adds
   /// `/v1/messages`.
   bool get throughProxy =>
-      !protocol.isAcp &&
-      (protocols.any((protocol) => protocol.proxied) ||
-          otherUpstreams.isNotEmpty ||
-          (protocol == ProviderProtocol.anthropic && endpointUrl != null) ||
-          models.any(
-            (model) =>
-                protocolOf(model) == ProviderProtocol.anthropic &&
-                endpointOf(model) != null,
-          ));
+      protocols.any((protocol) => protocol.proxied) ||
+      otherUpstreams.isNotEmpty ||
+      (protocol == ProviderProtocol.anthropic && endpointUrl != null) ||
+      models.any(
+        (model) =>
+            protocolOf(model) == ProviderProtocol.anthropic &&
+            (endpointOf(model) != null || (followsMagpie && model.fast)),
+      );
 
   ModelProvider copyWith({
     String? name,
@@ -963,6 +985,7 @@ class ModelProvider {
     AccountBalance? balance,
     bool? autoResetCredits,
     bool? resetCreditsFiveHours,
+    bool? useCreditsAfterFiveHours,
     ProjectIcon? Function()? icon,
   }) => ModelProvider(
     id: id,
@@ -986,6 +1009,8 @@ class ModelProvider {
     balance: balance ?? this.balance,
     autoResetCredits: autoResetCredits ?? this.autoResetCredits,
     resetCreditsFiveHours: resetCreditsFiveHours ?? this.resetCreditsFiveHours,
+    useCreditsAfterFiveHours:
+        useCreditsAfterFiveHours ?? this.useCreditsAfterFiveHours,
     icon: icon == null ? this.icon : icon(),
     follows: follows,
   );
@@ -1032,12 +1057,17 @@ class ModelProvider {
     if (balance != AccountBalance.roundRobin) 'balance': balance.id,
     if (autoResetCredits) 'autoResetCredits': true,
     if (resetCreditsFiveHours) 'resetCreditsFiveHours': true,
+    if (useCreditsAfterFiveHours) 'useCreditsAfterFiveHours': true,
     'icon': ?icon?.toJson(),
     'follows': ?follows,
   };
 
   static ModelProvider? fromJson(Object? json) {
     if (json is! Map) return null;
+    if (ProviderProtocol.legacyAgyIds.contains(json['protocol'])) return null;
+    if (ProviderProtocol.legacyPluginIds.containsKey(json['protocol'])) {
+      return null;
+    }
     final id = json['id'];
     if (id is! String || id.isEmpty || id.contains('/')) return null;
     return ModelProvider(
@@ -1078,6 +1108,7 @@ class ModelProvider {
       balance: AccountBalance.parse(json['balance']),
       autoResetCredits: json['autoResetCredits'] == true,
       resetCreditsFiveHours: json['resetCreditsFiveHours'] == true,
+      useCreditsAfterFiveHours: json['useCreditsAfterFiveHours'] == true,
       icon: ProjectIcon.fromJson(json['icon']),
       follows: switch (json['follows']) {
         final String app when app.isNotEmpty => app,
@@ -1105,6 +1136,10 @@ class ModelProvider {
       for (final model in models) ...[
         if (model.protocol case final protocol?) '${model.id}=${protocol.id}',
         if (model.endpointUrl case final url?) '${model.id}@$url',
+        if (followsMagpie &&
+            protocolOf(model) == ProviderProtocol.anthropic &&
+            model.fast)
+          '${model.id};fast',
       ],
     ]..sort()).join(','),
     disableNonessentialTraffic,
@@ -1131,6 +1166,35 @@ String modelRef(String providerId, String modelId) => '@$providerId/$modelId';
     provider: value.substring(1, slash),
     model: value.substring(slash + 1),
   );
+}
+
+/// Masks a subscription account identifier (e.g. `alice.smith@gmail.com` →
+/// `al***th@gmail.com`, `8f3a9c1b2d4e` → `8f***4e`), leaving empty or
+/// already-masked values unchanged.
+String maskSubscriptionAccount(String account) {
+  final trimmed = account.trim();
+  if (trimmed.isEmpty || trimmed.contains('***')) return trimmed;
+  final at = trimmed.indexOf('@');
+  if (at > 0 && at < trimmed.length - 1) {
+    final local = trimmed.substring(0, at);
+    final domain = trimmed.substring(at);
+    return '${_maskAccountToken(local)}$domain';
+  }
+  return _maskAccountToken(trimmed);
+}
+
+String _maskAccountToken(String value) {
+  final runes = value.runes.toList(growable: false);
+  return switch (runes.length) {
+    0 => '',
+    <= 3 => '${String.fromCharCode(runes.first)}***',
+    4 || 5 =>
+      '${String.fromCharCode(runes.first)}***'
+          '${String.fromCharCode(runes.last)}',
+    _ =>
+      '${String.fromCharCodes(runes.take(2))}***'
+          '${String.fromCharCodes(runes.skip(runes.length - 2))}',
+  };
 }
 
 /// Whether [name] can be a request header name: an RFC 7230 token.
@@ -1178,13 +1242,15 @@ bool isSettableHeader(String name, [ProviderProtocol? protocol]) {
 }
 
 /// [headers] with the names that may not be set (to an upstream of
-/// [protocol]) left out: how they go to an upstream ([upstreamHeaders]).
+/// [protocol]) left out and CR/LF stripped from values: how they go to an
+/// upstream ([upstreamHeaders]).
 Map<String, String> sanitizeHeaders(
   Map<String, String> headers, [
   ProviderProtocol? protocol,
 ]) => {
   for (final MapEntry(:key, :value) in headers.entries)
-    if (isSettableHeader(key, protocol)) key: value,
+    if (isSettableHeader(key, protocol))
+      key: value.replaceAll(RegExp(r'[\r\n]+'), ''),
 };
 
 /// What a `{{…}}` in a custom header's value may stand for: a whitelisted

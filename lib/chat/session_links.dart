@@ -22,6 +22,7 @@ class HandedConversation {
     required this.title,
     required this.status,
     this.model,
+    this.detail,
   });
 
   final String id;
@@ -31,16 +32,53 @@ class HandedConversation {
   /// The model it is on, by its name; null where not known.
   final String? model;
 
+  /// What it did last while running, as a short single-line summary; null
+  /// when idle or nothing to say.
+  final String? detail;
+
   @override
   bool operator ==(Object other) =>
       other is HandedConversation &&
       other.id == id &&
       other.title == title &&
       other.status == status &&
-      other.model == model;
+      other.model == model &&
+      other.detail == detail;
 
   @override
-  int get hashCode => Object.hash(id, title, status, model);
+  int get hashCode => Object.hash(id, title, status, model, detail);
+}
+
+int _handedRank(HandedStatus status) => switch (status) {
+  HandedStatus.waiting => 0,
+  HandedStatus.running => 1,
+  HandedStatus.failed => 2,
+  HandedStatus.done || HandedStatus.stopped => 3,
+};
+
+/// Orders [handed] so conversations waiting on the user come first, then
+/// running ones, then failed ones, then the rest, keeping their original
+/// relative order within each group. Returns [handed] unchanged when already
+/// ordered.
+List<HandedConversation> prioritizeHanded(Iterable<HandedConversation> handed) {
+  if (handed is List<HandedConversation>) {
+    var maxRank = -1;
+    var ordered = true;
+    for (final conversation in handed) {
+      final rank = _handedRank(conversation.status);
+      if (rank < maxRank) {
+        ordered = false;
+        break;
+      }
+      maxRank = rank;
+    }
+    if (ordered) return handed;
+  }
+  return [
+    for (var rank = 0; rank <= 3; rank++)
+      for (final conversation in handed)
+        if (_handedRank(conversation.status) == rank) conversation,
+  ];
 }
 
 /// The user's conversations, by their ids as the `session_*` tools give
@@ -62,13 +100,26 @@ abstract interface class SessionLinkHost {
   /// Shows it.
   void open(String id);
 
-  /// Stops what it is at, as its own stop button does: asking first, over
-  /// [context], where that ends more than its turn. Nothing when it is at
-  /// nothing.
-  Future<void> stop(BuildContext context, String id);
-
   /// Those [session] handed work to, as they stand: told as that changes.
   ValueListenable<List<HandedConversation>> handedFrom(ChatSession session);
+}
+
+/// Optional lifecycle actions on a [SessionLinkHost] backed by a workspace.
+abstract interface class SessionLinkActions {
+  /// Archives it (reusing the workspace's archived state).
+  void archive(String id);
+
+  /// Archives all of [ids] together.
+  void archiveAll(Iterable<String> ids);
+
+  /// The live [ChatSession] of [id] if open and not disposed; null otherwise.
+  ChatSession? openSessionOf(String id);
+
+  /// Stops the turn it is working on, if open and streaming.
+  void stop(String id);
+
+  /// Deletes it (same as deleting it in the sidebar).
+  void delete(String id);
 }
 
 /// The [SessionLinkHost] for what is under it.
@@ -91,10 +142,17 @@ bool isSessionTool(String? tool) => tool != null && tool.startsWith('session_');
 /// The conversations a `session_*` step is about, by their ids: the one it
 /// started, else those it names.
 List<String> sessionIdsOf(ToolCallItem item) => [
-  if (item.tool == 'session_new') ?_started.firstMatch(item.output ?? '')?[1],
+  if (item.tool == 'session_new') ?_startedIdOf(item.output),
   if (item.input['session'] case final String id when id.isNotEmpty) id,
   if (item.input['sessions'] case final List<Object?> ids)
     ...ids.whereType<String>(),
 ];
 
+String? _startedIdOf(String? output) {
+  if (output == null || output.isEmpty) return null;
+  return _startedInProject.firstMatch(output)?[1]?.trim() ??
+      _started.firstMatch(output)?[1];
+}
+
+final _startedInProject = RegExp(r'^Started: (.+?) in ');
 final _started = RegExp(r'^Started: (\S+)');

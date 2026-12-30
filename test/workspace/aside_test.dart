@@ -56,6 +56,9 @@ class _Catalog implements SessionCatalog {
   /// What a copy fails with, while set.
   static Object? failure;
 
+  /// Where the copy cannot hold a turn under way, as by an older server.
+  static bool noUnderWay = false;
+
   static final List<String> deleted = [];
 
   @override
@@ -123,6 +126,7 @@ final KernelDescriptor _claude = KernelDescriptor(
       for (final line in File(session.path!).readAsLinesSync())
         if (line.isNotEmpty) (jsonDecode(line) as Map).cast<String, Object?>(),
     ],
+    forksUnderWay: (cwd) => !_Catalog.noUnderWay,
     forkSession: (cwd, id, into, {before, title, underWay = false}) async {
       if (_Catalog.failure case final failure?) throw failure;
       _Catalog.cuts.add(before);
@@ -225,6 +229,7 @@ void main() {
     _Catalog.cuts.clear();
     _Catalog.underWay.clear();
     _Catalog.failure = null;
+    _Catalog.noUnderWay = false;
     _Catalog.deleted.clear();
     _sent.clear();
   });
@@ -396,8 +401,6 @@ void main() {
     await tester.pumpAndSettle(const Duration(milliseconds: 50));
     expect(_inSidebar(find.text('Folded first')), findsOneWidget);
     expect(_inSidebar(find.text('Folded second')), findsNothing);
-    // A linked computer's conversation, folded here too.
-    workspace.toggleLinkedAsidesFolded('host-a', 'remote-parent');
     await _stopAll(tester, workspace);
 
     // The next run, unfolded by its tag.
@@ -408,8 +411,6 @@ void main() {
       (thread) => thread.id == kept.id,
     );
     expect(workspace.asidesFolded(again), isTrue);
-    expect(workspace.linkedAsidesFolded('host-a', 'remote-parent'), isTrue);
-    expect(workspace.linkedAsidesFolded('host-b', 'remote-parent'), isFalse);
     await tester.tap(_inSidebar(find.text('2')));
     await tester.pump();
     expect(workspace.asidesFolded(again), isFalse);
@@ -586,6 +587,55 @@ void main() {
     await _stopAll(tester, workspace);
   });
 
+  testWidgets('where the copy cannot hold a turn under way, /btw copies up to '
+      'it, and asks the agent in a first turn', (tester) async {
+    _Catalog.noUnderWay = true;
+    final workspace = await _pumpLoaded(tester);
+    final kept = await _showKept(tester, workspace);
+    kept.session.send(const ComposerMessage(text: 'And once more'));
+    await _until(tester, () => kept.session.isStreaming);
+    final prompt = [
+      for (var i = 0; i < kept.session.itemCount; i++)
+        if (kept.session.itemAt(i) is UserMessageItem) i,
+    ].last;
+
+    await _submit(tester, '/btw Which file was it?');
+    await _until(tester, () => workspace.asidesOf(kept).isNotEmpty);
+
+    expect(_Catalog.cuts, [kept.session.itemIdAt(prompt)]);
+    expect(_Catalog.underWay, [false]);
+    expect(
+      kept.session.itemIdAt(prompt - 1),
+      workspace.asidesAt(kept).keys.single,
+    );
+
+    final fresh = workspace.create();
+    await tester.pump();
+    fresh.session.send(const ComposerMessage(text: 'Start on it'));
+    await _until(tester, () => fresh.id != null && fresh.session.isStreaming);
+    expect(workspace.canAskBeside(fresh), isFalse);
+    await _stopAll(tester, workspace);
+  });
+
+  testWidgets('/fork where there is nothing to copy yet says so, what was '
+      'typed back in the composer', (tester) async {
+    final workspace = await _pumpLoaded(tester);
+    workspace.create();
+    await tester.pump();
+
+    final controller = await _submit(tester, '/fork Try it another way');
+    await _until(tester, () => controller.text.isNotEmpty);
+
+    expect(
+      composerPlainText(controller.text).trim(),
+      '/fork Try it another way',
+    );
+    expect(find.text(englishLocalizations.forkUnavailable), findsOneWidget);
+    expect(_Catalog.forks, isEmpty);
+    await tester.pump(const Duration(minutes: 1));
+    await _stopAll(tester, workspace);
+  });
+
   for (final command in ['/btw', '/fork']) {
     testWidgets('$command that fails says so each time, what was typed back '
         'in the composer', (tester) async {
@@ -721,9 +771,17 @@ void main() {
     final kept = await _showKept(tester, workspace);
     final other = workspace.projectAt('/tmp/mobile');
 
-    final child1 = workspace.startAgent(other);
+    final child1 = workspace.startAgent(
+      other,
+      resume: SessionRecord(
+        id: 'side-child-1',
+        title: 'Mobile worker',
+        updatedAt: DateTime(2026, 9, 28, 12),
+        cwd: other.path,
+      ),
+    );
     workspace.rename(child1, 'Mobile worker');
-    workspace.attachChild(child1, kept);
+    workspace.attachSideForTesting(child1, kept, at: 'item-1');
     child1.session.send(const ComposerMessage(text: 'check mobile'));
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
@@ -755,9 +813,17 @@ void main() {
     expect(workspace.grid.contains(child1), isTrue);
 
     // Selecting a second sibling replaces the sibling pane, keeping parent open.
-    final child2 = workspace.startAgent(kept.project);
+    final child2 = workspace.startAgent(
+      kept.project,
+      resume: SessionRecord(
+        id: 'side-child-2',
+        title: 'Second worker',
+        updatedAt: DateTime(2026, 9, 28, 12, 1),
+        cwd: kept.project.path,
+      ),
+    );
     workspace.rename(child2, 'Second worker');
-    workspace.attachChild(child2, kept);
+    workspace.attachSideForTesting(child2, kept, at: 'item-2');
     child2.session.send(const ComposerMessage(text: 'check docs'));
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     workspace.select(child2);
@@ -765,6 +831,19 @@ void main() {
     expect(workspace.grid.contains(kept), isTrue);
     expect(workspace.grid.contains(child2), isTrue);
     expect(workspace.grid.contains(child1), isFalse);
+
+    // AI-delegated attachChild (`at == null`) is listed under its parent too.
+    final delegated = workspace.startAgent(kept.project);
+    workspace.rename(delegated, 'Delegated temp');
+    delegated.session.send(const ComposerMessage(text: 'temp work'));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    workspace.attachChild(delegated, kept);
+    await tester.pump();
+    expect(workspace.listsInSidebar(delegated), isTrue);
+    expect(
+      _inSidebar(find.textContaining('Delegated temp')),
+      findsAtLeastNWidgets(1),
+    );
 
     await _stopAll(tester, workspace);
   });

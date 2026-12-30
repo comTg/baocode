@@ -58,6 +58,8 @@ class MarkdownEditor extends StatefulWidget {
     this.colorize,
     this.onClick,
     this.revealsLinks = true,
+    this.hideHtmlComments = false,
+    this.hideFrontMatter = false,
     this.keyboardAppearance = Brightness.light,
     this.textAlign = TextAlign.start,
   });
@@ -112,6 +114,14 @@ class MarkdownEditor extends StatefulWidget {
   /// over it, say), nothing moving as the caret comes in.
   final bool revealsLinks;
 
+  /// Hides block and inline HTML comments (`<!-- … -->`) whenever the caret is
+  /// outside them, without altering the underlying markdown text.
+  final bool hideHtmlComments;
+
+  /// Hides YAML front matter (`--- … ---`) and any immediately following blank
+  /// separator lines in preview mode without altering the underlying text.
+  final bool hideFrontMatter;
+
   final Brightness keyboardAppearance;
 
   /// How its lines' text is aligned (a table's cell's, as its column).
@@ -163,8 +173,10 @@ typedef _RowKey = (
   bool bottom,
   Object? code,
   String? source,
+  bool hidden,
   int definitions,
   int look,
+  (int, int)? muted,
 );
 
 /// Block chrome a row asks the sliver to paint behind it, merged across
@@ -189,7 +201,7 @@ class _RowChrome {
 }
 
 class MarkdownEditorState extends State<MarkdownEditor>
-    with SingleTickerProviderStateMixin, TextInputClient, DeltaTextInputClient {
+    with TickerProviderStateMixin, TextInputClient, DeltaTextInputClient {
   MarkdownController get controller => widget.controller;
 
   late final MdPaintState _paint = MdPaintState(controller, widget.style);
@@ -212,6 +224,19 @@ class MarkdownEditorState extends State<MarkdownEditor>
   _Reveal? _reveal;
   int _seenVersion = -1;
   TextSelection _seenSelection = const TextSelection.collapsed(offset: -1);
+  TextRange? _seenMutedRange;
+
+  // Breathing border pulse for revealed line ranges.
+  AnimationController? _pulseController;
+  (int, int)? _pulseRange;
+  bool _skipNextCaretReveal = false;
+  static const Duration _pulseDuration = Duration(milliseconds: 1800);
+
+  /// The zero-based line range currently highlighted by a reveal pulse, if any.
+  ({int first, int last})? get revealPulseLines => switch (_pulseRange) {
+    (final first, final last) => (first: first, last: last),
+    null => null,
+  };
 
   @override
   void initState() {
@@ -220,6 +245,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
     _focus.addListener(_focusChanged);
     _seenVersion = controller.textVersion;
     _seenSelection = controller.selection;
+    _seenMutedRange = controller.mutedRange;
     if (widget.autofocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) FocusScope.of(context).autofocus(_focus);
@@ -251,8 +277,10 @@ class MarkdownEditorState extends State<MarkdownEditor>
       _paint.controller = widget.controller;
       _rows.clear();
       _highlighted.clear();
+      _clearRevealPulse();
       _seenVersion = controller.textVersion;
       _seenSelection = controller.selection;
+      _seenMutedRange = controller.mutedRange;
       _look++;
       _syncRemote();
     }
@@ -272,7 +300,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
     if (oldWidget.style != widget.style ||
         oldWidget.embeds != widget.embeds ||
         oldWidget.readOnly != widget.readOnly ||
-        oldWidget.colorize != widget.colorize) {
+        oldWidget.colorize != widget.colorize ||
+        oldWidget.hideHtmlComments != widget.hideHtmlComments ||
+        oldWidget.hideFrontMatter != widget.hideFrontMatter) {
       _paint.style = widget.style;
       _paint.changed();
       _look++;
@@ -295,6 +325,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
     _colorTimer?.cancel();
     _list.dispose();
     _autoscroll?.dispose();
+    _pulseController?.dispose();
     _ownFocus?.dispose();
     _ownScroll?.dispose();
     _paint.dispose();
@@ -308,14 +339,21 @@ class MarkdownEditorState extends State<MarkdownEditor>
     final textChanged = controller.textVersion != _seenVersion;
     final selection = controller.selection;
     final selectionChanged = selection != _seenSelection;
+    final muted = controller.mutedRange;
+    final mutedChanged = muted != _seenMutedRange;
     _seenVersion = controller.textVersion;
     _seenSelection = selection;
+    _seenMutedRange = muted;
     _paint.changed();
-    if (textChanged) {
-      if (_rows.length > controller.lines.lineCount + 512) _pruneRows();
+    if (textChanged || mutedChanged) {
+      if (textChanged) {
+        _clearRevealPulse();
+        if (_rows.length > controller.lines.lineCount + 512) _pruneRows();
+      }
       setState(() {});
-    } else if (selectionChanged && _computeReveal() != _reveal) {
-      setState(() {});
+    } else if (selectionChanged) {
+      if (!_skipNextCaretReveal) _clearRevealPulse();
+      if (_computeReveal() != _reveal) setState(() {});
     }
     if (selectionChanged && _focus.hasPrimaryFocus) _enterTableSoon();
     if (selectionChanged || textChanged) {
@@ -526,6 +564,22 @@ class MarkdownEditorState extends State<MarkdownEditor>
     return _startsShownBlock(first, controller.infoOf(first));
   }
 
+  bool _isHiddenComment(int line, MdLineInfo info) =>
+      widget.hideHtmlComments && info.kind == MdLineKind.html && info.comment;
+
+  bool _isHiddenFrontMatter(int line, MdLineInfo info) {
+    if (!widget.hideFrontMatter) return false;
+    if (info.kind == MdLineKind.frontMatter) return true;
+    if (info.kind == MdLineKind.blank && line > 0) {
+      var prev = line - 1;
+      while (prev > 0 && controller.infoOf(prev).kind == MdLineKind.blank) {
+        prev--;
+      }
+      if (controller.infoOf(prev).kind == MdLineKind.frontMatter) return true;
+    }
+    return false;
+  }
+
   _RowKey _keyOf(int index) {
     final lines = controller.lines;
     final info = controller.infoOf(index);
@@ -560,6 +614,21 @@ class MarkdownEditorState extends State<MarkdownEditor>
         controller.lineEnd(last),
       );
     }
+    final hidden =
+        _isHiddenFrontMatter(index, info) ||
+        (!inBlock && _isHiddenComment(index, info));
+    final mutedRange = controller.mutedRange;
+    (int, int)? muted;
+    if (mutedRange != null && mutedRange.isValid && !mutedRange.isCollapsed) {
+      final lineStart = controller.lineStart(index);
+      final lineEnd = controller.lineEnd(index);
+      if (mutedRange.start < lineEnd && mutedRange.end > lineStart) {
+        muted = (
+          math.max(mutedRange.start, lineStart) - lineStart,
+          math.min(mutedRange.end, lineEnd) - lineStart,
+        );
+      }
+    }
     return (
       text,
       info,
@@ -569,8 +638,10 @@ class MarkdownEditorState extends State<MarkdownEditor>
       bottom,
       code,
       source,
+      hidden,
       info.hasInline ? controller.blocks.definitionsVersion : 0,
       _look,
+      muted,
     );
   }
 
@@ -617,6 +688,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       revealed: _revealed,
       blockRevealed:
           key.$4 || (_isBlockLine(info) && !_inShownBlock(index, info)),
+      hideHtmlComments: widget.hideHtmlComments,
       isAtomic: (run) => widget.embeds.isAtomic(run, content),
       atomic: (run, textStyle) => widget.embeds.inline(
         context,
@@ -629,6 +701,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
         ),
       ),
       code: key.$7 as List<InlineSpan>?,
+      muted: key.$12,
     );
   }
 
@@ -654,11 +727,12 @@ class MarkdownEditorState extends State<MarkdownEditor>
     final fontSize = scaler.scale(lineStyle.fontSize ?? 14);
     final lineHeight = fontSize * (lineStyle.height ?? 1.2);
     final inBlock = key.$4;
-    // Shown by its block's first line, or not at all: nothing of its own.
-    if (key.$8 == null &&
-        !inBlock &&
-        (_inShownBlock(index, info) ||
-            info.kind == MdLineKind.setextUnderline)) {
+    // Shown by its block's first line, or hidden/collapsed: nothing of its own.
+    if (key.$9 ||
+        (key.$8 == null &&
+            !inBlock &&
+            (_inShownBlock(index, info) ||
+                info.kind == MdLineKind.setextUnderline))) {
       return (
         KeyedSubtree(key: ValueKey(id), child: const SizedBox.shrink()),
         null,
@@ -1091,6 +1165,10 @@ class MarkdownEditorState extends State<MarkdownEditor>
     _showCaretScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _showCaretScheduled = false;
+      if (_skipNextCaretReveal) {
+        _skipNextCaretReveal = false;
+        return;
+      }
       if (!mounted) return;
       final selection = controller.selection;
       if (selection.isValid) ensureVisible(selection.extentOffset);
@@ -1148,14 +1226,71 @@ class MarkdownEditorState extends State<MarkdownEditor>
   }
 
   /// Scrolled to [line], at the top of the view ([alignment] 0) or as far
-  /// down it as [alignment] says.
-  void revealLine(int line, {double alignment = 0}) {
+  /// down it as [alignment] says. Smoothly glides when [animate] is true.
+  void revealLine(int line, {double alignment = 0, bool animate = false}) {
     if (!_list.isAttached || !scrollController.hasClients) return;
-    _list.jumpToItem(
-      index: line.clamp(0, controller.lines.lineCount - 1),
+    final target = line.clamp(0, controller.lines.lineCount - 1);
+    if (animate) _skipNextCaretReveal = true;
+    if (!animate ||
+        !TickerMode.valuesOf(context).enabled ||
+        MediaQuery.disableAnimationsOf(context)) {
+      _list.jumpToItem(
+        index: target,
+        scrollController: scrollController,
+        alignment: alignment,
+      );
+      return;
+    }
+    _list.animateToItem(
+      index: target,
       scrollController: scrollController,
       alignment: alignment,
+      duration: (estimatedDistance) {
+        final ms = (240 + (estimatedDistance.abs() / 2200 * 180).clamp(0, 180))
+            .round();
+        return Duration(milliseconds: ms);
+      },
+      curve: (_) => Curves.easeOutCubic,
     );
+  }
+
+  /// Scrolls to `[startLine..endLine]` (zero-based) and optionally plays a
+  /// breathing border highlight over those lines.
+  void revealRange(
+    int startLine,
+    int endLine, {
+    double alignment = 0.35,
+    bool animate = false,
+    bool pulse = false,
+  }) {
+    final maxLine = controller.lines.lineCount - 1;
+    if (maxLine < 0) return;
+    final first = startLine.clamp(0, maxLine);
+    final last = endLine.clamp(first, maxLine);
+    revealLine(first, alignment: alignment, animate: animate);
+    if (pulse) _startRevealPulse(first, last);
+  }
+
+  void _startRevealPulse(int first, int last) {
+    _pulseRange = (first, last);
+    final anim = _pulseController ??= AnimationController(
+      vsync: this,
+      duration: _pulseDuration,
+    );
+    if (!TickerMode.valuesOf(context).enabled ||
+        MediaQuery.disableAnimationsOf(context)) {
+      anim.value = 1;
+    } else {
+      anim.forward(from: 0);
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _clearRevealPulse() {
+    _pulseController?.stop();
+    if (_pulseRange == null) return;
+    _pulseRange = null;
+    if (mounted) setState(() {});
   }
 
   /// The line box (a wrapped line's) [column] is in, in [box]'s.
@@ -2539,7 +2674,14 @@ class MarkdownEditorState extends State<MarkdownEditor>
           sliver: _KeepTopLine(
             style: widget.style,
             chromeOf: _chromeOf,
-            repaintVersion: (controller.textVersion, _look, _reveal),
+            repaintVersion: (
+              controller.textVersion,
+              _look,
+              _reveal,
+              _pulseRange,
+            ),
+            pulseRange: _pulseRange,
+            pulseProgress: _pulseController,
             sliver: SuperSliverList(
               listController: _list,
               extentEstimation: _estimate,
@@ -2589,52 +2731,67 @@ class MarkdownEditorState extends State<MarkdownEditor>
             context,
             MouseRegion(
               cursor: SystemMouseCursors.text,
-              child: RawGestureDetector(
+              child: Listener(
                 behavior: HitTestBehavior.translucent,
-                gestures: {
-                  _MouseSelect:
-                      GestureRecognizerFactoryWithHandlers<_MouseSelect>(
-                        () => _MouseSelect(_allows),
-                        (recognizer) => recognizer
-                          ..dragStartBehavior = DragStartBehavior.down
-                          ..onTapDown = _tapDown
-                          ..onTapUp = _tapUp
-                          ..onDragStart = _dragStart
-                          ..onDragUpdate = _dragUpdate
-                          ..onDragEnd = _dragEnd
-                          ..onCancel = _dragCancel,
-                      ),
-                  _TouchTap: GestureRecognizerFactoryWithHandlers<_TouchTap>(
-                    () => _TouchTap(_allows),
-                    (recognizer) => recognizer.onTapUp = (details) {
-                      if (!_focus.hasPrimaryFocus) _focus.requestFocus();
-                      _ensureInput('a tap');
-                      final at = offsetAt(details.globalPosition);
-                      if (at == null || (widget.onClick?.call(at) ?? false)) {
-                        return;
-                      }
-                      _moveTo(at, extend: false);
-                    },
-                  ),
-                  _TouchHold: GestureRecognizerFactoryWithHandlers<_TouchHold>(
-                    () => _TouchHold(_allows),
-                    (recognizer) => recognizer.onLongPressStart = (details) {
-                      if (!_focus.hasPrimaryFocus) _focus.requestFocus();
-                      final at = offsetAt(details.globalPosition);
-                      if (at == null) return;
-                      final (start, end) = _wordAt(at);
-                      _select(
-                        TextSelection(baseOffset: start, extentOffset: end),
-                      );
-                    },
-                  ),
-                },
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: (_) {
-                    _imeGeometrySoon();
-                    return false;
+                onPointerDown: (_) => _clearRevealPulse(),
+                onPointerSignal: (_) => _clearRevealPulse(),
+                child: RawGestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  gestures: {
+                    _MouseSelect:
+                        GestureRecognizerFactoryWithHandlers<_MouseSelect>(
+                          () => _MouseSelect(_allows),
+                          (recognizer) => recognizer
+                            ..dragStartBehavior = DragStartBehavior.down
+                            ..onTapDown = _tapDown
+                            ..onTapUp = _tapUp
+                            ..onDragStart = _dragStart
+                            ..onDragUpdate = _dragUpdate
+                            ..onDragEnd = _dragEnd
+                            ..onCancel = _dragCancel,
+                        ),
+                    _TouchTap: GestureRecognizerFactoryWithHandlers<_TouchTap>(
+                      () => _TouchTap(_allows),
+                      (recognizer) => recognizer.onTapUp = (details) {
+                        if (!_focus.hasPrimaryFocus) _focus.requestFocus();
+                        _ensureInput('a tap');
+                        final at = offsetAt(details.globalPosition);
+                        if (at == null || (widget.onClick?.call(at) ?? false)) {
+                          return;
+                        }
+                        _moveTo(at, extend: false);
+                      },
+                    ),
+                    _TouchHold:
+                        GestureRecognizerFactoryWithHandlers<_TouchHold>(
+                          () => _TouchHold(_allows),
+                          (recognizer) =>
+                              recognizer.onLongPressStart = (details) {
+                                if (!_focus.hasPrimaryFocus) {
+                                  _focus.requestFocus();
+                                }
+                                final at = offsetAt(details.globalPosition);
+                                if (at == null) return;
+                                final (start, end) = _wordAt(at);
+                                _select(
+                                  TextSelection(
+                                    baseOffset: start,
+                                    extentOffset: end,
+                                  ),
+                                );
+                              },
+                        ),
                   },
-                  child: scroll,
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (notification) {
+                      if (notification is UserScrollNotification) {
+                        _clearRevealPulse();
+                      }
+                      _imeGeometrySoon();
+                      return false;
+                    },
+                    child: scroll,
+                  ),
                 ),
               ),
             ),
@@ -2718,23 +2875,32 @@ class _RenderImeTransformTracker extends RenderProxyBox {
 /// lays out anew, and the lines under them would jump down.
 ///
 /// Also paints contiguous multi-line block chrome (code block boxes, quote
-/// bars) once per visible block behind the rows, avoiding
+/// bars, and reveal pulses) once per visible block behind the rows, avoiding
 /// sub-pixel anti-aliasing seams between adjacent line repaint boundaries.
 class _KeepTopLine extends SingleChildRenderObjectWidget {
   const _KeepTopLine({
     required this.style,
     required this.chromeOf,
     required this.repaintVersion,
+    required this.pulseRange,
+    required this.pulseProgress,
     required Widget sliver,
   }) : super(child: sliver);
 
   final MarkdownEditorStyle style;
   final _RowChrome Function(int index) chromeOf;
   final Object repaintVersion;
+  final (int, int)? pulseRange;
+  final Animation<double>? pulseProgress;
 
   @override
-  RenderObject createRenderObject(BuildContext context) =>
-      _RenderKeepTopLine(style, chromeOf, repaintVersion);
+  RenderObject createRenderObject(BuildContext context) => _RenderKeepTopLine(
+    style,
+    chromeOf,
+    repaintVersion,
+    pulseRange,
+    pulseProgress,
+  );
 
   @override
   void updateRenderObject(
@@ -2744,12 +2910,20 @@ class _KeepTopLine extends SingleChildRenderObjectWidget {
     renderObject
       ..style = style
       ..chromeOf = chromeOf
-      ..repaintVersion = repaintVersion;
+      ..repaintVersion = repaintVersion
+      ..pulseRange = pulseRange
+      ..pulseProgress = pulseProgress;
   }
 }
 
 class _RenderKeepTopLine extends RenderProxySliver {
-  _RenderKeepTopLine(this._style, this._chromeOf, this._repaintVersion);
+  _RenderKeepTopLine(
+    this._style,
+    this._chromeOf,
+    this._repaintVersion,
+    this._pulseRange,
+    this._pulseProgress,
+  );
 
   MarkdownEditorStyle _style;
   set style(MarkdownEditorStyle value) {
@@ -2768,6 +2942,34 @@ class _RenderKeepTopLine extends RenderProxySliver {
     if (value == _repaintVersion) return;
     _repaintVersion = value;
     markNeedsPaint();
+  }
+
+  (int, int)? _pulseRange;
+  set pulseRange((int, int)? value) {
+    if (value == _pulseRange) return;
+    _pulseRange = value;
+    markNeedsPaint();
+  }
+
+  Animation<double>? _pulseProgress;
+  set pulseProgress(Animation<double>? value) {
+    if (identical(value, _pulseProgress)) return;
+    if (attached) _pulseProgress?.removeListener(markNeedsPaint);
+    _pulseProgress = value;
+    if (attached) _pulseProgress?.addListener(markNeedsPaint);
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _pulseProgress?.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _pulseProgress?.removeListener(markNeedsPaint);
+    super.detach();
   }
 
   @override
@@ -2806,10 +3008,65 @@ class _RenderKeepTopLine extends RenderProxySliver {
     final list = child;
     if (list is RenderSliverMultiBoxAdaptor && list.firstChild != null) {
       final canvas = context.canvas;
+      _paintPulse(canvas, list, offset);
       _paintQuoteBars(canvas, list, offset);
       _paintCodeBoxes(canvas, list, offset);
     }
     super.paint(context, offset);
+  }
+
+  void _paintPulse(
+    Canvas canvas,
+    RenderSliverMultiBoxAdaptor list,
+    Offset offset,
+  ) {
+    final range = _pulseRange;
+    final progress = _pulseProgress;
+    if (range == null || progress == null) return;
+    final intensity = _mdRevealPulseIntensity(progress.value);
+    if (intensity <= 0.001) return;
+    final (first, last) = range;
+    double? topY;
+    double? bottomY;
+    var hasTop = false;
+    var hasBottom = false;
+    var width = 0.0;
+    for (var box = list.firstChild; box != null; box = list.childAfter(box)) {
+      if (list.childScrollOffset(box) == null) continue;
+      final index = list.indexOf(box);
+      if (index < first) continue;
+      if (index > last) break;
+      final y = list.childMainAxisPosition(box);
+      final endY = y + box.size.height;
+      topY ??= y;
+      bottomY = endY;
+      if (index == first) hasTop = true;
+      if (index == last) hasBottom = true;
+      if (box.size.width > width) width = box.size.width;
+    }
+    if (topY == null || bottomY == null || bottomY <= topY || width <= 0) {
+      return;
+    }
+    if (bottomY <= 0 || topY >= constraints.remainingPaintExtent) return;
+    const radius = 3.0;
+    final rect = Rect.fromLTRB(
+      offset.dx - 4,
+      offset.dy + topY,
+      offset.dx + width + 4,
+      offset.dy + bottomY,
+    );
+    final shape = RRect.fromRectAndCorners(
+      rect,
+      topLeft: hasTop ? const Radius.circular(radius) : Radius.zero,
+      topRight: hasTop ? const Radius.circular(radius) : Radius.zero,
+      bottomLeft: hasBottom ? const Radius.circular(radius) : Radius.zero,
+      bottomRight: hasBottom ? const Radius.circular(radius) : Radius.zero,
+    );
+    final color = _style.codeBackground;
+    canvas.drawRRect(
+      shape,
+      Paint()..color = color.withValues(alpha: color.a * intensity),
+    );
   }
 
   void _paintQuoteBars(
@@ -3113,6 +3370,12 @@ void _drawCodeBox(
   if (needsClip) {
     canvas.restore();
   }
+}
+
+double _mdRevealPulseIntensity(double t) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return 0.5 * (1 - math.cos(3 * math.pi * t));
 }
 
 /// A widget in the editor's text with taps of its own (a chip's): the
