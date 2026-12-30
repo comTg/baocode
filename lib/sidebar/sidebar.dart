@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:bao_link/bao_link.dart'
+    show LinkSessionStatus, LinkState, ProjectInfo, SessionSummary;
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RendererBinding;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -24,11 +28,13 @@ import '../chat/widgets/undo_toast.dart';
 import '../forge/forge_api.dart' show ForgeState;
 import '../forge/forge_ref.dart' show ForgeItemKind;
 import '../forge/forge_view.dart' show forgeStateLook;
+import '../icons/project_icon.dart';
 import '../icons/project_icon_picker.dart';
 import '../icons/project_icon_view.dart';
 import '../ide/host_paths.dart';
 import '../ide/ide_button.dart' show IdeButtonColors;
 import '../ide/ide_commands.dart' show ideUsesMacKeys;
+import '../ide/ide_dialog.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_modal.dart';
 import '../ide/ide_list.dart';
@@ -39,6 +45,7 @@ import '../keybindings/chat_keybindings.dart';
 import '../keybindings/default_keybindings.dart' show openSettingsCommandId;
 import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
+import '../link/desktop_link.dart';
 import '../models/model_provider.dart' show parseModelRef;
 import '../models/model_providers.dart';
 import '../remote/remote_location.dart';
@@ -65,6 +72,9 @@ import 'sidebar_times.dart';
 import 'thread_tag_picker.dart';
 import 'thread_tag_view.dart';
 import '../theme/svg_icons.dart';
+
+part 'linked_conversations.dart';
+part 'host_shortcuts.dart';
 
 enum SidebarGrouping {
   folders('Folder tree', Icons.folder_open_outlined),
@@ -118,6 +128,8 @@ class _Group {
     this.parents = const [],
     this.folderPath,
     this.descendantThreads,
+    this.linkedProject,
+    this.linkedSessions = const [],
   });
 
   final List<String> parents;
@@ -134,6 +146,15 @@ class _Group {
 
   /// Set for a project group, which can start a new agent there.
   final Project? project;
+
+  /// Set for a linked computer's project.
+  final _LinkedProject? linkedProject;
+
+  /// The linked computers' conversations listed in it.
+  final List<_LinkedRow> linkedSessions;
+
+  /// A project's, this computer's or a linked one's.
+  bool get isProject => project != null || linkedProject != null;
 
   /// Set for a group of a folder's archived agents.
   final Project? archivedOf;
@@ -165,6 +186,8 @@ class _FolderNode {
         group?.label ?? (name.isEmpty ? path : name),
         group?.threads ?? const [],
         project: group?.project,
+        linkedProject: group?.linkedProject,
+        linkedSessions: group?.linkedSessions ?? const [],
         parents: parents,
         folderPath: group == null ? path : null,
         descendantThreads: group == null || node.children.isNotEmpty
@@ -180,6 +203,15 @@ List<_Group> _folderTree(List<_Group> projects, Workspace workspace) {
   final root = _FolderNode();
   final pinned = <_Group>[];
   for (final group in projects) {
+    // A linked computer's folders are not among this one's.
+    if (group.linkedProject case final linked?) {
+      if (linked.info.pinned == true) {
+        pinned.add(group);
+      } else {
+        root.children[group.id] = _FolderNode()..projectGroup = group;
+      }
+      continue;
+    }
     final project = group.project!;
     if (workspace.isPinnedProject(project)) {
       pinned.add(group);
@@ -247,9 +279,14 @@ class _Spot {
 
 /// What the list shows of a group: its rows, and how many more there are
 /// (shown on asking), or that all are and can be fewer again.
-typedef _Rows = ({List<AgentThread> threads, int more, bool less});
+typedef _Rows = ({
+  List<AgentThread> threads,
+  List<_LinkedRow> linked,
+  int more,
+  bool less,
+});
 
-enum _ListRowKind { header, thread, scrollSection, more, pinZone }
+enum _ListRowKind { header, thread, linked, scrollSection, more, pinZone }
 
 /// Tree connector shape drawn on a child conversation row under its parent.
 enum SidebarAsideLine {
@@ -270,6 +307,7 @@ class _ListRow {
     this.key,
     this.extent, {
     this.thread,
+    this.linked,
     this.more,
     this.asideLine,
     this.sectionRows,
@@ -280,6 +318,7 @@ class _ListRow {
   final Key key;
   final double extent;
   final AgentThread? thread;
+  final _LinkedRow? linked;
   final _Rows? more;
 
   /// Non-null when [thread] is a nested child conversation under its parent,
@@ -340,6 +379,10 @@ class Sidebar extends StatefulWidget {
     this.surface,
     this.atRight = false,
     this.showTopBar = true,
+    this.linkedDesktop,
+    this.onNewLinkedChat,
+    this.onConnectDesktop,
+    this.leaveLinkedDesktop,
   });
 
   /// Under it: [AppColors.sidebarSurface] by default; none where the
@@ -449,6 +492,21 @@ class Sidebar extends StatefulWidget {
   /// Reaches this sidebar from the window.
   final SidebarLink? link;
 
+  /// The computers this one is linked to (lib/link/desktop_link.dart), whose
+  /// conversations the list shows: among this computer's under All, or alone
+  /// once switched to one. None of it shows while none is linked.
+  final DesktopLink? linkedDesktop;
+
+  /// Starts a conversation on the linked computer shown, in the project
+  /// given (asked for without one).
+  final ValueChanged<ProjectInfo?>? onNewLinkedChat;
+
+  /// Pairs with another computer.
+  final VoidCallback? onConnectDesktop;
+
+  /// Shows this computer's conversations again.
+  final VoidCallback? leaveLinkedDesktop;
+
   @override
   State<Sidebar> createState() => _SidebarState();
 }
@@ -541,6 +599,15 @@ class _SidebarState extends State<Sidebar>
 
   bool _rowsDirty = true;
   AgentThread? _listedCurrent;
+
+  /// What [_ensureRows] last listed of the linked computers.
+  bool _listedShowingLinked = false;
+  String? _listedFilteredHost;
+  (String?, String?) _listedLinkedOpen = (null, null);
+  List<(LinkedDesktop, LinkState)> _listedLinkedStates = const [];
+
+  /// What a linked computer's list is searched for; null while it is not.
+  String? _linkedSearch;
 
   /// The agent whose row was just clicked to open it: in view, under the
   /// pointer, it is not scrolled to (see [_revealCurrent]).
@@ -658,7 +725,7 @@ class _SidebarState extends State<Sidebar>
     }
     // Plugins, Schedules, Customize or the Stash shown: its row is the one
     // picked, not the conversation picked before it.
-    if (_onPage &&
+    if (_onOwnPage &&
         !(oldWidget.pluginsOpen ||
             oldWidget.schedulesOpen ||
             oldWidget.customizing ||
@@ -668,11 +735,17 @@ class _SidebarState extends State<Sidebar>
   }
 
   /// Plugins, Schedules, Customize or the Stash is shown in place of the chat.
-  bool get _onPage =>
+  bool get _onOwnPage =>
       widget.pluginsOpen ||
       widget.schedulesOpen ||
       widget.customizing ||
       widget.stashing;
+
+  /// One of them, or a linked computer's conversation, is shown in place of
+  /// this computer's.
+  bool get _onPage => _onOwnPage || _showingLinked;
+
+  bool get _showingLinked => widget.linkedDesktop?.host != null;
 
   @override
   void dispose() {
@@ -729,10 +802,12 @@ class _SidebarState extends State<Sidebar>
   }
 
   /// Whether [group] folds: not the only project's, which is all there is.
-  bool _collapsible(_Group group) => group.project == null || _projectsShown;
+  bool _collapsible(_Group group) => !group.isProject || _projectsShown;
 
   bool _collapsed(_Group group) =>
-      _collapsible(group) && _workspace.isCollapsed(group.id);
+      _collapsible(group) &&
+      !_searchingLinked &&
+      _workspace.isCollapsed(group.id);
 
   /// Folded asides share their parent's slot, with the most urgent mark first.
   ThreadIndicator _indicatorOf(AgentThread thread) {
@@ -769,6 +844,14 @@ class _SidebarState extends State<Sidebar>
         }
       }
     }
+    for (final row in group.linkedSessions) {
+      for (final one in row.withChildren) {
+        final status = one.indicator;
+        if (status != ThreadIndicator.idle) {
+          counts[status] = (counts[status] ?? 0) + 1;
+        }
+      }
+    }
     return counts;
   }
 
@@ -776,13 +859,18 @@ class _SidebarState extends State<Sidebar>
   /// too, wherever it is, and those at work or waiting on the user: not to
   /// be lost under "show more").
   _Rows _rows(_Group group) {
-    if (_collapsed(group)) return (threads: const [], more: 0, less: false);
+    if (_collapsed(group)) {
+      return (threads: const [], linked: const [], more: 0, less: false);
+    }
     final all = group.threads;
-    if (group.project == null || all.length <= _recent) {
-      return (threads: all, more: 0, less: false);
+    final linked = group.linkedSessions;
+    if (!group.isProject ||
+        _searchingLinked ||
+        all.length + linked.length <= _recent) {
+      return (threads: all, linked: linked, more: 0, less: false);
     }
     if (_workspace.isExpanded(group.id)) {
-      return (threads: all, more: 0, less: true);
+      return (threads: all, linked: linked, more: 0, less: true);
     }
     final current = _current;
     final shown = [
@@ -790,7 +878,16 @@ class _SidebarState extends State<Sidebar>
         if (i < _recent || identical(thread, current) || _activeRow(thread))
           thread,
     ];
-    return (threads: shown, more: all.length - shown.length, less: false);
+    final shownLinked = [
+      for (final (i, row) in linked.indexed)
+        if (i < _recent || _keptLinked(row)) row,
+    ];
+    return (
+      threads: shown,
+      linked: shownLinked,
+      more: all.length + linked.length - shown.length - shownLinked.length,
+      less: false,
+    );
   }
 
   /// A new agent nothing was sent to is listed only while it shows: one
@@ -805,6 +902,7 @@ class _SidebarState extends State<Sidebar>
   AgentThread? get _current => widget.current ?? _workspace.current;
 
   void _open(AgentThread thread) {
+    widget.leaveLinkedDesktop?.call();
     (widget.onSelect ?? _workspace.select)(thread);
     widget.onOpened?.call();
   }
@@ -977,7 +1075,8 @@ class _SidebarState extends State<Sidebar>
   double? _maxProjectSectionHeight(int projectCount) {
     final viewport = _listViewportHeight;
     if ((_grouping != SidebarGrouping.project &&
-            _grouping != SidebarGrouping.folders) ||
+            _grouping != SidebarGrouping.folders &&
+            _filteredDesktop == null) ||
         _speedQuery.isNotEmpty ||
         projectCount <= 1 ||
         viewport == null ||
@@ -1194,7 +1293,8 @@ class _SidebarState extends State<Sidebar>
       return false;
     }
     // Space is the list's (toggles a group); no projects, nothing to find.
-    if (_speedQuery.isEmpty && (char == ' ' || _listProjects.isEmpty)) {
+    if (_speedQuery.isEmpty &&
+        (char == ' ' || !_listGroups.any((group) => group.isProject))) {
       return false;
     }
     _speedSearch(_speedQuery + char);
@@ -1231,7 +1331,7 @@ class _SidebarState extends State<Sidebar>
   void _speedSearch(String query) {
     final hits = <String, ({List<int> indexes, int score})>{};
     for (final group in _listGroups) {
-      if (group.project == null) continue;
+      if (!group.isProject) continue;
       if (fuzzyMatch(group.label, query) case final hit?) {
         hits[group.id] = hit;
       }
@@ -1293,6 +1393,7 @@ class _SidebarState extends State<Sidebar>
   }
 
   void _create([Project? project]) {
+    widget.leaveLinkedDesktop?.call();
     // Where the sidebar lists: the open agent's project if it is there.
     project ??= switch (_current?.project) {
       final current? when _workspace.listsHost(current.host) => current,
@@ -1307,6 +1408,8 @@ class _SidebarState extends State<Sidebar>
   }
 
   List<_Group> _groups() {
+    // Switched to a linked computer, its conversations alone.
+    if (_filteredDesktop case final host?) return _filteredGroups(host);
     final l10n = context.l10n;
     final tagFiltering = _workspace.hasSidebarTagFilter;
     final threads = [
@@ -1353,10 +1456,18 @@ class _SidebarState extends State<Sidebar>
     ];
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    int daysAgo(AgentThread thread) {
-      final time = thread.updatedAt;
-      return today.difference(DateTime(time.year, time.month, time.day)).inDays;
-    }
+    int daysAgo(DateTime time) =>
+        today.difference(DateTime(time.year, time.month, time.day)).inDays;
+
+    // The linked computers' conversations have no tags.
+    final linked = tagFiltering ? const <_LinkedProject>[] : _linkedProjects();
+    final linkedPinned = _linkedPinned(linked);
+    // Those not pinned that [take] takes, the newest first.
+    List<_LinkedRow> linkedWhere(bool Function(_LinkedRow row) take) => [
+      for (final project in linked)
+        for (final row in project.rows)
+          if (!row.session.pinned && take(row)) row,
+    ]..sort(_newerLinkedFirst);
 
     List<_Group> grouped() {
       switch (_grouping) {
@@ -1384,16 +1495,17 @@ class _SidebarState extends State<Sidebar>
                   project: project,
                 ),
           ];
-          return _grouping == SidebarGrouping.folders && projects.length > 1
-              ? _folderTree(projects, _workspace)
-              : projects;
+          final merged = _mergeProjectGroups(projects, linked);
+          return _grouping == SidebarGrouping.folders && merged.length > 1
+              ? _folderTree(merged, _workspace)
+              : merged;
         case SidebarGrouping.time:
           final todayList = <AgentThread>[];
           final yesterdayList = <AgentThread>[];
           final weekList = <AgentThread>[];
           final olderList = <AgentThread>[];
           for (final thread in rest) {
-            final days = daysAgo(thread);
+            final days = daysAgo(thread.updatedAt);
             if (days <= 0) {
               todayList.add(thread);
             } else if (days == 1) {
@@ -1404,11 +1516,38 @@ class _SidebarState extends State<Sidebar>
               olderList.add(thread);
             }
           }
+          List<_LinkedRow> linkedDays(int from, [int? to]) =>
+              linkedWhere((row) {
+                final days = daysAgo(row.session.updatedAt);
+                return days >= from && (to == null || days <= to);
+              });
           return [
-            _Group('today', l10n.sidebarToday, todayList),
-            _Group('yesterday', l10n.sidebarYesterday, yesterdayList),
-            _Group('week', l10n.sidebarPrevious7Days, weekList),
-            _Group('older', l10n.sidebarOlder, olderList),
+            _Group(
+              'today',
+              l10n.sidebarToday,
+              todayList,
+              linkedSessions: linkedWhere(
+                (row) => daysAgo(row.session.updatedAt) <= 0,
+              ),
+            ),
+            _Group(
+              'yesterday',
+              l10n.sidebarYesterday,
+              yesterdayList,
+              linkedSessions: linkedDays(1, 1),
+            ),
+            _Group(
+              'week',
+              l10n.sidebarPrevious7Days,
+              weekList,
+              linkedSessions: linkedDays(2, 7),
+            ),
+            _Group(
+              'older',
+              l10n.sidebarOlder,
+              olderList,
+              linkedSessions: linkedDays(8),
+            ),
           ];
         case SidebarGrouping.status:
           final needsInput = <AgentThread>[];
@@ -1427,19 +1566,47 @@ class _SidebarState extends State<Sidebar>
                 idle.add(thread);
             }
           }
+          _Group group(
+            String id,
+            String label,
+            List<AgentThread> threads,
+            ThreadStatus status,
+          ) => _Group(
+            id,
+            label,
+            threads,
+            linkedSessions: linkedWhere(
+              (row) => row.indicator.status == status,
+            ),
+          );
           return [
-            _Group('needsInput', l10n.sidebarNeedsInput, needsInput),
-            _Group('running', l10n.sidebarRunning, running),
-            _Group('unread', l10n.sidebarUnread, unread),
-            _Group('idle', l10n.sidebarDone, idle),
+            group(
+              'needsInput',
+              l10n.sidebarNeedsInput,
+              needsInput,
+              ThreadStatus.needsInput,
+            ),
+            group(
+              'running',
+              l10n.sidebarRunning,
+              running,
+              ThreadStatus.running,
+            ),
+            group('unread', l10n.sidebarUnread, unread, ThreadStatus.unread),
+            group('idle', l10n.sidebarDone, idle, ThreadStatus.idle),
           ];
       }
     }
 
     return [
       // While an agent is dragged, a place to pin it, if none is yet.
-      if (pinned.isNotEmpty || _pinZone)
-        _Group(_pinnedGroup, l10n.sidebarPinned, pinned),
+      if (pinned.isNotEmpty || linkedPinned.isNotEmpty || _pinZone)
+        _Group(
+          _pinnedGroup,
+          l10n.sidebarPinned,
+          pinned,
+          linkedSessions: linkedPinned,
+        ),
       ...grouped(),
       // By folder, the one talked in last first.
       if (_showArchived)
@@ -1561,6 +1728,9 @@ class _SidebarState extends State<Sidebar>
         _ensureRows();
         final host = _workspace.sidebarHost;
         final needsFolder = _workspace.sidebarProjectsHere.isEmpty;
+        // Over a linked computer's list, New Agent and Search are its; the
+        // pages stay this computer's.
+        final linked = _filteredDesktop != null;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1571,7 +1741,10 @@ class _SidebarState extends State<Sidebar>
             _folderDrop(
               target: _FolderDropTarget.newChat,
               enabled:
-                  needsFolder && host == null && widget.onOpenFolder != null,
+                  !linked &&
+                  needsFolder &&
+                  host == null &&
+                  widget.onOpenFolder != null,
               margin: const EdgeInsets.fromLTRB(
                 8,
                 AppMetrics.contentInset,
@@ -1590,6 +1763,7 @@ class _SidebarState extends State<Sidebar>
                 // NewChatFolderBar): a folder first only without any.
                 child: _NewAgentButton(
                   onTap: switch (host) {
+                    _ when linked => _newChatThere(),
                     _ when !needsFolder => _create,
                     final remote? => () => widget.onOpenFolderOn?.call(remote),
                     null => widget.onOpenFolder ?? () {},
@@ -1601,17 +1775,21 @@ class _SidebarState extends State<Sidebar>
               _NavRow(
                 icon: Codicons.extensions,
                 label: context.l10n.sidebarPlugins,
+                hover: _thisMachineHint(context.l10n.sidebarPlugins),
                 selected: widget.pluginsOpen,
-                onTap: plugins,
+                onTap: _onThisMachine(plugins, shown: widget.pluginsOpen),
               ),
             if (widget.onSchedules case final schedules?)
               _NavRow(
                 icon: Codicons.clock,
                 label: context.l10n.sidebarSchedules,
+                hover: _thisMachineHint(context.l10n.sidebarSchedules),
                 selected: widget.schedulesOpen,
-                onTap: schedules,
+                onTap: _onThisMachine(schedules, shown: widget.schedulesOpen),
               ),
-            if (widget.onSearch case final search?)
+            if (linked)
+              _buildLinkedSearch()
+            else if (widget.onSearch case final search?)
               _NavRow(
                 icon: Codicons.search,
                 label: context.l10n.sidebarSearch,
@@ -1626,8 +1804,9 @@ class _SidebarState extends State<Sidebar>
               _NavRow(
                 icon: Codicons.plug,
                 label: context.l10n.sidebarCustomize,
+                hover: _thisMachineHint(context.l10n.sidebarCustomize),
                 selected: widget.customizing,
-                onTap: customize,
+                onTap: _onThisMachine(customize, shown: widget.customizing),
               ),
             if (widget.onStash case final stash?)
               switch (widget.stashes) {
@@ -1636,20 +1815,23 @@ class _SidebarState extends State<Sidebar>
                   builder: (context, _) => _NavRow(
                     icon: Codicons.note,
                     label: context.l10n.stashTitle,
+                    hover: _thisMachineHint(context.l10n.stashTitle),
                     selected: widget.stashing,
                     badge: stashes.news(),
                     badgeHover: context.l10n.stashNewsSidebar(stashes.news()),
-                    onTap: stash,
+                    onTap: _onThisMachine(stash, shown: widget.stashing),
                   ),
                 ),
                 null => _NavRow(
                   icon: Codicons.note,
                   label: context.l10n.stashTitle,
+                  hover: _thisMachineHint(context.l10n.stashTitle),
                   selected: widget.stashing,
-                  onTap: stash,
+                  onTap: _onThisMachine(stash, shown: widget.stashing),
                 ),
               },
-            if (widget.onPlugins != null ||
+            if (linked ||
+                widget.onPlugins != null ||
                 widget.onSchedules != null ||
                 widget.onSearch != null ||
                 widget.onCustomize != null ||
@@ -1660,6 +1842,7 @@ class _SidebarState extends State<Sidebar>
               child: _folderDrop(
                 target: _FolderDropTarget.list,
                 enabled:
+                    !linked &&
                     (_grouping == SidebarGrouping.project ||
                         _grouping == SidebarGrouping.folders) &&
                     _workspace.listsHost(null),
@@ -1673,6 +1856,39 @@ class _SidebarState extends State<Sidebar>
         );
       },
     );
+  }
+
+  /// [action], which shows or closes a page of this computer's: from a linked
+  /// computer's list, showing one switches to this computer first. Closing
+  /// ([shown] already) goes back to what was there.
+  VoidCallback _onThisMachine(VoidCallback action, {required bool shown}) =>
+      shown || _filteredDesktop == null
+      ? action
+      : () {
+          _selectSidebarHost(null);
+          action();
+        };
+
+  /// Over a linked computer's list, what a row opens says whose it is.
+  String? _thisMachineHint(String label) => _filteredDesktop == null
+      ? null
+      : '$label · ${context.l10n.sidebarThisMachine}';
+
+  /// New Agent over a linked computer's list: one there, once it can.
+  VoidCallback? _newChatThere() {
+    final create = widget.onNewLinkedChat;
+    return create != null && (widget.linkedDesktop?.canCreateSession ?? false)
+        ? () => create(null)
+        : null;
+  }
+
+  void _setLinkedSearch(String? query) {
+    if (query == _linkedSearch) return;
+    if (_listScroll.hasClients) _listScroll.jumpTo(0);
+    setState(() {
+      _linkedSearch = query;
+      _rowsDirty = true;
+    });
   }
 
   /// Under the window's traffic lights; aligned with the IDE's sidebar toggle
@@ -1731,13 +1947,31 @@ class _SidebarState extends State<Sidebar>
       );
     }
     final collapseAll = _buildCollapseAll();
+    final shortcuts = _hasShortcuts;
+    // A linked computer's list is by project alone: the grouping menu keeps
+    // its room, so the buttons stay put as the list is switched.
+    Widget grouping({required bool compact}) {
+      final menu = _buildGroupingMenu(compact: compact);
+      return _filteredDesktop == null
+          ? menu
+          : Visibility(
+              visible: false,
+              maintainState: true,
+              maintainAnimation: true,
+              maintainSize: true,
+              child: menu,
+            );
+    }
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 6, 6, 2),
+      padding: shortcuts
+          ? const EdgeInsets.fromLTRB(8, 5, 6, 5)
+          : const EdgeInsets.fromLTRB(14, 6, 6, 2),
       child: GiveWayRow(
         children: [
           GiveWay.fill(
-            minWidth: 44,
-            _workspace.sshHosts.isEmpty
+            minWidth: shortcuts ? 158 : 44,
+            _workspace.sshHosts.isEmpty && !_hasDevices
                 ? Text(
                     context.l10n.sidebarAgents,
                     maxLines: 1,
@@ -1767,11 +2001,11 @@ class _SidebarState extends State<Sidebar>
               compact: true,
             ),
           ),
-          GiveWay(collapseAll ?? const SizedBox.shrink()),
+          GiveWay(collapseAll ?? SizedBox(width: shortcuts ? 22 : 0)),
           GiveWay(
-            _buildGroupingMenu(compact: false),
+            grouping(compact: false),
             priority: 0,
-            compact: _buildGroupingMenu(compact: true),
+            compact: grouping(compact: true),
           ),
         ],
       ),
@@ -1931,13 +2165,14 @@ class _SidebarState extends State<Sidebar>
   Widget _buildSpeedHeading() => IdeSpeedSearchField(
     query: _speedQuery,
     found: _speedHits.length,
-    total: _listProjects.length,
+    total: _listGroups.where((group) => group.isProject).length,
     onClear: _speedEnd,
   );
 
   /// Folds every group that folds, or, all folded, unfolds them (#300):
   /// shown where there are several to fold.
   Widget? _buildCollapseAll() {
+    if (_searchingLinked) return null;
     final groups = [
       for (final group in _listGroups)
         if (_collapsible(group)) group.id,
@@ -1967,7 +2202,8 @@ class _SidebarState extends State<Sidebar>
       listenable: hosts,
       builder: (context, _) {
         final current = _workspace.sidebarHost;
-        final all = _workspace.sidebarAllHosts;
+        final all = _allHosts;
+        final linked = _filteredDesktop;
         final elsewhere = _needingYou(
           where: (host) => !_workspace.listsHost(host),
         );
@@ -1978,14 +2214,20 @@ class _SidebarState extends State<Sidebar>
             for (final host in _workspace.sshHosts)
               if (hosts[host].down) host,
         ];
-        final icon = _HostIcon(
-          key: _hostIconKey,
-          workspace: _workspace,
-          host: current,
-          all: all,
-          attention: _mostUrgent(elsewhere),
-        );
-        if (_renamingHost && current != null) {
+        final icon = linked == null
+            ? _HostIcon(
+                key: _hostIconKey,
+                workspace: _workspace,
+                host: current,
+                all: all,
+                attention: _mostUrgent(elsewhere),
+              )
+            : Icon(
+                Codicons.deviceDesktop,
+                size: 14,
+                color: AppColors.textMuted,
+              );
+        if (linked == null && _renamingHost && current != null) {
           return Row(
             children: [
               icon,
@@ -2003,86 +2245,110 @@ class _SidebarState extends State<Sidebar>
             ],
           );
         }
-        final label = all
-            ? l10n.sidebarAllHosts
-            : current == null
-            ? l10n.sidebarThisMachine
-            : _workspace.hostLabel(current);
+        final label =
+            linked?.name ??
+            (all
+                ? l10n.sidebarAllHosts
+                : current == null
+                ? l10n.sidebarThisMachine
+                : _workspace.hostLabel(current));
         return SidebarMenu(
           width: 240,
           placement: (side: FloatingSide.bottom, align: FloatingAlign.start),
           items: () => _hostItems(l10n),
-          builder: (context, menu) => HoverBuilder(
-            cursor: SystemMouseCursors.click,
-            builder: (context, hovered) => _RowHover(
-              content: (context) => Text(
-                [
-                  if (current != null && label != current) current,
-                  for (final host in down)
-                    '${_workspace.hostLabel(host)}: '
-                        '${_hostStateLabel(l10n, hosts[host])}',
-                  elsewhere.isEmpty
-                      ? l10n.sidebarSwitchHost
-                      : l10n.sidebarElsewhereNeedsYou(elsewhere.length),
-                ].join('\n'),
-              ),
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: menu.open,
-                child: OpticalControlSurface(
-                  tier: OpticalControlTier.menuTrigger,
-                  hovered: hovered,
-                  selected: menu.isOpen,
-                  height: 20,
-                  padding: const EdgeInsets.only(left: 4, right: 2),
-                  borderRadius: BorderRadius.circular(5),
-                  fallbackDecoration: BoxDecoration(
-                    color: hovered || menu.isOpen
-                        ? AppColors.hover
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      icon,
-                      const SizedBox(width: 5),
-                      Flexible(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color:
-                                ThemeSurfaceStyle.current != null &&
-                                    (hovered || menu.isOpen)
-                                ? AppColors.textPrimary
-                                : AppColors.textMuted,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
+          builder: (context, menu) {
+            // With some starred, they are tabs beside the menu's button.
+            final favorites = _favoriteTargets(menu);
+            if (favorites.isNotEmpty) {
+              return _hostShortcuts(
+                menu,
+                favorites,
+                label,
+                _mostUrgent(elsewhere),
+              );
+            }
+            return HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) => _RowHover(
+                content: (context) => Text(
+                  [
+                    if (linked == null && current != null && label != current)
+                      current,
+                    for (final host in down)
+                      '${_workspace.hostLabel(host)}: '
+                          '${_hostStateLabel(l10n, hosts[host])}',
+                    if (linked != null)
+                      l10n.settingsSectionDevices
+                    else if (elsewhere.isEmpty)
+                      l10n.sidebarSwitchHost
+                    else
+                      l10n.sidebarElsewhereNeedsYou(elsewhere.length),
+                  ].join('\n'),
+                ),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: menu.open,
+                  child: OpticalControlSurface(
+                    tier: OpticalControlTier.menuTrigger,
+                    hovered: hovered,
+                    selected: menu.isOpen,
+                    height: 20,
+                    padding: const EdgeInsets.only(left: 4, right: 2),
+                    borderRadius: BorderRadius.circular(5),
+                    fallbackDecoration: BoxDecoration(
+                      color: hovered || menu.isOpen
+                          ? AppColors.hover
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        icon,
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color:
+                                  ThemeSurfaceStyle.current != null &&
+                                      (hovered || menu.isOpen)
+                                  ? AppColors.textPrimary
+                                  : AppColors.textMuted,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                            ),
                           ),
                         ),
-                      ),
-                      if (current != null) ...[
-                        const SizedBox(width: 5),
-                        _HostDot(hosts[current]),
-                      ] else if (all && down.isNotEmpty) ...[
-                        const SizedBox(width: 5),
-                        const _HostDot.down(),
+                        if (linked != null) ...[
+                          const SizedBox(width: 5),
+                          _LinkedDot(
+                            widget.linkedDesktop!.isConnected(linked.id),
+                          ),
+                        ] else if (current != null) ...[
+                          const SizedBox(width: 5),
+                          _HostDot(hosts[current]),
+                        ] else if (all && down.isNotEmpty) ...[
+                          const SizedBox(width: 5),
+                          const _HostDot.down(),
+                        ],
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 14,
+                          color:
+                              ThemeSurfaceStyle.current != null && menu.isOpen
+                              ? AppColors.accent
+                              : AppColors.textFaint,
+                        ),
                       ],
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 14,
-                        color: ThemeSurfaceStyle.current != null && menu.isOpen
-                            ? AppColors.accent
-                            : AppColors.textFaint,
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );
@@ -2118,7 +2384,8 @@ class _SidebarState extends State<Sidebar>
     final add = widget.onAddSshHost;
     final open = widget.onOpenFolderOn;
     final ssh = current == null ? null : hosts[current];
-    final all = _workspace.sidebarAllHosts;
+    final all = _allHosts;
+    final local = _filteredDesktop == null;
     return [
       SidebarMenuItem(
         l10n.sidebarAllHosts,
@@ -2128,15 +2395,15 @@ class _SidebarState extends State<Sidebar>
           all: true,
           attention: null,
         ),
-        checked: all,
-        onSelected: () => _workspace.sidebarAllHosts = true,
+        checked: local && all,
+        onSelected: _selectAllHosts,
       ),
       SidebarMenuItem(
         l10n.sidebarThisMachine,
         leading: _HostIcon(workspace: _workspace, host: null, attention: null),
         detail: waiting(null),
-        checked: !all && current == null,
-        onSelected: () => _workspace.sidebarHost = null,
+        checked: local && !all && current == null,
+        onSelected: () => _selectSidebarHost(null),
       ),
       for (final host in _workspace.sshHosts)
         SidebarMenuItem(
@@ -2150,18 +2417,39 @@ class _SidebarState extends State<Sidebar>
           detail: hosts[host].down
               ? _hostStateLabel(l10n, hosts[host])
               : waiting(host) ?? _hostStateLabel(l10n, hosts[host]),
-          checked: current == host,
-          onSelected: () => _workspace.sidebarHost = host,
+          checked: local && current == host,
+          trailing: _hasDevices ? _favoriteAction('ssh:$host') : null,
+          onSelected: () => _selectSidebarHost(host),
         ),
+      if (_hasDevices) ...[
+        const SidebarMenuItem.divider(),
+        for (final desktop in widget.linkedDesktop!.hosts)
+          SidebarMenuItem(
+            desktop.name,
+            icon: Codicons.deviceDesktop,
+            checked: _filteredDesktop?.id == desktop.id,
+            trailing: _favoriteAction('desktop:${desktop.id}'),
+            onSelected: () => _selectDesktop(desktop.id),
+          ),
+        if (widget.onConnectDesktop case final connect?)
+          SidebarMenuItem(
+            l10n.desktopLinkConnect,
+            icon: Codicons.add,
+            onSelected: connect,
+          ),
+      ],
       if (add != null) ...[
         const SidebarMenuItem.divider(),
         SidebarMenuItem(
           l10n.sidebarAddSshHost,
           icon: Codicons.add,
-          onSelected: add,
+          onSelected: () {
+            add();
+            widget.leaveLinkedDesktop?.call();
+          },
         ),
       ],
-      if (current != null && ssh != null) ...[
+      if (local && current != null && ssh != null) ...[
         const SidebarMenuItem.divider(),
         if (open != null)
           SidebarMenuItem(
@@ -2600,15 +2888,34 @@ class _SidebarState extends State<Sidebar>
 
   void _ensureRows() {
     final switched = !identical(_listedCurrent, _current);
-    if (switched) _rowsDirty = true;
+    // The linked computers' conversations change apart from the workspace.
+    final showingLinked = _showingLinked;
+    final switchedLinked = showingLinked != _listedShowingLinked;
+    final filtered = _filteredDesktop?.id;
+    if (filtered != _listedFilteredHost) _linkedSearch = null;
+    final link = widget.linkedDesktop;
+    final open = (link?.host?.id, link?.session?.id);
+    final states = _linkedStates();
+    if (switched ||
+        switchedLinked ||
+        filtered != _listedFilteredHost ||
+        open != _listedLinkedOpen ||
+        !listEquals(states, _listedLinkedStates)) {
+      _rowsDirty = true;
+    }
     if (!_rowsDirty) return;
     _listedCurrent = _current;
+    _listedShowingLinked = showingLinked;
+    _listedFilteredHost = filtered;
+    _listedLinkedOpen = open;
+    _listedLinkedStates = states;
     final all = [
       for (final group in _groups())
         // Empty projects stay to start an agent in; other empty groups go.
         if (group.folder ||
             group.threads.isNotEmpty ||
-            group.project != null ||
+            group.linkedSessions.isNotEmpty ||
+            group.isProject ||
             group.pinned)
           group,
     ];
@@ -2622,7 +2929,9 @@ class _SidebarState extends State<Sidebar>
               if (_speedHits.containsKey(group.id)) group,
           ];
     final rows = <_ListRow>[];
-    final maxSectionHeight = _maxProjectSectionHeight(_listProjects.length);
+    final maxSectionHeight = _maxProjectSectionHeight(
+      all.where((group) => group.isProject).length,
+    );
     final activeSections = <String>{};
     for (final group in groups) {
       if (_speedQuery.isEmpty && group.parents.any(_workspace.isCollapsed)) {
@@ -2631,14 +2940,56 @@ class _SidebarState extends State<Sidebar>
       rows.add(
         _ListRow(_ListRowKind.header, group, ValueKey(group.id), _headerHeight),
       );
-      if (group.pinned && group.threads.isEmpty) {
+      if (group.pinned &&
+          group.threads.isEmpty &&
+          (group.linkedSessions.isEmpty || _pinZone)) {
         rows.add(
           _ListRow(_ListRowKind.pinZone, group, const ValueKey(#pinZone), 30),
         );
       }
       final shown = _rows(group);
       final groupRows = <_ListRow>[];
+      var linkedIndex = 0;
+      void addLinked() {
+        final row = shown.linked[linkedIndex++];
+        groupRows.add(
+          _ListRow(
+            _ListRowKind.linked,
+            group,
+            row.key,
+            _rowHeight,
+            linked: row,
+          ),
+        );
+        final children = _linkedAsidesListed(row);
+        for (final (i, child) in children.indexed) {
+          groupRows.add(
+            _ListRow(
+              _ListRowKind.linked,
+              group,
+              child.key,
+              _rowHeight,
+              linked: child,
+              asideLine: i == children.length - 1
+                  ? SidebarAsideLine.last
+                  : SidebarAsideLine.middle,
+            ),
+          );
+        }
+      }
+
+      // By date or status, every computer's by when they were last active;
+      // pinned and project groups keep their own orders.
+      final byActivity =
+          !group.pinned && !group.isProject && group.archivedOf == null;
       for (final thread in shown.threads) {
+        while (byActivity &&
+            linkedIndex < shown.linked.length &&
+            shown.linked[linkedIndex].session.updatedAt.isAfter(
+              thread.updatedAt,
+            )) {
+          addLinked();
+        }
         groupRows.add(
           _ListRow(
             _ListRowKind.thread,
@@ -2664,8 +3015,11 @@ class _SidebarState extends State<Sidebar>
           );
         }
       }
+      while (linkedIndex < shown.linked.length) {
+        addLinked();
+      }
       final contentHeight = groupRows.length * _rowHeight;
-      if (group.project != null &&
+      if (group.isProject &&
           maxSectionHeight != null &&
           contentHeight > maxSectionHeight) {
         activeSections.add(group.id);
@@ -2733,7 +3087,11 @@ class _SidebarState extends State<Sidebar>
     _orderedThreads = orderedThreads;
     // Another agent shown, opened from wherever (a new one, the search,
     // a shortcut): the rows picked follow it, not left on the one before.
-    if (switched && !_listSelection.values.contains(_current)) {
+    // Showing a linked computer's conversation, none of these is the one.
+    if (switchedLinked && showingLinked) {
+      _listSelection.select(null);
+    } else if ((switched || switchedLinked) &&
+        !_listSelection.values.contains(_current)) {
       _listSelection.select(
         _onPage || !_threadLocations.containsKey(_current) ? null : _current,
       );
@@ -2807,6 +3165,9 @@ class _SidebarState extends State<Sidebar>
         itemExtent: _rowHeight,
         itemBuilder: (context, index) {
           final item = items[index];
+          if (item.linked != null) {
+            return KeyedSubtree(key: item.key, child: _buildLinkedRow(item));
+          }
           final thread = item.thread!;
           final child = _buildRow(
             thread,
@@ -2854,6 +3215,9 @@ class _SidebarState extends State<Sidebar>
       final projects = _listProjects;
       _syncSelectionSlide(MediaQuery.disableAnimationsOf(context));
       if (rows.isEmpty && _speedQuery.isEmpty) {
+        if (_filteredDesktop case final host?) {
+          return _buildNoLinkedProjects(host);
+        }
         if (_workspace.hasSidebarTagFilter) {
           return _buildNoTagMatches();
         }
@@ -2925,6 +3289,7 @@ class _SidebarState extends State<Sidebar>
                               row.group,
                               asideLine: row.asideLine,
                             ),
+                            _ListRowKind.linked => _buildLinkedRow(row),
                             _ListRowKind.scrollSection => _buildScrollSection(
                               row,
                             ),
@@ -3009,6 +3374,7 @@ class _SidebarState extends State<Sidebar>
 
   Widget _buildHeader(_Group group, List<Project> projects) {
     final project = group.project;
+    final linked = group.linkedProject;
     final collapsible = _collapsible(group);
     final header = _GroupHeader(
       group: group,
@@ -3022,13 +3388,13 @@ class _SidebarState extends State<Sidebar>
       statuses: _collapsed(group) ? _groupStatuses(group) : const {},
       light: !collapsible,
       // As a row clicked: the list has the keys then (its speed search).
-      onToggle: collapsible
+      onToggle: collapsible && !_searchingLinked
           ? () {
               _listFocus.requestFocus();
               _workspace.toggleCollapsed(group.id);
             }
           : null,
-      onCreate: project == null ? null : () => _create(project),
+      onCreate: project == null ? _newChatOn(linked) : () => _create(project),
       // Dragged onto the panes, beside them; not in an agent's window,
       // which has its one conversation.
       dragNew: switch ((project, widget.drag)) {
@@ -3059,8 +3425,14 @@ class _SidebarState extends State<Sidebar>
           (group.id == _speedFound && _speedHits.containsKey(group.id)) ||
           (_speedQuery.isEmpty &&
               _collapsed(group) &&
-              _groupContains(group, _current)),
-      pinned: project != null && _workspace.isPinnedProject(project),
+              (_showingLinked
+                  ? group.linkedSessions.any(
+                      (row) => row.withChildren.any(_isLinkedOpen),
+                    )
+                  : _groupContains(group, _current))),
+      pinned: project != null
+          ? _workspace.isPinnedProject(project)
+          : linked?.info.pinned ?? false,
       icon: group.folder
           ? SizedBox.square(
               dimension: _HeaderIcon.extent,
@@ -3074,6 +3446,8 @@ class _SidebarState extends State<Sidebar>
                 ),
               ),
             )
+          : linked != null
+          ? _linkedProjectIcon(linked.info, _workspace)
           : project == null
           ? null
           : _Slot(
@@ -3577,7 +3951,10 @@ class _SidebarState extends State<Sidebar>
     if (index == null) return null;
     final row = _listRows[index];
     final group = row.group;
-    if (!_takes(group, threads) || row.kind == _ListRowKind.more || row.aside) {
+    if (!_takes(group, threads) ||
+        row.kind == _ListRowKind.more ||
+        row.kind == _ListRowKind.linked ||
+        row.aside) {
       return null;
     }
     if (row.kind == _ListRowKind.scrollSection) {
@@ -3682,7 +4059,15 @@ class _SidebarState extends State<Sidebar>
   }
 
   /// Several projects in the sidebar: their groups fold.
-  bool get _projectsShown => _workspace.sidebarProjectsHere.length > 1;
+  bool get _projectsShown {
+    var count = _filteredDesktop == null
+        ? _workspace.sidebarProjectsHere.length
+        : 0;
+    for (final (_, state) in _linkedStates()) {
+      count += state.projects.length;
+    }
+    return count > 1;
+  }
 
   /// Whether [thread] is listed where the sidebar is (this machine, or the
   /// SSH host switched to).
@@ -3713,12 +4098,13 @@ class _SidebarState extends State<Sidebar>
   }
 
   Widget _buildFooterRow(Widget? update) {
-    final count = _archivedCount;
+    // This computer's archived agents and setup checklist are not of a
+    // linked computer's list.
+    final linked = _filteredDesktop != null;
+    final count = linked ? 0 : _archivedCount;
+    final setup = linked ? null : widget.setup;
     final settings = widget.onOpenSettings;
-    if (count == 0 &&
-        settings == null &&
-        update == null &&
-        widget.setup == null) {
+    if (count == 0 && settings == null && update == null && setup == null) {
       return const SizedBox.shrink();
     }
     // No line over it: the list fades out above it instead. Equal outer
@@ -3728,7 +4114,7 @@ class _SidebarState extends State<Sidebar>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [?widget.setup, _buildFooterButtons(count, settings, update)],
+        children: [?setup, _buildFooterButtons(count, settings, update)],
       ),
     );
   }
@@ -3969,7 +4355,8 @@ const _newChatIconSvg =
 class _NewAgentButton extends StatefulWidget {
   const _NewAgentButton({required this.onTap});
 
-  final VoidCallback onTap;
+  /// Null while there is nowhere to make one.
+  final VoidCallback? onTap;
 
   static const _hoverShadows = [
     BoxShadow(color: Color(0x7A000000), blurRadius: 5, offset: Offset(0, 2)),
@@ -3993,7 +4380,8 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
     // 4-stop vertical gradient border with a top-only outer hairline backing
     // the top highlight — leaves the sides and bottom completely untouched.
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final foreground = AppColors.text;
+    final enabled = widget.onTap != null;
+    final foreground = enabled ? AppColors.text : AppColors.textFaint;
     final rail = AppColors.background;
     final baseCard = ThicknessBorderDecoration.controlSurface(
       background: rail,
@@ -4016,8 +4404,9 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
       ),
       excludeFromSemantics: true,
       child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
+        cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+        builder: (context, over) {
+          final hovered = over && enabled;
           final surface = hovered ? hoverCard : baseCard;
           final content = Row(
             children: [
@@ -4039,7 +4428,7 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
-            onTapDown: (_) => setState(() => _pressed = true),
+            onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
             onTapUp: (_) => setState(() => _pressed = false),
             onTapCancel: () => setState(() => _pressed = false),
             child: AnimatedContainer(
@@ -4287,7 +4676,7 @@ class _GroupHeader extends StatelessWidget {
 
   Widget _build(BuildContext context, SidebarMenuState? menu) {
     final project = group.project;
-    final interactive = project != null || group.folder;
+    final interactive = group.isProject || group.folder;
     final header = HoverBuilder(
       cursor: onToggle == null ? MouseCursor.defer : SystemMouseCursors.click,
       builder: (context, hovered) {
@@ -4378,11 +4767,14 @@ class _GroupHeader extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (collapsed && !light && group.summaryThreads.isNotEmpty)
+                if (collapsed &&
+                    !light &&
+                    group.summaryThreads.length + group.linkedSessions.length >
+                        0)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
                     child: Text(
-                      '${group.summaryThreads.length}',
+                      '${group.summaryThreads.length + group.linkedSessions.length}',
                       style: TextStyle(
                         color: AppColors.textFaint,
                         fontSize: 11,
@@ -4454,7 +4846,7 @@ class _GroupHeader extends StatelessWidget {
   }
 
   Widget _label(Project? project) {
-    final directory = project != null || group.folder;
+    final directory = group.isProject || group.folder;
     final label = Text.rich(
       ideSpeedSpan(group.label, speedMatch ?? const []),
       maxLines: 1,
@@ -4466,7 +4858,7 @@ class _GroupHeader extends StatelessWidget {
       ),
     );
     if (project == null) {
-      final path = group.folderPath;
+      final path = group.folderPath ?? group.linkedProject?.info.path;
       if (path == null) return label;
       return _RowHover(
         content: (context) => Text(path),

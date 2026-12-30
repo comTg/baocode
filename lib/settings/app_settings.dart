@@ -36,6 +36,7 @@ import 'pages/builtin_core_page.dart';
 import 'pages/channel_account_page.dart';
 import 'pages/customize_page.dart';
 import 'pages/data_dir_page.dart';
+import 'pages/devices_page.dart';
 import 'pages/general_page.dart';
 import 'pages/keybindings_page.dart';
 import 'pages/mobile_page.dart';
@@ -96,8 +97,8 @@ class AppSettings {
   /// Uploads the diagnostic logs, from Settings → Updates; none under test.
   final DiagnosticsUploader? diagnostics;
 
-  /// The link with the phones paired, for Settings → Mobile; none under
-  /// test, nor on the web.
+  /// The link with the phones and computers paired, for Settings → Mobile
+  /// and Device Connections; none under test, nor on the web.
   final LinkHost? link;
 
   /// The Claude Code that runs on this machine, for Settings → General;
@@ -203,10 +204,15 @@ class AppSettings {
       case SettingsSection.network:
         return NetworkSettingsPage(settings: files?.settings);
       case SettingsSection.ssh:
-        return SshSettingsPage(
-          workspace: workspace,
-          settings: files?.settings,
-        );
+        return SshSettingsPage(workspace: workspace, settings: files?.settings);
+      case SettingsSection.devices:
+        return switch (link) {
+          final link? => DeviceSettingsPage(host: link),
+          null => SettingsPage(
+            title: context.l10n.settingsSectionDevices,
+            children: const [],
+          ),
+        };
       case SettingsSection.mobile:
         return switch (link) {
           final link? => MobileSettingsPage(host: link),

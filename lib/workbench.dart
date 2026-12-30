@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:bao_editor/textmate/textmate_syntax.dart';
+import 'package:bao_link/bao_link.dart' show ProjectInfo;
 import 'package:bao_remote/client.dart' show SshPrompt;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, listEquals;
@@ -113,6 +114,12 @@ import 'keybindings/keybinding_service.dart';
 import 'keybindings/window_keybindings.dart';
 import 'l10n/command_titles.dart';
 import 'l10n/l10n.dart';
+import 'link/desktop_conversations.dart';
+import 'link/desktop_downloads.dart' show canSaveDownloads;
+import 'link/desktop_file_links.dart' show downloadLinkedFile;
+import 'link/desktop_link.dart';
+import 'link/desktop_pairing_dialog.dart';
+import 'link/linked_project_files.dart';
 import 'link/screen_host_service.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_service.dart';
@@ -212,6 +219,15 @@ import 'remote/port_forwards.dart';
 /// The sidebar can be dragged wider or narrower and hidden (⌘B or its
 /// button). In a narrow window it is hidden by default and opens over the
 /// chat as a drawer instead of pushing it aside.
+
+/// The linked computer's conversation shown, its project and that project's
+/// files there, and the side panel's key of it.
+typedef _LinkedFiles = ({
+  Object conversation,
+  DesktopSession session,
+  ProjectInfo project,
+  LinkedProjectFiles files,
+});
 
 /// This machine's files, for what is shown as a file in the IDE (see
 /// FileOpenScope.showLocal).
@@ -389,7 +405,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// The side panel shown for a conversation, beside the docked sidebar:
   /// the window's, or (agents side by side) the focused pane's.
   bool get _sidePanelWanted =>
-      _sidePanel.isShown && (_agentThread ?? _workspace.current) != null;
+      _sidePanel.isShown &&
+      switch (_desktopLink) {
+        // A linked computer's conversation's, where it has one.
+        final link? when _showsLinked => _linkedFiles(link) != null,
+        _ => (_agentThread ?? _workspace.current) != null,
+      };
 
   /// Whether the window has the docked sidebar, at its least, beside the
   /// conversations and the side panel, at theirs.
@@ -472,6 +493,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// once (its notifications, the system's requests, the File menu) is
   /// done here.
   bool get _main => !_ideWindow && !_agentWindow;
+
+  /// The computers this one is linked to, shown in the main window.
+  DesktopLink? get _desktopLink =>
+      _main ? widget.settings?.link?.desktops : null;
+
+  /// Whether a linked computer's conversation shows, in place of this one's:
+  /// this computer's pages and IDE show over it, and it is there again as
+  /// they close.
+  bool get _showsLinked =>
+      _desktopLink?.host != null && !_replacingChat && !_showsIde;
 
   int get _viewId => widget.window?.viewId ?? 0;
 
@@ -599,7 +630,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           onSave: () => _workspace.keepSidePanelView(_sidePanel.toJson()),
           settings: widget.settings?.files?.settings,
         )
-        ..pane = (() => (_agentThread ?? _workspace.current)?.session)
+        ..pane = (() => switch (_desktopLink) {
+          final link? when _showsLinked => _linkedFiles(link)?.conversation,
+          _ => (_agentThread ?? _workspace.current)?.session,
+        })
         ..singlePane = (() => !_panesSidePanels)
         ..addListener(_sidePanelChanged);
 
@@ -607,7 +641,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// beside their pane (see [AgentSidePanel.pane]): not one window's
   /// beside them all.
   bool get _panesSidePanels =>
-      _agentThread == null && !_replacingChat && _workspace.grid.length > 1;
+      _agentThread == null &&
+      !_replacingChat &&
+      // A linked computer's conversation, in the panes' place, has the
+      // window's.
+      !_showsLinked &&
+      _workspace.grid.length > 1;
   bool _sidePanelShown = false;
   late ChatLayout _layout = _sidePanel.layout;
 
@@ -622,6 +661,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             !_sidePanelHidden &&
             !_sidePanelGaveWay &&
             !_replacingChat &&
+            (!_showsLinked || _sidePanelWanted) &&
             !_narrow &&
             !_panesSidePanels,
         showsIde: _showsIde,
@@ -868,6 +908,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _restoreSidePanel();
     _syncSidePanelState();
     _workspace.addListener(_syncSidePanelState);
+    _desktopLink?.addListener(_syncSidePanelState);
     if (_main) {
       _workspace.addListener(_consumeOrchestratorPanelRequest);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -881,6 +922,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   final ValueNotifier<({bool back, bool forward})> _chatNavigation =
+      ValueNotifier((back: false, forward: false));
+
+  /// The command center's arrows over a linked computer's conversation: this
+  /// computer's history is not of it.
+  final ValueNotifier<({bool back, bool forward})> _noNavigation =
       ValueNotifier((back: false, forward: false));
 
   void _syncChatNavigation() {
@@ -901,7 +947,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ),
       shortcutKeys: ideUsesMacKeys ? const ['⌘', 'P'] : const ['Ctrl', 'P'],
       onSearch: () => unawaited(_openPalette()),
-      navigation: _chatNavigation,
+      navigation: _showsLinked ? _noNavigation : _chatNavigation,
       onNavigate: (back) => _workspace.navigate(back: back),
     );
   }
@@ -941,7 +987,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// traffic lights, the command center centred across the entire header, and
   /// the window actions on the right.
   Widget _buildMacChatTitleBar() {
-    final thread = _agentThread ?? _workspace.current;
+    final thread = _showsLinked ? null : _agentThread ?? _workspace.current;
     final right = _sidebarAtRight;
     return TitleBarDoubleClick(
       windowStart: AppMetrics.trafficLightsWidth + 6,
@@ -1116,6 +1162,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (inIde) {
       _openIdeFolder(made.path);
     } else {
+      _leaveLinkedDesktop();
       unawaited(_workspace.openFolder(made.path));
     }
   }
@@ -1399,6 +1446,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _workspace.removeListener(_reloadedElsewhere);
     _workspace.removeListener(_syncChatNavigation);
     _chatNavigation.dispose();
+    _noNavigation.dispose();
+    _desktopLink?.removeListener(_syncSidePanelState);
     _givingWayTimer?.cancel();
     _sidePanel
       ..removeListener(_sidePanelChanged)
@@ -1536,10 +1585,17 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ..._windowCommands(),
       };
     }
-    final current = _workspace.current;
+    // A linked computer's conversation shows in place of this computer's:
+    // nothing on those applies.
+    final linked = _showsLinked ? _desktopLink : null;
+    final current = linked == null ? _workspace.current : null;
     // One agent alone is the one pane.
-    final panes = _workspace.grid.isEmpty ? [?current] : _workspace.grid.panes;
-    final agents = _agentsInOrder();
+    final panes = linked != null
+        ? const <AgentThread>[]
+        : _workspace.grid.isEmpty
+        ? [?current]
+        : _workspace.grid.panes;
+    final agents = linked != null ? const <AgentThread>[] : _agentsInOrder();
     return {
       'workbench.action.toggleSidebarVisibility': _toggle,
       openSettingsCommandId: () => unawaited(openSettings()),
@@ -1557,7 +1613,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       modelWelcomeCommandId: _showModelWelcome,
       if (_workspace.welcome != null) welcomeDemoCommandId: _showWelcomeDemo,
       // As the sidebar's New Agent button: a folder first, without one.
-      if (_workspace.sidebarProjects.isNotEmpty)
+      if (linked != null) ...{
+        if (linked.canCreateSession) ChatCommandIds.newChat: _newLinkedChat,
+        ..._linkedPanelCommands(linked),
+      } else if (_workspace.sidebarProjects.isNotEmpty)
         ChatCommandIds.newChat: _newAgent
       else if (WindowControls.canPickDirectory)
         ChatCommandIds.newChat: () => unawaited(_openFolder()),
@@ -1578,8 +1637,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ChatCommandIds.focusPreviousPane: () => _focusPaneBy(-1),
       },
       ..._paneArrowCommands(current),
-      ChatCommandIds.togglePaneTabs: () =>
-          _workspace.paneTabs = !_workspace.paneTabs,
+      if (linked == null)
+        ChatCommandIds.togglePaneTabs: () =>
+            _workspace.paneTabs = !_workspace.paneTabs,
       ChatCommandIds.searchAgents: _searchAgents,
       ChatCommandIds.search: () => unawaited(_openPalette()),
       if (widget.customizations != null) _pluginsCommand: _showPlugins,
@@ -1590,8 +1650,24 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ChatCommandIds.openIde: () => _workspace.openInIde(current),
         ..._sidePanelCommands(),
       },
-      ..._terminalCommands(),
+      if (linked == null) ..._terminalCommands(),
       ..._windowCommands(),
+    };
+  }
+
+  /// The side panel's commands for a linked computer's conversation, where
+  /// its files can be browsed.
+  Map<String, VoidCallback> _linkedPanelCommands(DesktopLink link) {
+    final linked = _linkedFiles(link);
+    if (linked == null) return const {};
+    return {
+      ChatCommandIds.toggleSidePanel: _toggleSidePanel,
+      ChatCommandIds.toggleSidePanelPosition: () =>
+          _sidePanel.atLeft = !_sidePanel.atLeft,
+      if (_sidePanel.hasFocus)
+        ChatCommandIds.sidePanelCloseTab: _closeSidePanelTab,
+      for (final section in linkedPanelSections(link.toolsOf(linked.session)))
+        section.command!: () => _showSidePanelSection(section),
     };
   }
 
@@ -1777,6 +1853,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Opens [thread] (in the focused pane, unless it is shown in one) and
   /// focuses its input.
   void _openAgent(AgentThread thread) {
+    _leaveLinkedDesktop();
     _closeDrawer();
     _closeCustomize();
     if (!identical(thread, _workspace.current)) _workspace.select(thread);
@@ -1787,6 +1864,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// chat while the IDE shows (its folder's IDE, if another shows), else as
   /// the sidebar opens it.
   void _openNotifiedAgent(AgentThread thread) {
+    _leaveLinkedDesktop();
     if (_workspace.layout != WorkspaceLayout.ide) return _openAgent(thread);
     final folder = thread.project.path;
     if (folder != _ideFolder) _openIdeFolder(folder);
@@ -1857,9 +1935,62 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   void _newAgent() {
+    _leaveLinkedDesktop();
     _closeDrawer();
     _closeCustomize();
     _focusChat(_workspace.create());
+  }
+
+  /// Leaves a linked computer's conversation, for one of this computer's.
+  void _leaveLinkedDesktop() => _desktopLink?.selectHost(null);
+
+  /// A new conversation on the linked computer shown, in [project], or one
+  /// of its projects picked.
+  void _newLinkedChat([ProjectInfo? project]) {
+    final link = _desktopLink;
+    if (link == null || !link.canCreateSession) return;
+    _closeCustomize();
+    final projects = link.state!.projects;
+    final host = link.host?.id;
+    if (project != null || projects.length == 1) {
+      unawaited(_createLinkedChat(link, project ?? projects.single));
+      return;
+    }
+    showQuickPick(
+      IdeQuickPick(
+        placeholder: context.l10n.newChatWorkingFolder,
+        matchOnDescription: true,
+        sortByLabel: false,
+        onDidAccept: (item) => item?.onAccept?.call(),
+        items: [
+          for (final project in projects)
+            IdeQuickPickItem(
+              label: project.name,
+              description: project.path,
+              icon: const Icon(Codicons.folder),
+              onAccept: () {
+                if (link.host?.id == host) {
+                  unawaited(_createLinkedChat(link, project));
+                }
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _createLinkedChat(DesktopLink link, ProjectInfo project) async {
+    final host = link.host?.id;
+    try {
+      if (await link.createSession(project) && mounted) _closeDrawer();
+    } on Object {
+      if (mounted && link.host?.id == host) {
+        _notifications.notify(
+          IdeSeverity.error,
+          context.l10n.desktopLinkNewChatError,
+        );
+      }
+    }
   }
 
   /// The search palette, on its agents.
@@ -1959,6 +2090,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (WindowControls.canPickDirectory) unawaited(_openFolder());
       return;
     }
+    _leaveLinkedDesktop();
     _closeDrawer();
     _closeCustomize();
     final thread = _workspace.create(project: project);
@@ -2466,6 +2598,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// The chat the checklist is in, in front.
   void _showTipsChat() {
+    _leaveLinkedDesktop();
     if (_windows case final windows? when _multi || _agentWindow) {
       if (_ideWindow || _agentWindow) windows.showChat();
     } else if (_workspace.layout == WorkspaceLayout.ide) {
@@ -3519,7 +3652,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
               KeyedSubtree(
                 key: _dragContentKey,
                 child: ListenableBuilder(
-                  listenable: _workspace,
+                  listenable: Listenable.merge([_workspace, _desktopLink]),
                   builder: (context, _) {
                     final column = Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3628,6 +3761,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final ide = _showsIde;
     if (ide) _ideSpace(folder);
     _hiddenIdes.removeWhere((path, _) => !_ideSpaces.containsKey(path));
+    final linked = _showsLinked ? _buildLinked(_desktopLink!) : null;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -3640,12 +3774,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           // do not go back first).
           MouseNavigation(
             onBack: () {
+              // This computer's history is not of a linked conversation.
+              if (linked != null) return false;
               if (!_replacingChat) return _workspace.navigate(back: true);
               _closeCustomize();
               return true;
             },
-            onForward: () => _workspace.navigate(back: false),
-            child: narrow ? _buildNarrow() : _buildWide(),
+            onForward: () => linked == null && _workspace.navigate(back: false),
+            child: narrow
+                ? _buildNarrow(body: linked)
+                : _buildWide(body: linked),
           ),
       ],
     );
@@ -4010,7 +4148,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     // An agent's window shows what is picked or made here in its place;
     // the chat's window and Customize are not its.
     final agent = _agentThread;
+    final link = _desktopLink;
     return Sidebar(
+      linkedDesktop: link,
+      onNewLinkedChat: _newLinkedChat,
+      onConnectDesktop: link != null && widget.settings!.link!.ready
+          ? () => unawaited(showDesktopPairing(context, link))
+          : null,
+      leaveLinkedDesktop: link == null ? null : _leaveLinkedDesktop,
       surface: onWindow ? Colors.transparent : null,
       atRight: _sidebarAtRight,
       showTopBar: false,
@@ -4209,7 +4354,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   Widget _buildHeader() {
     final ide = _showsIde;
-    final project = ide
+    // A linked computer's conversation: nothing of this computer's project
+    // or agent with it.
+    final linked = _showsLinked ? _desktopLink : null;
+    final project = linked != null
+        ? null
+        : ide
         ? switch (_ideFolder) {
             _noFolder => null,
             final folder => _workspace.projectAt(folder),
@@ -4240,7 +4390,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onToggleSidebar: _toggle,
       ideLayout: ide ? _ideSpace(_ideFolder).layout : null,
       ideNavigation: ide ? _ideSpace(_ideFolder).navigation : null,
-      chatNavigation: !ide && agent == null ? _chatNavigation : null,
+      chatNavigation: !ide && agent == null
+          ? (linked == null ? _chatNavigation : _noNavigation)
+          : null,
       onChatNavigate: !ide && agent == null
           ? (back) => _workspace.navigate(back: back)
           : null,
@@ -4250,22 +4402,27 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       pinned: _pinned,
       onTogglePin: _setPinned,
       reloadChat: switch (agent ?? _workspace.current) {
-        final thread? when !ide && _reloadable(thread) => _reloadButton(thread),
+        final thread? when linked == null && !ide && _reloadable(thread) =>
+          _reloadButton(thread),
         _ => null,
       },
       terminalShown: _terminals?.shown ?? false,
-      onToggleTerminal: ide || _terminals?.root == null
+      onToggleTerminal: linked != null || ide || _terminals?.root == null
           ? null
           : _toggleTerminal,
       sidePanelShown:
           _sidePanel.isShown && !_sidePanelHidden && !_sidePanel.givenWay,
-      onToggleSidePanel: ide || (agent ?? _workspace.current) == null
+      onToggleSidePanel:
+          (linked != null
+              ? _linkedFiles(linked) == null
+              : ide || (agent ?? _workspace.current) == null)
           ? null
           : _toggleSidePanel,
-      chatTools: ide || (!_toolsInPanes && _titleInHeader),
+      chatTools: linked == null && (ide || (!_toolsInPanes && _titleInHeader)),
       onOpenFolder: _openFolder,
       onOpenSettings: () => unawaited(openSettings()),
       onToggleContextPanel: () {
+        if (linked != null) return;
         if (agent ?? _workspace.current case final thread?) {
           ChatScreen.toggleContextPanel(_activeChatKey(thread));
         }
@@ -4277,7 +4434,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       autoSave: _autoSaveOn,
       compact: _narrow,
       settingsShown: _settingsOpen,
-      title: _titleInHeader
+      title: linked == null && _titleInHeader
           ? (agent ?? _workspace.current)?.localizedTitle(context.l10n)
           : null,
     );
@@ -4454,6 +4611,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         } else if (inIde) {
           _openIdeFolder(location, held: held);
         } else {
+          _leaveLinkedDesktop();
           unawaited(_workspace.openFolder(location));
         }
       },
@@ -4744,6 +4902,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   Future<void> _openedFolder(String location) async {
+    _leaveLinkedDesktop();
     final thread = await _workspace.openFolder(location);
     _closeDrawer();
     if (mounted) _watchFirstTurn(thread);
@@ -4772,6 +4931,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _sidebarAtRight && _sidebarDocked ? 8 : 8 - Islands.gap;
 
   void _showSidePanelSection(SidePanelSection section) {
+    if (_desktopLink case final link? when _showsLinked) {
+      if (_linkedFiles(link) case final linked?) {
+        final tools = link.toolsOf(linked.session);
+        if (linkedPanelSections(tools).contains(section)) {
+          _sidePanel.showSection(linked.conversation, section);
+        }
+      }
+      return;
+    }
     final thread = _agentThread ?? _workspace.current;
     if (thread != null) _sidePanel.showSection(thread.session, section);
   }
@@ -4784,6 +4952,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         !isOrchestratorSectionOffered(thread.session)) {
       return;
     }
+    _leaveLinkedDesktop();
     _closeCustomize();
     if (!identical(thread, _workspace.current)) _workspace.select(thread);
     _sidePanel.showSection(thread.session, SidePanelSection.orchestrator);
@@ -4797,6 +4966,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// running inside a detached IDE window) and forces the Orchestrator side
   /// panel open.
   void _openOrchestratorPanel(AgentThread thread, {bool fromIde = false}) {
+    _leaveLinkedDesktop();
     if (fromIde) {
       if (_ideWindow) {
         _workspace.requestOrchestratorPanel(thread);
@@ -4857,6 +5027,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// Close Tab, from the side panel; the focus stays there, for the next.
   void _closeSidePanelTab() {
+    // A linked computer's conversation's: its files only looked at, none
+    // with changes to save.
+    if (_desktopLink case final link? when _showsLinked) {
+      if (_linkedFiles(link) case final linked?) {
+        _sidePanel.closeCurrent(linked.conversation);
+      }
+      return;
+    }
     final thread = _agentThread ?? _workspace.current;
     if (thread == null) return;
     final focus = _sidePanelFocusOf(thread);
@@ -4913,6 +5091,102 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         },
         child: child,
       );
+
+  /// The side panel's key of each linked computer's conversation, by the
+  /// computer and the conversation: the same however often it is opened.
+  final Map<(String, String), Object> _linkedConversations = {};
+
+  /// The linked conversation shown, where its project's files can be
+  /// browsed.
+  _LinkedFiles? _linkedFiles(DesktopLink link) {
+    final host = link.host;
+    final session = link.session;
+    if (host == null || session == null) return null;
+    final project = link.projectOf(session);
+    if (project == null) return null;
+    final files = link.projectFilesOf(project);
+    if (files == null) return null;
+    return (
+      conversation: _linkedConversations.putIfAbsent((
+        host.id,
+        session.id,
+      ), Object.new),
+      session: session,
+      project: project,
+      files: files,
+    );
+  }
+
+  /// A linked computer's conversation, in the panes' place, its read-only
+  /// side panel beside it. Its title bar's buttons are the window's.
+  Widget _buildLinked(DesktopLink link) {
+    final linked = _linkedFiles(link);
+    final tools = linked == null ? null : link.toolsOf(linked.session);
+    bool panelShown() =>
+        _sidePanel.isShown && !_sidePanelHidden && !_sidePanel.givenWay;
+    return AgentSidePanelArea(
+      panel: _sidePanel,
+      bottom: Islands.belowHeight,
+      hidden: linked == null || _sidePanelHidden,
+      roomComing: _sidebarGivingWay,
+      rail: linked == null || _narrow
+          ? null
+          : LinkedSidePanelRail(
+              session: linked.session,
+              tools: tools,
+              onSelect: _showSidePanelSection,
+            ),
+      builder: (context) {
+        if (linked == null) return const SizedBox.shrink();
+        final files = linked.files;
+        return LinkedSidePanelView(
+          panel: _sidePanel,
+          conversation: linked.conversation,
+          files: files,
+          session: linked.session,
+          tools: tools,
+          root: linked.project.path,
+          paths: files.paths,
+          title: linked.project.name,
+          explorerKey: 'link:${link.host?.id}:${linked.project.id}',
+          colorize: _colorizeCode,
+          // Downloaded here first, how far shown in the window's toasts.
+          onOpenInDefaultApp: canSaveDownloads
+              ? (path) => unawaited(
+                  downloadLinkedFile(context, files, path, open: true),
+                )
+              : null,
+        );
+      },
+      child: DesktopConversationView(
+        link: link,
+        host: link.host!,
+        sidebarAtRight: _sidebarAtRight,
+        titleBarEnd: _titleBarEnd,
+        // On its card, as this computer's conversations have it.
+        sidePanelToggle: linked == null
+            ? null
+            : SidePanelToggle(
+                shown: panelShown(),
+                onTap: _toggleSidePanel,
+                size: 22,
+              ),
+        // From the conversation: the file alone, its list out of the way
+        // unless the panel shows already, as a local conversation's.
+        onOpenInPanel: linked == null
+            ? null
+            : (request) => _sidePanel.open(
+                linked.conversation,
+                request,
+                listAway: !panelShown(),
+              ),
+        // A background command's output, as its tasks page shows it.
+        onOpenTask: linked == null
+            ? null
+            : (task) => _sidePanel.openTerminal(linked.conversation, task),
+      ),
+    );
+  }
 
   /// [_sidePanelRail] for [thread], where it has one: not in a narrow
   /// window, in place of the conversations, nor for an agent not begun.
@@ -5388,6 +5662,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   bool _openInSidePanel(FileOpenRequest request, {bool listAway = false}) {
     final thread = _agentThread ?? _workspace.current;
     if (_showsIde || thread == null) return false;
+    _leaveLinkedDesktop();
     _closeCustomize();
     _sidePanel.open(thread.session, request, listAway: listAway);
     return true;
