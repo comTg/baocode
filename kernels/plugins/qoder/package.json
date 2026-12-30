@@ -21,6 +21,7 @@
     "type": "kernel",
     "apiVersion": 2,
     "id": "qoder",
+    "supportsRemote": true,
     "label": "Qoder",
     "description": {
       "en": "Qoder CLI over ACP, with its models, permission modes and Credits",

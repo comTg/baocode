@@ -20,6 +20,7 @@
     "type": "kernel",
     "apiVersion": 2,
     "id": "grok",
+    "supportsRemote": true,
     "label": "Grok Build",
     "description": {
       "en": "xAI's Grok Build CLI over ACP, with its models and reasoning effort",

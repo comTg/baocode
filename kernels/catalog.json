@@ -109,5 +109,87 @@
       "statusPanel",
       "claudeStream"
     ]
+  },
+  {
+    "id": "qoder",
+    "name": "@baocode/kernel-qoder",
+    "label": "Qoder",
+    "description": {
+      "en": "Qoder CLI over ACP, with its models, permission modes and Credits",
+      "zh": "通过 ACP 运行 Qoder CLI，支持它的模型、权限模式和 Credits 余额",
+      "vi": "Qoder CLI qua ACP, với mô hình, chế độ quyền và Credits"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:qoder",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "qoder",
+      "installCommand": "npm install -g @qoder-ai/qodercli",
+      "homepage": "https://docs.qoder.com/cli/acp",
+      "loginHint": {
+        "en": "Run `qoder` in a terminal and sign in with /login.",
+        "zh": "在终端运行 `qoder`，用 /login 登录。",
+        "vi": "Chạy `qoder` trong terminal và đăng nhập bằng /login."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "usage",
+      "quota",
+      "images",
+      "watchEdits",
+      "mcpServers",
+      "catalog"
+    ],
+    "version": "0.1.0",
+    "protocolMode": "events"
+  },
+  {
+    "id": "grok",
+    "name": "@baocode/kernel-grok",
+    "label": "Grok Build",
+    "description": {
+      "en": "xAI's Grok Build CLI over ACP, with its models and reasoning effort",
+      "zh": "通过 ACP 运行 xAI 的 Grok Build CLI，支持它的模型和推理强度",
+      "vi": "Grok Build CLI của xAI qua ACP, với mô hình và mức suy luận"
+    },
+    "icon": {
+      "brand": "xai"
+    },
+    "source": "bundled:grok",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "grok",
+      "homepage": "https://x.ai",
+      "loginHint": {
+        "en": "Run `grok login` in a terminal.",
+        "zh": "在终端运行 `grok login`。",
+        "vi": "Chạy `grok login` trong terminal."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "images",
+      "watchEdits",
+      "mcpServers",
+      "catalog"
+    ],
+    "version": "0.1.0",
+    "protocolMode": "events"
   }
 ]

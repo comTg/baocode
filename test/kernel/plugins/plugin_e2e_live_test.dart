@@ -312,7 +312,7 @@ void main() {
 
       // Catalog contains the official plugins (codex & antigravity).
       expect(manager.catalog, hasLength(2));
-      expect(manager.catalog.map((e) => e.id), ['codex', 'antigravity']);
+      expect(manager.catalog.map((e) => e.id), ['codex', 'antigravity', 'qoder', 'grok']);
       final iconDir = manager.catalogIconDir;
       expect(iconDir, isNotNull);
       expect(Directory(iconDir!).existsSync(), isTrue);
