@@ -1,0 +1,125 @@
+{
+  "name": "@baocode/kernel-grok",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Grok Build (ACP)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0",
+    "@baocode/kernel-acp": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 2,
+    "id": "grok",
+    "label": "Grok Build",
+    "description": {
+      "en": "xAI's Grok Build CLI over ACP, with its models and reasoning effort",
+      "zh": "通过 ACP 运行 xAI 的 Grok Build CLI，支持它的模型和推理强度",
+      "vi": "Grok Build CLI của xAI qua ACP, với mô hình và mức suy luận"
+    },
+    "icon": {
+      "brand": "xai"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "images",
+      "watchEdits",
+      "mcpServers",
+      "catalog"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "cli": {
+      "binary": "grok",
+      "homepage": "https://x.ai",
+      "loginHint": {
+        "en": "Run `grok login` in a terminal.",
+        "zh": "在终端运行 `grok login`。",
+        "vi": "Chạy `grok login` trong terminal."
+      }
+    },
+    "configSchema": {
+      "permissionMode": {
+        "type": "enum",
+        "enum": [
+          "default",
+          "acceptEdits",
+          "auto",
+          "bypassPermissions"
+        ],
+        "default": "default",
+        "title": {
+          "en": "Permission mode",
+          "zh": "权限模式",
+          "vi": "Chế độ quyền"
+        },
+        "description": {
+          "en": "For conversations opened after the change.",
+          "zh": "修改后，对新打开的对话生效。",
+          "vi": "Áp dụng cho các cuộc trò chuyện mở sau khi thay đổi."
+        },
+        "enumLabels": {
+          "default": {
+            "en": "Ask",
+            "zh": "每次询问",
+            "vi": "Hỏi"
+          },
+          "acceptEdits": {
+            "en": "Accept edits",
+            "zh": "自动接受编辑",
+            "vi": "Chấp nhận chỉnh sửa"
+          },
+          "auto": {
+            "en": "Auto",
+            "zh": "自动判断",
+            "vi": "Tự động"
+          },
+          "bypassPermissions": {
+            "en": "Full access",
+            "zh": "完全访问",
+            "vi": "Toàn quyền"
+          }
+        }
+      },
+      "binaryPath": {
+        "type": "string",
+        "pathKind": "file",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Path to grok, if it is not on PATH.",
+          "zh": "grok 不在 PATH 里时，在这里填它的路径。",
+          "vi": "Đường dẫn tới grok nếu không có trong PATH."
+        }
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "附加参数",
+          "vi": "Tham số bổ sung"
+        }
+      }
+    }
+  }
+}

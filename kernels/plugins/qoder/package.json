@@ -1,0 +1,100 @@
+{
+  "name": "@baocode/kernel-qoder",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Qoder (ACP)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0",
+    "@baocode/kernel-acp": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 2,
+    "id": "qoder",
+    "label": "Qoder",
+    "description": {
+      "en": "Qoder CLI over ACP, with its models, permission modes and Credits",
+      "zh": "通过 ACP 运行 Qoder CLI，支持它的模型、权限模式和 Credits 余额",
+      "vi": "Qoder CLI qua ACP, với mô hình, chế độ quyền và Credits"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "usage",
+      "quota",
+      "images",
+      "watchEdits",
+      "mcpServers",
+      "catalog"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "cli": {
+      "binary": "qoder",
+      "installCommand": "npm install -g @qoder-ai/qodercli",
+      "homepage": "https://docs.qoder.com/cli/acp",
+      "loginHint": {
+        "en": "Run `qoder` in a terminal and sign in with /login.",
+        "zh": "在终端运行 `qoder`，用 /login 登录。",
+        "vi": "Chạy `qoder` trong terminal và đăng nhập bằng /login."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "pathKind": "file",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Path to qoder, if it is not on PATH.",
+          "zh": "qoder 不在 PATH 里时，在这里填它的路径。",
+          "vi": "Đường dẫn tới qoder nếu không có trong PATH."
+        }
+      },
+      "accessToken": {
+        "type": "string",
+        "secret": true,
+        "title": {
+          "en": "Personal access token",
+          "zh": "个人访问令牌",
+          "vi": "Mã truy cập cá nhân"
+        },
+        "description": {
+          "en": "Leave empty to use the CLI's own sign-in.",
+          "zh": "留空则使用 CLI 自己的登录。",
+          "vi": "Để trống để dùng đăng nhập của CLI."
+        }
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "附加参数",
+          "vi": "Tham số bổ sung"
+        }
+      }
+    }
+  }
+}
