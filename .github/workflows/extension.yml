@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - 'browser_extension/**'
+      - 'test/browser/browser_extension.test.js'
       - 'tool/pack_browser_extension.sh'
       - '.github/workflows/extension.yml'
 
@@ -56,6 +57,7 @@ jobs:
       - name: Check the extension
         run: |
           node --check browser_extension/background.js
+          node --test test/browser/browser_extension.test.js
           # The id BaoCode lets in is the manifest key's.
           id=$(jq -r .key browser_extension/manifest.json | base64 -d | sha256sum | head -c 32 | tr 0-9a-f a-p)
           [ "$id" = "$EXTENSION_ID" ] || { echo "::error::manifest.json's key is extension $id, not $EXTENSION_ID"; exit 1; }

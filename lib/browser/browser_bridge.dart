@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show Random;
+import 'dart:math' show Random, min;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -20,7 +20,9 @@ import 'windows_local_app_data.dart'
 /// A message is the browser's way: its length (4 bytes, little-endian),
 /// then that much JSON. The app asks `{id, method, params}` (see
 /// background.js) and is answered `{id, result}` or `{id, error}`; what
-/// happens comes as `{type: "event", event, …}`.
+/// happens comes as `{type: "event", event, …}`. What the app asks that is
+/// too big for one message goes in `{type: "part", text, last}`
+/// ([BrowserConnection.can] `parts`).
 class BrowserBridge extends ChangeNotifier {
   BrowserBridge._();
 
@@ -602,9 +604,9 @@ class BrowserConnection {
   bool get compatible => protocol == BrowserBridge.protocol;
 
   /// What the extension may be asked beyond the first methods (its
-  /// CAPABILITIES): `cdp.session`, `call`, `subscribe`, `configure`. A new
-  /// one comes with a new version of the extension, the protocol the same:
-  /// what uses it asks [can] first.
+  /// CAPABILITIES): `cdp.session`, `call`, `subscribe`, `configure`,
+  /// `parts`. A new one comes with a new version of the extension, the
+  /// protocol the same: what uses it asks [can] first.
   Set<String> capabilities = const {};
 
   bool can(String capability) => capabilities.contains(capability);
@@ -684,9 +686,18 @@ class BrowserConnection {
       return Future.error(StateError('The browser is no longer connected.'));
     }
     final id = ++_lastId;
+    final messages = _messages({'id': id, 'method': method, 'params': params});
+    if (messages == null) {
+      return Future.error(
+        const BrowserError(
+          "Too big for this version of BaoCode's browser extension (over "
+          '1 MB at once): the user has to update the extension.',
+        ),
+      );
+    }
     final completer = Completer<Object?>();
     _pending[id] = completer;
-    _write({'id': id, 'method': method, 'params': params});
+    messages.forEach(_write);
     return completer.future.timeout(
       timeout,
       onTimeout: () {
@@ -728,13 +739,49 @@ class BrowserConnection {
       '$event',
   ];
 
-  /// Tells the extension how BaoCode wants it ([can] `configure`):
-  /// `followOpeners`, whether a tab a shared one opens is shared (on).
-  Future<void> configure(Map<String, Object?> config) =>
-      request('configure', config);
+  /// The DevTools protocol's events the extension keeps to itself: nothing
+  /// here reads them, and they are nearly half of what a page loading tells
+  /// (one for each piece of each file).
+  static const _ignored = [
+    'Network.dataReceived',
+    'Network.resourceChangedPriority',
+    'Network.policyUpdated',
+  ];
 
-  void _write(Map<String, Object?> message) {
-    final body = utf8.encode(jsonEncode(message));
+  /// Tells the extension how BaoCode wants it ([can] `configure`):
+  /// `followOpeners`, whether a tab a shared one opens is shared (on);
+  /// `ignore`, the events not to pass on ([_ignored]).
+  Future<void> configure(Map<String, Object?> config) =>
+      request('configure', {'ignore': _ignored, ...config});
+
+  /// The most a browser takes from a host in one message: at more, it lets
+  /// the host go, and BaoCode with it.
+  static const _maxMessage = 1 << 20;
+
+  /// The characters of a message's JSON in each of its parts: quoted anew,
+  /// each is three bytes at most, so that a part is never too big.
+  static const _partLength = 256 << 10;
+
+  /// [message] as it is sent: whole, or in parts when it is too big; null
+  /// when it is and the extension takes no parts.
+  List<Uint8List>? _messages(Map<String, Object?> message) {
+    final text = jsonEncode(message);
+    final body = utf8.encode(text);
+    if (body.length <= _maxMessage) return [body];
+    if (!can('parts')) return null;
+    return [
+      for (var at = 0; at < text.length; at += _partLength)
+        utf8.encode(
+          jsonEncode({
+            'type': 'part',
+            'text': text.substring(at, min(at + _partLength, text.length)),
+            'last': at + _partLength >= text.length,
+          }),
+        ),
+    ];
+  }
+
+  void _write(Uint8List body) {
     final header = ByteData(4)..setUint32(0, body.length, Endian.little);
     _socket
       ..add(header.buffer.asUint8List())
@@ -834,6 +881,7 @@ class BrowserConnection {
           for (final capability in message['capabilities'] as List? ?? [])
             '$capability',
         };
+        if (can('configure')) configure(const {}).ignore();
         _bridge._connected();
       case 'event':
         final event = message['event'] as String? ?? '';

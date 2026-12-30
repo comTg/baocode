@@ -258,6 +258,93 @@ void main() {
     expect(await answer, big);
   }, skip: Platform.isWindows);
 
+  test('what is over the megabyte a browser takes at once goes in parts, or '
+      'not at all to an extension that takes none', () async {
+    await bridge.start();
+    final host = await connect({
+      'browser': 'Google Chrome',
+      'capabilities': ['parts'],
+    });
+    addTearDown(host.destroy);
+    final asked = BytesBuilder();
+    host.listen(asked.add);
+    await until(() => bridge.browsers.isNotEmpty);
+
+    // Quotes, backslashes and characters of three and four bytes: what
+    // grows the most as it is quoted anew.
+    final body = '你"\\\u{1f600}' * (300 << 10);
+    final answer = bridge.browsers.single.cdp(1, 'Fetch.fulfillRequest', {
+      'body': body,
+    });
+    final text = StringBuffer();
+    var read = 0;
+    var parts = 0;
+    var last = false;
+    await until(() {
+      final bytes = asked.toBytes();
+      while (!last && bytes.length - read >= 4) {
+        final length = ByteData.sublistView(
+          bytes,
+          read,
+        ).getUint32(0, Endian.little);
+        if (bytes.length - read - 4 < length) break;
+        expect(length, lessThanOrEqualTo(1 << 20));
+        final part = jsonDecode(
+          utf8.decode(bytes.sublist(read + 4, read + 4 + length)),
+        ) as Map;
+        expect(part['type'], 'part');
+        text.write(part['text']);
+        last = part['last'] as bool;
+        read += 4 + length;
+        parts++;
+      }
+      return last;
+    });
+    expect(parts, greaterThan(1));
+    final request = jsonDecode('$text') as Map;
+    expect(((request['params'] as Map)['params'] as Map)['body'], body);
+    send(host, {
+      'id': request['id'],
+      'result': {'ok': true},
+    });
+    expect(await answer, {'ok': true});
+
+    final old = await connect({'browser': 'Microsoft Edge'});
+    addTearDown(old.destroy);
+    await until(() => bridge.browsers.length == 2);
+    final edge = bridge.browsers.first;
+    expect(edge.browser, 'Microsoft Edge');
+    await expectLater(
+      edge.cdp(1, 'Fetch.fulfillRequest', {'body': body}),
+      throwsA(
+        isA<BrowserError>().having(
+          (e) => e.message,
+          'message',
+          contains('update the extension'),
+        ),
+      ),
+    );
+    expect(bridge.browsers, hasLength(2), reason: 'still connected');
+  }, skip: Platform.isWindows);
+
+  test('an extension that can is told the events not to pass on', () async {
+    await bridge.start();
+    final host = await connect({
+      'browser': 'Google Chrome',
+      'capabilities': ['configure'],
+    });
+    addTearDown(host.destroy);
+    final asked = BytesBuilder();
+    host.listen(asked.add);
+    await until(() => asked.length > 4);
+    final request = jsonDecode(utf8.decode(asked.toBytes().sublist(4))) as Map;
+    expect(request['method'], 'configure');
+    expect(
+      (request['params'] as Map)['ignore'],
+      contains('Network.dataReceived'),
+    );
+  }, skip: Platform.isWindows);
+
   test('on Linux, a browser from Snap or Flatpak is said to be kept out', () {
     final l10n = AppLocalizationsEn();
     final sandboxed = (
