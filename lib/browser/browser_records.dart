@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'browser_bridge.dart';
 
 /// What the shared tabs' pages log and load, kept from the first time
@@ -51,6 +53,59 @@ class BrowserRecords {
 
   /// Whether [tab]'s are kept (its domains on).
   bool watching(BrowserTab tab) => _tabs[tab]?.watching != null;
+
+  /// How long after an agent last used a tab its page may sleep again (see
+  /// [keepAwake]).
+  @visibleForTesting
+  static Duration awakeFor = const Duration(minutes: 5);
+
+  /// Has [tab]'s page go on as if it were in front, though its tab is behind
+  /// another, or its window covered or minimized: out of sight, a page takes
+  /// no mouse (the browser holds the event till it is seen) and draws
+  /// nothing (no picture of it, a scroll told late). From an agent's use of
+  /// it till a while after: told at once that it is out of sight, a page
+  /// closes the menu the agent opened. Not for as long as it is shared: it
+  /// would take the user to be there (a chat's messages read, its notices
+  /// not given).
+  Future<void> keepAwake(BrowserTab tab) async {
+    final records = _tabs.putIfAbsent(tab, _TabRecords.new);
+    final awake = records.sleep != null;
+    records.sleep?.cancel();
+    records.sleep = Timer(awakeFor, () => _letSleep(tab, records));
+    if (awake) return;
+    try {
+      await _awake(tab, true);
+    } on Object {
+      // Not shared, or gone: the tool says so.
+      records.noSleep();
+    }
+  }
+
+  void _letSleep(BrowserTab tab, _TabRecords records) {
+    if (records.acting > 0) {
+      records.sleep = Timer(awakeFor, () => _letSleep(tab, records));
+      return;
+    }
+    records.noSleep();
+    _awake(tab, false).ignore();
+  }
+
+  static Future<void> _awake(BrowserTab tab, bool on) async {
+    final cdp = tab.browser.cdp;
+    await cdp(tab.tabId, 'Emulation.setFocusEmulationEnabled', {'enabled': on});
+    // The page takes itself to be seen; a screencast has the browser draw
+    // it as well. Its pictures, a few tiny ones, are not looked at.
+    if (on) {
+      await cdp(tab.tabId, 'Page.startScreencast', {
+        'format': 'jpeg',
+        'quality': 1,
+        'maxWidth': 16,
+        'maxHeight': 16,
+      });
+    } else {
+      await cdp(tab.tabId, 'Page.stopScreencast');
+    }
+  }
 
   /// Whether an agent acts in [tab] now (see [acting]).
   bool isActing(BrowserTab tab) => (_tabs[tab]?.acting ?? 0) > 0;
@@ -274,12 +329,13 @@ class BrowserRecords {
     final tab = BrowserTab(event.connection, tabId);
     switch (event.event) {
       case 'closed' || 'unshared':
-        _tabs.remove(tab);
+        _tabs.remove(tab)?.noSleep();
         return;
       case 'detached':
         // Enabled again as it is used again.
         _tabs[tab]
-          ?..watching = null
+          ?..noSleep()
+          ..watching = null
           ..sessions.clear()
           ..openDialog = null;
         return;
@@ -558,6 +614,14 @@ class _TabRecords {
   ({bool accept, String? text, bool always})? answer;
   int acting = 0;
   final List<BrowserDownload> downloads = [];
+
+  /// When the page may sleep again, while it is kept awake.
+  Timer? sleep;
+
+  void noSleep() {
+    sleep?.cancel();
+    sleep = null;
+  }
 
   /// The requests whose response bodies are kept, oldest first, and their
   /// size all together.

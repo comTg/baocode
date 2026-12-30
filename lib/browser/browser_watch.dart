@@ -83,6 +83,10 @@ class BrowserWatching extends ChangeNotifier {
       'expression': _watchScript,
     });
     final page = await BrowserTools._tab(browser, tab.tabId);
+    // The user's to use now: in front of them.
+    if (page?['active'] == false) {
+      browser.request('tabs.activate', {'tabId': tab.tabId}).ignore();
+    }
     watching._add(
       WatchedStep(
         kind: 'page',

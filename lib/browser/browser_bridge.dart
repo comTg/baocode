@@ -746,6 +746,8 @@ class BrowserConnection {
     'Network.dataReceived',
     'Network.resourceChangedPriority',
     'Network.policyUpdated',
+    // What keeps a page out of sight drawn (BrowserRecords.keepAwake).
+    'Page.screencastFrame',
   ];
 
   /// Tells the extension how BaoCode wants it ([can] `configure`):

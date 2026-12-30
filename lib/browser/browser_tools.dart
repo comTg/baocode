@@ -107,6 +107,9 @@ abstract final class BrowserTools {
             await _watch(tabId);
             final tab = BrowserTab(_browser(), tabId);
             _blocked(tool.name, tab);
+            if (!_whileStopped.contains(tool.name)) {
+              await BrowserRecords.instance.keepAwake(tab);
+            }
             // The dialogs its page opens meanwhile answered (see
             // BrowserRecords.acting).
             final answer = await BrowserRecords.instance.acting(
@@ -220,9 +223,23 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
           '"BaoCode" tab group): their ids, titles and URLs. You can only '
           'use these; the user shares more with the BaoCode button of the '
           'browser toolbar, or opens them for you with browser_open.',
-      inputSchema: {'type': 'object', 'properties': <String, Object?>{}},
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'show': {
+            'type': 'integer',
+            'description':
+                "A tab's id: brings it in front first, for the user to look "
+                'at or to do something there themselves (sign in). You need '
+                'none in front to use it.',
+          },
+        },
+      },
       run: (input, call) async {
         final browser = _browser();
+        if (input['show'] case final int tabId) {
+          await browser.request('tabs.activate', {'tabId': tabId});
+        }
         final tabs = await browser.request('tabs.list') as List? ?? const [];
         if (tabs.isEmpty) {
           return 'No tab is shared with BaoCode in ${browser.displayName}. '
@@ -238,7 +255,8 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
       name: 'browser_open',
       description:
           "Opens a URL in a new tab of the user's browser, in the BaoCode "
-          'tab group, and waits for it to load. Returns the tab id and what '
+          'tab group, behind the tab they are at (in front with show), and '
+          'waits for it to load. Returns the tab id and what '
           'is on screen: the elements to act on (refs) and the words. '
           'Close the tabs you open (browser_close) once done with them, '
           'unless the user is to look at what is in them.',
@@ -249,16 +267,25 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
             'type': 'string',
             'description': 'The URL to open, or a local file\'s path.',
           },
+          'show': {
+            'type': 'boolean',
+            'description':
+                'In front, for the user to look at or use: when they asked '
+                'to see the page. Else what they are doing is not disturbed.',
+          },
         },
         'required': ['url'],
       },
       run: (input, call) async {
         final browser = _browser();
         // Blank first: its console and requests kept from the start.
-        final tab =
-            await browser.request('tabs.create', {'url': 'about:blank'}) as Map;
+        final tab = await browser.request('tabs.create', {
+          'url': 'about:blank',
+          'active': input['show'] == true,
+        }) as Map;
         final tabId = tab['tabId'] as int;
         await _watch(tabId);
+        await BrowserRecords.instance.keepAwake(BrowserTab(browser, tabId));
         final url = await _reachable(
           browser,
           call.cwd,
