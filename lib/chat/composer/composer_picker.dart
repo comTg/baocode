@@ -53,6 +53,7 @@ class ComposerPicker extends StatefulWidget {
     this.focusNode,
     this.searchPlaceholder,
     this.footers = const [],
+    this.resetScope,
   }) : assert(settingsOf == null || submenuOf == null);
 
   final List<KernelOption> options;
@@ -117,6 +118,10 @@ class ComposerPicker extends StatefulWidget {
 
   /// Actions under the options (Create Branch…, New Worktree…).
   final List<ComposerPickerFooter> footers;
+
+  /// What it picks for (a conversation, say): once it is another's, a menu
+  /// open closes at once, rather than fade out over that one.
+  final Object? resetScope;
 
   /// Options from which the search shows.
   static const searchFrom = 10;
@@ -393,9 +398,35 @@ class ComposerPickerState extends State<ComposerPicker> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Asked first, to be told as it changes: put away with the page it is on
+    // (another conversation shown), the menu does not stay behind. After the
+    // frame, as this is while it is built.
+    final shown = TickerMode.valuesOf(context).enabled;
+    if (shown || !_open) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || TickerMode.valuesOf(context).enabled) return;
+      _searchFocus.unfocus();
+      setState(_drop);
+    });
+  }
+
+  /// Closes the menu where it is no longer to be seen: unlike [_setOpen],
+  /// the input does not take the focus. What was searched, or shown at its
+  /// side, is cleared as it opens again.
+  void _drop() {
+    if (!_open) return;
+    _open = false;
+    _cancelSwitch();
+    FloatingRegistry.closePopover(this);
+  }
+
+  @override
   void didUpdateWidget(ComposerPicker oldWidget) {
     super.didUpdateWidget(oldWidget);
     _settings.clear();
+    if (oldWidget.resetScope != widget.resetScope) _drop();
     if (widget.options.length != oldWidget.options.length) {
       _rowKeys = _keysFor(widget.options);
     }
@@ -787,6 +818,7 @@ class ComposerPickerState extends State<ComposerPicker> {
       );
     }
     return FloatingLayer(
+      key: ValueKey(widget.resetScope),
       visible: _open,
       // Above the pill; below it when there is no room (e.g. a message being
       // edited at the top of the window).

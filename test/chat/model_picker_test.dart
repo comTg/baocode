@@ -721,4 +721,179 @@ void main() {
     expect(find.text('Manage Models…'), findsNothing);
     expect(picked, isEmpty);
   });
+
+  testWidgets('switching resetScope closes open menu immediately (#1652)', (
+    tester,
+  ) async {
+    final sessionA = Object();
+    final sessionB = Object();
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    final options = [
+      _option('default', 'Default', _builtin),
+      _option('opus', 'Opus', _builtin),
+    ];
+
+    Future<void> pumpScoped(Object scope) => tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomLeft,
+            child: Focus(
+              focusNode: focus,
+              child: ComposerPicker(
+                resetScope: scope,
+                options: options,
+                selected: options.first,
+                focusNode: focus,
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await pumpScoped(sessionA);
+    await open(tester, 'Default');
+    expect(find.text('Opus'), findsOneWidget);
+    expect(FloatingRegistry.isPopoverOpen, isTrue);
+
+    await pumpScoped(sessionB);
+    await tester.pump();
+    expect(find.text('Opus'), findsNothing);
+    expect(FloatingRegistry.isPopoverOpen, isFalse);
+  });
+
+  testWidgets(
+    'offstage tab switch closes open picker and releases FloatingRegistry (#1652)',
+    (tester) async {
+      final focus = FocusNode();
+      addTearDown(focus.dispose);
+      final options = [
+        _option('default', 'Default', _builtin),
+        _option('opus', 'Opus', _builtin),
+      ];
+
+      Future<void> pumpTabs({required int active}) => tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Stack(
+              children: [
+                Offstage(
+                  offstage: active != 0,
+                  child: TickerMode(
+                    enabled: active == 0,
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: ComposerPicker(
+                        options: options,
+                        selected: options.first,
+                        focusNode: focus,
+                        onSelected: (_) {},
+                      ),
+                    ),
+                  ),
+                ),
+                if (active == 1) const Center(child: Text('Second tab')),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await pumpTabs(active: 0);
+      await open(tester, 'Default');
+      expect(find.text('Opus'), findsOneWidget);
+      expect(FloatingRegistry.isPopoverOpen, isTrue);
+
+      await pumpTabs(active: 1);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Second tab'), findsOneWidget);
+      expect(find.text('Opus'), findsNothing);
+      expect(FloatingRegistry.isPopoverOpen, isFalse);
+
+      // Returning to the first tab does not resurrect the dismissed picker.
+      await pumpTabs(active: 0);
+      await tester.pumpAndSettle();
+      expect(find.text('Opus'), findsNothing);
+    },
+  );
+
+  testWidgets('searched as another conversation shows: closed all the same, '
+      'the input put away not given the focus', (tester) async {
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    final options = [
+      for (var i = 0; i < ComposerPicker.searchFrom; i++)
+        _option('m$i', 'Model $i', _builtin),
+    ];
+
+    Future<void> pump({Object? scope, bool shown = true}) => tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Offstage(
+            offstage: !shown,
+            child: TickerMode(
+              enabled: shown,
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: Focus(
+                  focusNode: focus,
+                  child: ComposerPicker(
+                    resetScope: scope,
+                    options: options,
+                    selected: options.first,
+                    focusNode: focus,
+                    searchPlaceholder: 'Search models',
+                    settingsOf: (option) => [
+                      ModelSettingChoice(
+                        kind: KernelChoiceKind.effort,
+                        options: [option],
+                        selected: option,
+                        onSelected: (_) {},
+                      ),
+                    ],
+                    onSelected: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Future<void> search() async {
+      await open(tester, 'Model 0');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.tap(find.text('Search models'), warnIfMissed: false);
+      await tester.pump();
+      await tester.enterText(find.byType(EditableText), 'model 3');
+      await tester.pump();
+      expect(find.text('Model 4'), findsNothing);
+    }
+
+    await pump(scope: 'one');
+    await search();
+    await pump(scope: 'two');
+    await tester.pump();
+    expect(find.byType(EditableText), findsNothing);
+    expect(FloatingRegistry.isPopoverOpen, isFalse);
+
+    // Opened again: all of them, nothing searched.
+    await search();
+    await pump(scope: 'two', shown: false);
+    await tester.pumpAndSettle();
+    expect(find.byType(EditableText), findsNothing);
+    expect(focus.hasPrimaryFocus, isFalse);
+    await pump(scope: 'two');
+    await open(tester, 'Model 0');
+    expect(find.text('Model 4'), findsOneWidget);
+  });
 }

@@ -166,6 +166,7 @@ class SessionModelPicker extends StatelessWidget {
         (cwd == null || RemoteLocation.hostOf(cwd) == null);
     return ComposerPicker(
       key: pickerKey,
+      resetScope: session,
       options: model.options,
       selected: model.selected,
       label: _label(model.selected, model.options, fallback: fallback),

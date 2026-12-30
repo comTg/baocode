@@ -437,6 +437,7 @@ class _ChatBranchBarState extends State<ChatBranchBar> {
     final current = state.head.branch;
     final folder = widget.repositories.first.$1;
     return ComposerPicker(
+      resetScope: widget.session,
       foreground: AppColors.textFaint,
       options: [
         for (final branch in _branchesOf(git))
@@ -485,6 +486,7 @@ class _ChatBranchBarState extends State<ChatBranchBar> {
     String nameOf(String folder) => p.basename(folder);
     const create = KernelOptionGroup('create', '');
     return ComposerPicker(
+      resetScope: widget.session,
       foreground: AppColors.textFaint,
       options: [
         for (final (folder, git) in widget.repositories)
