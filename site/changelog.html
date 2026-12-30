@@ -36,6 +36,525 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v3.0.0">
+    <h2 class="plain"><a href="#v3.0.0">3.0.0</a></h2>
+    <p>Before you update</p>
+    <ul>
+    <li>This version moves to upstream BaoCode's code. Your settings and conversations are kept, but an older version cannot read all of what this one writes. To be able to go back, quit BaoCode and copy its data folder first (<code>%APPDATA%\baocode</code> on Windows).</li>
+    <li>Scheduled tasks have to be set up again.</li>
+    <li>Codex and Antigravity now run as plugins. Codex conversations from before are no longer listed; their files are still in <code>~/.codex</code>.</li>
+    </ul>
+    <p>New</p>
+    <ul>
+    <li>Orchestrator mode: several agents share one job, each one's progress in the side panel, where you can pause them, resume them or change their models.</li>
+    <li>Codex, Antigravity, Qoder and Grok run as built-in plugins. Codex and Antigravity can have several accounts, and move on to the next as one runs out.</li>
+    <li>Voice input: hold Space in the message box and speak. It is recognized on your computer.</li>
+    <li>Notifications can go to ntfy, ServerChan, Bark, Gotify or an address of your own.</li>
+    <li>Give conversations colored or text tags, drag one into the message box to refer to it, or have its title written again.</li>
+    <li>Go back to an earlier message with its text in the message box, without sending it again.</li>
+    <li>Press Esc twice to stop the reply under way.</li>
+    <li>The editor opens and saves GBK and other encodings, follows a log file to its end, and lists to-do comments in a panel.</li>
+    <li>A new dark theme, Obsidian Indigo (beta). Auto can use a light and a dark theme of your choice.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>When you stop a sub-conversation, the conversation that started it is told it was stopped, not that it is done.</li>
+    <li>Earlier Qoder and Grok conversations go on with their plugins.</li>
+    <li>Conversations you have opened no longer keep all their screenshots in memory.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>A paired computer can no longer read keys, credentials or BaoCode's own data files.</li>
+    <li>Programs started on their own from a terminal or an agent are no longer ended with the terminal, the conversation or BaoCode.</li>
+    <li>The model and approvals an agent picks for a conversation it starts no longer become the default for your new ones.</li>
+    <li>A Stash note another app has just changed is no longer written over with its old text.</li>
+    </ul>
+    <p>Removed</p>
+    <ul>
+    <li>The AI review before a commit.</li>
+    <li>Qoder CN.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.23.0">
+    <h2 class="plain"><a href="#v2.23.0">2.23.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Agents open and use web pages in a tab behind yours, so the page you’re reading stays in front. A page comes forward only when you’re meant to see it.</li>
+    <li>Agents can type into a page key by key, so search boxes and forms that suggest as you type work too.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Pictures a chat can’t show in place, such as SVGs and images outside the project folder, can be clicked to open.</li>
+    <li>In a workspace with several folders, a picture missing from one folder is looked for in the others.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Clicking a picture inside a link opens it only once.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.22.0">
+    <h2 class="plain"><a href="#v2.22.0">2.22.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>When you hand work to several sub-conversations, the list above the composer shows how many are waiting on you and how many are working. Click the count to fold the list. Those waiting on you come first, and you can stop a working one from its row.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>After handing work to sub-conversations or background subagents, you’re notified once, when they have all reported back and the main conversation is done. A sub-conversation that needs your answer still notifies you right away.</li>
+    <li>Opening a Markdown file from Git’s or an agent’s changes shows what changed first. Choose Preview to see it rendered.</li>
+    <li>Pasting more than 40,000 characters or 1,000 lines saves the text to a file and shows it as a tag, even with Paste as Plain Text. Typing, saving drafts and restarting no longer freeze because of it.</li>
+    <li>Long conversations on custom upstreams use less memory when many agents work at once, including while Debug capture is on.</li>
+    <li>Files of more than 5,000 lines can wrap. Shortcuts work as soon as you switch editor tabs or click code in the side panel.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Closing a conversation also ends the MCP servers and other programs it started. On Windows, programs left behind by a crash are cleaned up at the next start.</li>
+    <li>Replies with very long bracketed text or unfinished links no longer freeze the window. Math in tables is no longer cut off.</li>
+    <li>File links in the terminal of a WSL or SSH project open the right file in the editor.</li>
+    <li>Open model, mode, permission and branch menus close when you switch conversations.</li>
+    <li>A sub-conversation stopped partway shows as stopped in the main conversation, not as done.</li>
+    <li>When an SSH host’s container has been rebuilt, reconnecting reinstalls what it needs instead of retrying over and over.</li>
+    <li>The built-in core compacts and continues when a conversation exceeds the model’s context. Titles from some custom models are no longer empty.</li>
+    <li>Bots keep their settings after a reload. When every bot in a group is busy, a message waits for the bot it was meant for.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.21.1">
+    <h2 class="plain"><a href="#v2.21.1">2.21.1</a></h2>
+    <p>Fixed</p>
+    <ul>
+    <li>The sidebar keeps its navigation visible when you switch between this computer and a paired computer. The device switcher stays in place, even when you open search on a paired computer.</li>
+    <li>Favorite devices stay on the left, with notifications, collapse and grouping controls on the right. Labels, status dots and selection highlights now line up inside the switcher.</li>
+    </ul>
+    <p>On a paired computer, New Chat and Search still apply to that computer. Open Project, Skills, Scheduled and Stash use this computer. Canceling the local folder picker keeps your remote conversation open.</p>
+  </section>
+
+  <section class="release" id="v2.21.0">
+    <h2 class="plain"><a href="#v2.21.0">2.21.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Star computers and SSH hosts in the sidebar menu to switch between them and this computer in one click. Returning to a paired computer reopens your last conversation. Choosing All keeps the current conversation open.</li>
+    <li>The sidebar shows the five most recently active sub-conversations first. Open, running and waiting conversations stay visible. Choose Show more for the rest.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Reply suggestions can be skipped when there’s no natural next step.</li>
+    <li>File mentions show indexed matches without waiting for slow folders. The input method candidate window follows the caret more closely.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>You can use /btw and /fork while a reply is in progress. If the copy fails, your text goes back into the composer.</li>
+    <li>Unsent edits to earlier messages keep their text and images when you change focus or switch conversations.</li>
+    <li>Stopping a task or hitting an error no longer causes queued messages to be sent twice or out of order. Images in queued and held messages are restored after a restart.</li>
+    <li>Stalled requests time out, and retries after an interrupted reply discard incomplete tool calls.</li>
+    <li>SSH reconnection is more reliable, and password prompts follow the right host when switching windows.</li>
+    <li>Failed remote downloads leave the original local file intact. Stash better protects attachments and custom fields when merging or pinning notes.</li>
+    <li>On Windows, a frozen window can recover after waking from sleep or changing displays.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.20.0">
+    <h2 class="plain"><a href="#v2.20.0">2.20.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Put a queued message on hold: it is not sent when the current task ends, only once you resume it, with its attachments and its place in the queue kept. It works in linked desktop chats too, once both computers are on this version.</li>
+    <li>In Settings → SSH Servers, hosts from <code>~/.ssh/config</code> can have their own core as well: Automatic, Built-in or Claude Code CLI.</li>
+    <li>The editor highlights TOML, including files such as <code>Cargo.lock</code> and <code>uv.lock</code>.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>On the built-in core, stopping a reply leaves background commands and subagents running, and keeps what they are waiting for you to approve. You are no longer asked to confirm first.</li>
+    <li>When a tool only saves its pictures as files, the chat now shows them too, small and whole.</li>
+    <li>The usage records count the tokens of Antigravity subagents and swarms.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>On Windows, background work such as reading a repository's Git remotes or checking SSH no longer freezes the window.</li>
+    <li>When you control a Mac from another device, the picture comes back after the display sleeps or the capture is cut off. Once you stop sharing, the display can sleep as usual.</li>
+    <li>Opening a very long chat again no longer loses or repeats what an Antigravity swarm did in it.</li>
+    <li>Toggling a comment in a Vue file uses the right syntax for the template, script or style block it is in.</li>
+    <li>No more thin lines between the rows of code blocks and quotes.</li>
+    <li>When an organization has turned off Claude subscription access, SSH chats no longer say you are not logged in.</li>
+    <li>Chats that Magpie makes for its own use no longer show in the list of chats.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.19.0">
+    <h2 class="plain"><a href="#v2.19.0">2.19.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>A scheduled task no longer needs a project: choose No folder under Project when you make one, for the daily news, a reminder and the like. These tasks run in ~/BaoCode/Tasks. You can ask an agent in a chat for one too.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>The macOS app is now signed with a fixed certificate, so later updates keep the permissions you gave it, such as Full Disk Access and Screen Recording. After this update you need to grant them one last time: if a switch is on but has no effect, remove BaoCode from that list in System Settings → Privacy &amp; Security, then add it again.</li>
+    <li>Much less memory used when the app stays open for long with many chats with screenshots in them.</li>
+    <li>Opening a very long chat takes far less memory at its peak, and for a project over SSH the whole transcript is no longer sent across.</li>
+    <li>The usage records no longer keep every day you have looked at in memory.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.18.0">
+    <h2 class="plain"><a href="#v2.18.0">2.18.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>A Scheduled page: have an agent run at a set time, or hourly, daily, on weekdays, weekly or on a cron schedule, in a new chat each time or in one you already have. Each task has its own agent, model and approvals, and you can run it at any time and see how each run went.</li>
+    <li>Ask in a Claude Code chat, &quot;check the build every Friday at 9:30&quot;, and the agent sets up, changes or deletes the task for you. You confirm it first, with its time, approvals and whole prompt in view; a task never gets more approvals than the chat it was made in.</li>
+    <li>A task can run in its own worktree on a new branch each time. Worktrees left with no changes are cleaned up at the next run.</li>
+    <li>Of runs that were missed, only the latest is made up for, and a run is skipped while the one before is still going. Tasks run while BaoCode is open, in the tray too, and the computer does not go to sleep by itself while one is running.</li>
+    <li>Settings → General has a new option, Start in the tray at login (Windows and macOS).</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>On the built-in core, repeating jobs in a chat no longer stop after 7 days; they go on for as long as the chat does. Jobs you asked to keep for good move to the Scheduled page, instead of running once in every chat.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>When an agent starts a chat on a model it was given, that chat's approvals and model no longer become the default for your own new chats.</li>
+    <li>Scheduled jobs in a chat no longer fire over and over during the hour daylight saving time ends.</li>
+    <li>A <code>/btw</code> question asked while a background command is running now gets its whole answer.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.17.1">
+    <h2 class="plain"><a href="#v2.17.1">2.17.1</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Type <code>/mcp</code> in a chat to open the MCP servers panel, where you can check their status, reconnect or sign in.</li>
+    <li>When Git refuses to read a repository because its folder belongs to another user, Source Control now says why and, once you confirm, can mark that repository as safe.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Switching a file between LF and CRLF in the editor is now written to disk when you save.</li>
+    <li>Deleting a chat over SSH is more reliable: folders you cannot read on the host no longer stop it, and quitting waits for the deletion to finish.</li>
+    <li>At startup, BaoCode connects only to the SSH hosts shown in the sidebar or open in a window; others connect when you switch to them. Hosts that use one-time codes are no longer retried with an expired code after the connection drops.</li>
+    <li>On Windows, the virtual display no longer turns itself back on after a restart when it is not in use.</li>
+    <li>The model list follows changes to Claude Code's <code>settings.json</code>, and BaoCode tells you when system environment variables override Claude Code's settings.</li>
+    <li>The stop button is no longer active on background tasks that cannot be stopped directly.</li>
+    <li>Images in temporary folders show in replies, copying a quote keeps its Markdown, very long replies stay sharp when copied as images, and undoing a pasted image removes it from the draft.</li>
+    <li>With a ChatGPT account, reasoning efforts such as Ultra are sent as values the service accepts. Bots on the built-in core can use the MCP tools you have enabled.</li>
+    <li>A plugin that points directly at a single skill's folder now has that skill recognized.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.17.0">
+    <h2 class="plain"><a href="#v2.17.0">2.17.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>On a linked computer, typing <code>/</code> in a chat now completes that computer's slash commands, and <code>@</code> mentions include its conversations and Stashes, resolved on the host. A chosen command shows as a chip and is sent as plain text, not as a file mention.</li>
+    <li>Unsent text and attachments in a linked chat are kept per host and conversation, so switching chats or a late send confirmation no longer loses your draft. Linked chats also support find in the conversation, quoting selected text into the composer, keyboard shortcuts to accept or skip a tool approval, and opening nested subagent conversations without losing your draft.</li>
+    <li>Queued messages on a linked computer can be edited before they are sent; the host's attachments and their place in the queue are kept. Goal and compact controls appear only when the host supports them.</li>
+    <li>The side panel of a linked computer now offers the same section shortcuts as a local chat, with Git change counts and a badge for running commands. The Usage page shows statistics for the conversation you are following from the host.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.16.0">
+    <h2 class="plain"><a href="#v2.16.0">2.16.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Conversations on a linked computer can now be folded under their parent, the same way as on this computer. The one you have open stays in the list. While they are folded, the most urgent status among those children shows on the parent. A search still lists every match. Whether they are folded is remembered on this computer.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>If you last chose Full access for Qoder, the permissions menu shows Full access as starting while Qoder starts. Full access is not turned on until the CLI confirms it. If startup fails, or this Qoder does not support Full access, BaoCode goes back to asking before each action.</li>
+    <li>Opening a side conversation in place no longer leaves a closed find bar over the side panel. The desktop app used to reject that update.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.15.0">
+    <h2 class="plain"><a href="#v2.15.0">2.15.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Grok Build now offers Full access. It still asks for approval by default. Turn on Full access to have BaoCode approve new file edits and commands automatically. You can switch back without restarting the chat.</li>
+    <li>New and resumed Grok chats remember your last permission choice. Other open chats and other upstreams keep their own settings.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>The permissions menu now says Grok Build instead of Claude Code when a Grok model is selected.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.14.0">
+    <h2 class="plain"><a href="#v2.14.0">2.14.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Add Grok Build as an upstream in Settings → Models to use the Grok Build CLI you are signed in to on this computer. Its models and reasoning levels are read from the CLI. It accepts images, can be stopped mid-reply, and asks for your approval before editing files or running commands. Available for local projects in the desktop app.</li>
+    <li>Switch a chat between Grok, Claude Code and Antigravity, and the new model picks up where the conversation left off.</li>
+    <li>Replies from Grok and Qoder show their actual usage: tokens, output speed, and the cost Grok reports or the Credits Qoder charges. The Usage page records them too, and Grok chats show how much context is in use.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>When you view chats from another linked computer in the sidebar, child chats now appear under their parent.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.13.1">
+    <h2 class="plain"><a href="#v2.13.1">2.13.1</a></h2>
+    <p>Fixed</p>
+    <ul>
+    <li>When you ask Claude or another assistant to start a new chat for a task, it can now find the Qoder models enabled for the target project. The new chat uses Qoder’s own permissions without switching the original chat’s model.</li>
+    <li>If the selected model becomes unavailable before the task is sent, BaoCode reports the problem instead of sending the task to another model.</li>
+    </ul>
+    <p>Also included for users upgrading from 2.12.3</p>
+    <ul>
+    <li>Copy formatted replies as images, add files to chat from the explorer, and compact a chat from the context panel. This update also includes fixes for Plan mode and window behavior on Windows.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.13.0">
+    <h2 class="plain"><a href="#v2.13.0">2.13.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Right-click the copy button under a reply and choose Copy as Image to share the formatted reply. You can hide the BaoCode mark in Settings → Appearance.</li>
+    <li>Select one or more files or folders in the explorer, then right-click and choose Add to Chat to put them in the composer.</li>
+    <li>In chats that support /compact, choose Compact context in the context panel without losing your draft.</li>
+    <li>The Usage page shows when your Claude plan’s five-hour and weekly limits next reset.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>BaoCode points out global Claude Code settings that may override your model or context window. You can ignore the warning or restore defaults to back up the file and remove the listed settings.</li>
+    <li>Moving to the next or previous search match in the editor now centers the matching line when possible.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Plan mode stays with the current chat instead of carrying over to new ones. Sending /swarm exits Plan mode automatically.</li>
+    <li>Previewing or copying an image after replacing it at the same path now uses the updated image. On Windows, copying retries when another app briefly holds the clipboard.</li>
+    <li>Fixed missing tools on MCP servers behind some HTTP gateways and truncated reply suggestions containing nested square brackets.</li>
+    <li>On Windows, fixed the Windows key sometimes appearing stuck, maximized windows unexpectedly restoring at startup, and content staying at the old size after a resize.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.12.3">
+    <h2 class="plain"><a href="#v2.12.3">2.12.3</a></h2>
+    <ul>
+    <li>Refreshing the ChatGPT (Codex) model list now requests a newer catalog, so GPT-6.3 Astra can appear when it is available to your account.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.12.2">
+    <h2 class="plain"><a href="#v2.12.2">2.12.2</a></h2>
+    <ul>
+    <li>When chatting on a linked computer, pasted images appear at the cursor, just as in local chats. Update both computers to keep images in place when sending.</li>
+    <li>In both local and linked sidebars, Show more turns into Show less in the same spot. You no longer have to scroll to the bottom to collapse a long list.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.12.1">
+    <h2 class="plain"><a href="#v2.12.1">2.12.1</a></h2>
+    <p>Fixed</p>
+    <ul>
+    <li>On Windows and Linux, linked conversations show the button for files, Git changes, and background tasks in the title bar again. Ctrl+Alt+B also toggles that panel.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.12.0">
+    <h2 class="plain"><a href="#v2.12.0">2.12.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Linked desktop chats can be stopped from this computer: the send button turns into Stop while the agent works on the connected computer, and the stop keybinding works too. When background tasks are running, you are asked first, as in local chats.</li>
+    <li>Linked desktop chats show the agent's background tasks and changed files above the composer. Stop a background command or subagent, open a command's output in the side panel, and keep or undo the changes file by file or all at once.</li>
+    <li>Start a plan the agent put to you from its card, and pick Always allow on approvals where the agent offers it.</li>
+    <li>Edit a message you sent in a linked desktop chat and run it again from there. If the agent changed files after it, you are asked whether to put them back, as in local chats.</li>
+    <li>Type @ in a linked desktop chat to mention files of the project on the connected computer, and send files from this computer to its agent with the attach button or by dropping them on the composer.</li>
+    <li>Pick the context size of the model in linked desktop chats, where the model offers one.</li>
+    <li>Right-click a linked conversation in the sidebar to rename, pin, archive or delete it on the connected computer. Deleting asks first. Update both computers to use these linked chat features.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.11.1">
+    <h2 class="plain"><a href="#v2.11.1">2.11.1</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Linked desktop chats have a files side panel for the project on the connected computer: browse its folders, open files in tabs with syntax highlighting, Markdown and image previews, and download files or whole folders to this computer. Files there are read-only. Open it with the side panel button or Toggle Side Panel.</li>
+    <li>The side panel of linked desktop chats also shows the uncommitted Git changes of the conversation's repositories on the connected computer (staged, unstaged, untracked and conflicting), with each file's diff, and the output of the agent's background commands there.</li>
+    <li>File links in linked desktop chats open in that side panel, as they do in local chats.</li>
+    <li>Browser screenshots the agent takes are also saved as image files, so it can refer to them by path, and they open from the chat like other images.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Linked desktop chats preview files the agent names anywhere on the connected computer, such as screenshots in a temporary folder, not only files in the project folder.</li>
+    <li>Files with no preview in linked desktop chats, such as APKs and PDFs, can be downloaded to this computer and opened in their default app. Update both computers to use these linked chat features.</li>
+    <li>BaoCode Agent says why a turn stopped when the model refuses to answer or its context window is full, instead of ending silently.</li>
+    <li>On Windows, updating no longer recreates the desktop shortcut, so its position, or its group in desktop organizers such as Fences, is kept.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.11.0">
+    <h2 class="plain"><a href="#v2.11.0">2.11.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Linked desktop chats show the Git branch the conversation works on, on the computer running it. When the agent moves to another worktree, or the branch changes elsewhere, it updates within seconds.</li>
+    <li>Paste images into linked desktop chats with Ctrl+V or the context menu to send them as attachments, up to 8 MB in total per message.</li>
+    <li>Answer agent questions from linked desktop chats: pick options, write your own answer, or skip.</li>
+    <li>Linked desktop chats show messages queued on the host. Drag them into another order, send one now, or remove it. Update both computers to use these linked chat features.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>New Claude Code chats keep the context size you picked for the selected model, such as 1M for Opus, instead of one left over from another model.</li>
+    <li>The queue header says when queued messages are sent, following the Messages Sent While Working setting: after the current task, or joining it.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.10.2">
+    <h2 class="plain"><a href="#v2.10.2">2.10.2</a></h2>
+    <p>Fixed</p>
+    <ul>
+    <li>When you connect to another computer in BaoCode, Qoder and Qoder CN chats now show the host's remaining Credits and the reference multipliers in the model picker. Open the quota details to see each balance and refresh it on demand. Update both computers to use this fix.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.10.1">
+    <h2 class="plain"><a href="#v2.10.1">2.10.1</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Local Qoder and Qoder CN chats now show your remaining Credits and the number of rounds sent in this conversation. Open the quota details to see plan, add-on, and shared organization balances separately and refresh them on demand.</li>
+    <li>The model picker shows the Credits reference multiplier next to Qoder models when available. This is not a fixed charge per round.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.9.1">
+    <h2 class="plain"><a href="#v2.9.1">2.9.1</a></h2>
+    <p>Improved</p>
+    <ul>
+    <li>Markdown files linked in remote conversations now open as rendered documents, with a source view for line references. HTML previews can open a local copy in your default browser; relative assets on the remote computer are not copied.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Opening a linked conversation in the foreground now clears its unread badge across computers. Replies received after leaving the conversation still show as unread. Update both computers to enable read syncing.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.9.0">
+    <h2 class="plain"><a href="#v2.9.0">2.9.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Linked desktop chats show the remaining quota for the selected model on the computer running the conversation. Open the quota details to see reset times and refresh the data.</li>
+    <li>Open text and image previews directly from messages in linked desktop chats. File links with line numbers jump to the referenced lines. Previews are limited to files in the conversation’s project. Update both computers to use these two features.</li>
+    <li>The All view now includes conversations from linked computers as well as this computer.</li>
+    <li>On macOS, agent notifications are grouped in Notification Center.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Background task follow-ups now stay in the same reply instead of creating separate replies.</li>
+    <li>On Windows, fixed uneven lines and scrolling in the editor and chat, stale modifier keys and IME state, and browser extension connections in some launch environments.</li>
+    <li>Git repository selection skips workspace folders that aren’t repositories. Automatic Git fetching is off by default, and background fetches no longer open authentication prompts.</li>
+    <li>Fixed the usage view greying out after a theme change and keyboard diagnostics picking up input from inactive or read-only Markdown editors.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.8.0">
+    <h2 class="plain"><a href="#v2.8.0">2.8.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Qoder and Qoder CN now offer Full Access when the installed CLI supports it. Use the approval menu in an idle conversation to switch modes.</li>
+    <li>Each edition remembers its last approval choice for new and resumed conversations, even after BaoCode restarts. Switching back to Ask for approval restores prompts for future conversations.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.7.0">
+    <h2 class="plain"><a href="#v2.7.0">2.7.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Run Qoder and Qoder CN as agents in BaoCode. In Settings → Models, add a Qoder ACP or Qoder CN ACP upstream, fetch its models, and pick one in a new conversation.</li>
+    <li>Qoder conversations support streaming replies, tool approvals, cancellation, and resuming sessions on the same edition. The two editions keep their logins, model lists, and sessions separate.</li>
+    <li>Qoder ACP needs the corresponding official CLI signed in on the computer running BaoCode Desktop. It works with local projects, not SSH projects.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.6.0">
+    <h2 class="plain"><a href="#v2.6.0">2.6.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>When chatting on a paired desktop, choose its model, reasoning effort, mode and approval policy from the composer.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>The local Codex Agent is off by default. Enable it in Settings → General. While it is off, the sidebar hides agent icons without deleting any conversation history.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Remote conversations show context usage and suggested replies, and no longer hang when loading older messages during a live update.</li>
+    <li>Edits from language servers preserve the file’s line endings, including CRLF on Windows.</li>
+    <li>A project stays in the sidebar after its last conversation is deleted, even after restarting BaoCode.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.5.0">
+    <h2 class="plain"><a href="#v2.5.0">2.5.0</a></h2>
+    <ul>
+    <li>Switch a conversation you already started between Claude Code and Codex from the agent picker. The conversation stays in one sidebar row, a divider marks each switch, and your draft is kept.</li>
+    <li>After a switch, your next message tells the other agent what was done since it last saw the conversation.</li>
+    <li>Agents can now find a conversation that switched agents when they send it work or report back to it.</li>
+    <li>Switching to a Claude Code conversation while Codex starts now opens it reliably.</li>
+    <li>Codex no longer changes the model, effort, or approval settings that new Claude Code chats start with.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.4.0">
+    <h2 class="plain"><a href="#v2.4.0">2.4.0</a></h2>
+    <ul>
+    <li>Spot Codex and Claude Code conversations by their logos in the sidebar. Hover over a logo to see the agent name.</li>
+    <li>Hover over a model in the Codex model menu to choose its reasoning effort for the next message.</li>
+    <li>Choose how Codex gets approval in Agent mode, including on-request approval, untrusted-command approval, automatic review, sandbox-only access, and full access. Ask mode is read-only.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.3.0">
+    <h2 class="plain"><a href="#v2.3.0">2.3.0</a></h2>
+    <ul>
+    <li>Choose Codex for local desktop projects. BaoCode uses your installed Codex CLI and shows the models available through it.</li>
+    <li>Resume saved Codex conversations from the sidebar and scroll back to load earlier messages.</li>
+    <li>Get setup instructions if the Codex CLI is missing or needs you to sign in. The composer keeps your draft if the session cannot send it.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.2.0">
+    <h2 class="plain"><a href="#v2.2.0">2.2.0</a></h2>
+    <ul>
+    <li>Choose the send shortcut in Settings → General for both local chats and chats on a linked desktop. Use Enter, or use Ctrl+Enter on Windows and Linux and ⌘+Enter on macOS.</li>
+    <li>Prompt enhancement keeps rewrites concise and in the language you typed.</li>
+    <li>SSH reconnects reuse cached passwords, two-factor prompts appear during startup, and SOCKS5 socket errors are handled cleanly.</li>
+    <li>Fixed replies appearing in the wrong place or looking stalled when an AI gateway reuses response IDs.</li>
+    <li>Fixed opening files and plans from Antigravity on Windows when a path starts with a slash before the drive letter.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.1.3">
+    <h2 class="plain"><a href="#v2.1.3">2.1.3</a></h2>
+    <p>You can now start a conversation when connected to another computer. Click New Chat in the sidebar and pick a remote project, or use the plus button beside a project. This works for projects with no previous conversations, too.</p>
+  </section>
+
+  <section class="release" id="v2.1.2">
+    <h2 class="plain"><a href="#v2.1.2">2.1.2</a></h2>
+    <p>Linked desktop conversations now use the same sidebar and chat layout as local projects.</p>
+    <ul>
+    <li>Each remote project starts with its five most recent conversations. Use Show more to expand the list and Show less to collapse it again.</li>
+    <li>The open conversation and any conversations that are running or awaiting input stay visible. Search includes older conversations.</li>
+    <li>Connection status and connection type now appear below the chat.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.1.1">
+    <h2 class="plain"><a href="#v2.1.1">2.1.1</a></h2>
+    <p>BaoCode now checks for updates from this repository’s GitHub Releases.</p>
+    <ul>
+    <li>Install this version once over your existing BaoCode installation to enable update checks. Your existing data folder is reused.</li>
+    <li>With the default update setting, new stable releases are checked and downloaded automatically. Choose Restart to Update when you are ready to install.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.1.0">
+    <h2 class="plain"><a href="#v2.1.0">2.1.0</a></h2>
+    <p>Continue a BaoCode conversation from another computer.</p>
+    <ul>
+    <li>Open Device Connections on the host to copy an invitation, then paste it into Connect to a computer on the other desktop. Compare the security codes and confirm on both computers.</li>
+    <li>Switch to a paired computer from the sidebar to open an existing conversation, send a follow-up, and allow a tool request once or deny it.</li>
+    <li>The session reconnects automatically after a network interruption. Any approval that is still pending can be handled after reconnecting.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.20">
     <h2 class="plain"><a href="#v2.0.20">2.0.20</a></h2>
     <p>This release adds on-device long-press Space voice input, the built-in cross-plugin CLI scheduler baocode-schedule, a built-in Todo Tree panel with comment highlights, conversation color and text tags, drag-to-composer session references, unified Agent/Ask/Plan/Orchestrator mode persistence, Protocol v3 link and background tray hosting, native multi-field plugin forms and consented model proxying, per-model maxOutputTokens, per-host remote Claude Code model visibility, plus Codex v0.3.0 and Antigravity v0.1.7 plugin updates. It also bounds streaming memory usage, prevents orphan process tree leaks across all platforms, and fixes Codex account switching, Orchestrator, SSH, draft image, Stash, Markdown, and search issues.</p>
