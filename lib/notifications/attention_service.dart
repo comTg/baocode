@@ -200,6 +200,8 @@ class AttentionService {
   /// on, or other conversations work for it. As the last of them ends, it
   /// has a moment ([takesUp]) to.
   bool _holds(AgentThread thread) {
+    // Closed meanwhile: not opened again to ask.
+    if (!thread.isOpen) return false;
     final turn = thread.session.lastTurnEndSeq;
     final held = _held[thread];
     if (thread.runsSubagents || SessionTools.awaitsReports(thread)) {
