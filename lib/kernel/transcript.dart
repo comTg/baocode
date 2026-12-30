@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../chat/chat_models.dart';
+import '../images/picture_bytes.dart';
 import '../swarm/swarm_model.dart';
 import 'kernel_event.dart';
 import 'kernel_types.dart';
@@ -275,7 +276,26 @@ class Transcript {
     return true;
   }
 
+  /// The pictures of [item] (and of a subagent's steps in it) go to files:
+  /// the conversation is held whole as long as the app runs, its screenshots
+  /// most of it.
+  static void _keepPictures(ChatItem item) {
+    final store = PictureStore.current;
+    if (store == null) return;
+    switch (item) {
+      case UserMessageItem(:final images) || ToolCallItem(:final images):
+        for (final image in images) {
+          store.keep(image.picture);
+        }
+      case AgentItem(:final children):
+        children.forEach(_keepPictures);
+      default:
+        break;
+    }
+  }
+
   void _put(String id, ChatItem item) {
+    _keepPictures(item);
     final index = _indexOf[id];
     if (index != null) {
       _items[index] = switch ((_items[index], item)) {
@@ -317,6 +337,9 @@ class Transcript {
         if (!_indexOf.containsKey(id)) (id, item),
     ];
     if (fresh.isEmpty) return false;
+    for (final (_, item) in fresh) {
+      _keepPictures(item);
+    }
     prepended += fresh.length;
     if (_activeTurnStart != null) {
       _activeTurnStart = _activeTurnStart! + fresh.length;

@@ -14,6 +14,8 @@ import '../../icons/icon_library.dart';
 import '../../icons/site_icons.dart';
 import '../../ide/ide_code_diff.dart' show IdeCodeDiffState;
 import '../../images/image_steps.dart' show imageSourceOf;
+import '../../images/picture_bytes.dart';
+import '../../images/picture_image.dart';
 import '../../l10n/l10n.dart';
 import '../../models/model_icons.dart'
     show bundledSiteLogo, providerIconOf, providerSite;
@@ -1141,26 +1143,33 @@ double _gapBetweenImageBlocks(ReplyImageBlock previous, ReplyImageBlock next) {
   return 10;
 }
 
-ImageProvider _contentImageProvider(Uint8List bytes, double devicePixelRatio) {
+// The providers the chat's pictures show by (ContentImage, StepThumbnails),
+// for those decoded ahead to be the ones shown.
+ImageProvider _contentImageProvider(
+  PictureBytes picture,
+  double devicePixelRatio,
+) {
   final maxDecodedWidth = contentImageMaxWidth * devicePixelRatio;
-  final size = imagePixelSize(bytes);
-  final cacheWidth = switch (size?.width) {
+  final cacheWidth = switch (picture.pixelSize?.width) {
     final width? when width > maxDecodedWidth => maxDecodedWidth.round(),
     _ => null,
   };
-  return ResizeImage.resizeIfNeeded(cacheWidth, null, MemoryImage(bytes));
+  return PictureImage.sized(picture, width: cacheWidth);
 }
 
-ImageProvider _stepThumbnailProvider(Uint8List bytes, double devicePixelRatio) {
-  final wide = switch (imagePixelSize(bytes)) {
+ImageProvider _stepThumbnailProvider(
+  PictureBytes picture,
+  double devicePixelRatio,
+) {
+  final wide = switch (picture.pixelSize) {
     final size? =>
       size.width / size.height > StepThumbnails.width / StepThumbnails.height,
     null => true,
   };
-  return ResizeImage.resizeIfNeeded(
-    wide ? null : (StepThumbnails.width * devicePixelRatio).round(),
-    wide ? (StepThumbnails.height * devicePixelRatio).round() : null,
-    MemoryImage(bytes),
+  return PictureImage.sized(
+    picture,
+    width: wide ? null : (StepThumbnails.width * devicePixelRatio).round(),
+    height: wide ? (StepThumbnails.height * devicePixelRatio).round() : null,
   );
 }
 
@@ -1194,7 +1203,7 @@ Future<void> _prewarmBlockAssets(
         if (images.isNotEmpty) {
           for (final image in images.take(4)) {
             memoryProviders.add(
-              _stepThumbnailProvider(image.image.bytes, devicePixelRatio),
+              _stepThumbnailProvider(image.image.picture, devicePixelRatio),
             );
           }
         } else if (files != null) {
@@ -1209,7 +1218,7 @@ Future<void> _prewarmBlockAssets(
         if (images.isNotEmpty) {
           for (final image in images.take(4)) {
             memoryProviders.add(
-              _stepThumbnailProvider(image.image.bytes, devicePixelRatio),
+              _stepThumbnailProvider(image.image.picture, devicePixelRatio),
             );
           }
         } else if (files != null) {
@@ -1220,11 +1229,7 @@ Future<void> _prewarmBlockAssets(
       ):
         for (final image in images) {
           memoryProviders.add(
-            ResizeImage.resizeIfNeeded(
-              (14.0 * 3).round(),
-              null,
-              MemoryImage(image.bytes),
-            ),
+            PictureImage.sized(image.picture, width: (14.0 * 3).round()),
           );
         }
       case ChatItemImageBlock(item: final ToolCallItem tool, :final expanded):
@@ -1236,8 +1241,11 @@ Future<void> _prewarmBlockAssets(
           for (final image in shown) {
             memoryProviders.add(
               fullSize
-                  ? _contentImageProvider(image.image.bytes, devicePixelRatio)
-                  : _stepThumbnailProvider(image.image.bytes, devicePixelRatio),
+                  ? _contentImageProvider(image.image.picture, devicePixelRatio)
+                  : _stepThumbnailProvider(
+                      image.image.picture,
+                      devicePixelRatio,
+                    ),
             );
           }
         } else if (files != null) {
@@ -1290,15 +1298,15 @@ Future<void> _prewarmBlockAssets(
         () => _prewarmOneFileImage(
           files,
           path,
-          providerFor: (bytes) =>
-              _contentImageProvider(bytes, devicePixelRatio),
+          providerFor: (picture) =>
+              _contentImageProvider(picture, devicePixelRatio),
         ),
       for (final path in thumbFilePaths)
         () => _prewarmOneFileImage(
           files,
           path,
-          providerFor: (bytes) =>
-              _stepThumbnailProvider(bytes, devicePixelRatio),
+          providerFor: (picture) =>
+              _stepThumbnailProvider(picture, devicePixelRatio),
         ),
     ],
     for (final provider in memoryProviders)
@@ -1504,12 +1512,12 @@ Future<void> _prewarmAssetSvg(String asset, AssetBundle bundle) async {
 Future<void> _prewarmOneFileImage(
   FileOpenScope files,
   String path, {
-  required ImageProvider Function(Uint8List bytes) providerFor,
+  required ImageProvider Function(PictureBytes picture) providerFor,
 }) async {
   try {
     final image = await ChatFileImageCache.readOf(files, path).future;
     if (image == null) return;
-    await _prewarmImageProvider(providerFor(image.bytes));
+    await _prewarmImageProvider(providerFor(image.picture));
   } on Object {
     // Unreadable image falls back to its alt text or placeholder.
   }

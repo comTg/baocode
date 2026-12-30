@@ -67,6 +67,7 @@ import 'icons/emoji_sheet.dart';
 import 'icons/icon_library.dart';
 import 'icons/icon_storage.dart';
 import 'icons/site_icons.dart';
+import 'images/picture_bytes.dart';
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_path_setting.dart';
@@ -201,6 +202,13 @@ Future<void> main(List<String> arguments) async {
       crashSince: (since) => crashReportSinceAsync(crashFolders, since),
     );
     watchExit(DataDirectory.current.logsDir);
+  }
+  if (!kIsWeb) {
+    // The conversations' pictures: in files while the app runs, not in
+    // memory.
+    PictureStore.current = PictureStore.inFolder(
+      p.join(DataDirectory.current.cacheDir, 'pictures'),
+    );
   }
   unawaited(reapClaudeProcesses());
   unawaited(reapLspProcesses());
@@ -1159,6 +1167,8 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       await _workspace.finishPendingDeletes();
       // The remote hosts' servers end, and all they run with them.
       await SshHosts.instance.closeAll();
+      // The pictures' files, now that the drafts holding some are kept.
+      await PictureStore.current?.clear();
       appExit(updating ? 'quit to update' : 'quit');
       // The line that says how the run ended, on the disk before it goes:
       // the next run reads it to tell a quit from a kill.
