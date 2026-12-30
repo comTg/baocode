@@ -1,8 +1,8 @@
 part of 'sidebar.dart';
 
 // Switching the list between this computer, the SSH hosts and the computers
-// linked to, and the starred ones kept at hand. Nothing of it shows while no
-// computer is linked.
+// linked to, and the starred ones kept at hand. Nothing of the linked
+// computers' shows while none is linked.
 
 extension _HostShortcuts on _SidebarState {
   bool get _hasDevices => widget.linkedDesktop?.hosts.isNotEmpty ?? false;
@@ -17,11 +17,12 @@ extension _HostShortcuts on _SidebarState {
   /// [_favoriteTargets]).
   bool get _hasShortcuts {
     final keys = _workspace.favoriteHosts;
-    if (!_hasDevices || keys.isEmpty) return false;
+    if (keys.isEmpty) return false;
     return _workspace.sshHosts.any((host) => keys.contains('ssh:$host')) ||
-        widget.linkedDesktop!.hosts.any(
-          (host) => keys.contains('desktop:${host.id}'),
-        );
+        (widget.linkedDesktop?.hosts.any(
+              (host) => keys.contains('desktop:${host.id}'),
+            ) ??
+            false);
   }
 
   void _selectAllHosts() {
@@ -73,8 +74,8 @@ extension _HostShortcuts on _SidebarState {
   List<_HostButton> _favoriteTargets(SidebarMenuState menu) {
     if (!_hasShortcuts) return const [];
     final keys = _workspace.favoriteHosts;
-    final link = widget.linkedDesktop!;
-    final filtered = link.filteredHost;
+    final link = widget.linkedDesktop;
+    final filtered = link?.filteredHost;
     final choices = <String, _HostButton>{};
     for (final host in _workspace.sshHosts) {
       final key = 'ssh:$host';
@@ -91,10 +92,10 @@ extension _HostShortcuts on _SidebarState {
         },
       );
     }
-    for (final host in link.hosts) {
+    for (final host in link?.hosts ?? const <LinkedDesktop>[]) {
       final key = 'desktop:${host.id}';
       if (!keys.contains(key)) continue;
-      final connected = link.isConnected(host.id);
+      final connected = link!.isConnected(host.id);
       final status = connected
           ? context.l10n.sidebarHostConnected
           : context.l10n.sidebarHostIdle;

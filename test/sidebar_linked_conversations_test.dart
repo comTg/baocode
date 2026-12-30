@@ -4,6 +4,7 @@ import 'package:baocode/link/desktop_link.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/sidebar/sidebar_attention.dart';
 import 'package:baocode/sidebar/sidebar_menu.dart';
+import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -106,11 +107,13 @@ Future<Workspace> _pump(
   WidgetTester tester,
   _FakeDesktopLink link, {
   bool allHosts = true,
+  PreferenceStore? preferences,
 }) async {
   tester.view.physicalSize = const Size(800, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final workspace = Workspace();
+  final workspace = Workspace(preferences: preferences);
+  if (preferences != null) await tester.runAsync(workspace.load);
   if (allHosts) workspace.sidebarAllHosts = true;
   addTearDown(workspace.dispose);
   await tester.pumpWidget(
@@ -326,9 +329,9 @@ void main() {
     expect(_top(tester, 'Newer Root'), lessThan(_top(tester, 'Parent')));
     double topOf(String t) =>
         tester.getTopLeft(_inSidebar(find.textContaining(t))).dy;
-    expect(_top(tester, 'Parent'), lessThan(topOf('First Child')));
-    expect(topOf('First Child'), lessThan(_top(tester, 'Later Child')));
+    expect(_top(tester, 'Parent'), lessThan(_top(tester, 'Later Child')));
     expect(_top(tester, 'Later Child'), lessThan(_top(tester, 'Last Child')));
+    expect(_top(tester, 'Last Child'), lessThan(topOf('First Child')));
     expect(_left(tester, 'Later Child') - _left(tester, 'Parent'), 16.0);
     expect(
       _inSidebar(find.textContaining('Beta · Studio')),
@@ -604,6 +607,157 @@ void main() {
       ),
     ],
   );
+
+  for (final merged in [true, false]) {
+    testWidgets('${merged ? 'merged' : 'host'} view lists a conversation\'s '
+        'five most recent children, the rest on asking', (tester) async {
+      final host = _host('host-a', 'Studio');
+      final link = _FakeDesktopLink(
+        hostList: [host],
+        filtered: merged ? null : host,
+        active: host,
+        states: {
+          host.id: LinkState(
+            device: host.device,
+            projects: const [
+              ProjectInfo(id: _projectPath, name: 'Alpha', path: _projectPath),
+            ],
+            sessions: [
+              _session(
+                'parent',
+                project: _projectPath,
+                title: 'Parent',
+                updatedAt: base,
+              ),
+              for (var i = 1; i <= 9; i++)
+                _session(
+                  'kid-$i',
+                  project: _projectPath,
+                  title: 'Kid $i',
+                  updatedAt: base.subtract(Duration(minutes: i)),
+                  parentId: 'parent',
+                  asideOrder: 9 - i,
+                  status: i == 8
+                      ? LinkSessionStatus.running
+                      : LinkSessionStatus.idle,
+                ),
+              _session(
+                'other',
+                project: _projectPath,
+                title: 'Other',
+                updatedAt: base.subtract(const Duration(hours: 1)),
+              ),
+            ],
+          ),
+        },
+      );
+      final workspace = await _pump(tester, link, allHosts: merged);
+      final group = Workspace.linkedAsidesGroup('host-a', 'parent');
+      List<String> listed() => [
+        for (final text in tester.widgetList<Text>(
+          _inSidebar(find.textContaining(RegExp('^(Kid|Other|Show)'))),
+        ))
+          text.data!,
+      ]..sort((a, b) => _top(tester, a).compareTo(_top(tester, b)));
+
+      // The one at work too, past the five.
+      const recent = ['Kid 1', 'Kid 2', 'Kid 3', 'Kid 4', 'Kid 5'];
+      expect(listed(), [...recent, 'Show more (3)', 'Kid 8', 'Other']);
+      expect(
+        _left(tester, 'Show more (3)'),
+        greaterThan(_left(tester, 'Parent')),
+      );
+
+      final toggle = _top(tester, 'Show more (3)');
+      await tester.tap(_inSidebar(find.text('Show more (3)')));
+      await tester.pump();
+      expect(workspace.isExpanded(group), isTrue);
+      expect(listed(), [
+        ...recent,
+        'Show less',
+        for (var i = 6; i <= 9; i++) 'Kid $i',
+        'Other',
+      ]);
+      expect(_top(tester, 'Show less'), toggle);
+
+      await tester.tap(_inSidebar(find.text('Show less')));
+      await tester.pump();
+      expect(listed(), [...recent, 'Show more (3)', 'Kid 8', 'Other']);
+
+      // The open one too.
+      link.show('kid-7');
+      await tester.pump();
+      expect(listed(), [...recent, 'Show more (2)', 'Kid 7', 'Kid 8', 'Other']);
+
+      // Folded, no toggle.
+      workspace.toggleCollapsed(group);
+      await tester.pump();
+      expect(listed(), ['Kid 7', 'Other']);
+
+      if (merged) return;
+      // Searching, every match is listed.
+      await tester.tap(_inSidebar(find.text('Search')));
+      await tester.pump();
+      await tester.enterText(_inSidebar(find.byType(TextField)), 'Alp');
+      await tester.pump();
+      expect(listed(), [for (var i = 1; i <= 9; i++) 'Kid $i', 'Other']);
+    });
+  }
+
+  testWidgets('linked conversations folded or expanded by an earlier '
+      'version stay so', (tester) async {
+    final host = _host('host-a', 'Studio');
+    final sessions = [
+      for (final parent in ['shut', 'full']) ...[
+        _session(
+          parent,
+          project: _projectPath,
+          title: 'Parent $parent',
+          updatedAt: base,
+        ),
+        for (var i = 1; i <= 6; i++)
+          _session(
+            '$parent-$i',
+            project: _projectPath,
+            title: 'Kid $parent $i',
+            updatedAt: base.subtract(Duration(minutes: i)),
+            parentId: parent,
+          ),
+      ],
+    ];
+    final link = _FakeDesktopLink(
+      hostList: [host],
+      states: {
+        host.id: LinkState(
+          device: host.device,
+          projects: const [
+            ProjectInfo(id: _projectPath, name: 'Alpha', path: _projectPath),
+          ],
+          sessions: sessions,
+        ),
+      },
+    );
+    final workspace = await _pump(
+      tester,
+      link,
+      preferences: MemoryPreferenceStore({
+        'sidebar': {
+          'foldedLinkedAsides': ['["host-a","shut"]'],
+          'expanded': ['linkedAsides:["host-a","full"]'],
+        },
+      }),
+    );
+    expect(
+      workspace.isCollapsed(Workspace.linkedAsidesGroup('host-a', 'shut')),
+      isTrue,
+    );
+    expect(_inSidebar(find.textContaining('Kid shut')), findsNothing);
+    expect(
+      workspace.isExpanded(Workspace.linkedAsidesGroup('host-a', 'full')),
+      isTrue,
+    );
+    expect(_inSidebar(find.text('Kid full 6')), findsOneWidget);
+  });
 
   testWidgets('host view expands a long project, then folds it back', (
     tester,

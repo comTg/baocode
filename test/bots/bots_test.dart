@@ -1214,6 +1214,67 @@ void main() {
       expect(bots.recentEvents(bot).last, endsWith('-> tell'));
     });
 
+    test('a conversation an agent started is the sidebar\'s, and no bot\'s to '
+        'list or be told of', () async {
+      final assistant = toldOfAll();
+      // The one that did, kept from before; the mock gives every session it
+      // runs one id, so it runs none here.
+      final parent = workspace.startAgent(
+        workspace.projectAt(app),
+        resume: SessionRecord(
+          id: 'lead',
+          title: 'Lead work',
+          updatedAt: now,
+          cwd: app,
+        ),
+      );
+      final child = workspace.startAgent(workspace.projectAt(app));
+      child.session.send(const ComposerMessage(text: 'build it'));
+      for (
+        var i = 0;
+        i < 300 && (!child.session.isStreaming || child.id == null);
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      workspace.rename(child, 'Child work');
+      workspace.attachChild(child, parent);
+      workspace.notifyListeners();
+      expect(workspace.parentOf(child), same(parent));
+      expect(workspace.listsInSidebar(child), isTrue);
+      child.session.stop();
+      for (var i = 0; i < 300 && child.session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      workspace.notifyListeners();
+      now = now.add(const Duration(minutes: 2));
+      bots.deliver();
+      expect(bots.recentEvents(assistant), isEmpty);
+      final listed = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 6,
+        'method': 'tools/call',
+        'params': {'name': 'session_list', 'arguments': <String, Object?>{}},
+      }, ClaudeSdkCall(cwd: assistant.folder));
+      final text =
+          (((listed['result'] as Map)['content'] as List).single as Map)['text']
+              as String;
+      expect(text, contains('Lead work'));
+      expect(text, isNot(contains('Child work')));
+      // Nor one for the bot's own tools to act on.
+      final archived = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 7,
+        'method': 'tools/call',
+        'params': {
+          'name': 'bot_archive_chat',
+          'arguments': {'chat': child.id},
+        },
+      }, ClaudeSdkCall(cwd: assistant.folder));
+      expect((archived['result'] as Map)['isError'], isTrue);
+      expect(child.archived, isFalse);
+    });
+
     test('only a bot let be is told of the agents; another, not even of '
         'those it started or wrote to', () async {
       final assistant = toldOfAll();

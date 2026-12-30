@@ -2219,6 +2219,246 @@ void main() {
     }
   });
 
+  /// The mark on [title]'s row.
+  ThreadStatus statusOf(WidgetTester tester, String title) => tester
+      .widget<StatusIndicator>(
+        find.descendant(
+          of: find.ancestor(
+            of: inSidebar(find.text(title)),
+            matching: find.byType(IdeListRow),
+          ),
+          matching: find.byType(StatusIndicator),
+        ),
+      )
+      .status;
+
+  /// The tree connector on the row of [text]; none without one.
+  SidebarAsideLine? lineAt(WidgetTester tester, String text) => tester
+      .widgetList<CustomPaint>(
+        find.ancestor(
+          of: inSidebar(find.text(text)),
+          matching: find.byType(CustomPaint),
+        ),
+      )
+      .map((paint) => paint.foregroundPainter)
+      .whereType<SidebarAsideTreeLinePainter>()
+      .firstOrNull
+      ?.line;
+
+  testWidgets('a conversation an agent started is listed under the one that '
+      'did: waiting on the user told on the parent folded, on its own where '
+      'the parent is not listed, archived with it', (tester) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        kept('boss', '/tmp/a', 1),
+        kept('kid', '/tmp/b', 2),
+        kept('other', '/tmp/b', 3),
+      ]),
+    );
+    final boss = keptThread(workspace, 'boss');
+    final kid = keptThread(workspace, 'kid');
+    // Its title, with its project's where it is not its parent's.
+    final kidRow = inSidebar(find.textContaining('Chat kid'));
+    double left(String title) =>
+        tester.getTopLeft(inSidebar(find.textContaining(title))).dx;
+    // The mock gives the session it runs an id of its own: attached once
+    // that is known.
+    kid.session.send(const ComposerMessage(text: 'go'));
+    await tester.pump();
+    workspace.attachChild(kid, boss);
+    await tester.pump();
+    expect(left('Chat kid'), greaterThan(left('Chat boss')));
+    expect(lineAt(tester, 'Chat boss'), isNull);
+
+    await runUntilQuestion(tester, kid.session);
+    expect(statusOf(tester, 'Chat boss'), ThreadStatus.idle);
+    workspace.toggleAsidesFolded(boss);
+    await tester.pump();
+    expect(kidRow, findsNothing);
+    expect(statusOf(tester, 'Chat boss'), ThreadStatus.needsInput);
+    workspace.toggleAsidesFolded(boss);
+    kid.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+
+    // Both archived, together there.
+    workspace.setArchived(boss, true);
+    workspace.showArchived = true;
+    await tester.pump();
+    expect(kid.archived, isTrue);
+    expect(left('Chat kid'), greaterThan(left('Chat boss')));
+    expect(tester.getTopLeft(kidRow).dy, greaterThan(top(tester, 'Chat boss')));
+
+    // The parent in the archive alone: on its own among the others.
+    workspace.setArchived(kid, false);
+    await tester.pump();
+    expect(left('Chat kid'), left('Chat other'));
+
+    workspace.setArchived(boss, false);
+    await tester.pump();
+    expect(left('Chat kid'), greaterThan(left('Chat boss')));
+
+    // The parent's project off the sidebar: on its own again.
+    workspace.hideProject(boss.project);
+    await tester.pump();
+    expect(inSidebar(find.text('Chat boss')), findsNothing);
+    expect(left('Chat kid'), left('Chat other'));
+  });
+
+  testWidgets('a conversation lists its five most recent asides, the last '
+      'active first, the rest on asking; kept between runs', (tester) async {
+    final store = MemoryPreferenceStore();
+    final catalog = KeptCatalog([
+      for (var i = 1; i <= 9; i++) kept('a$i', '/tmp/a', i),
+    ]);
+    var workspace = await pumpKept(tester, catalog, preferences: store);
+    // Started in another order than they were last active in.
+    for (final i in [4, 8, 2, 6, 9, 3, 7, 5]) {
+      workspace.attachChild(
+        keptThread(workspace, 'a$i'),
+        keptThread(workspace, 'a1'),
+      );
+    }
+    await tester.pump();
+    List<String> listed() => [
+      for (final thread
+          in tester.widget<Sidebar>(find.byType(Sidebar)).link!.visibleThreads!)
+        ?thread.record?.id,
+    ];
+    const recent = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
+    final group = Workspace.asidesGroup('a1');
+    expect(listed(), recent);
+    for (var i = 1; i < 6; i++) {
+      expect(
+        top(tester, 'Chat a$i'),
+        lessThan(top(tester, 'Chat a${i + 1}')),
+        reason: '$i',
+      );
+    }
+    expect(inSidebar(find.text('Chat a7')), findsNothing);
+    expect(lineAt(tester, 'Chat a6'), SidebarAsideLine.last);
+
+    // The toggle stays after the five.
+    final toggle = top(tester, 'Show more (3)');
+    expect(toggle, greaterThan(top(tester, 'Chat a6')));
+    expect(lineAt(tester, 'Show more (3)'), isNull);
+    expect(
+      tester.getTopLeft(inSidebar(find.text('Show more (3)'))).dx,
+      greaterThan(tester.getTopLeft(inSidebar(find.text('Chat a1'))).dx),
+    );
+    await tester.tap(inSidebar(find.text('Show more (3)')));
+    await tester.pump();
+    expect(workspace.isExpanded(group), isTrue);
+    expect(listed(), [...recent, 'a7', 'a8', 'a9']);
+    expect(top(tester, 'Show less'), toggle);
+    expect(top(tester, 'Chat a7'), greaterThan(toggle));
+    // The trunk runs on through the toggle.
+    expect(lineAt(tester, 'Chat a6'), SidebarAsideLine.middle);
+    expect(lineAt(tester, 'Show less'), SidebarAsideLine.through);
+    expect(lineAt(tester, 'Chat a9'), SidebarAsideLine.last);
+
+    // The next run.
+    await tester.pumpWidget(const SizedBox());
+    workspace = await pumpKept(tester, catalog, preferences: store);
+    expect(workspace.isExpanded(group), isTrue);
+    expect(inSidebar(find.text('Chat a9')), findsOneWidget);
+    await tester.tap(inSidebar(find.text('Show less')));
+    await tester.pump();
+    expect(workspace.isExpanded(group), isFalse);
+    expect(listed(), recent);
+
+    // The open one shows wherever it is.
+    workspace.select(keptThread(workspace, 'a8'));
+    await tester.pump();
+    expect(listed(), [...recent, 'a8']);
+    expect(inSidebar(find.text('Show more (2)')), findsOneWidget);
+    expect(lineAt(tester, 'Show more (2)'), SidebarAsideLine.through);
+    workspace.select(keptThread(workspace, 'a1'));
+    await tester.pump();
+
+    // Folded, there is nothing to ask for.
+    workspace.toggleAsidesFolded(keptThread(workspace, 'a1'));
+    await tester.pump();
+    expect(listed(), ['a1']);
+    expect(inSidebar(find.textContaining('Show more')), findsNothing);
+  });
+
+  testWidgets('a conversation past its project\'s five most recent stays '
+      'listed while an aside of its is open or at work', (tester) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        for (var i = 1; i <= 7; i++) kept('a$i', '/tmp/a', i),
+        kept('kid', '/tmp/a', 60),
+      ]),
+    );
+    final kid = keptThread(workspace, 'kid');
+    workspace.attachChild(kid, keptThread(workspace, 'a7'));
+    await tester.pump();
+    expect(inSidebar(find.text('Chat a7')), findsNothing);
+    expect(inSidebar(find.text('Chat kid')), findsNothing);
+
+    workspace.select(kid);
+    await tester.pump();
+    expect(inSidebar(find.text('Chat a7')), findsOneWidget);
+    expect(inSidebar(find.text('Chat kid')), findsOneWidget);
+    workspace.select(keptThread(workspace, 'a1'));
+    await tester.pump();
+    expect(inSidebar(find.text('Chat a7')), findsNothing);
+
+    kid.session.send(const ComposerMessage(text: 'go'));
+    await tester.pump();
+    // Attached anew: the mock gave its session an id of its own.
+    workspace.attachChild(kid, keptThread(workspace, 'a7'));
+    await tester.pump();
+    expect(inSidebar(find.text('Chat a7')), findsOneWidget);
+    expect(inSidebar(find.text('Chat kid')), findsOneWidget);
+    kid.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('the asides\' toggle scrolls with its project in a capped '
+      'section', (tester) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        for (var i = 1; i <= 9; i++) kept('a$i', '/tmp/a', i),
+        kept('z1', '/tmp/z', 30),
+      ]),
+    );
+    for (var i = 2; i <= 9; i++) {
+      workspace.attachChild(
+        keptThread(workspace, 'a$i'),
+        keptThread(workspace, 'a1'),
+      );
+    }
+    tester.view.physicalSize = const Size(1400, 340);
+    await tester.pumpAndSettle();
+    final section = inSidebar(
+      find.byKey(
+        ValueKey('sidebar.sectionList.${Workspace.projectGroup('/tmp/a')}'),
+      ),
+    );
+    expect(section, findsOneWidget);
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(of: section, matching: find.byType(Scrollable)),
+        )
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    final extent = position.maxScrollExtent;
+    final toggle = inSidebar(find.text('Show more (3)'));
+    final at = top(tester, 'Show more (3)');
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(workspace.isExpanded(Workspace.asidesGroup('a1')), isTrue);
+    // Three rows more, in the section, the toggle where it was.
+    expect(position.maxScrollExtent, extent + 3 * IdeListColors.rowHeight);
+    expect(top(tester, 'Show less'), at);
+  });
+
   testWidgets('a project shows its five most recent agents, the rest on '
       'asking', (tester) async {
     final workspace = await pumpKept(

@@ -1096,6 +1096,18 @@ void main() {
       workspace.rename(extThread, 'External Alpha');
       final extId = extThread.id!;
 
+      // One that conversation's agent started: the sidebar's, not the
+      // coordinator's to see.
+      final childThread = workspace.startAgent(otherProject);
+      childThread.session.send(
+        const ComposerMessage(text: 'delegated task (quick)'),
+      );
+      await settle(childThread);
+      workspace.rename(childThread, 'Delegated Gamma');
+      workspace.attachChild(childThread, extThread);
+      final childThreadId = childThread.id!;
+      expect(workspace.listsInSidebar(childThread), isTrue);
+
       // Start archived external conversation (must remain hidden & unreadable).
       final archThread = workspace.startAgent(otherProject);
       archThread.session.send(
@@ -1243,6 +1255,7 @@ void main() {
       expect(extList, isNot(contains('Other Coord')));
       expect(extList, isNot(contains('Other Adopted')));
       expect(extList, isNot(contains(botId)));
+      expect(extList, isNot(contains('Delegated Gamma')));
 
       // 3. Coordinator session_read & session_changes succeed on external unarchived conversation.
       final readRes = await callRaw('session_read', {
@@ -1260,6 +1273,7 @@ void main() {
       // 4. Coordinator cannot read archived, appFolder, or any other orchestration's
       //    hidden worker, adopted member, or coordinator.
       for (final blockedId in [
+        childThreadId,
         archId,
         otherWorkerId,
         otherCoordId,
@@ -1663,8 +1677,8 @@ void main() {
     );
   });
 
-  test('plain-mode session_new attaches child for UsageLedger, hides delegated '
-      'sub-conversation from sidebar, and keeps /btw visible and unrolled', () async {
+  test('plain-mode session_new attaches child for UsageLedger, lists it in the '
+      'sidebar, not to other agents; /btw unrolled', () async {
     final ws = Workspace(kernels: [kernel], projects: [Project('app', app)]);
     SessionTools.unregister();
     SessionTools.register(ws);
@@ -1693,10 +1707,10 @@ void main() {
     expect(UsageLedger.resolveParentSession(child.id!), boss.id);
     expect(UsageLedger.resolveChildSessions(boss.id!), contains(child.id!));
 
-    // Delegated child exits sidebar while remaining a non-orchestrator thread.
+    // Delegated child stays in the sidebar as a non-orchestrator thread.
     expect(ws.isOrchestratorWorkerThread(child), isFalse);
     expect(ws.isDelegatedSubConversation(child), isTrue);
-    expect(ws.listsInSidebar(child), isFalse);
+    expect(ws.listsInSidebar(child), isTrue);
     expect(ws.orchestratorParentSessionIdOfThread(child), isNull);
     expect(ws.orchestratorParentSessionIdOf(child.id!), isNull);
 
@@ -1713,6 +1727,19 @@ void main() {
       await call('session_read', {'session': child.id!}, from: sibling.id),
       contains('No session'),
     );
+    // Nor is another's offered to mention, or said to be its to read.
+    List<AgentThread> mentions(AgentThread from) => [
+      for (final group in ws.mentionable(from)) ...group.threads,
+    ];
+    expect(mentions(sibling), isNot(contains(child)));
+    expect(mentions(boss), contains(child));
+    String noted(AgentThread from) => SessionTools.referenceNotes(
+      ws,
+      from,
+      '[Session ${child.id}: Delegated Child]',
+    ).join('\n');
+    expect(noted(sibling), isNot(contains('call `session_read`')));
+    expect(noted(boss), contains('call `session_read`'));
 
     // User-opened /btw (`at != null`) stays in sidebar and out of UsageLedger roll-up.
     final btw = ws.startAgent(ws.projectAt(app));

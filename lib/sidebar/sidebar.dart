@@ -286,6 +286,45 @@ typedef _Rows = ({
   bool less,
 });
 
+/// What the list shows of the asides under a conversation: [head], then the
+/// toggle, then [tail]. [more] is how many are not listed (shown on asking),
+/// 0 when all are and can be fewer again, null without a toggle.
+typedef _Asides<T> = ({List<T> head, int? more, List<T> tail});
+
+/// The most recent of [asides] (the last active first), unless [expanded]:
+/// past them the [open] one too, and those at work or waiting on the user,
+/// as a project's agents (see [_SidebarState._rows]). [folded], none but the
+/// [open] one.
+_Asides<T> _asidesShown<T>(
+  List<T> asides, {
+  required bool folded,
+  required bool expanded,
+  required bool Function(T aside) open,
+  required ThreadStatus Function(T aside) statusOf,
+}) {
+  if (folded) {
+    return (head: [...asides.where(open)], more: null, tail: const []);
+  }
+  const recent = _SidebarState._recent;
+  if (asides.length <= recent) {
+    return (head: asides, more: null, tail: const []);
+  }
+  final older = asides.sublist(recent);
+  final tail = [
+    for (final aside in older)
+      if (expanded ||
+          open(aside) ||
+          statusOf(aside).index <= ThreadStatus.running.index)
+        aside,
+  ];
+  final more = older.length - tail.length;
+  return (
+    head: asides.sublist(0, recent),
+    more: expanded || more > 0 ? more : null,
+    tail: tail,
+  );
+}
+
 enum _ListRowKind { header, thread, linked, scrollSection, more, pinZone }
 
 /// Tree connector shape drawn on a child conversation row under its parent.
@@ -295,6 +334,9 @@ enum SidebarAsideLine {
 
   /// Last visible child under its parent (`╰─`).
   last,
+
+  /// The trunk alone, past the Show More row between siblings.
+  through,
 }
 
 typedef _ThreadLocation = ({int outerIndex, int? innerIndex, String? groupId});
@@ -319,10 +361,15 @@ class _ListRow {
   final double extent;
   final AgentThread? thread;
   final _LinkedRow? linked;
-  final _Rows? more;
+
+  /// The toggle's: the group it expands (see [Workspace.isExpanded]), how
+  /// many more that shows (0 to show fewer again), and whether it is a
+  /// conversation's asides' rather than a project's.
+  final ({String group, int count, bool aside})? more;
 
   /// Non-null when [thread] is a nested child conversation under its parent,
-  /// specifying whether siblings continue below it.
+  /// specifying whether siblings continue below it (and on the toggle
+  /// between them).
   final SidebarAsideLine? asideLine;
 
   bool get aside => asideLine != null;
@@ -778,7 +825,14 @@ class _SidebarState extends State<Sidebar>
           : _speedHits.containsKey(group.id))
         for (final thread in _rows(group).threads) ...[
           thread,
-          ..._asidesListed(thread),
+          if (_asidesListed(thread) case (
+            :final head,
+            more: _,
+            :final tail,
+          )) ...[
+            ...head,
+            ...tail,
+          ],
         ],
   ];
 
@@ -791,15 +845,17 @@ class _SidebarState extends State<Sidebar>
         (one) => one == thread || (_asides[one]?.contains(thread) ?? false),
       );
 
-  /// The asides listed under [thread]: folded, none but the one shown.
-  List<AgentThread> _asidesListed(AgentThread thread) {
-    final asides = _asides[thread] ?? const <AgentThread>[];
-    if (!_workspace.asidesFolded(thread)) return asides;
-    return [
-      for (final aside in asides)
-        if (identical(aside, _current)) aside,
-    ];
-  }
+  static String _asidesGroup(AgentThread thread) =>
+      Workspace.asidesGroup(thread.id ?? '');
+
+  /// The asides listed under [thread].
+  _Asides<AgentThread> _asidesListed(AgentThread thread) => _asidesShown(
+    _asides[thread] ?? const <AgentThread>[],
+    folded: _workspace.asidesFolded(thread),
+    expanded: _workspace.isExpanded(_asidesGroup(thread)),
+    open: (aside) => identical(aside, _current),
+    statusOf: (aside) => aside.shownStatus,
+  );
 
   /// Whether [group] folds: not the only project's, which is all there is.
   bool _collapsible(_Group group) => !group.isProject || _projectsShown;
@@ -822,14 +878,12 @@ class _SidebarState extends State<Sidebar>
   }
 
   /// Keep all active threads visible, even when an unread dot takes the
-  /// place of a background command's icon.
-  bool _activeRow(AgentThread thread) {
-    bool active(AgentThread one) =>
-        one.shownStatus.index <= ThreadStatus.running.index;
-    return active(thread) ||
-        (_workspace.asidesFolded(thread) &&
-            (_asides[thread]?.any(active) ?? false));
-  }
+  /// place of a background command's icon; and those with an active aside,
+  /// listed under them, or told on them while folded.
+  bool _activeRow(AgentThread thread) => [
+    thread,
+    ...?_asides[thread],
+  ].any((one) => one.shownStatus.index <= ThreadStatus.running.index);
 
   /// How many of [group]'s agents (and their asides) are at work, waiting
   /// on the user, or finished unseen: told on its header while it is
@@ -875,7 +929,10 @@ class _SidebarState extends State<Sidebar>
     final current = _current;
     final shown = [
       for (final (i, thread) in all.indexed)
-        if (i < _recent || identical(thread, current) || _activeRow(thread))
+        if (i < _recent ||
+            identical(thread, current) ||
+            (_asides[thread]?.contains(current) ?? false) ||
+            _activeRow(thread))
           thread,
     ];
     final shownLinked = [
@@ -1438,7 +1495,7 @@ class _SidebarState extends State<Sidebar>
                   aside.archived == parent.archived &&
                   (!tagFiltering || _workspace.matchesSidebarTagFilter(aside)))
                 aside,
-          ],
+          ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)),
     }..removeWhere((_, asides) => asides.isEmpty);
     final nested = {for (final asides in _asides.values) ...asides};
     threads.removeWhere(nested.contains);
@@ -2418,7 +2475,7 @@ class _SidebarState extends State<Sidebar>
               ? _hostStateLabel(l10n, hosts[host])
               : waiting(host) ?? _hostStateLabel(l10n, hosts[host]),
           checked: local && current == host,
-          trailing: _hasDevices ? _favoriteAction('ssh:$host') : null,
+          trailing: _favoriteAction('ssh:$host'),
           onSelected: () => _selectSidebarHost(host),
         ),
       if (_hasDevices) ...[
@@ -2949,6 +3006,38 @@ class _SidebarState extends State<Sidebar>
       }
       final shown = _rows(group);
       final groupRows = <_ListRow>[];
+      // A conversation's asides, the toggle (as high as a row, for the
+      // section's scrolling) before those past the most recent: the trunk
+      // runs through it while more follow.
+      void addAsides<T>(
+        _Asides<T> asides,
+        String expands,
+        Key parent,
+        _ListRow Function(T aside, SidebarAsideLine line) row,
+      ) {
+        final (:head, :more, :tail) = asides;
+        SidebarAsideLine line(bool last) =>
+            last ? SidebarAsideLine.last : SidebarAsideLine.middle;
+        for (final (i, aside) in head.indexed) {
+          groupRows.add(row(aside, line(tail.isEmpty && i == head.length - 1)));
+        }
+        if (more != null) {
+          groupRows.add(
+            _ListRow(
+              _ListRowKind.more,
+              group,
+              ValueKey((#moreAsides, parent)),
+              _rowHeight,
+              more: (group: expands, count: more, aside: true),
+              asideLine: tail.isEmpty ? null : SidebarAsideLine.through,
+            ),
+          );
+        }
+        for (final (i, aside) in tail.indexed) {
+          groupRows.add(row(aside, line(i == tail.length - 1)));
+        }
+      }
+
       var linkedIndex = 0;
       void addLinked() {
         final row = shown.linked[linkedIndex++];
@@ -2961,21 +3050,19 @@ class _SidebarState extends State<Sidebar>
             linked: row,
           ),
         );
-        final children = _linkedAsidesListed(row);
-        for (final (i, child) in children.indexed) {
-          groupRows.add(
-            _ListRow(
-              _ListRowKind.linked,
-              group,
-              child.key,
-              _rowHeight,
-              linked: child,
-              asideLine: i == children.length - 1
-                  ? SidebarAsideLine.last
-                  : SidebarAsideLine.middle,
-            ),
-          );
-        }
+        addAsides(
+          _linkedAsidesListed(row),
+          row.childrenGroup,
+          row.key,
+          (child, line) => _ListRow(
+            _ListRowKind.linked,
+            group,
+            child.key,
+            _rowHeight,
+            linked: child,
+            asideLine: line,
+          ),
+        );
       }
 
       // By date or status, every computer's by when they were last active;
@@ -2999,21 +3086,19 @@ class _SidebarState extends State<Sidebar>
             thread: thread,
           ),
         );
-        final asides = _asidesListed(thread);
-        for (final (i, aside) in asides.indexed) {
-          groupRows.add(
-            _ListRow(
-              _ListRowKind.thread,
-              group,
-              ObjectKey(aside),
-              _rowHeight,
-              thread: aside,
-              asideLine: i == asides.length - 1
-                  ? SidebarAsideLine.last
-                  : SidebarAsideLine.middle,
-            ),
-          );
-        }
+        addAsides(
+          _asidesListed(thread),
+          _asidesGroup(thread),
+          ObjectKey(thread),
+          (aside, line) => _ListRow(
+            _ListRowKind.thread,
+            group,
+            ObjectKey(aside),
+            _rowHeight,
+            thread: aside,
+            asideLine: line,
+          ),
+        );
       }
       while (linkedIndex < shown.linked.length) {
         addLinked();
@@ -3042,7 +3127,11 @@ class _SidebarState extends State<Sidebar>
             group,
             ValueKey('${group.id}.more'),
             _moreHeight,
-            more: shown,
+            more: (
+              group: group.id,
+              count: shown.less ? 0 : shown.more,
+              aside: false,
+            ),
           ),
         );
       }
@@ -3167,6 +3256,9 @@ class _SidebarState extends State<Sidebar>
           final item = items[index];
           if (item.linked != null) {
             return KeyedSubtree(key: item.key, child: _buildLinkedRow(item));
+          }
+          if (item.kind == _ListRowKind.more) {
+            return KeyedSubtree(key: item.key, child: _buildMoreRow(item));
           }
           final thread = item.thread!;
           final child = _buildRow(
@@ -3297,14 +3389,7 @@ class _SidebarState extends State<Sidebar>
                               height: _rowHeight,
                               active: _spot?.group.id == row.group.id,
                             ),
-                            _ListRowKind.more => _MoreRow(
-                              label: row.more!.less
-                                  ? context.l10n.sidebarShowLess
-                                  : context.l10n.sidebarShowMore(
-                                      row.more!.more,
-                                    ),
-                              onTap: () => _toggleExpandedGroup(row.group.id),
-                            ),
+                            _ListRowKind.more => _buildMoreRow(row),
                           };
                           final spot = _spot;
                           final before =
@@ -3371,6 +3456,28 @@ class _SidebarState extends State<Sidebar>
       );
     },
   );
+
+  Widget _buildMoreRow(_ListRow row) {
+    final more = row.more!;
+    final line = row.asideLine;
+    final toggle = _MoreRow(
+      label: more.count == 0
+          ? context.l10n.sidebarShowLess
+          : context.l10n.sidebarShowMore(more.count),
+      aside: more.aside,
+      height: row.extent,
+      onTap: () => _toggleExpandedGroup(more.group),
+    );
+    return line == null
+        ? toggle
+        : CustomPaint(
+            foregroundPainter: SidebarAsideTreeLinePainter(
+              line: line,
+              color: _ThreadRow._asideTreeLineColor(),
+            ),
+            child: toggle,
+          );
+  }
 
   Widget _buildHeader(_Group group, List<Project> projects) {
     final project = group.project;
@@ -5307,12 +5414,20 @@ class _SlotState extends State<_Slot> {
   Widget build(BuildContext context) => widget.child;
 }
 
-/// Under a project's most recent agents: the rest, or fewer again.
+/// Under a project's most recent agents, or a conversation's most recent
+/// [aside]s: the rest, or fewer again.
 class _MoreRow extends StatelessWidget {
-  const _MoreRow({required this.label, required this.onTap});
+  const _MoreRow({
+    required this.label,
+    required this.onTap,
+    required this.height,
+    this.aside = false,
+  });
 
   final String label;
   final VoidCallback onTap;
+  final double height;
+  final bool aside;
 
   @override
   Widget build(BuildContext context) => HoverBuilder(
@@ -5324,9 +5439,9 @@ class _MoreRow extends StatelessWidget {
         tier: OpticalControlTier.ghost,
         scale: SpecularScale.compact,
         hovered: hovered,
-        height: 24,
+        height: height,
         padding: EdgeInsets.only(
-          left: 28,
+          left: aside ? 28 + _asideIndent : 28,
           right: ThemeSurfaceStyle.current != null ? 8 : 0,
         ),
         alignment: Alignment.centerLeft,
@@ -6122,7 +6237,11 @@ class SidebarAsideTreeLinePainter extends CustomPainter {
     final midY = (size.height / 2).floorToDouble() + 0.5;
     final r = math.min(cornerRadius, math.min(midY, branchEndX - trunkX));
     final path = Path();
-    if (line == SidebarAsideLine.middle) {
+    if (line == SidebarAsideLine.through) {
+      path
+        ..moveTo(trunkX, 0)
+        ..lineTo(trunkX, size.height);
+    } else if (line == SidebarAsideLine.middle) {
       path
         ..moveTo(trunkX, 0)
         ..lineTo(trunkX, size.height)

@@ -1520,14 +1520,18 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
   // --- Writing first ------------------------------------------------------
 
   /// What changed for the agents the sidebar lists, told the bots that
-  /// write first.
+  /// write first; not of those agents started, which a bot's tools do not
+  /// list.
   void _watch() {
     _follow();
     final gone = {..._statuses.keys};
     final events = <BotEvent>[];
     for (final thread in workspace.threads) {
       if (thread.archived || isBotThread(thread)) continue;
-      if (!workspace.listsInSidebar(thread)) continue;
+      if (!workspace.listsInSidebar(thread) ||
+          workspace.isDelegatedSubConversation(thread)) {
+        continue;
+      }
       gone.remove(thread);
       final now = thread.shownStatus;
       final was = _statuses[thread];
