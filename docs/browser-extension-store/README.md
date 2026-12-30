@@ -29,11 +29,11 @@ ID 不对的话（商店没认 key.pem），就在后台删掉这个草稿，检
 BaoCode is a desktop app for working with AI coding agents (Claude Code). This extension connects it to your own browser, so its agents can use the web the way you do: signed in as you, with your extensions and settings.
 
 • Shared tabs only. The agents work in the tabs of the yellow "BaoCode" tab group: those they open, and those you share with the toolbar button. Your other tabs stay yours.
-• Watch it work. BaoCode's side panel shows the tab live while the agent opens pages, clicks and types. Take over at any time.
+• Watch it work. The agent works in your own browser, in a tab you can switch to and take over at any time; the conversation says each step it takes.
 • Show it once. Ask the agent to watch, do it yourself in the browser, click Done: it sees each step you took.
 • Debug for real. Console messages, network requests and performance traces of the shared tab, for the agent to read.
 
-Requires BaoCode (https://baocode.dev/download) on macOS. Everything stays on your computer: the extension talks only to BaoCode, through native messaging, never over the network.
+Requires BaoCode (https://baocode.dev/download) on macOS, Windows or Linux. Everything stays on your computer: the extension talks only to BaoCode, through native messaging, never over the network.
 
 Open source: https://github.com/baocode-dev/baocode
 ```
@@ -44,11 +44,11 @@ Open source: https://github.com/baocode-dev/baocode
 BaoCode 是一款与 AI 编程 agent（Claude Code）协作的桌面应用。这个扩展把它连到你自己的浏览器，让 agent 像你一样上网：带着你的登录状态、你的扩展和设置。
 
 • 只用共享的标签页。agent 只在黄色的「BaoCode」标签页分组里工作：它自己打开的，以及你用工具栏按钮共享的。其他标签页仍然只属于你。
-• 看着它操作。agent 打开网页、点击、输入时，BaoCode 的侧边栏实时显示这个标签页，你随时可以接手。
+• 看着它操作。agent 就在你自己的浏览器里操作，你随时可以切到那个标签页查看或接手；它的每一步都会写在对话里。
 • 演示一遍就会。让 agent 看着，你自己在浏览器里操作一遍，点「完成」，它就能看到你的每一步。
 • 真正的调试。共享标签页的控制台信息、网络请求和性能追踪，agent 都能读到。
 
-需要在 macOS 上安装 BaoCode（https://baocode.dev/zh/download）。所有数据都留在你的电脑上：扩展只通过本地消息（Native Messaging）与 BaoCode 通信，不经过网络。
+需要在 macOS、Windows 或 Linux 上安装 BaoCode（https://baocode.dev/zh/download）。所有数据都留在你的电脑上：扩展只通过本地消息（Native Messaging）与 BaoCode 通信，不经过网络。
 
 开源：https://github.com/baocode-dev/baocode
 ```
@@ -60,7 +60,7 @@ BaoCode 是一款与 AI 编程 agent（Claude Code）协作的桌面应用。这
 **图片**：
 - 图标：包里的 `icons/icon-128.png`，后台自动取
 - 小型宣传图 440×280：`promo-small-440x280.png`（`python3 tool/make_brand_assets.py --extension` 生成）
-- 截图 1280×800 或 640×400，至少一张：BaoCode 侧边栏里的网页镜像、对话里的浏览器步骤、Chrome 里黄色的 BaoCode 分组。用 BaoCode 截，裁到 1280×800。
+- 截图 1280×800 或 640×400，至少一张：对话里的浏览器步骤、Chrome 里黄色的 BaoCode 分组。用 BaoCode 截，裁到 1280×800。
 
 **官网**：https://baocode.dev
 **支持**：https://github.com/baocode-dev/baocode/issues
@@ -70,7 +70,7 @@ BaoCode 是一款与 AI 编程 agent（Claude Code）协作的桌面应用。这
 **单一用途（Single purpose）**：
 
 ```
-Lets the BaoCode desktop app's AI agents use the browser tabs the user shares with them (the "BaoCode" tab group): open pages, read them, click, type, take screenshots and read console and network logs, while the user watches in BaoCode.
+Lets the BaoCode desktop app's AI agents use the browser tabs the user shares with them (the "BaoCode" tab group): open pages, read them, click, type, take screenshots and read console and network logs, each step shown in the BaoCode conversation.
 ```
 
 **权限理由**：
@@ -102,7 +102,7 @@ Lets the BaoCode desktop app's AI agents use the browser tabs the user shares wi
 - 审核说明（给审核员，在提交时的备注里）：
 
 ```
-The extension needs the BaoCode desktop app (macOS, free, https://baocode.dev/download) to do anything: it only talks to the app, through native messaging. Without the app, its toolbar button opens a page saying how to get it. To try it: install BaoCode, open a folder, start a chat and ask the agent to open a web page; the tab opens in a yellow "BaoCode" tab group and the agent uses it.
+The extension needs the BaoCode desktop app (macOS, Windows or Linux, free, https://baocode.dev/download) to do anything: it only talks to the app, through native messaging. Without the app, its toolbar button opens a page saying how to get it; with the app installed but not running, it says to open it. To try it: install BaoCode, open a folder, start a chat and ask the agent to open a web page; the tab opens in a yellow "BaoCode" tab group and the agent uses it.
 ```
 
 ## CI 自动提交（之后每个版本）
