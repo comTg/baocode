@@ -16,4 +16,5 @@ Future<Map<String, Object?>> linkedGitDiff(
   required String repository,
   required String path,
   required String group,
+  bool Function(String path)? sensitive,
 }) async => throw _unsupported;

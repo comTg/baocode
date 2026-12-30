@@ -8,6 +8,7 @@ import '../bots/bots.dart';
 import '../customize/customization_store.dart';
 import '../platform/event_log.dart';
 import '../workspace/workspace.dart';
+import 'desktop_link.dart';
 import 'link_platform.dart';
 import 'link_quota.dart';
 import 'phone_push.dart';
@@ -131,6 +132,7 @@ class PendingPairing {
     this.code, {
     this.acks = false,
     this.needsApproval = false,
+    this.desktop = false,
   });
 
   final _Connection _connection;
@@ -145,6 +147,7 @@ class PendingPairing {
 
   /// Found nearby: the user here has to allow it ([LinkHost.approvePending]).
   final bool needsApproval;
+  final bool desktop;
 
   /// The user here allowed it.
   bool approved = false;
@@ -408,6 +411,48 @@ class LinkHost extends ChangeNotifier {
   /// Phones may connect (Settings → Mobile).
   bool get enabled => _enabled;
 
+  bool get ready => _device != null;
+  String get deviceName => _device?.name ?? '';
+  bool _desktopEnabled = false;
+  bool get desktopEnabled => _desktopEnabled;
+  int _outbound = 0;
+
+  bool get _needsNode => _enabled || _desktopEnabled || _outbound > 0;
+
+  late final DesktopLink desktops = DesktopLink(
+    connect: _dialDesktop,
+    identity: () => _identity,
+    device: _deviceInfo,
+    save: _save,
+    onRemoved: (id) => workspace.setFavoriteHost('desktop:$id', false),
+  );
+
+  void _syncDesktopSidebar() =>
+      desktops.watchAll = workspace.sidebarAllSelected;
+
+  Future<LinkConnection> _dialDesktop(LinkAddress address) async {
+    if (!ready || _disposed) {
+      throw const LinkClosedException('Link unavailable');
+    }
+    _outbound++;
+    try {
+      if (_node == null) await _start();
+      final node = _node;
+      if (node == null) throw const LinkClosedException('Link unavailable');
+      final connection = await node.connect(address);
+      unawaited(connection.closed.whenComplete(_releaseOutbound));
+      return connection;
+    } on Object {
+      _releaseOutbound();
+      rethrow;
+    }
+  }
+
+  void _releaseOutbound() {
+    _outbound--;
+    if (!_needsNode && !_disposed) unawaited(_stopUnused());
+  }
+
   bool _discoverable = true;
 
   /// Made known on the LAN (DNS-SD): for the phones paired to find it
@@ -538,6 +583,36 @@ class LinkHost extends ChangeNotifier {
   LinkNodeInfo? get info => _info;
 
   final Map<String, PairedPhone> _phones = {};
+  final Map<String, String> _desktopClients = {};
+  Map<String, String> get desktopClients => Map.unmodifiable(_desktopClients);
+
+  void forgetDesktopClient(String id) {
+    if (_desktopClients.remove(id) == null) return;
+    for (final connection in [..._connections]) {
+      if (connection.desktop && connection.id == id) {
+        unawaited(_revokeDesktop(connection));
+      }
+    }
+    unawaited(_save());
+    notifyListeners();
+  }
+
+  Future<void> _revokeDesktop(_Connection connection) async {
+    // Turned away from now on, while what it was told goes out.
+    connection.revoked = true;
+    connection.desktop = false;
+    connection.bridge?.dispose();
+    connection.bridge = null;
+    try {
+      await connection.peer
+          .emit(LinkEvents.unpaired)
+          .timeout(const Duration(seconds: 1));
+    } on Object {
+      // Revocation is already effective on the host.
+    } finally {
+      await connection.peer.close();
+    }
+  }
 
   /// The phones paired, the most recently paired first.
   List<PairedPhone> get phones =>
@@ -580,6 +655,17 @@ class LinkHost extends ChangeNotifier {
   int get pendingCount =>
       (_tokenPending == null ? 0 : 1) + _pendingQueue.length;
 
+  /// Another computer waiting to be allowed: apart from the phones, so
+  /// neither keeps the other from pairing.
+  PendingPairing? _desktopPending;
+  PendingPairing? get desktopPending => _desktopPending;
+
+  PairingOffer? _desktopOffer;
+
+  /// The invitation shown to another computer, while it is.
+  PairingOffer? get desktopOffer => _desktopOffer;
+  Timer? _desktopExpiry;
+
   PairedPhone? _justPaired;
 
   /// The phone paired from the code shown last, until a new one is shown.
@@ -608,6 +694,16 @@ class LinkHost extends ChangeNotifier {
     _identity = identity ?? LinkIdentity.generate();
     _loaded = true;
     _enabled = json['enabled'] == true;
+    _desktopEnabled = json['desktopEnabled'] == true;
+    if (identity != null) {
+      if (json['desktopClients'] case final Map<String, Object?> clients) {
+        for (final MapEntry(:key, :value) in clients.entries) {
+          if (value is String && keyOfDeviceId(key) != null) {
+            _desktopClients[key] = value;
+          }
+        }
+      }
+    }
     _discoverable = json['discoverable'] != false;
     _allowScreenView = json['allowScreenView'] == true;
     _allowScreenControl =
@@ -678,9 +774,13 @@ class LinkHost extends ChangeNotifier {
       });
     }
     _device = await platform.device();
+    if (_disposed) return;
+    desktops.restore(identity == null ? null : json['desktopHosts']);
+    workspace.addListener(_syncDesktopSidebar);
+    _syncDesktopSidebar();
     if (save) await _save();
     notifyListeners();
-    if (_enabled) await _start();
+    if (_needsNode) await _start();
     _syncPush();
   }
 
@@ -688,6 +788,9 @@ class LinkHost extends ChangeNotifier {
     'version': 2,
     'identity': _identity.toJson(),
     'enabled': _enabled,
+    'desktopEnabled': _desktopEnabled,
+    if (_desktopClients.isNotEmpty) 'desktopClients': Map.of(_desktopClients),
+    if (desktops.hosts.isNotEmpty) 'desktopHosts': desktops.toJson(),
     'discoverable': _discoverable,
     'allowScreenView': _allowScreenView,
     'allowScreenControl': allowScreenControl,
@@ -817,7 +920,37 @@ class LinkHost extends ChangeNotifier {
     if (enabled) {
       await _start();
     } else {
-      await _stop();
+      endPairing();
+      if (_needsNode) {
+        if (screenHost.isActive) await screenHost.stopAll();
+        for (final connection in [..._connections]) {
+          if (connection.phone != null) unawaited(connection.peer.close());
+        }
+      } else {
+        await _stopUnused();
+      }
+    }
+  }
+
+  Future<void> setDesktopEnabled(bool enabled) async {
+    if (!ready || enabled == _desktopEnabled) return;
+    _desktopEnabled = enabled;
+    unawaited(_save());
+    if (!enabled) {
+      endDesktopPairing();
+      for (final connection in [..._connections]) {
+        if (connection.desktop) {
+          connection.bridge?.dispose();
+          connection.bridge = null;
+          unawaited(connection.peer.close());
+        }
+      }
+    }
+    notifyListeners();
+    if (enabled) {
+      await _start();
+    } else if (!_needsNode) {
+      await _stopUnused();
     }
   }
 
@@ -878,7 +1011,7 @@ class LinkHost extends ChangeNotifier {
   }
 
   void _onProxyChanged() {
-    if (_disposed || !_enabled) return;
+    if (_disposed || !_needsNode) return;
     if (_rebindingForProxy) {
       _proxyRebindPending = true;
       return;
@@ -894,9 +1027,9 @@ class LinkHost extends ChangeNotifier {
           _proxyRebindPending = false;
           appEvent('link', 'proxy route changed; rebinding endpoint');
           await _stop();
-          if (_enabled && !_disposed) await _start();
+          if (_needsNode && !_disposed) await _start();
         } while (_proxyRebindPending &&
-            _enabled &&
+            _needsNode &&
             !_disposed &&
             (_status == LinkHostStatus.listening ||
                 _status == LinkHostStatus.failed));
@@ -924,7 +1057,9 @@ class LinkHost extends ChangeNotifier {
     final now = _clock();
     final last = _lastWakeTick;
     _lastWakeTick = now;
-    if (_disposed || !_enabled || _status != LinkHostStatus.listening) return;
+    if (_disposed || !_needsNode || _status != LinkHostStatus.listening) {
+      return;
+    }
     if (last == null) return;
     final gap = now.difference(last);
     if (gap >= wakeJumpThreshold) {
@@ -940,7 +1075,7 @@ class LinkHost extends ChangeNotifier {
   /// relays and paths refresh immediately instead of waiting for backoff.
   void notifyNetworkChanged() {
     final node = _node;
-    if (node == null || _disposed || !_enabled) return;
+    if (node == null || _disposed || !_needsNode) return;
     _healStep = 0;
     node.networkChanged();
     if (node case final LinkForceNetworkChange force) {
@@ -1038,7 +1173,7 @@ class LinkHost extends ChangeNotifier {
     final afterExternal = _externalAddrs;
     unawaited(_save());
     notifyListeners();
-    if (_enabled && !listEquals(beforeExternal, afterExternal)) {
+    if (_needsNode && !listEquals(beforeExternal, afterExternal)) {
       await _stop();
       await _start();
     }
@@ -1062,7 +1197,7 @@ class LinkHost extends ChangeNotifier {
     }
     unawaited(_save());
     notifyListeners();
-    if (_enabled && (always || !listEquals(bound, _bound))) {
+    if (_needsNode && (always || !listEquals(bound, _bound))) {
       await _stop();
       await _start();
     }
@@ -1134,7 +1269,7 @@ class LinkHost extends ChangeNotifier {
     if (platform == null ||
         _healing ||
         _disposed ||
-        !_enabled ||
+        !_needsNode ||
         _status != LinkHostStatus.listening ||
         _relayMode == LinkRelayMode.direct ||
         _info?.denied != null) {
@@ -1160,7 +1295,7 @@ class LinkHost extends ChangeNotifier {
       }
       if (gen != _healGen) return;
       if (_disposed ||
-          !_enabled ||
+          !_needsNode ||
           _status != LinkHostStatus.listening ||
           _info?.online == true ||
           _info?.denied != null) {
@@ -1171,7 +1306,7 @@ class LinkHost extends ChangeNotifier {
         appEvent('link', 'relay offline while reachable; rebinding endpoint');
         debugPrint('link: relay offline while reachable, rebinding endpoint');
         await _stop();
-        if (_enabled && !_disposed) await _start();
+        if (_needsNode && !_disposed) await _start();
         return;
       }
       shouldReschedule = true;
@@ -1181,7 +1316,7 @@ class LinkHost extends ChangeNotifier {
         _healPending = false;
         final rerun =
             !_disposed &&
-            _enabled &&
+            _needsNode &&
             _status == LinkHostStatus.listening &&
             _relayMode != LinkRelayMode.direct &&
             _info?.online != true &&
@@ -1254,7 +1389,7 @@ class LinkHost extends ChangeNotifier {
         _recheckPending = false;
         reran =
             !_disposed &&
-            _enabled &&
+            _needsNode &&
             _status == LinkHostStatus.listening &&
             activeRelay != null &&
             relays.length >= 2 &&
@@ -1281,9 +1416,32 @@ class LinkHost extends ChangeNotifier {
 
   // --- On the network ---------------------------------------------------------
 
-  Future<void> _start() async {
+  /// The last of the starts and stops under way; null while there is none.
+  Future<void>? _network;
+
+  /// Runs [work] once the starts and stops under way are over, so that two
+  /// never bind at once; at once when there are none, as when the app quits.
+  Future<void> _runOnNetwork(Future<void> Function() work) {
+    final running = _network;
+    final done = Completer<void>();
+    final settled = _network = done.future;
+    final result = running == null ? work() : running.then((_) => work());
+    result.whenComplete(() {
+      if (identical(_network, settled)) _network = null;
+      done.complete();
+    }).ignore();
+    return result;
+  }
+
+  Future<void> _start() => _runOnNetwork(_startNetwork);
+  Future<void> _stop() => _runOnNetwork(_stopNetwork);
+  Future<void> _stopUnused() => _runOnNetwork(() async {
+    if (!_needsNode) await _stopNetwork();
+  });
+
+  Future<void> _startNetwork() async {
     final platform = this.platform;
-    if (platform == null || _node != null) return;
+    if (platform == null || _node != null || !_needsNode || _disposed) return;
     _status = LinkHostStatus.starting;
     _error = null;
     notifyListeners();
@@ -1297,7 +1455,7 @@ class LinkHost extends ChangeNotifier {
         portmap: _portmap,
         externalAddrs: _externalAddrs,
       );
-      if (!_enabled || _disposed) {
+      if (!_needsNode || _disposed) {
         await node.close();
         return;
       }
@@ -1321,7 +1479,7 @@ class LinkHost extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _stop() async {
+  Future<void> _stopNetwork() async {
     final node = _node;
     _node = null;
     _cancelRecheck();
@@ -1345,6 +1503,9 @@ class LinkHost extends ChangeNotifier {
     _offer = null;
     _expiry?.cancel();
     _clearAllPending();
+    _desktopOffer = null;
+    _desktopExpiry?.cancel();
+    _desktopPending = null;
     _info = null;
     await node?.close();
     _status = LinkHostStatus.off;
@@ -1490,6 +1651,58 @@ class LinkHost extends ChangeNotifier {
     return _offer;
   }
 
+  /// Shows a new invitation to link another computer with, allowing links
+  /// between computers first if they were not.
+  Future<PairingOffer?> beginDesktopPairing() async {
+    if (!ready || _disposed) return null;
+    if (!_desktopEnabled) await setDesktopEnabled(true);
+    await _start();
+    await refresh();
+    if (!_desktopEnabled || _status != LinkHostStatus.listening) return null;
+    endDesktopPairing();
+    final offer = _desktopOffer = PairingOffer(
+      name: deviceName,
+      key: _identity.publicKey,
+      token: randomBytes(_pairTokenBytes),
+      expires: DateTime.now().add(offerLifetime),
+      relays: _tellRelays,
+      addrs: _tellAddrs,
+      direct: _relayMode == LinkRelayMode.direct,
+    );
+    _desktopExpiry = Timer(offerLifetime, endDesktopPairing);
+    notifyListeners();
+    return offer;
+  }
+
+  /// No longer takes the invitation; a computer waiting is turned away.
+  void endDesktopPairing() {
+    _desktopExpiry?.cancel();
+    _desktopOffer = null;
+    if (_desktopPending case final pending?) {
+      _desktopPending = null;
+      _turnAway(pending);
+    }
+    notifyListeners();
+  }
+
+  /// The codes matched, as the user says here, for a computer waiting.
+  void approveDesktopPairing() {
+    final pending = _desktopPending;
+    final offer = _desktopOffer;
+    if (pending == null || offer == null || offer.expiredAt(DateTime.now())) {
+      return;
+    }
+    _approve(pending);
+  }
+
+  void _approve(PendingPairing pending) {
+    pending.approved = true;
+    if (pending._confirmed case final confirmed? when !confirmed.isCompleted) {
+      confirmed.complete(_finishPairing(pending));
+    }
+    notifyListeners();
+  }
+
   /// No longer shows the code; any phones waiting to pair are turned away.
   void endPairing() {
     _offer = null;
@@ -1546,7 +1759,11 @@ class LinkHost extends ChangeNotifier {
 
   void _removePending(_Connection connection) {
     PendingPairing? removed;
-    if (_tokenPending case final tokenPending?
+    if (_desktopPending case final desktop?
+        when desktop._connection == connection) {
+      _desktopPending = null;
+      removed = desktop;
+    } else if (_tokenPending case final tokenPending?
         when tokenPending._connection == connection) {
       _tokenPending = null;
       removed = tokenPending;
@@ -1625,7 +1842,8 @@ class LinkHost extends ChangeNotifier {
   /// Accepts a legacy `baocode/link/2` connection forwarded by a dual-ALPN
   /// `MeshNode` sharing this host's underlying `IrohLinkNode`.
   void acceptLegacyConnection(LinkConnection connection) {
-    if (_disposed || !_enabled) {
+    // Another computer connects with the same protocol, phones on or not.
+    if (_disposed || (!_enabled && !_desktopEnabled)) {
       connection.close();
       return;
     }
@@ -1637,7 +1855,7 @@ class LinkHost extends ChangeNotifier {
 
   Future<void> _accept(LinkConnection link) async {
     final key = keyOfDeviceId(link.remote);
-    if (key == null) {
+    if (key == null || (!_enabled && !_desktopEnabled) || link.remote == id) {
       link.close();
       return;
     }
@@ -1647,11 +1865,16 @@ class LinkHost extends ChangeNotifier {
     } on Object {
       return;
     }
+    if (_disposed || (!_enabled && !_desktopEnabled)) {
+      unawaited(peer.close());
+      return;
+    }
     final connection = _Connection(peer, key, link);
     connection.authTimer = Timer(authTimeout, () {
       if (_disposed ||
           connection.bridge != null ||
-          _pendingFor(connection) != null) {
+          _pendingFor(connection) != null ||
+          _desktopPending?._connection == connection) {
         return;
       }
       unawaited(peer.close());
@@ -1690,7 +1913,13 @@ class LinkHost extends ChangeNotifier {
     if (connection.revoked) {
       throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
     }
+    if (connection.desktop) {
+      return _desktopRequest(connection, method, params);
+    }
     if (connection.bridge case final bridge?) {
+      if (!_enabled) {
+        throw const LinkRemoteException(LinkErrors.unpaired, 'Link disabled');
+      }
       if (method == LinkMethods.ping) {
         return linkPingReply();
       }
@@ -1730,6 +1959,22 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.hello:
         final name = params['name'] as String? ?? '';
         final system = params['system'] as String? ?? '';
+        if (params['client'] == desktopLinkClient ||
+            _desktopClients.containsKey(connection.id)) {
+          return _desktopHello(connection, key, name, system, params);
+        }
+        if (!_enabled) {
+          throw const LinkRemoteException(
+            LinkErrors.unpaired,
+            'Phone link disabled',
+          );
+        }
+        if (_desktopPending?._connection == connection) {
+          throw const LinkRemoteException(
+            LinkErrors.busy,
+            'Another device is pairing',
+          );
+        }
         final acks = params['ack'] == true;
         if (_phones[connection.id] case final phone?) {
           connection.cancelAuthTimer();
@@ -1810,7 +2055,19 @@ class LinkHost extends ChangeNotifier {
         notifyListeners();
         return {'device': _deviceInfo().toJson(), 'pairing': true};
       case LinkMethods.confirm:
-        final current = _pendingFor(connection);
+        final PendingPairing? current;
+        if (_desktopPending case final desktop?
+            when desktop._connection == connection) {
+          // A computer: only while links between computers are on and the
+          // invitation holds.
+          current =
+              _desktopEnabled &&
+                  _desktopOffer?.expiredAt(DateTime.now()) == false
+              ? desktop
+              : null;
+        } else {
+          current = _pendingFor(connection);
+        }
         if (current == null) {
           throw const LinkRemoteException(LinkErrors.unpaired, 'Not pairing');
         }
@@ -1825,9 +2082,247 @@ class LinkHost extends ChangeNotifier {
     throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
   }
 
-  /// Keeps [pending]'s phone, and connects it.
+  Map<String, Object?> _desktopHello(
+    _Connection connection,
+    Uint8List key,
+    String name,
+    String system,
+    Map<String, Object?> params,
+  ) {
+    if (!_desktopEnabled) {
+      throw const LinkRemoteException(
+        LinkErrors.unpaired,
+        'Desktop link disabled',
+      );
+    }
+    if (params['token'] == null && _desktopClients.containsKey(connection.id)) {
+      if (name.isNotEmpty && _desktopClients[connection.id] != name) {
+        _desktopClients[connection.id] = name;
+        unawaited(_save());
+      }
+      _connectDesktop(connection, acks: params['ack'] == true);
+      return _desktopHelloReply();
+    }
+    final offer = _desktopOffer;
+    final token = switch (params['token']) {
+      final String text => _decode(text),
+      _ => null,
+    };
+    if (token == null) {
+      throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
+    }
+    if (offer == null ||
+        offer.expiredAt(DateTime.now()) ||
+        !_same(token, offer.token)) {
+      throw const LinkRemoteException(
+        LinkErrors.badToken,
+        'Desktop invitation expired or invalid',
+      );
+    }
+    // One computer at a time, and a connection pairs as one thing only.
+    if (_desktopPending != null || _pendingFor(connection) != null) {
+      throw const LinkRemoteException(
+        LinkErrors.busy,
+        'Another device is pairing',
+      );
+    }
+    connection.cancelAuthTimer();
+    _desktopPending = PendingPairing._(
+      connection,
+      name,
+      system,
+      safetyCode(_identity.publicKey, key),
+      needsApproval: true,
+      desktop: true,
+    );
+    notifyListeners();
+    return {..._desktopHelloReply(), 'pairing': true, 'approval': true};
+  }
+
+  Map<String, Object?> _desktopHelloReply() => {
+    'desktop': true,
+    'modelChoices': true,
+    'sessionChoices': true,
+    'queueActions': true,
+    'queueHold': true,
+    'chatActions': true,
+    'questionAnswers': true,
+    'filePreview': true,
+    'projectFiles': true,
+    'gitChanges': true,
+    'taskOutput': true,
+    'sessionUsage': true,
+    'sessionControls': true,
+    'device': _deviceInfo().toJson(),
+  };
+
+  Future<Object?> _desktopRequest(
+    _Connection connection,
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    final bridge = connection.bridge;
+    if (!_desktopEnabled ||
+        !_desktopClients.containsKey(connection.id) ||
+        bridge == null) {
+      throw const LinkRemoteException(LinkErrors.unpaired, 'Not paired');
+    }
+    switch (method) {
+      case LinkMethods.unpair:
+        _desktopClients.remove(connection.id);
+        connection.revoked = true;
+        connection.bridge = null;
+        bridge.dispose();
+        unawaited(_save());
+        notifyListeners();
+        Timer(
+          const Duration(milliseconds: 200),
+          () => unawaited(connection.peer.close()),
+        );
+        return null;
+      case LinkMethods.state:
+      case LinkMethods.draft:
+      case LinkMethods.open:
+      case LinkMethods.earlier:
+      case LinkMethods.close:
+      case LinkMethods.markSeen:
+      case LinkMethods.quota:
+      case LinkMethods.filePreview:
+      case LinkMethods.sessionUsage:
+      case LinkMethods.gitStatus:
+      case LinkMethods.gitDiff:
+      case LinkMethods.chatMentions:
+      case LinkMethods.chatCommand:
+      case LinkMethods.editQueued:
+      case LinkMethods.desktopTaskOutput:
+        return bridge.handle(method, params);
+      // A project's files, as the phone browses them (the side panel's):
+      // a project's only, not a bot's folder.
+      case LinkMethods.files:
+      case LinkMethods.folder:
+      case LinkMethods.read:
+      case LinkMethods.image:
+      case LinkMethods.download:
+        return bridge.handle(method, {
+          'project': params['project'],
+          'path': ?params['path'],
+          if (params['pieces'] == true) 'pieces': true,
+        });
+      case LinkMethods.send:
+        return bridge.handle(method, {
+          'session': params['session'] is String ? params['session'] : '',
+          'text': params['text'],
+          'id': params['id'],
+          if (params['images'] case final List<Object?> images)
+            'images': images,
+          if (params['imageRefs'] case final List<Object?> refs)
+            'imageRefs': refs,
+          if (params['mentions'] case final List<Object?> mentions)
+            'mentions': mentions,
+          if (params['stashes'] case final List<Object?> ids) 'stashes': ids,
+          if (params['suggest'] case final bool suggest) 'suggest': suggest,
+        });
+      // A listed conversation's own controls, as its card has them here:
+      // stopped, its plan started, a message edited, its changes kept or
+      // undone, renamed, pinned, archived or deleted.
+      case LinkMethods.setQueuedHeld:
+      case LinkMethods.cancelQueued:
+      case LinkMethods.sendQueuedNow:
+      case LinkMethods.moveQueued:
+      case LinkMethods.stop:
+      case LinkMethods.stopTask:
+      case LinkMethods.startPlan:
+      case LinkMethods.rewindPlan:
+      case LinkMethods.keep:
+      case LinkMethods.undo:
+      case LinkMethods.rename:
+      case LinkMethods.pin:
+      case LinkMethods.archive:
+      case LinkMethods.delete:
+        return bridge.handle(method, params);
+      case LinkMethods.edit:
+        return bridge.handle(method, {
+          'session': params['session'],
+          'index': params['index'],
+          'text': params['text'],
+          if (params['images'] case final List<Object?> images)
+            'images': images,
+          if (params['imageRefs'] case final List<Object?> refs)
+            'imageRefs': refs,
+          if (params['mentions'] case final List<Object?> mentions)
+            'mentions': mentions,
+          if (params['revertFiles'] == true) 'revertFiles': true,
+        });
+      // A file of this desktop's, for a project's agent to read: put where
+      // the phone's go, apart from the project, never a bot's.
+      case LinkMethods.uploadPieces:
+        return bridge.handle(method, {
+          for (final MapEntry(:key, :value) in params.entries)
+            if (key != 'bot') key: value,
+        });
+      case LinkMethods.choose:
+        if (params case {
+          'kind': 'model' || 'effort' || 'context' || 'mode' || 'permission',
+          'option': String(),
+        }) {
+          return bridge.handle(method, params);
+        }
+      case LinkMethods.answer:
+        if (params['answer']
+            case {'t': 'question'} ||
+                {
+                  't': 'approval',
+                  'decision': 'allowOnce' || 'allowAlways' || 'deny',
+                }) {
+          return bridge.handle(method, params);
+        }
+    }
+    throw const LinkRemoteException(
+      LinkErrors.unknown,
+      'Unavailable for desktop link',
+    );
+  }
+
+  void _connectDesktop(_Connection connection, {bool acks = true}) {
+    for (final other in [..._connections]) {
+      if (other != connection && other.desktop && other.id == connection.id) {
+        other.bridge?.dispose();
+        other.bridge = null;
+        unawaited(other.peer.close());
+      }
+    }
+    connection.cancelAuthTimer();
+    if (connection.link case final LinkConnectionHoldOpen holdOpen) {
+      holdOpen.setHoldOpen(true);
+    }
+    connection
+      ..desktop = true
+      ..bridge = (WorkspaceBridge(
+        workspace: workspace,
+        peer: connection.peer,
+        device: _deviceInfo,
+        filesOf: filesOf,
+        reachHost: reachHost,
+        quota: quota,
+        desktop: true,
+        sessionBranchOf: platform?.sessionBranchOf,
+        acks: acks,
+      )..start());
+    notifyListeners();
+  }
+
+  /// Keeps the device once the required confirmations have arrived.
   Map<String, Object?> _finishPairing(PendingPairing pending) {
     final connection = pending._connection;
+    if (pending.desktop) {
+      _desktopClients[connection.id] = pending.name;
+      _desktopPending = null;
+      _desktopOffer = null;
+      _desktopExpiry?.cancel();
+      unawaited(_save());
+      _connectDesktop(connection);
+      return _desktopHelloReply();
+    }
     final phone = PairedPhone(
       key: connection.key,
       name: pending.name,
@@ -1957,6 +2452,7 @@ class LinkHost extends ChangeNotifier {
     if (_disposed ||
         _unadvertised ||
         !_loaded ||
+        !_enabled ||
         !_discoverable ||
         _status != LinkHostStatus.listening ||
         port == null) {
@@ -2021,6 +2517,9 @@ class LinkHost extends ChangeNotifier {
     }
     _cancelWakeMonitor();
     _expiry?.cancel();
+    _desktopExpiry?.cancel();
+    workspace.removeListener(_syncDesktopSidebar);
+    desktops.dispose();
     _syncPush();
     unawaited(_stop());
     _syncAdvert();
@@ -2043,6 +2542,7 @@ class _Connection {
 
   /// Once paired, or known.
   PairedPhone? phone;
+  bool desktop = false;
   WorkspaceBridge? bridge;
 
   /// Its app in the background ([LinkMethods.away]): pushed to.

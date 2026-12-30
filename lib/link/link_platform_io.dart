@@ -800,6 +800,117 @@ class IoLinkPlatform
       return null;
     }
   }
+
+  /// The Git directory each followed conversation's HEAD is read from (null:
+  /// no repository), by folder and work path, and when it was found.
+  /// Finding it lists the repository's worktrees: done again only after a
+  /// while, or once that HEAD is gone. HEAD itself is read on every call.
+  final Map<(String, String?), (DateTime, String?)> _sessionGitDirs = {};
+
+  @override
+  String? sessionBranchOf(String folder, String? workPath) {
+    final key = (folder, workPath);
+    final now = DateTime.now();
+    final String? git;
+    if (_sessionGitDirs[key] case (final at, final found)
+        when now.difference(at) < const Duration(seconds: 30)) {
+      git = found;
+    } else {
+      // Work paths come and go as agents move: keep the recent ones.
+      if (_sessionGitDirs.length >= 64) _sessionGitDirs.clear();
+      try {
+        git = _sessionGitDir(folder, workPath);
+      } on FileSystemException {
+        return null; // Not kept: tried again on the next call.
+      }
+      _sessionGitDirs[key] = (now, git);
+    }
+    if (git == null) return null;
+    String? head;
+    try {
+      head = _headOf(git);
+    } on FileSystemException {
+      head = null;
+    }
+    // A worktree removed, say: found anew on the next call.
+    if (head == null) _sessionGitDirs.remove(key);
+    return head;
+  }
+
+  /// The Git directory of [folder]'s repository, or of its worktree that
+  /// [workPath] is in. Throws [FileSystemException] when it cannot tell.
+  static String? _sessionGitDir(String folder, String? workPath) {
+    for (var root = p.normalize(folder); ;) {
+      if (_gitDirAt(root) case final git?) {
+        return _worktreeGitDir(git, workPath) ?? git;
+      }
+      final parent = p.dirname(root);
+      if (parent == root) return null;
+      root = parent;
+    }
+  }
+
+  /// A worktree's `.git` is a pointer to its own Git directory.
+  static String? _gitDirAt(String root) {
+    final dotGit = p.join(root, '.git');
+    if (Directory(dotGit).existsSync()) return dotGit;
+    final pointer = File(dotGit);
+    if (!pointer.existsSync()) return null;
+    const prefix = 'gitdir:';
+    final line = pointer.readAsStringSync().trim();
+    if (!line.startsWith(prefix)) return null;
+    return p.normalize(p.join(root, line.substring(prefix.length).trim()));
+  }
+
+  /// Only match paths against this repository's registered worktrees. The
+  /// path from the conversation is never itself opened on the host.
+  static String? _worktreeGitDir(String git, String? workPath) {
+    if (workPath == null || !p.isAbsolute(workPath)) return null;
+    final where = p.normalize(workPath);
+    final common = _readPath(git, 'commondir') ?? git;
+    final entries = Directory(p.join(common, 'worktrees'));
+    String? best;
+    var longest = -1;
+    void match(String root, String admin, {String? marker}) {
+      if (root.length > longest &&
+          (p.equals(root, where) || p.isWithin(root, where)) &&
+          (marker == null || File(marker).existsSync())) {
+        best = admin;
+        longest = root.length;
+      }
+    }
+
+    if (p.basename(common) == '.git') match(p.dirname(common), common);
+    if (entries.existsSync()) {
+      for (final entry
+          in entries.listSync(followLinks: false).whereType<Directory>()) {
+        final dotGit = _readPath(entry.path, 'gitdir');
+        if (dotGit == null || p.basename(dotGit) != '.git') continue;
+        // Ignore registrations for worktrees already removed from disk.
+        match(p.dirname(dotGit), entry.path, marker: dotGit);
+      }
+    }
+    return best;
+  }
+
+  static String? _readPath(String dir, String name) {
+    final file = File(p.join(dir, name));
+    if (!file.existsSync()) return null;
+    final value = file.readAsStringSync().trim();
+    return value.isEmpty ? null : p.normalize(p.join(dir, value));
+  }
+
+  /// A checked-out branch, or the short commit when HEAD is detached.
+  static String? _headOf(String git) {
+    final head = File(p.join(git, 'HEAD'));
+    if (!head.existsSync()) return null;
+    final text = head.readAsStringSync().trim();
+    const prefix = 'ref: refs/heads/';
+    if (text.startsWith(prefix)) return text.substring(prefix.length);
+    return _commitId.hasMatch(text) ? text.substring(0, 7) : null;
+  }
+
+  static final _commitId = RegExp(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$');
 }
 
 class _Advertising implements LinkAdvertising {

@@ -18,12 +18,14 @@ import '../bots/bot_groups.dart';
 import '../bots/bots.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
-import '../chat/composer/composer_files.dart' show fileReferenceText;
+import '../chat/composer/composer_files.dart'
+    show codeAppendix, fileReferenceText;
 import '../chat/composer/composer_images.dart' show compactImage;
 import '../chat/composer/composer_polish.dart';
 import '../chat/composer/paste_store.dart';
 import '../chat/composer/remote_drops.dart';
 import '../chat/panels/context_usage_panel.dart' show ContextUsagePanel;
+import '../chat/panels/goal_panel.dart' show GoalPanel;
 import '../chat/rewind_files_setting.dart';
 import '../customize/customization_store.dart';
 import '../customize/customizations.dart';
@@ -36,11 +38,22 @@ import '../platform/event_log.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
+import '../stash/stash_actions.dart' show stashReferenceOf;
+import '../stash/stash_note.dart' show StashStatus;
+import '../stash/stash_store.dart';
+import '../usage/usage_ledger.dart';
+import '../usage/usage_record.dart';
+import '../workspace/agent_work_path.dart';
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'chat_codec.dart';
+import 'desktop_file_preview_stub.dart'
+    if (dart.library.io) 'desktop_file_preview.dart';
+import 'desktop_task_output_stub.dart'
+    if (dart.library.io) 'desktop_task_output.dart';
 import 'interaction_codec.dart';
 import 'link_quota.dart';
+import 'linked_git_host_stub.dart' if (dart.library.io) 'linked_git_host.dart';
 import 'screen_host_service.dart';
 
 /// A project's files, on its host, and how it spells their paths.
@@ -91,6 +104,7 @@ class WorkspaceBridge {
     required this.peer,
     required this.device,
     this.branchOf,
+    this.sessionBranchOf,
     this.filesOf = hostFilesOf,
     this.reachHost = reachProjectHost,
     this.uploadsOf = phoneUploadsOf,
@@ -99,6 +113,7 @@ class WorkspaceBridge {
     this.quota,
     this.screenHost,
     this.hasPushToken,
+    this.desktop = false,
     this.throttle = const Duration(milliseconds: 150),
     this.outputEvery = const Duration(milliseconds: 500),
     this.historyWaitTimeout = const Duration(seconds: 15),
@@ -114,6 +129,9 @@ class WorkspaceBridge {
 
   /// A project's Git branch, if it is a repository and it can be told.
   final String? Function(Project project)? branchOf;
+
+  /// The checkout below a linked desktop conversation, read on the host.
+  final String? Function(String folder, String? workPath)? sessionBranchOf;
 
   /// A project's files: none but the projects listed are given out.
   final ProjectFiles Function(Project project) filesOf;
@@ -150,6 +168,10 @@ class WorkspaceBridge {
   /// and the phone is away, urgent interactive prompts still bypass [setAway]
   /// suppression so they are not silently dropped.
   final bool Function()? hasPushToken;
+
+  /// Another computer's app rather than a phone's: it reaches only what the
+  /// sidebar lists, and is told what a window here would show.
+  final bool desktop;
 
   /// How often a phone hears of changes at most: a turn's text streams in
   /// many more times than that.
@@ -308,6 +330,9 @@ class WorkspaceBridge {
   /// are this run's alone: a phone keeps what it had of the last run's
   /// `new-0`, not to be shown as this one's.
   static final Expando<String> _ids = Expando('link id');
+  // Keep access to a requested draft across reconnects. The workspace owns
+  // the thread, so the grant goes away with the draft.
+  static final Expando<Set<String>> _desktopDrafts = Expando('desktop drafts');
   static int _nextId = 0;
   static final _run = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
 
@@ -415,7 +440,18 @@ class WorkspaceBridge {
   AgentThread _thread(Object? id) {
     if (id is String) {
       for (final thread in workspace.threads) {
-        if (idOf(thread) == id) return thread;
+        if (idOf(thread) != id) continue;
+        if (!desktop) return thread;
+        if (thread.archived ||
+            !workspace.sidebarProjects.contains(thread.project)) {
+          continue;
+        }
+        final ownDraft =
+            thread.untouched &&
+            _desktopDrafts[thread]?.contains(peer.remote) == true;
+        if (ownDraft || workspace.listsInSidebar(thread)) {
+          return thread;
+        }
       }
     }
     throw LinkRemoteException(LinkErrors.notFound, 'No agent $id');
@@ -446,6 +482,23 @@ class WorkspaceBridge {
 
   // --- State ----------------------------------------------------------------
 
+  String? _sessionBranch(Project project, String? workPath) {
+    final read = sessionBranchOf;
+    if (read == null || project.host != null) return null;
+    final folders = workspace.multiRootAt(project.path)?.folders;
+    if (folders == null) return read(project.root, workPath);
+    final branches = {
+      for (final folder in folders) folder: ?read(folder, workPath),
+    };
+    if (branches.isEmpty) return null;
+    final labels = branches.values.toSet();
+    return labels.length == 1
+        ? labels.first
+        : branches.entries
+              .map((e) => '${p.basename(e.key)}: ${e.value}')
+              .join(', ');
+  }
+
   LinkState state() {
     final projects = workspace.sidebarProjects;
     final listed = projects.toSet();
@@ -456,6 +509,40 @@ class WorkspaceBridge {
             workspace.listsInSidebar(thread))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final activity = desktop ? workspace.sidebarProjectActivity() : null;
+    final sessions = threads.take(maxSessions);
+    final order = <AgentThread, int>{};
+    final asides = <AgentThread, ({String parentId, int asideOrder})>{};
+    if (desktop) {
+      final byProject = <Project, List<AgentThread>>{};
+      for (final thread in sessions) {
+        if (!thread.pinned && workspace.isManuallyOrdered(thread.project)) {
+          (byProject[thread.project] ??= []).add(thread);
+        }
+      }
+      order.addAll({
+        for (final (index, thread)
+            in workspace
+                .inPinnedOrder(sessions.where((thread) => thread.pinned))
+                .indexed)
+          thread: index,
+        for (final entry in byProject.entries)
+          for (final (index, thread)
+              in workspace.inProjectOrder(entry.key, entry.value).indexed)
+            thread: index,
+      });
+      final listed = sessions.toSet();
+      for (final MapEntry(key: parent, value: children)
+          in workspace.asidesByParent.entries) {
+        if (!listed.contains(parent)) continue;
+        final parentId = idOf(parent);
+        var asideOrder = 0;
+        for (final child in children) {
+          if (!listed.contains(child) || identical(child, parent)) continue;
+          asides[child] = (parentId: parentId, asideOrder: asideOrder++);
+        }
+      }
+    }
     final l10n = workspace.l10n();
     return LinkState(
       device: device(),
@@ -468,12 +555,16 @@ class WorkspaceBridge {
             branch: branchOf?.call(project),
             icon: workspace.iconOf(project)?.toJson(),
             pinned: workspace.isPinnedProject(project),
+            lastActivity: activity?[project],
           ),
       ],
       sessions: [
-        for (final thread in threads.take(maxSessions))
+        for (final thread in sessions)
           SessionSummary(
             id: idOf(thread),
+            sidebarOrder: order[thread],
+            parentId: asides[thread]?.parentId,
+            asideOrder: asides[thread]?.asideOrder,
             alias: _aliasOf(thread),
             project: thread.project.path,
             title: thread.localizedTitle(l10n),
@@ -679,6 +770,7 @@ class WorkspaceBridge {
       try {
         thread = _thread(id);
       } on LinkRemoteException {
+        if (desktop) _follows.remove(id)?.dispose();
         continue;
       }
       if (!thread.isOpen || identical(thread.session, follow.session)) {
@@ -710,14 +802,21 @@ class WorkspaceBridge {
 
   /// Where the user writes to [thread] from, as its agent is told: the
   /// phone; for a bot, nothing (its prompt has it so already).
-  UserPlace? _from(AgentThread thread) =>
-      bots?.botAt(thread.project.path) == null ? UserPlace.phone : null;
+  UserPlace? _from(AgentThread thread) => desktop
+      ? UserPlace.computer
+      : bots?.botAt(thread.project.path) == null
+      ? UserPlace.phone
+      : null;
 
   /// Sends [params]' message ([LinkMethods.send]).
   Future<Object?> _send(Map<String, Object?> params) async {
     final text = (params['text'] as String? ?? '').trim();
-    if (text.isEmpty && _images(params['images']).isEmpty) return null;
-    final images = await _compacted(params['images']);
+    final pictures = _images(
+      params['images'],
+      numbered: desktop && params['imageRefs'] is List,
+    );
+    if (text.isEmpty && pictures.isEmpty) return null;
+    final images = await Future.wait(pictures.map(compactImage));
     final AgentThread thread;
     var notes = const <String>[];
     if (params['bot'] case final Object id) {
@@ -739,6 +838,12 @@ class WorkspaceBridge {
       );
     }
     final session = thread.session;
+    if (desktop && images.isNotEmpty && !session.acceptsImages) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'The agent does not accept images',
+      );
+    }
     if (!session.canSend) {
       throw const LinkRemoteException('busy', 'The agent is at work');
     }
@@ -749,6 +854,10 @@ class WorkspaceBridge {
       from: _from(thread),
       notes: notes,
       fromUser: true,
+      suggestReplies: switch (params['suggest']) {
+        final bool wanted when desktop => wanted,
+        _ => null,
+      },
     );
     return {'session': idOf(thread), 'turn': ?turnId};
   }
@@ -805,6 +914,11 @@ class WorkspaceBridge {
           historyWaitTimeout: historyWaitTimeout,
           hasPushToken: hasPushToken,
           attached: carryAttach,
+          desktop: desktop,
+          branchOf:
+              desktop && sessionBranchOf != null && thread.project.host == null
+              ? (workPath) => _sessionBranch(thread.project, workPath)
+              : null,
         )..setAway(_away);
         if (thread.session.needsPrepareForOpen) {
           follow.activate();
@@ -859,6 +973,16 @@ class WorkspaceBridge {
           _follows.remove(id)?.dispose();
         }
         return null;
+      case LinkMethods.markSeen when desktop:
+        final thread = _thread(params['session']);
+        final follow = _follows[idOf(thread)];
+        if (params['readToken'] case final String token
+            when follow != null &&
+                token == follow.readToken &&
+                identical(follow.session, thread.session)) {
+          workspace.markThreadSeen(thread);
+        }
+        return null;
       case LinkMethods.send:
         // Sent again (its answer lost on the way, the connection dropped):
         // answered as it was, not taken twice.
@@ -880,7 +1004,10 @@ class WorkspaceBridge {
       case LinkMethods.edit:
         final thread = _thread(params['session']);
         final requireIndex = _editTarget(thread, params);
-        final images = await _compacted(params['images']);
+        final images = await _compacted(
+          params['images'],
+          numbered: desktop && params['imageRefs'] is List,
+        );
         final index = requireIndex();
         final message = _message(thread, params, images);
         if (message.isEmpty) return null;
@@ -908,6 +1035,75 @@ class WorkspaceBridge {
       case LinkMethods.stop:
         _thread(params['session']).session.stop();
         return null;
+      case LinkMethods.chatMentions when desktop:
+        final from = _thread(params['session']);
+        final l10n = workspace.l10n();
+        return {
+          'sessions': [
+            for (final group in workspace.mentionable(from))
+              for (final thread in group.threads)
+                {
+                  'id': thread.id!,
+                  'title': thread.localizedTitle(l10n),
+                  'project': group.project.name,
+                },
+          ],
+          'stashes': [
+            if (StashStore.current case final store?)
+              for (final note in store.notes)
+                if (!note.isBlank && note.status != StashStatus.done)
+                  {'id': note.id, 'title': note.displayTitle},
+          ],
+        };
+      case LinkMethods.chatCommand when desktop:
+        final session = _thread(params['session']).session;
+        final command = params['command'];
+        if (!session.canSend ||
+            !session.commands.any((c) => c.name == command)) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Command unavailable',
+          );
+        }
+        switch (command) {
+          case 'goal':
+            if (params['condition'] case final String condition
+                when condition.trim().isNotEmpty &&
+                    condition.length <= GoalPanel.maxLength) {
+              session.setGoal(condition);
+            } else if (!params.containsKey('condition') &&
+                session.goal != null) {
+              session.clearGoal();
+            } else {
+              throw const LinkRemoteException('bad', 'Invalid goal');
+            }
+          case 'compact':
+            session.send(
+              const ComposerMessage(text: '/compact'),
+              fromUser: true,
+            );
+          default:
+            throw const LinkRemoteException(
+              LinkErrors.unsupported,
+              'Unknown command',
+            );
+        }
+        return null;
+      case LinkMethods.editQueued when desktop:
+        final thread = _thread(params['session']);
+        if (params case {'id': final String id, 'text': final String text}
+            when text.trim().isNotEmpty) {
+          final replaced = await thread.session.replaceQueuedText(
+            id,
+            text.trim(),
+            from: _from(thread),
+          );
+          if (replaced) return null;
+        }
+        throw const LinkRemoteException(
+          LinkErrors.notFound,
+          'No longer queued',
+        );
       case LinkMethods.cancelQueued:
         final session = _thread(params['session']).session;
         final id = params['id'];
@@ -958,6 +1154,12 @@ class WorkspaceBridge {
         if (answer == null) {
           throw const LinkRemoteException('bad', 'Not an answer');
         }
+        if (desktop && !_answers(pending, answer)) {
+          throw const LinkRemoteException(
+            'bad',
+            'Not an answer to this request',
+          );
+        }
         _follows[params['session']]?.activate();
         session.answer(answer);
         return null;
@@ -989,7 +1191,24 @@ class WorkspaceBridge {
           );
         }
         _follows[idOf(thread)]?.activate();
-        _choose(thread.session, kind, option);
+        final session = thread.session;
+        // Another computer picks for the model it shows, and is told when
+        // what it picked is gone.
+        if (desktop &&
+            (kind == 'effort' || kind == 'context') &&
+            (params['model'] is! String ||
+                params['model'] != session.models?.selected.id)) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'The selected model has changed',
+          );
+        }
+        if (!_choose(session, kind, option) && desktop) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'This option is no longer available',
+          );
+        }
         if (kind == 'model') {
           if (bot != null) {
             if (thread.session.models?.selected.id case final model?) {
@@ -1095,6 +1314,14 @@ class WorkspaceBridge {
           _project(params['project']),
           params['path'] as String? ?? '',
         );
+      case LinkMethods.filePreview when desktop:
+        return _filePreview(params);
+      case LinkMethods.sessionUsage ||
+              LinkMethods.gitStatus ||
+              LinkMethods.gitDiff ||
+              LinkMethods.desktopTaskOutput
+          when desktop:
+        return _desktopSidePanel(method, params);
       case LinkMethods.read:
         return _readFile(
           _filesProject(params),
@@ -1123,9 +1350,11 @@ class WorkspaceBridge {
           'items': [for (final item in await _extensions()) item.toJson()],
         };
       case LinkMethods.draft:
-        return {
-          'session': idOf(workspace.startAgent(_project(params['project']))),
-        };
+        final draft = workspace.startAgent(_project(params['project']));
+        if (desktop) {
+          (_desktopDrafts[draft] ??= {}).add(peer.remote);
+        }
+        return {'session': idOf(draft)};
       case LinkMethods.saveBot:
         final bots = _bots();
         final saved = bots.save(
@@ -1434,7 +1663,7 @@ class WorkspaceBridge {
     return null;
   }
 
-  /// What the phone sent ([LinkMethods.send], [LinkMethods.edit]) as the
+  /// What the client sent ([LinkMethods.send], [LinkMethods.edit]) as the
   /// composer would send it to [thread]: its files named by their paths as
   /// the agent finds them, its pictures numbered on from the
   /// conversation's and named in the text.
@@ -1443,7 +1672,17 @@ class WorkspaceBridge {
     Map<String, Object?> params,
     List<ImageAttachment> images,
   ) {
-    var text = (params['text'] as String? ?? '').trim();
+    // The host owns the final numbers: another client may have sent a
+    // picture while this draft was open. Resolve offsets before rewriting
+    // file mentions, since that can change the text's length.
+    var next = thread.session.lastImageNumber + 1;
+    final numbered = [for (final image in images) image.withNumber(next++)];
+    var text = _placeImages(
+      params['text'] as String? ?? '',
+      desktop ? params['imageRefs'] : null,
+      images,
+      numbered,
+    );
     final named = <String>[
       for (final mention in (params['mentions'] as List?) ?? const [])
         if (mention is String && mention.isNotEmpty) mention,
@@ -1474,17 +1713,69 @@ class WorkspaceBridge {
       );
       mentions.add(full);
     }
-    // Numbered on from the conversation's, as the composer numbers what
-    // is pasted, and named in the text as it names them.
-    var next = thread.session.lastImageNumber + 1;
-    final numbered = [for (final image in images) image.withNumber(next++)];
-    if (numbered.isNotEmpty) {
-      final references = [
-        for (final image in numbered) '[Image #${image.number}]',
-      ].join(' ');
-      text = text.isEmpty ? references : '$text\n$references';
+    // Resolve only explicit picks, on this machine. Neither a typed marker
+    // nor a same-numbered stash on the connecting computer supplies a body.
+    if (params['stashes'] case final List<Object?> ids when desktop) {
+      final store = StashStore.current;
+      final selected = ids.toSet();
+      final notes = [
+        for (final id in selected)
+          if (id is int && text.contains('[Stash #$id]'))
+            if (store?.byId(id) case final note?
+                when note.id == id &&
+                    !note.isBlank &&
+                    note.status != StashStatus.done)
+              stashReferenceOf(store!, note),
+      ];
+      if (notes.length != selected.length) {
+        throw const LinkRemoteException(
+          LinkErrors.notFound,
+          'Stash no longer available',
+        );
+      }
+      text += codeAppendix(notes);
     }
     return ComposerMessage(text: text, mentions: mentions, images: numbered);
+  }
+
+  static String _placeImages(
+    String text,
+    Object? refs,
+    List<ImageAttachment> draft,
+    List<ImageAttachment> numbered,
+  ) {
+    final numberOf = {
+      for (var i = 0; i < draft.length; i++)
+        ?draft[i].number: numbered[i].number!,
+    };
+    final used = <int>{};
+    final out = StringBuffer();
+    var start = 0;
+    if (refs is List) {
+      for (final ref in refs) {
+        if (ref case [final int offset, final int number]
+            when offset >= start && offset <= text.length) {
+          if (numberOf[number] case final numbered?) {
+            out
+              ..write(text.substring(start, offset))
+              ..write(imageReference(numbered));
+            used.add(numbered);
+            start = offset;
+          }
+        }
+      }
+    }
+    out.write(text.substring(start));
+    // Older clients only send attachments. Keep their references at the end.
+    final trailing = [
+      for (final image in numbered)
+        if (!used.contains(image.number)) imageReference(image.number!),
+    ];
+    final placed = out.toString().trim();
+    return [
+      if (placed.isNotEmpty) placed,
+      if (trailing.isNotEmpty) trailing.join(' '),
+    ].join('\n');
   }
 
   /// A picture of [project] the phone shows, as a reply names it. When the
@@ -1732,11 +2023,18 @@ class WorkspaceBridge {
     'image/webp',
   };
 
-  static List<ImageAttachment> _images(Object? json) => [
+  static List<ImageAttachment> _images(
+    Object? json, {
+    bool numbered = false,
+  }) => [
     for (final image in (json as List?) ?? const [])
       if (image case {'data': final String data, 'type': final String type}
           when _imageTypes.contains(type))
-        ?_image(data, type, image['name'] as String?),
+        if (_image(data, type, image['name'] as String?) case final decoded?)
+          switch (image['n']) {
+            final int n when numbered && n > 0 => decoded.withNumber(n),
+            _ => decoded,
+          },
   ];
 
   /// A bot's new picture, as [LinkMethods.saveBot] sends it; none for
@@ -1756,8 +2054,10 @@ class WorkspaceBridge {
 
   /// [json]'s pictures ([_images]), an opaque PNG (a phone's screenshot,
   /// which its picker keeps PNG) as JPEG ([compactImage]).
-  static Future<List<ImageAttachment>> _compacted(Object? json) =>
-      Future.wait(_images(json).map(compactImage));
+  static Future<List<ImageAttachment>> _compacted(
+    Object? json, {
+    bool numbered = false,
+  }) => Future.wait(_images(json, numbered: numbered).map(compactImage));
 
   static ImageAttachment? _image(String data, String type, String? name) {
     try {
@@ -2127,6 +2427,209 @@ class WorkspaceBridge {
     };
   }
 
+  Future<Map<String, Object?>> _desktopSidePanel(
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    final thread = _thread(params['session']);
+    final id = idOf(thread);
+    final project = thread.project;
+    final follow = _follows[id];
+    void checkFollow() {
+      if (_disposed ||
+          follow == null ||
+          !identical(_follows[id], follow) ||
+          !identical(thread.session, follow.session) ||
+          _thread(id).project != project) {
+        throw const LinkRemoteException(
+          LinkErrors.notFound,
+          'No agent followed',
+        );
+      }
+    }
+
+    checkFollow();
+    // Usage is stored on this desktop even for an offline SSH project.
+    if (method != LinkMethods.sessionUsage) {
+      await _reach(project);
+      checkFollow();
+    }
+    final result = switch ((method, params)) {
+      (LinkMethods.sessionUsage, _) => await _desktopUsage(
+        thread.session.sessionId,
+        params['offset'],
+      ),
+      (LinkMethods.gitStatus, _) => await linkedGitStatus(
+        workspace,
+        thread,
+        countOnly: params['countOnly'] == true,
+      ),
+      (
+        LinkMethods.gitDiff,
+        {
+          'repository': final String repository,
+          'path': final String path,
+          'group': final String group,
+        },
+      ) =>
+        await linkedGitDiff(
+          workspace,
+          thread,
+          repository: repository,
+          path: path,
+          group: group,
+          sensitive: isSensitiveExternalPath,
+        ),
+      (LinkMethods.desktopTaskOutput, {'task': final String task}) =>
+        await _desktopTaskOutput(thread, task, params['have']),
+      _ => throw const LinkRemoteException(LinkErrors.notFound, 'No such item'),
+    };
+    checkFollow();
+    return result;
+  }
+
+  /// The host resolves the ledger id from the followed session. Only send
+  /// statistics, never account details, prompts, errors or debug traces.
+  Future<Map<String, Object?>> _desktopUsage(String? id, Object? offset) async {
+    final ledger = UsageLedger.current;
+    final calls = id == null
+        ? const <UsageCall>[]
+        : ledger.shown(await ledger.ofSession(id));
+    final start = offset ?? 0;
+    if (start is! int || start < 0 || start > calls.length) {
+      throw const LinkRemoteException('bad', 'Invalid usage offset');
+    }
+    final rows = <Map<String, Object?>>[];
+    var left = LinkLimits.file;
+    for (final call in calls.skip(start)) {
+      final row = call.toJson()
+        ..removeWhere(
+          (key, _) => !const {
+            't',
+            'd',
+            'h',
+            'f',
+            'st',
+            'p',
+            'pr',
+            'm',
+            'um',
+            'ef',
+            'fa',
+            'tr',
+            'geo',
+            'sv',
+            's',
+            'c',
+            'aid',
+            'paid',
+            'at',
+            'pid',
+            'cp',
+            'i',
+            'o',
+            'cr',
+            'cw',
+            'cw1',
+            'rt',
+            'ut',
+            'usd',
+            'qc',
+            'ru',
+            'sr',
+            'cx',
+            'nm',
+            'nt',
+            'qb',
+            'ab',
+          }.contains(key),
+        );
+      if (call.error != null) row['er'] = '—';
+      if (row['cx'] case final Map<String, Object> context) {
+        context.remove('sh');
+        context.remove('rs');
+        context.remove('us');
+      }
+      left -= utf8.encode(jsonEncode(row)).length + 1;
+      if (left < 0) break;
+      rows.add(row);
+    }
+    return {'calls': rows, 'total': calls.length};
+  }
+
+  Future<Map<String, Object?>> _desktopTaskOutput(
+    AgentThread thread,
+    String id,
+    Object? have,
+  ) async {
+    final task = _task(thread.session, id);
+    if (task == null || task.kind != KernelTaskKind.command) {
+      throw const LinkRemoteException(LinkErrors.notFound, 'No command task');
+    }
+    final path = task.outputFile;
+    final (:text, :truncated) = path == null
+        ? (text: '', truncated: false)
+        : await desktopTaskTail(_filesOf(thread.project).files, path);
+    final revision = linkDigest([text, truncated]);
+    return {
+      'revision': revision,
+      if (have != revision) ...{'text': text, if (truncated) 'truncated': true},
+    };
+  }
+
+  Future<Map<String, Object?>> _filePreview(Map<String, Object?> params) async {
+    final thread = _thread(params['session']);
+    final id = idOf(thread);
+    final project = thread.project;
+    final follow = _follows[id];
+    void checkFollow() {
+      if (_disposed ||
+          follow == null ||
+          !identical(_follows[id], follow) ||
+          _thread(id).project != project) {
+        throw const LinkRemoteException(
+          LinkErrors.notFound,
+          'No agent followed',
+        );
+      }
+    }
+
+    checkFollow();
+    final path = params['path'];
+    if (path is! String || path.isEmpty) {
+      throw const LinkRemoteException(LinkErrors.notFound, 'No file');
+    }
+    await _reach(project);
+    checkFollow();
+    final (:files, :paths) = _filesOf(project);
+    // A multi-root workspace's own folder contains internal app data, not
+    // the folders shared by the user (even when that workspace is empty).
+    List<(String, String)> rootsOf() =>
+        workspace.multiRootAt(project.path)?.folders.isEmpty == true
+        ? const <(String, String)>[]
+        : _rootsOf(project);
+    final roots = rootsOf();
+    final result = await desktopFilePreview(
+      files: files,
+      paths: paths,
+      roots: roots,
+      path: path,
+      stat: params['stat'] == true,
+      encodeImage: _encodeBytesAsync,
+      sensitive: isSensitiveExternalPath,
+    );
+    checkFollow();
+    final currentRoots = rootsOf().toSet();
+    if (currentRoots.length != roots.length ||
+        !currentRoots.containsAll(roots)) {
+      throw const LinkRemoteException(
+        LinkErrors.notFound,
+        'Project folders changed',
+      );
+    }
+    return result;
+  }
+
   Future<Map<String, Object?>> _readFile(Project project, String path) async {
     await _reach(project);
     final (:files, :paths) = _filesOf(project);
@@ -2245,7 +2748,21 @@ class WorkspaceBridge {
     };
   }
 
-  static void _choose(ChatSession session, String kind, String id) {
+  /// Whether [answer] is one [request]'s card here could give: each question
+  /// picked for or all skipped, always allowed only where the agent offers it.
+  static bool _answers(InteractionRequest request, InteractionAnswer answer) =>
+      switch ((request, answer)) {
+        (QuestionRequest(:final questions), final QuestionAnswer answer) =>
+          answer.skipped || answer.picks.length == questions.length,
+        (
+          ApprovalRequest(:final alwaysAllowLabel),
+          ApprovalAnswer(:final decision),
+        ) =>
+          decision != ApprovalDecision.allowAlways || alwaysAllowLabel != null,
+        _ => false,
+      };
+
+  static bool _choose(ChatSession session, String kind, String id) {
     final KernelChoice? choice = switch (kind) {
       'model' => session.models,
       'mode' => session.modes,
@@ -2254,16 +2771,20 @@ class WorkspaceBridge {
     };
     if (choice != null) {
       final option = choice.options.where((o) => o.id == id).firstOrNull;
-      if (option != null) choice.onSelected(option);
-      return;
+      if (option == null) return false;
+      choice.onSelected(option);
+      return true;
     }
     final model = session.models?.selected.id;
-    if (model == null) return;
+    if (model == null) return false;
     for (final setting in session.modelSettings(model)) {
       if (setting.kind?.name != kind) continue;
       final option = setting.options.where((o) => o.id == id).firstOrNull;
-      if (option != null) setting.onSelected(option);
+      if (option == null) return false;
+      setting.onSelected(option);
+      return true;
     }
+    return false;
   }
 }
 
@@ -2283,6 +2804,8 @@ class _Follow {
     this.maxInFlight = 2,
     this.historyWaitTimeout = const Duration(seconds: 15),
     this.hasPushToken,
+    this.desktop = false,
+    this.branchOf,
     bool attached = false,
   }) {
     _attached = attached;
@@ -2300,6 +2823,16 @@ class _Follow {
   /// Milliseconds spent waiting for [ChatSession.loadingHistory] on open.
   int waitedHistoryMs = 0;
 
+  /// Followed by another computer ([WorkspaceBridge.desktop]).
+  final bool desktop;
+  final String? Function(String? workPath)? branchOf;
+
+  // A follow (including after a reload) has its own key, so receipts from
+  // an earlier follow cannot clear unread state even if its sequence matches.
+  late final _readKey = encodeKey(randomBytes(12));
+  String? get readToken =>
+      desktop ? '$_readKey:${session.lastTurnEndSeq}' : null;
+
   /// The same following, of [session] (its conversation read anew).
   _Follow over(ChatSession session) => _Follow(
     id: id,
@@ -2314,6 +2847,8 @@ class _Follow {
     maxInFlight: maxInFlight,
     historyWaitTimeout: historyWaitTimeout,
     hasPushToken: hasPushToken,
+    desktop: desktop,
+    branchOf: branchOf,
   );
 
   /// How many of the last items the phone follows at first, if it pages
@@ -2386,6 +2921,8 @@ class _Follow {
   /// and supply [_before] without `jsonDecode`.
   List<Map<String, Object?>> _sentEncoded = const [];
   List<Object?>? _restSent;
+  List<KernelCommand>? _commandSource;
+  List<LinkCommand> _commands = const [];
   Timer? _timer;
   int _seq = 0;
   int _acked = 0;
@@ -2513,12 +3050,49 @@ class _Follow {
   void _listen() {
     if (_listening || _disposed) return;
     _listening = true;
-    session.addListener(_changed);
+    session.addListener(_sessionChanged);
     if (quota case final quota?) {
       quota.changes.addListener(_changed);
+      _quotaModel = session.selected(KernelChoiceKind.model);
       // Not known, or old: nothing on the desktop may be asking now.
       unawaited(quota.refresh(session, force: false).catchError((_) {}));
     }
+    if (branchOf case final read?) {
+      final workPath = _workPath = AgentWorkPath(session);
+      _branch = read(workPath.path ?? session.root);
+      workPath.addListener(_refreshBranch);
+      // A checkout in another window or terminal does not change the chat.
+      _branchPoll = Timer.periodic(
+        const Duration(seconds: 3),
+        (_) => _refreshBranch(),
+      );
+    }
+  }
+
+  AgentWorkPath? _workPath;
+  Timer? _branchPoll;
+  String? _branch;
+
+  void _refreshBranch() {
+    final branch = branchOf?.call(_workPath?.path ?? session.root);
+    if (branch == _branch) return;
+    _branch = branch;
+    _changed();
+  }
+
+  String? _quotaModel;
+
+  void _sessionChanged() {
+    // Another computer shows the quota of the model in effect, picked here
+    // or there.
+    if (desktop) {
+      final model = session.selected(KernelChoiceKind.model);
+      if (quota case final quota? when _quotaModel != model) {
+        _quotaModel = model;
+        unawaited(quota.refresh(session, force: false).catchError((_) {}));
+      }
+    }
+    _changed();
   }
 
   /// Follows [session]: all of it at first, or the last of it with a
@@ -2934,6 +3508,9 @@ class _Follow {
               {'id': id, 'item': _encode(item), if (item.held) 'held': true},
           ]
         : null;
+    final token = readToken;
+    final acceptsImages = desktop ? session.acceptsImages : null;
+    final commands = _sessionCommands();
     final rest = <Object?>[
       earlier,
       goal,
@@ -2945,6 +3522,10 @@ class _Follow {
       [for (final task in tasks) task.toJson()],
       quota,
       queued,
+      token,
+      acceptsImages,
+      _branch,
+      commands,
     ];
     if (!full &&
         start == count &&
@@ -2978,7 +3559,31 @@ class _Follow {
       context: context,
       quota: quota,
       queued: queued,
+      readToken: token,
+      acceptsImages: acceptsImages,
+      branch: _branch,
+      commands: commands,
     );
+  }
+
+  /// The session agent's slash commands, for a desktop to complete; null
+  /// for a phone. Only their names, descriptions and argument hints go.
+  List<LinkCommand>? _sessionCommands() {
+    if (!desktop) return null;
+    final source = session.commands;
+    if (!identical(source, _commandSource)) {
+      _commandSource = source;
+      _commands = List.unmodifiable([
+        for (final command in source)
+          if (command.name.isNotEmpty)
+            LinkCommand(
+              name: command.name,
+              description: command.description,
+              argumentHint: command.argumentHint,
+            ),
+      ]);
+    }
+    return _commands;
   }
 
   /// [usage] as the phone reads it (see [LinkSessionUpdate.context]).
@@ -3096,19 +3701,26 @@ class _Follow {
   }
 
   List<LinkChoice> _choices() {
-    LinkChoice? of(String kind, KernelChoice? choice) => switch (choice) {
-      final choice? => LinkChoice(
-        kind: kind,
-        selected: choice.selected.id,
-        options: [for (final option in choice.options) _option(option)],
-      ),
-      null => null,
-    };
+    LinkChoice? of(String kind, KernelChoice? choice, {String? kernel}) =>
+        switch (choice) {
+          final choice? => LinkChoice(
+            kind: kind,
+            selected: choice.selected.id,
+            options: [for (final option in choice.options) _option(option)],
+            kernel: kernel,
+          ),
+          null => null,
+        };
     final model = session.models;
     return [
       ?of('model', model),
       ?of('mode', session.modes),
-      ?of('permission', session.permissions),
+      // Named so another computer can say its options in its own words.
+      ?of(
+        'permission',
+        session.permissions,
+        kernel: desktop ? session.kernel.id : null,
+      ),
       if (model != null)
         for (final setting in session.modelSettings(model.selected.id))
           if (setting.kind case final kind?)
@@ -3136,9 +3748,11 @@ class _Follow {
     if (_historyWaiter case final waiter? when !waiter.isCompleted) {
       waiter.complete();
     }
+    _branchPoll?.cancel();
+    _workPath?.dispose();
     if (_listening) {
       _listening = false;
-      session.removeListener(_changed);
+      session.removeListener(_sessionChanged);
       quota?.changes.removeListener(_changed);
     }
     if (_attached) {
