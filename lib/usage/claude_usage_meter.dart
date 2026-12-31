@@ -23,7 +23,7 @@ typedef ClaudeQuotaReading = ({
 /// the CLI's running totals (`modelUsage`) have past those seen is theirs.
 /// Calls the CLI makes beside the conversation (a title, a check) are not
 /// printed: what else its totals have past those seen (input with it) is
-/// kept as one auxiliary call.
+/// kept as one auxiliary call a model, a compaction's among them.
 ///
 /// The main agent's calls are told what filled their context by [makeup]
 /// (the CLI's count at the turn's end), the conversation's share of it
@@ -122,9 +122,9 @@ class ClaudeUsageMeter {
   /// The subagents started (the Agent tool's calls), by the call's id.
   final Map<String, ({String? type, String? task})> _agents = {};
 
-  /// Of each kind, what the calls kept came to: what the CLI's totals have
-  /// past it is its own calls'.
-  final _Tokens _seen = _Tokens();
+  /// By model, what the calls kept came to: what the CLI's totals have past
+  /// it is its own calls'.
+  final Map<String, _Tokens> _seen = {};
 
   /// The main agent is to ask: a prompt sent.
   void requested() {
@@ -493,7 +493,7 @@ class ClaudeUsageMeter {
     if (_kept.length > 64) _kept.removeAt(0);
     final tokens = call.usage;
     if (tokens.total == 0) return;
-    _seen.add(tokens);
+    (_seen[_clean(call.model ?? '')] ??= _Tokens()).add(tokens);
     final compacted = call.parent == null && _compacted;
     if (call.parent == null) _compacted = false;
     if (call.streamed) {
@@ -653,32 +653,26 @@ class ClaudeUsageMeter {
   }
 
   /// The CLI's running totals ([usage], by model) past the calls seen: its
-  /// own, kept as one call. Compared as a whole, not by model, so a model
-  /// named otherwise there than in its messages is not counted twice; put
-  /// down to its Haiku where it used one, else its most used model.
+  /// own, kept as one call a model (a title is its Haiku's, a compaction the
+  /// conversation's model's). A model named otherwise there than in its
+  /// messages is taken for the most used one, so it is not counted twice.
   /// Totals that fell (a `/clear`) are taken as they are.
   void _reconcile(Map<String, Object?> usage) {
     if (usage.isEmpty) return _keepHeld();
-    final total = _Tokens();
-    String? most;
-    var mostTokens = 0;
+    final totals = <String, _Tokens>{};
     for (final MapEntry(:key, :value) in usage.entries) {
-      final tokens = _Tokens.ofTotals(_map(value));
-      total.add(tokens);
-      if (tokens.total > mostTokens) {
-        most = key;
-        mostTokens = tokens.total;
-      }
+      (totals[_clean(key)] ??= _Tokens()).add(_Tokens.ofTotals(_map(value)));
     }
-    final past = total.minus(_seen);
-    if (past == null) {
-      _seen
-        ..clear()
-        ..add(total);
-      _keepHeld();
-      return;
-    }
-    _seen.add(past);
+    final total = _Tokens.sum(totals.values);
+    final past = total.minus(_Tokens.sum(_seen.values));
+    final most = totals.entries
+        .reduce((a, b) => b.value.total > a.value.total ? b : a)
+        .key;
+    final byModel = _pastByModel(totals, most);
+    _seen
+      ..clear()
+      ..addAll(totals);
+    if (past == null) return _keepHeld();
     // Output alone, no request's input with it: the output of the calls
     // seen only whole, not told in full.
     if (past.input == 0 &&
@@ -689,7 +683,30 @@ class ClaudeUsageMeter {
       return;
     }
     _keepHeld();
-    if (past.total == 0) return;
+    // Not told apart by model: all of it the most used one's.
+    for (final MapEntry(:key, :value) in (byModel ?? {most: past}).entries) {
+      if (value.total > 0) _keepOwn(key, value);
+    }
+  }
+
+  /// What [totals] have past the calls seen, by model, those of a model not
+  /// among them taken for [most]'s; null when one has less than was seen.
+  Map<String, _Tokens>? _pastByModel(Map<String, _Tokens> totals, String most) {
+    final seen = <String, _Tokens>{};
+    for (final MapEntry(:key, :value) in _seen.entries) {
+      (seen[totals.containsKey(key) ? key : most] ??= _Tokens()).add(value);
+    }
+    final past = <String, _Tokens>{};
+    for (final MapEntry(:key, :value) in totals.entries) {
+      final own = value.minus(seen[key] ?? _Tokens());
+      if (own == null) return null;
+      past[key] = own;
+    }
+    return past;
+  }
+
+  /// Keeps the CLI's own calls to [model], [tokens] together, as one.
+  void _keepOwn(String model, _Tokens tokens) {
     final now = _clock();
     final currentSession = session();
     record(
@@ -701,27 +718,19 @@ class ClaudeUsageMeter {
           provider: provider,
           providerName: providerName,
           protocol: 'anthropic',
-          model: _clean(_auxiliaryModel(usage) ?? most ?? _model ?? ''),
+          model: model,
           session: currentSession,
           parentSessionId: parentSessionId,
           workerId: effectiveWorkerIdFor(currentSession),
           workerName: workerName,
           requestClass: UsageClass.auxiliary,
-          input: past.input,
-          output: past.output,
-          cacheRead: past.cacheRead,
-          cacheWrite: past.cacheWrite,
+          input: tokens.input,
+          output: tokens.output,
+          cacheRead: tokens.cacheRead,
+          cacheWrite: tokens.cacheWrite,
         ),
       ),
     );
-  }
-
-  /// A Haiku among [usage]'s models: the CLI's own calls are its.
-  static String? _auxiliaryModel(Map<String, Object?> usage) {
-    for (final model in usage.keys) {
-      if (model.contains('haiku')) return model;
-    }
-    return null;
   }
 
   UsageCall _stamp(UsageCall call) => switch (quota?.call()) {
@@ -885,7 +894,11 @@ class _Tokens {
     cacheWrite += other.cacheWrite;
   }
 
-  void clear() => input = output = cacheRead = cacheWrite = 0;
+  static _Tokens sum(Iterable<_Tokens> all) {
+    final sum = _Tokens();
+    all.forEach(sum.add);
+    return sum;
+  }
 
   /// What this has past [other], each kind; null when any is less (the
   /// totals started over).

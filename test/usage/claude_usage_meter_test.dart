@@ -278,6 +278,74 @@ void main() {
     expect(kept.last.input, 50);
   });
 
+  test("a compaction's tokens put down to the conversation's model, a "
+      "title's to the Haiku that wrote it", () {
+    meter.receive(
+      assistant('msg_1', {
+        'input_tokens': 2,
+        'output_tokens': 573,
+        'cache_read_input_tokens': 557529,
+        'cache_creation_input_tokens': 3211,
+      }),
+    );
+    Map<String, Object?> result(Map<String, Object?> opus) => {
+      'type': 'result',
+      'modelUsage': {
+        'claude-haiku-5-5-20251001': {'inputTokens': 400, 'outputTokens': 12},
+        'claude-opus-5-5[1m]': opus,
+      },
+    };
+    meter.receive(
+      result({
+        'inputTokens': 2,
+        'outputTokens': 573,
+        'cacheReadInputTokens': 557529,
+        'cacheCreationInputTokens': 3211,
+      }),
+    );
+    expect(kept.map((c) => c.model), ['claude-opus-5-5', 'claude-haiku-5-5']);
+    expect((kept.last.input, kept.last.output), (400, 12));
+    // `/compact`: its call is not printed, only in the totals.
+    meter
+      ..receive({'type': 'system', 'subtype': 'compact_boundary'})
+      ..receive(
+        result({
+          'inputTokens': 1735,
+          'outputTokens': 6343,
+          'cacheReadInputTokens': 1118269,
+          'cacheCreationInputTokens': 3211,
+        }),
+      );
+    expect(kept, hasLength(3));
+    final own = kept.last;
+    expect(own.requestClass, UsageClass.auxiliary);
+    expect(own.model, 'claude-opus-5-5');
+    expect((own.input, own.output), (1733, 5770));
+    expect((own.cacheRead, own.cacheWrite), (560740, 0));
+  });
+
+  test("the CLI's own calls to two models in one turn kept apart; a model "
+      'named otherwise in its messages not counted twice', () {
+    meter
+      ..receive(
+        assistant('msg_1', {
+          'input_tokens': 100,
+          'output_tokens': 10,
+        }, model: 'us.anthropic.claude-opus-5-5-v1:0'),
+      )
+      ..receive({
+        'type': 'result',
+        'modelUsage': {
+          'claude-haiku-5-5': {'inputTokens': 50, 'outputTokens': 5},
+          'opus': {'inputTokens': 900, 'outputTokens': 70},
+        },
+      });
+    expect(
+      [for (final c in kept.skip(1)) (c.model, c.input, c.output)],
+      [('claude-haiku-5-5', 50, 5), ('opus', 800, 60)],
+    );
+  });
+
   test('the main agent\'s request shown while under way: asked, then '
       'streaming; none once it is kept or the turn is over', () {
     final shown = <Object, UsageCall Function()>{};
