@@ -17647,6 +17647,11 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String desktopLinkProjectActionError(String project, String name) {
+    return 'Unable to change “$project” on $name.';
+  }
+
+  @override
   String desktopLinkDeletePrompt(String title, String name) {
     return 'Delete “$title” on $name?';
   }

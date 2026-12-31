@@ -291,6 +291,13 @@ class DesktopLink extends ChangeNotifier {
     null => false,
   };
 
+  /// Whether the host [id] lets its projects be renamed, pinned, given an
+  /// icon, archived or taken off its list from here.
+  bool supportsProjectMenuOn(String id) => switch (_connections[id]) {
+    final link? => link.connected && link.projectMenu,
+    null => false,
+  };
+
   /// Whether the host [id] can copy its conversations.
   bool supportsForkOn(String id) => switch (_connections[id]) {
     final link? => link.connected && link.conversationActions,
@@ -742,6 +749,7 @@ class DesktopLink extends ChangeNotifier {
       ..conversationActions = hello['conversationActions'] == true
       ..sessionMenu = hello['sessionMenu'] == true
       ..orchestratorBoard = hello['orchestratorBoard'] == true
+      ..projectMenu = hello['projectMenu'] == true
       ..attempt = 0
       ..error = null
       ..events = peer.events.listen((event) => _event(link, peer, event));
@@ -1635,6 +1643,49 @@ class DesktopLink extends ChangeNotifier {
     throw const LinkClosedException('No conversation returned');
   }
 
+  /// Calls the host [hostId]'s project [project] (its id) [name]; after its
+  /// folder again when empty.
+  Future<void> renameProject(String hostId, String project, String name) =>
+      _projectAction(hostId, LinkMethods.renameProject, project, {
+        'name': name,
+      });
+
+  /// Pins it on the host, or unpins it.
+  Future<void> pinProject(String hostId, String project, bool pinned) =>
+      _projectAction(hostId, LinkMethods.pinProject, project, {
+        'pinned': pinned,
+      });
+
+  /// Gives it [icon] (a [ProjectInfo.icon]), or its folder back.
+  Future<void> setProjectIcon(
+    String hostId,
+    String project,
+    Map<String, Object?>? icon,
+  ) => _projectAction(hostId, LinkMethods.setProjectIcon, project, {
+    'icon': ?icon,
+  });
+
+  /// Archives its conversations on the host, where it goes off the list
+  /// with them.
+  Future<void> archiveProject(String hostId, String project) =>
+      _projectAction(hostId, LinkMethods.archiveProject, project);
+
+  /// Takes it off the host's list, or puts it back.
+  Future<void> hideProject(String hostId, String project, bool hidden) =>
+      _projectAction(hostId, LinkMethods.hideProject, project, {
+        'hidden': hidden,
+      });
+
+  Future<void> _projectAction(
+    String hostId,
+    String method,
+    String project, [
+    Map<String, Object?> params = const {},
+  ]) => _sessionAction(hostId, method, {
+    'project': project,
+    ...params,
+  }, offered: (link) => link.projectMenu);
+
   Future<Object?> _sessionAction(
     String hostId,
     String method,
@@ -1748,6 +1799,7 @@ class _DesktopConnection {
   bool conversationActions = false;
   bool sessionMenu = false;
   bool orchestratorBoard = false;
+  bool projectMenu = false;
   LinkedSessionTools? sessionTools;
 
   /// [DesktopLink.projectFilesOf], by project: each over the [peer] it was

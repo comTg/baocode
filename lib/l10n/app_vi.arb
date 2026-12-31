@@ -4751,6 +4751,7 @@
   "desktopLinkUploadError": "Unable to send this file to the connected computer.",
   "desktopLinkAllowAlways": "Always allow",
   "desktopLinkSessionActionError": "Unable to change this conversation on {name}.",
+  "desktopLinkProjectActionError": "Unable to change “{project}” on {name}.",
   "desktopLinkDeletePrompt": "Delete “{title}” on {name}?",
   "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here.",
   "desktopLinkSessionsActionError": "Không thể thay đổi {failed} trong số {total} cuộc trò chuyện trên {name}.",

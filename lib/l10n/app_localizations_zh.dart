@@ -16599,6 +16599,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String desktopLinkProjectActionError(String project, String name) {
+    return '无法在 $name 上修改「$project」。';
+  }
+
+  @override
   String desktopLinkDeletePrompt(String title, String name) {
     return '删除 $name 上的「$title」？';
   }

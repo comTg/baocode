@@ -2156,6 +2156,7 @@ class LinkHost extends ChangeNotifier {
     'conversationActions': true,
     'sessionMenu': true,
     'orchestratorBoard': true,
+    'projectMenu': true,
     'device': _deviceInfo().toJson(),
   };
 
@@ -2253,6 +2254,12 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.pin:
       case LinkMethods.archive:
       case LinkMethods.delete:
+      // And a listed project's.
+      case LinkMethods.pinProject:
+      case LinkMethods.hideProject:
+      case LinkMethods.renameProject:
+      case LinkMethods.setProjectIcon:
+      case LinkMethods.archiveProject:
         return bridge.handle(method, params);
       case LinkMethods.edit:
         return bridge.handle(method, {

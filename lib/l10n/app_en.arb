@@ -12440,6 +12440,17 @@
       }
     }
   },
+  "desktopLinkProjectActionError": "Unable to change “{project}” on {name}.",
+  "@desktopLinkProjectActionError": {
+    "placeholders": {
+      "project": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "desktopLinkDeletePrompt": "Delete “{title}” on {name}?",
   "@desktopLinkDeletePrompt": {
     "placeholders": {

@@ -28,7 +28,9 @@ abstract final class LinkMethods {
   /// `"conversationActions": true` offers [aside], [fork], [retry], [rewind]
   /// and [mcp], and `fast` to [choose]. `"sessionMenu": true` offers [tag],
   /// [createTag] and [summarizeTitle]. `"orchestratorBoard": true` offers
-  /// [watchBoard], [unwatchBoard] and [boardControl].
+  /// [watchBoard], [unwatchBoard] and [boardControl]. `"projectMenu": true`
+  /// offers [pinProject], [hideProject], [renameProject], [setProjectIcon]
+  /// and [archiveProject].
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
@@ -237,9 +239,22 @@ abstract final class LinkMethods {
   /// Delete.
   static const delete = 'delete';
 
-  /// `{"project"}`: off the list, as the desktop's Remove from list: its
-  /// folder and its agents stay.
+  /// `{"project", "hidden"?}`: off the list, as the desktop's Remove from
+  /// list: its folder and its agents stay. With `hidden` false (desktop
+  /// `projectMenu`), back on it.
   static const hideProject = 'hideProject';
+
+  /// Desktop `projectMenu`. `{"project", "name"}`: what the desktop calls
+  /// it; its folder's name again when empty.
+  static const renameProject = 'renameProject';
+
+  /// Desktop `projectMenu`. `{"project", "icon"?}`: a [ProjectInfo.icon],
+  /// not a picture (each desktop has its own); its folder again with none.
+  static const setProjectIcon = 'setProjectIcon';
+
+  /// Desktop `projectMenu`. `{"project"}`: archives its agents, as the
+  /// desktop's Archive All: it goes off the list with them.
+  static const archiveProject = 'archiveProject';
 
   /// `{"session", "paths"?}`: keeps the changes to those files (all of
   /// them, with no paths), as the desktop's Keep.

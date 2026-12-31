@@ -16,6 +16,9 @@ class _LinkedProject {
 
   String get groupId => 'linkedDesktop:${host.id}:${info.id}';
 
+  /// Its icon's slot, which the picker floats under.
+  Object get iconSlot => (#linkedIcon, groupId);
+
   /// Among other computers' projects: which one's it is too.
   String get label => '${info.name} · ${host.name}';
 
@@ -808,6 +811,164 @@ extension _LinkedMenu on _SidebarState {
         await widget.linkedDesktop!.forkSessionOn(host.id, session.id);
         if (mounted) widget.onOpened?.call();
       });
+}
+
+/// What a linked computer's project's menu does, on that computer.
+extension _LinkedProjectMenu on _SidebarState {
+  /// As this computer's projects have it, less what is of its own disk: none
+  /// of what its computer takes none of.
+  List<SidebarMenuItem> _linkedProjectMenu(_LinkedProject project) {
+    final link = widget.linkedDesktop!;
+    final host = project.host.id;
+    final info = project.info;
+    final l10n = context.l10n;
+    final offered = link.supportsProjectMenuOn(host);
+    final pinned = info.pinned ?? false;
+    return [
+      if (_newChatOn(project) case final create?)
+        SidebarMenuItem(
+          l10n.sidebarNewAgentHere,
+          icon: Icons.add_rounded,
+          onSelected: create,
+        ),
+      if (offered) ...[
+        SidebarMenuItem(
+          l10n.commonRename,
+          icon: Icons.edit_outlined,
+          onSelected: () => unawaited(_renameLinkedProject(project)),
+        ),
+        SidebarMenuItem(
+          pinned ? l10n.sidebarUnpin : l10n.sidebarPin,
+          icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
+          onSelected: () => unawaited(
+            _runLinkedProject(
+              project,
+              () => link.pinProject(host, info.id, !pinned),
+            ),
+          ),
+        ),
+        SidebarMenuItem(
+          l10n.sidebarChangeIcon,
+          icon: Icons.emoji_emotions_outlined,
+          onSelected: () => _openLinkedIconPicker(project),
+        ),
+      ],
+      SidebarMenuItem(
+        l10n.workspaceCopyPath,
+        icon: Icons.content_copy_rounded,
+        onSelected: () =>
+            unawaited(Clipboard.setData(ClipboardData(text: info.path))),
+      ),
+      if (offered) ...[
+        SidebarMenuItem(
+          l10n.sidebarArchiveAll,
+          icon: Icons.inventory_2_outlined,
+          onSelected: () => unawaited(
+            _runLinkedProject(
+              project,
+              () => link.archiveProject(host, info.id),
+            ),
+          ),
+        ),
+        SidebarMenuItem(
+          l10n.sidebarRemoveFromList,
+          icon: Icons.visibility_off_outlined,
+          onSelected: () => unawaited(_hideLinkedProject(project)),
+        ),
+      ],
+    ];
+  }
+
+  /// Whether its computer did [action]; told when it could not.
+  Future<bool> _runLinkedProject(
+    _LinkedProject project,
+    Future<void> Function() action,
+  ) async {
+    try {
+      await action();
+      return true;
+    } on Object {
+      // Told below.
+    }
+    if (!mounted) return false;
+    final l10n = context.l10n;
+    await showIdeDialog(
+      context,
+      message: l10n.desktopLinkProjectActionError(
+        project.info.name,
+        project.host.name,
+      ),
+      buttons: const [],
+      cancel: l10n.commonOk,
+      type: IdeDialogType.error,
+    );
+    return false;
+  }
+
+  Future<void> _renameLinkedProject(_LinkedProject project) async {
+    final l10n = context.l10n;
+    final info = project.info;
+    final result = await showIdeInputDialog(
+      context,
+      message: l10n.commonRename,
+      buttons: [l10n.commonRename],
+      inputs: [IdeDialogInput(value: info.name)],
+      type: IdeDialogType.question,
+    );
+    final name = result?.button == 0 ? result!.values.first.trim() : '';
+    if (name.isEmpty || name == info.name || !mounted) return;
+    await _runLinkedProject(
+      project,
+      () => widget.linkedDesktop!.renameProject(project.host.id, info.id, name),
+    );
+  }
+
+  /// Off its computer's list at once, and back on it by Undo.
+  Future<void> _hideLinkedProject(_LinkedProject project) async {
+    final link = widget.linkedDesktop!;
+    Future<bool> hide(bool hidden) => _runLinkedProject(
+      project,
+      () => link.hideProject(project.host.id, project.info.id, hidden),
+    );
+    if (!await hide(true) || !mounted) return;
+    showUndoToast(
+      context,
+      context.l10n.sidebarProjectRemoved(project.info.name),
+      onUndo: () => unawaited(hide(false)),
+      shown: Workspace.deleteDelay,
+    );
+  }
+
+  /// As [_SidebarState._openIconPicker], without the pictures: they are in
+  /// this computer's library.
+  void _openLinkedIconPicker(_LinkedProject project) {
+    final box = _box(project.iconSlot) ?? _box(project.groupId);
+    if (box == null) return;
+    final link = widget.linkedDesktop!;
+    final id = project.info.id;
+    ProjectIconPicker.toggleFor(
+      context,
+      workspace: _workspace,
+      target: IconPickerTarget(
+        icon: () => ProjectIcon.fromJson(
+          _linkedStateOf(project.host)?.projects
+              .where((one) => one.id == id)
+              .firstOrNull
+              ?.icon,
+        ),
+        setIcon: (icon) => unawaited(
+          _runLinkedProject(
+            project,
+            () => link.setProjectIcon(project.host.id, id, icon?.toJson()),
+          ),
+        ),
+        changes: link,
+        pictures: false,
+      ),
+      of: project.iconSlot,
+      anchor: box.localToGlobal(Offset.zero) & box.size,
+    );
+  }
 }
 
 /// Conversations of [host]'s, as the tag picker tags them.

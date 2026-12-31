@@ -3626,6 +3626,8 @@ class _SidebarState extends State<Sidebar>
       // delete them all.
       menu: project != null
           ? () => _projectItems(project)
+          : linked != null
+          ? () => _linkedProjectMenu(linked)
           : group.archivedOf != null
           ? () => _archivedItems(context.l10n, project: group.archivedOf)
           : null,
@@ -3664,7 +3666,11 @@ class _SidebarState extends State<Sidebar>
               ),
             )
           : linked != null
-          ? _linkedProjectIcon(linked.info, _workspace)
+          ? _Slot(
+              slot: linked.iconSlot,
+              slots: _slots,
+              child: _linkedProjectIcon(linked.info, _workspace),
+            )
           : project == null
           ? null
           : _Slot(

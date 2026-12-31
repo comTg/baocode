@@ -30,6 +30,7 @@ import '../chat/panels/goal_panel.dart' show GoalPanel;
 import '../chat/rewind_files_setting.dart';
 import '../customize/customization_store.dart';
 import '../customize/customizations.dart';
+import '../icons/project_icon.dart';
 import '../ide/file_service.dart';
 import '../images/picture_bytes.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
@@ -66,6 +67,7 @@ part 'bridge/attention.dart';
 part 'bridge/conversation_actions.dart';
 part 'bridge/message_actions.dart';
 part 'bridge/orchestrator_board.dart';
+part 'bridge/project_menu.dart';
 part 'bridge/session_menu.dart';
 
 /// A project's files, on its host, and how it spells their paths.
@@ -1852,8 +1854,13 @@ class WorkspaceBridge {
         workspace.delete(_thread(params['session']));
         return null;
       case LinkMethods.hideProject:
-        workspace.hideProject(_project(params['project']));
+        _hideProject(params);
         return null;
+      case LinkMethods.renameProject ||
+              LinkMethods.setProjectIcon ||
+              LinkMethods.archiveProject
+          when desktop:
+        return _projectAction(method, params);
       case LinkMethods.keep:
         final session = _thread(params['session']).session;
         await session.ensureReview();

@@ -28620,6 +28620,12 @@ abstract class AppLocalizations {
   /// **'Unable to change this conversation on {name}.'**
   String desktopLinkSessionActionError(String name);
 
+  /// No description provided for @desktopLinkProjectActionError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to change “{project}” on {name}.'**
+  String desktopLinkProjectActionError(String project, String name);
+
   /// No description provided for @desktopLinkDeletePrompt.
   ///
   /// In en, this message translates to:

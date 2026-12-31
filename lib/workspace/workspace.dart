@@ -2570,6 +2570,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  /// Puts [project] back on the sidebar ([hideProject]).
+  void showProject(Project project) {
+    _unhide(project.path);
+    notifyListeners();
+  }
+
   void _unhide(String path) {
     if (_hiddenProjects.remove(path) != null) _save();
     _listUnlisted(path);

@@ -41,6 +41,7 @@ class IconPickerTarget {
     this.changes,
     this.site,
     this.brands = false,
+    this.pictures = true,
     this.folder,
   });
 
@@ -68,6 +69,10 @@ class IconPickerTarget {
 
   /// Offers the logos of models' makers ([BrandLogos]), first.
   final bool brands;
+
+  /// Takes pictures of this computer's [IconLibrary]; not another
+  /// computer's project, which has none of them.
+  final bool pictures;
 
   /// Its folder on this machine, whose pictures may be its icon; null for
   /// an upstream of models, or a remote project.
@@ -377,7 +382,7 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
     if (current case final CodiconIcon icon) {
       _tab = IconPickerTab.icons;
       _color = icon.color;
-    } else if (current is LibraryIcon) {
+    } else if (current is LibraryIcon && _target.pictures) {
       _tab = IconPickerTab.custom;
     } else if (_target.brands && current is! EmojiIcon) {
       _tab = IconPickerTab.brands;
@@ -757,22 +762,24 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
 
   /// ⌘V: the clipboard's image, or image files; text goes in the search.
   Future<void> _paste() async {
-    final images = await ProjectIconPicker.pasteboardImages();
-    if (images.isNotEmpty) {
-      return _upload([
-        for (final image in images)
-          () => _library.add(image.bytes, name: image.name ?? ''),
-      ]);
-    }
-    final files = await ProjectIconPicker.pasteboardFiles();
-    final pictures = [
-      for (final file in files)
-        if (!file.directory) file,
-    ];
-    if (pictures.isNotEmpty) {
-      return _upload([
-        for (final file in pictures) () => _library.addFile(file.path),
-      ]);
+    if (_target.pictures) {
+      final images = await ProjectIconPicker.pasteboardImages();
+      if (images.isNotEmpty) {
+        return _upload([
+          for (final image in images)
+            () => _library.add(image.bytes, name: image.name ?? ''),
+        ]);
+      }
+      final files = await ProjectIconPicker.pasteboardFiles();
+      final pictures = [
+        for (final file in files)
+          if (!file.directory) file,
+      ];
+      if (pictures.isNotEmpty) {
+        return _upload([
+          for (final file in pictures) () => _library.addFile(file.path),
+        ]);
+      }
     }
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
     if (text == null || text.isEmpty || !mounted) return;
@@ -785,7 +792,7 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
 
   @override
   void fileDragOver(Offset position, List<ComposerFile> files) {
-    if (!_dropping) setState(() => _dropping = true);
+    if (!_dropping && _target.pictures) setState(() => _dropping = true);
   }
 
   @override
@@ -795,6 +802,7 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
 
   @override
   void fileDrop(Offset position, List<ComposerFile> files) {
+    if (!_target.pictures) return;
     setState(() => _dropping = false);
     unawaited(
       _upload([
@@ -1003,7 +1011,8 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
                   tab(IconPickerTab.icons, l10n.iconPickerIcons),
                   if (_target.brands)
                     tab(IconPickerTab.brands, l10n.iconPickerBrands),
-                  tab(IconPickerTab.custom, l10n.iconPickerCustom),
+                  if (_target.pictures)
+                    tab(IconPickerTab.custom, l10n.iconPickerCustom),
                 ],
               ),
             ),

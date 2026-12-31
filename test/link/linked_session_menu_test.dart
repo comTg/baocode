@@ -7,6 +7,8 @@ import 'package:baocode/ide/ide_spinning.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/icons/project_icon.dart';
+import 'package:baocode/icons/project_icon_picker.dart';
 import 'package:baocode/link/desktop_link.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/sidebar/sidebar.dart';
@@ -119,6 +121,7 @@ Widget _sidebar(Workspace workspace, DesktopLink link) => MaterialApp(
           builder: (context, _) => Sidebar(
             workspace: workspace,
             linkedDesktop: link,
+            onNewLinkedChat: (_) {},
             onCollapse: () {},
           ),
         ),
@@ -132,6 +135,7 @@ void _view(WidgetTester tester) {
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   addTearDown(ThreadTagPicker.close);
+  addTearDown(ProjectIconPicker.close);
 }
 
 Future<_Pair> _pair(WidgetTester tester, {AgentTitler? titler}) async {
@@ -239,6 +243,9 @@ class _FakeHost {
   /// Whether it answers nothing, as when the connection died.
   bool silent = false;
 
+  /// Whether it says it takes its projects' menu, which it then refuses.
+  bool projectMenu = false;
+
   Map<String, Object?> get _device =>
       DeviceInfo(name: name, kind: 'mac', system: 'macOS').toJson();
 
@@ -255,6 +262,7 @@ class _FakeHost {
           'sessionControls': true,
           'sessionMenu': true,
           'conversationActions': true,
+          'projectMenu': projectMenu,
         };
       case LinkMethods.state:
         var minutes = 0;
@@ -277,6 +285,8 @@ class _FakeHost {
       case LinkMethods.fork:
         titles['copy'] = 'The copy';
         return {'session': 'copy'};
+      case LinkMethods.archiveProject:
+        throw const LinkRemoteException(LinkErrors.notFound, 'No project');
       default:
         return <String, Object?>{};
     }
@@ -494,6 +504,129 @@ void main() {
       ['c'],
     );
     await _close(tester, pair);
+  });
+
+  testWidgets('a linked project has its menu, done on its computer', (
+    tester,
+  ) async {
+    final pair = await _pair(tester);
+    final host = pair.hostWorkspace;
+    final link = pair.link;
+    link.selectHost(link.hosts.single.id);
+    await _settle(tester);
+    final project = host.sidebarProjects.single;
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    await _menu(tester, 'project');
+    expect(find.text('New Chat Here'), findsOneWidget);
+    await _choose(tester, 'Copy path');
+    expect(copied, '/tmp/project');
+
+    await _menu(tester, 'project');
+    await _choose(tester, 'Pin');
+    expect(host.isPinnedProject(project), isTrue);
+    await _menu(tester, 'project');
+    await _choose(tester, 'Unpin');
+    expect(host.isPinnedProject(project), isFalse);
+
+    await _menu(tester, 'project');
+    await _choose(tester, 'Rename');
+    await tester.enterText(find.byType(EditableText).last, 'Site');
+    // The dialog's button, under its message.
+    await tester.tap(find.text('Rename').last);
+    await _settle(tester);
+    expect(host.projectAt(project.path).name, 'Site');
+    expect(_row('Site'), findsOneWidget);
+
+    // Its icon; no picture of this computer's.
+    await _menu(tester, 'Site');
+    await _choose(tester, 'Change Icon…');
+    expect(find.byType(ProjectIconPicker), findsOneWidget);
+    expect(find.text('Custom'), findsNothing);
+    ProjectIconPicker.close();
+    final id = link.hosts.single.id;
+    await link.setProjectIcon(
+      id,
+      project.path,
+      const CodiconIcon('rocket').toJson(),
+    );
+    expect(host.iconOf(project), const CodiconIcon('rocket'));
+    await expectLater(
+      link.setProjectIcon(id, project.path, const LibraryIcon('x').toJson()),
+      throwsA(isA<LinkRemoteException>().having((e) => e.code, 'code', 'bad')),
+    );
+    await link.setProjectIcon(id, project.path, null);
+    expect(host.iconOf(project), isNull);
+
+    // Off the list, and back.
+    await _menu(tester, 'Site');
+    await tester.tap(find.text('Remove from List'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(host.isHidden(project), isTrue);
+    expect(_row('Chat a'), findsNothing);
+    await tester.tap(find.text('Undo'));
+    await _settle(tester);
+    expect(host.isHidden(project), isFalse);
+    expect(_row('Chat a'), findsOneWidget);
+
+    await _menu(tester, 'Site');
+    await _choose(tester, 'Archive All');
+    for (final id in ['a', 'b', 'c']) {
+      expect(pair.thread(id).archived, isTrue);
+    }
+    expect(host.sidebarProjects, isEmpty);
+    expect(_row('Site'), findsNothing);
+    await _close(tester, pair);
+  });
+
+  testWidgets('a computer from before the project menu offers what it can, and '
+      'a failure is told', (tester) async {
+    _view(tester);
+    final network = MemoryLinkNetwork();
+    final host = _FakeHost(network, 'Studio', {'a': 'Chat a'});
+    final link = await _fakeLink(tester, network, [host]);
+    final workspace = Workspace(kernels: [_claude(const [])]);
+    addTearDown(workspace.dispose);
+    await tester.pumpWidget(_sidebar(workspace, link));
+    final id = host.identity.id;
+    link.selectHost(id);
+    await _settle(tester);
+    await tester.tap(find.text('p'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Copy path'), findsOneWidget);
+    expect(find.text('Rename'), findsNothing);
+    expect(find.text('Archive All'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    await link.forget(id);
+    host.projectMenu = true;
+    link.restore([host.json]);
+    link.selectHost(id);
+    await _settle(tester);
+    await tester.tap(find.text('p'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    await _choose(tester, 'Archive All');
+    expect(find.text('Unable to change “p” on Studio.'), findsOneWidget);
+    await _choose(tester, 'OK');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
   });
 
   testWidgets('says how many of those picked could not be changed', (
