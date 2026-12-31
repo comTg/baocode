@@ -1,6 +1,29 @@
+import 'package:flutter/widgets.dart';
+
 import '../../kernel/agent_kernel.dart';
 import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
+import '../../orchestrator/orchestrator_board.dart' show orchestratorModeId;
+import '../../theme/codicons.dart';
+
+bool _isZh(BuildContext context) =>
+    Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
+
+/// Orchestrator Mode, listed after the kernel's own modes: the app's, not a
+/// kernel's.
+KernelOption orchestratorModeOption(BuildContext context) => KernelOption(
+  orchestratorModeId,
+  'Orchestrator',
+  Codicons.typeHierarchySub,
+  _isZh(context)
+      ? '多智能体协作编排，直接描述目标启动团队协作'
+      : 'Multi-agent board orchestration; describe your goal directly',
+);
+
+/// What an empty composer says in Orchestrator Mode.
+String orchestratorPlaceholder(BuildContext context) => _isZh(context)
+    ? '直接描述目标，需指定模型/思考强度/适配器直接在对话里说…'
+    : 'Describe your goal; specify any model, effort, or agent directly in chat…';
 
 /// [option], one of [kernel]'s approvals, in the app's language: kernels
 /// name them in English. Those not known here stay as they are, and the

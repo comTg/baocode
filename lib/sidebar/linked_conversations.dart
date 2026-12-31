@@ -4,6 +4,9 @@ part of 'sidebar.dart';
 // lib/link/desktop_link.dart), in the sidebar's list: among this one's
 // where it lists everything (All), or alone, switched to one of them.
 
+/// A linked computer's conversation, as it is picked.
+typedef _LinkedId = ({String host, String session});
+
 class _LinkedProject {
   _LinkedProject(this.host, this.info);
 
@@ -39,6 +42,8 @@ class _LinkedRow {
   final List<_LinkedRow> children = [];
 
   Key get key => ValueKey((project.host.id, session.id));
+
+  _LinkedId get id => (host: project.host.id, session: session.id);
 
   /// Under which the fold of [children] is kept here, as a group's is (see
   /// [Workspace.toggleCollapsed]), and whether all of them show
@@ -291,10 +296,56 @@ extension _LinkedList on _SidebarState {
     };
   }
 
+  /// The state [host] last told, as its conversations are listed by.
+  LinkState? _linkedStateOf(LinkedDesktop host) {
+    final link = widget.linkedDesktop;
+    return link?.host?.id == host.id ? link?.state : link?.stateOf(host.id);
+  }
+
+  /// A plain click opens [row]'s conversation; a modifier one only picks it,
+  /// among those of its own computer.
+  void _tapLinked(_LinkedRow row) {
+    _listFocus.requestFocus();
+    final keyboard = HardwareKeyboard.instance;
+    final id = row.id;
+    final range = keyboard.isShiftPressed;
+    final toggle =
+        !range &&
+        (ideUsesMacKeys ? keyboard.isMetaPressed : keyboard.isControlPressed);
+    _update(() {
+      // This computer's and another's are not picked together.
+      _listSelection.select(null);
+      if (range) {
+        _linkedSelection.range(id, [
+          for (final one in _orderedLinked)
+            if (one.id.host == id.host) one.id,
+        ]);
+      } else if (toggle &&
+          _linkedSelection.values.every((one) => one.host == id.host)) {
+        _linkedSelection.toggle(id);
+      } else {
+        _linkedSelection.select(id);
+      }
+    });
+    if (range || toggle) return;
+    widget.linkedDesktop!.openSessionOn(id.host, id.session);
+    widget.onOpened?.call();
+  }
+
+  /// What [row]'s menu acts on, as [_SidebarState._targetsFor] does here.
+  List<_LinkedRow> _linkedTargets(_LinkedRow row) {
+    final picked = _linkedSelection.values;
+    return picked.length < 2 || !picked.contains(row.id)
+        ? [row]
+        : [
+            for (final one in _orderedLinked)
+              if (picked.contains(one.id)) one,
+          ];
+  }
+
   Widget _buildLinkedRow(_ListRow item) {
     final row = item.linked!;
     final group = item.group;
-    final link = widget.linkedDesktop!;
     final host = row.project.host;
     final folded = _linkedAsidesFolded(row);
     var indicator = row.indicator;
@@ -311,10 +362,19 @@ extension _LinkedList on _SidebarState {
             (item.aside && !identical(row.project, group.linkedProject))
         ? row.project
         : null;
+    final tags = _hostTags(_linkedStateOf(host));
     return _LinkedSessionRow(
       session: row.session,
       indicator: indicator,
-      selected: !_onOwnPage && _isLinkedOpen(row),
+      selected:
+          _linkedSelection.values.contains(row.id) ||
+          (_linkedSelection.values.isEmpty &&
+              _listSelection.values.isEmpty &&
+              !_onOwnPage &&
+              _isLinkedOpen(row)),
+      tags: _tagsOn(row.session, tags),
+      menuWidth: tags.isEmpty ? 184 : 216,
+      summarizingTitle: _linkedSummarizing.contains(row.id),
       asideLine: item.asideLine,
       asides: row.children.isEmpty || item.aside || _searchingLinked
           ? null
@@ -330,11 +390,8 @@ extension _LinkedList on _SidebarState {
           ? null
           : _linkedRowIcon(project.info, _workspace),
       projectLabel: row.project.label,
-      menu: () => _linkedSessionMenu(context, link, host, row.session),
-      onTap: () {
-        link.openSessionOn(host.id, row.session.id);
-        widget.onOpened?.call();
-      },
+      menu: (anchor) => _linkedSessionMenu(anchor, row, aside: item.aside),
+      onTap: () => _tapLinked(row),
     );
   }
 
@@ -423,32 +480,217 @@ Widget? _linkedRowIcon(ProjectInfo project, Workspace workspace) =>
       ),
     };
 
-/// What can be done to [host]'s conversation [session] from here, as its
-/// row's menu has it there: none where the host takes none of it.
-List<SidebarMenuItem> _linkedSessionMenu(
-  BuildContext context,
-  DesktopLink link,
-  LinkedDesktop host,
-  SessionSummary session,
-) {
-  if (!link.supportsSessionActionsOn(host.id)) return const [];
-  final l10n = context.l10n;
-  Future<void> run(Future<void> Function() action) async {
-    try {
-      await action();
-    } on Object {
-      if (!context.mounted) return;
-      await showIdeDialog(
-        context,
-        message: l10n.desktopLinkSessionActionError(host.name),
-        buttons: const [],
-        cancel: l10n.commonOk,
-        type: IdeDialogType.error,
-      );
+/// The tags [state]'s computer has for its conversations.
+List<ThreadTag> _hostTags(LinkState? state) => [
+  for (final tag in state?.tags ?? const <Map<String, Object?>>[])
+    ?ThreadTag.fromJson(tag),
+];
+
+/// [session]'s, among its computer's [tags].
+List<ThreadTag> _tagsOn(SessionSummary session, List<ThreadTag> tags) => [
+  for (final id in session.tags) ?tags.where((tag) => tag.id == id).firstOrNull,
+];
+
+/// What a linked conversation's menu does, on its own computer.
+extension _LinkedMenu on _SidebarState {
+  /// What can be done to [row]'s conversation from here, or to those picked
+  /// with it, as this computer's menu has it: none of what its computer
+  /// takes none of. [anchor] is the row's, for the tag picker.
+  List<SidebarMenuItem> _linkedSessionMenu(
+    BuildContext anchor,
+    _LinkedRow row, {
+    required bool aside,
+  }) {
+    final link = widget.linkedDesktop!;
+    final host = row.project.host;
+    final l10n = context.l10n;
+    final sessions = [for (final one in _linkedTargets(row)) one.session];
+    final count = sessions.length;
+    final actions = link.supportsSessionActionsOn(host.id);
+    final tagging = link.supportsSessionMenuOn(host.id);
+    final pinned = sessions.every((session) => session.pinned);
+    // Children first: a conversation takes its asides with it.
+    Future<void> remove(Future<void> Function(SessionSummary) action) =>
+        _runLinked(host, sessions.reversed.toList(), action);
+    final pin = SidebarMenuItem(
+      count > 1
+          ? pinned
+                ? l10n.sidebarUnpinCount(count)
+                : l10n.sidebarPinCount(count)
+          : pinned
+          ? l10n.sidebarUnpin
+          : l10n.sidebarPin,
+      icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
+      onSelected: () => unawaited(
+        _runLinked(
+          host,
+          sessions,
+          (session) => link.pinSession(host.id, session.id, !pinned),
+        ),
+      ),
+    );
+    final archive = SidebarMenuItem(
+      count > 1 ? l10n.sidebarArchiveCount(count) : l10n.sidebarArchive,
+      icon: Icons.inventory_2_outlined,
+      onSelected: () => unawaited(
+        remove((session) => link.archiveSession(host.id, session.id)),
+      ),
+    );
+    final delete = SidebarMenuItem(
+      count > 1 ? l10n.sidebarDeleteCount(count) : l10n.commonDelete,
+      icon: Icons.delete_outline_rounded,
+      destructive: true,
+      onSelected: () => unawaited(_deleteLinked(host, sessions)),
+    );
+    // Several: only what is done to them all, saying how many.
+    if (count > 1) {
+      return [
+        if (actions) ...[pin, archive],
+        if (tagging) ..._linkedTagItems(anchor, host, sessions),
+        if (actions) delete,
+      ];
     }
+    final session = sessions.single;
+    final open = link.host?.id == host.id && link.session?.id == session.id
+        ? link.session
+        : null;
+    final summarizing = _linkedSummarizing.contains(row.id);
+    return [
+      if (actions)
+        SidebarMenuItem(
+          l10n.commonRename,
+          icon: Icons.edit_outlined,
+          onSelected: () => unawaited(_renameLinked(host, session)),
+        ),
+      // Titled from what was said: nothing before the first message.
+      if (tagging && session.sessionId != null)
+        SidebarMenuItem(
+          summarizing ? l10n.chatTitleSummarizing : l10n.chatTitleSummarize,
+          icon: summarizing ? null : Codicons.sparkle,
+          leading: summarizing
+              ? IdeSpinning(
+                  Icon(Codicons.loading, size: 14, color: AppColors.textMuted),
+                )
+              : null,
+          onSelected: summarizing
+              ? () {}
+              : () => unawaited(_summarizeLinked(host, session)),
+        ),
+      if (actions && !aside) pin,
+      if (actions) archive,
+      if (tagging) ..._linkedTagItems(anchor, host, sessions),
+      // Not offered where the one open says it cannot be copied.
+      if (link.supportsForkOn(host.id) &&
+          session.sessionId != null &&
+          !(open != null && open.ready && !open.canFork))
+        SidebarMenuItem(
+          l10n.sidebarFork,
+          icon: Codicons.repoForked,
+          onSelected: () => unawaited(_forkLinked(host, session)),
+        ),
+      if (session.sessionId case final id?)
+        SidebarMenuItem(
+          l10n.sidebarCopySessionId,
+          icon: Icons.content_copy_rounded,
+          onSelected: () =>
+              unawaited(Clipboard.setData(ClipboardData(text: id))),
+        ),
+      if (actions) delete,
+    ];
   }
 
-  Future<void> rename() async {
+  List<SidebarMenuItem> _linkedTagItems(
+    BuildContext anchor,
+    LinkedDesktop host,
+    List<SessionSummary> sessions,
+  ) {
+    final tags = _hostTags(_linkedStateOf(host));
+    void openPicker(Rect rect) => ThreadTagPicker.openOn(
+      context,
+      targets: _LinkedTagTargets(this, host, {
+        for (final session in sessions) session.id,
+      }),
+      anchor: rect,
+      closeOnCreate: true,
+    );
+    Rect rect() => switch (anchor.findRenderObject()) {
+      final RenderBox box when box.attached && box.hasSize =>
+        box.localToGlobal(Offset.zero) & box.size,
+      _ => Rect.zero,
+    };
+    if (tags.isEmpty) {
+      return [
+        SidebarMenuItem(
+          context.l10n.sidebarAddTag,
+          icon: Icons.label_outline_rounded,
+          onSelected: () => openPicker(rect()),
+        ),
+      ];
+    }
+    bool has(SessionSummary session, ThreadTag tag) =>
+        session.tags.contains(tag.id);
+    return [
+      const SidebarMenuItem.divider(),
+      SidebarMenuItem.custom(
+        builder: (menuContext, close) => ThreadTagMenuSection(
+          tags: tags,
+          isSelected: (tag) => sessions.every((one) => has(one, tag)),
+          isPartial: (tag) =>
+              sessions.length > 1 &&
+              sessions.any((one) => has(one, tag)) &&
+              !sessions.every((one) => has(one, tag)),
+          onToggle: (tag) {
+            final allHave = sessions.every((one) => has(one, tag));
+            close();
+            unawaited(_tagLinked(host, sessions, tag.id, !allHave));
+          },
+          onCreate: () {
+            final at = rect();
+            close();
+            openPicker(at);
+          },
+          // The tags themselves are its computer's to edit.
+          onEdit: null,
+        ),
+      ),
+      const SidebarMenuItem.divider(),
+    ];
+  }
+
+  /// Does [action] to each of [targets] on [host], one after another; what
+  /// could not be done is told, once.
+  Future<void> _runLinked<T>(
+    LinkedDesktop host,
+    List<T> targets,
+    Future<void> Function(T) action,
+  ) async {
+    var failed = 0;
+    for (final target in targets) {
+      try {
+        await action(target);
+      } on Object {
+        failed++;
+      }
+    }
+    if (failed == 0 || !mounted) return;
+    final l10n = context.l10n;
+    await showIdeDialog(
+      context,
+      message: targets.length == 1
+          ? l10n.desktopLinkSessionActionError(host.name)
+          : l10n.desktopLinkSessionsActionError(
+              failed,
+              targets.length,
+              host.name,
+            ),
+      buttons: const [],
+      cancel: l10n.commonOk,
+      type: IdeDialogType.error,
+    );
+  }
+
+  Future<void> _renameLinked(LinkedDesktop host, SessionSummary session) async {
+    final l10n = context.l10n;
     final result = await showIdeInputDialog(
       context,
       message: l10n.commonRename,
@@ -457,51 +699,178 @@ List<SidebarMenuItem> _linkedSessionMenu(
       type: IdeDialogType.question,
     );
     final title = result?.button == 0 ? result!.values.first.trim() : '';
-    if (title.isEmpty || title == session.title) return;
-    await run(() => link.renameSession(host.id, session.id, title));
+    if (title.isEmpty || title == session.title || !mounted) return;
+    await _runLinked(
+      host,
+      [session],
+      (session) =>
+          widget.linkedDesktop!.renameSession(host.id, session.id, title),
+    );
   }
 
-  Future<void> delete() async {
+  /// Asked first, once: nothing here undoes it.
+  Future<void> _deleteLinked(
+    LinkedDesktop host,
+    List<SessionSummary> sessions,
+  ) async {
+    final l10n = context.l10n;
+    final one = sessions.length == 1;
     final choice = await showIdeDialog(
       context,
-      message: l10n.desktopLinkDeletePrompt(session.title, host.name),
-      detail: l10n.desktopLinkDeleteDetail,
+      message: one
+          ? l10n.desktopLinkDeletePrompt(sessions.single.title, host.name)
+          : l10n.desktopLinkDeleteCountPrompt(sessions.length, host.name),
+      detail: one
+          ? l10n.desktopLinkDeleteDetail
+          : l10n.desktopLinkDeleteCountDetail,
       buttons: [l10n.commonDelete],
     );
-    if (choice != 0) return;
-    await run(() => link.deleteSession(host.id, session.id));
+    if (choice != 0 || !mounted) return;
+    await _runLinked(
+      host,
+      sessions.reversed.toList(),
+      (session) => widget.linkedDesktop!.deleteSession(host.id, session.id),
+    );
   }
 
-  return [
-    SidebarMenuItem(
-      l10n.commonRename,
-      icon: Icons.edit_outlined,
-      onSelected: () => unawaited(rename()),
-    ),
-    SidebarMenuItem(
-      session.pinned ? l10n.sidebarUnpin : l10n.sidebarPin,
-      icon: session.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-      onSelected: () => unawaited(
-        run(() => link.pinSession(host.id, session.id, !session.pinned)),
-      ),
-    ),
-    SidebarMenuItem(
-      l10n.sidebarArchive,
-      icon: Icons.inventory_2_outlined,
-      onSelected: () =>
-          unawaited(run(() => link.archiveSession(host.id, session.id))),
-    ),
-    SidebarMenuItem(
-      l10n.commonDelete,
-      icon: Icons.delete_outline_rounded,
-      destructive: true,
-      onSelected: () => unawaited(delete()),
-    ),
+  /// Puts [tag] on those of [sessions] without it, or takes it off those
+  /// with it.
+  Future<void> _tagLinked(
+    LinkedDesktop host,
+    List<SessionSummary> sessions,
+    String tag,
+    bool applied,
+  ) => _runLinked(
+    host,
+    [
+      for (final session in sessions)
+        if (session.tags.contains(tag) != applied) session,
+    ],
+    (session) =>
+        widget.linkedDesktop!.tagSession(host.id, session.id, tag, applied),
+  );
+
+  /// A new tag on [host], made on the first of [sessions] and put on the
+  /// others.
+  Future<void> _createLinkedTag(
+    LinkedDesktop host,
+    List<SessionSummary> sessions, {
+    required String label,
+    required String? color,
+  }) {
+    final link = widget.linkedDesktop!;
+    String? tag;
+    return _runLinked(host, sessions, (session) async {
+      if (tag case final made?) {
+        await link.tagSession(host.id, session.id, made, true);
+      } else {
+        tag = await link.createTag(
+          host.id,
+          session.id,
+          label: label,
+          color: color,
+        );
+      }
+    });
+  }
+
+  /// As [_SidebarState._summarizeTitle]; its computer names it.
+  Future<void> _summarizeLinked(
+    LinkedDesktop host,
+    SessionSummary session,
+  ) async {
+    final id = (host: host.id, session: session.id);
+    if (!_linkedSummarizing.add(id)) return;
+    _update(() {});
+    String? title;
+    var gone = false;
+    try {
+      title = await widget.linkedDesktop!.summarizeSessionTitle(
+        host.id,
+        session.id,
+      );
+    } on LinkRemoteException catch (error) {
+      // Archived or deleted there while it was made.
+      gone = error.code == LinkErrors.notFound;
+    } on Object {
+      title = null;
+    }
+    if (!mounted) return;
+    _update(() => _linkedSummarizing.remove(id));
+    if (title == null && !gone) {
+      showNoticeToast(context, context.l10n.chatTitleSummarizeFailed);
+    }
+  }
+
+  /// Copies it there and shows the copy, as this computer's Fork does.
+  Future<void> _forkLinked(LinkedDesktop host, SessionSummary session) =>
+      _runLinked(host, [session], (session) async {
+        await widget.linkedDesktop!.forkSessionOn(host.id, session.id);
+        if (mounted) widget.onOpened?.call();
+      });
+}
+
+/// Conversations of [host]'s, as the tag picker tags them.
+class _LinkedTagTargets implements ThreadTagTargets {
+  _LinkedTagTargets(this._sidebar, this._host, this._ids);
+
+  final _SidebarState _sidebar;
+  final LinkedDesktop _host;
+  final Set<String> _ids;
+
+  List<SessionSummary> get _sessions => [
+    for (final session
+        in _sidebar._linkedStateOf(_host)?.sessions ?? const <SessionSummary>[])
+      if (_ids.contains(session.id)) session,
   ];
+
+  @override
+  Listenable get changes => _sidebar.widget.linkedDesktop!;
+
+  @override
+  List<ThreadTag> get tags => _hostTags(_sidebar._linkedStateOf(_host));
+
+  @override
+  List<Set<String>> get tagged => [
+    for (final session in _sessions) session.tags.toSet(),
+  ];
+
+  @override
+  Workspace? get library => null;
+
+  @override
+  void create({required String label, required String? color}) => unawaited(
+    _sidebar._createLinkedTag(_host, _sessions, label: label, color: color),
+  );
+
+  @override
+  void setApplied(String tagId, bool applied) =>
+      unawaited(_sidebar._tagLinked(_host, _sessions, tagId, applied));
+
+  @override
+  void clear() => unawaited(
+    _sidebar._runLinked(
+      _host,
+      [
+        for (final session in _sessions)
+          if (session.tags.isNotEmpty) session,
+      ],
+      (session) async {
+        for (final tag in session.tags) {
+          await _sidebar.widget.linkedDesktop!.tagSession(
+            _host.id,
+            session.id,
+            tag,
+            false,
+          );
+        }
+      },
+    ),
+  );
 }
 
 /// A linked computer's conversation's row, laid out as [_ThreadRow] lays
-/// out this computer's: nothing here tags, drags or multi-selects it.
+/// out this computer's: nothing here drags it.
 class _LinkedSessionRow extends StatelessWidget {
   const _LinkedSessionRow({
     required this.session,
@@ -510,6 +879,9 @@ class _LinkedSessionRow extends StatelessWidget {
     required this.onTap,
     required this.menu,
     required this.projectLabel,
+    this.tags = const [],
+    this.menuWidth = 184,
+    this.summarizingTitle = false,
     this.projectName,
     this.projectIcon,
     this.asideLine,
@@ -523,8 +895,14 @@ class _LinkedSessionRow extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
-  /// Its right click's menu (see [_linkedSessionMenu]); none when empty.
-  final List<SidebarMenuItem> Function() menu;
+  /// Its right click's menu (see [_LinkedMenu._linkedSessionMenu]), given
+  /// the row's context; none when empty.
+  final List<SidebarMenuItem> Function(BuildContext row) menu;
+  final double menuWidth;
+
+  /// As [_ThreadRow.tags] and [_ThreadRow.summarizingTitle].
+  final List<ThreadTag> tags;
+  final bool summarizingTitle;
 
   /// Its project and computer, as its hover says.
   final String projectLabel;
@@ -541,7 +919,8 @@ class _LinkedSessionRow extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(
     selected: selected,
     child: SidebarMenu(
-      items: menu,
+      width: menuWidth,
+      items: () => menu(context),
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
       builder: (context, sidebarMenu) => CustomPaint(
         foregroundPainter: asideLine == null
@@ -556,7 +935,7 @@ class _LinkedSessionRow extends StatelessWidget {
           highlighted: sidebarMenu.isOpen,
           onTap: onTap,
           onContextMenu: (position) {
-            if (menu().isNotEmpty) sidebarMenu.open(position);
+            if (menu(context).isNotEmpty) sidebarMenu.open(position);
           },
           builder: (context, hovered) =>
               _buildContent(context, hovered, sidebarMenu.isOpen),
@@ -575,6 +954,8 @@ class _LinkedSessionRow extends StatelessWidget {
         : IdeListColors.foreground;
     final aside = asideLine != null;
     final time = relativeTime(session.updatedAt, DateTime.now(), l10n);
+    final onSolidSelection =
+        selected && !themeColors.dark && foreground.computeLuminance() > 0.5;
     Widget gap(Widget child) =>
         Padding(padding: const EdgeInsets.only(left: 6), child: child);
     return Padding(
@@ -612,23 +993,42 @@ class _LinkedSessionRow extends StatelessWidget {
                   )
                 : const SizedBox.shrink(),
           ),
+          if (tags.isNotEmpty)
+            GiveWay(
+              priority: 5,
+              compact: ThreadTagStrip(
+                tags: tags,
+                compact: true,
+                onSolidSelection: onSolidSelection,
+              ),
+              ThreadTagStrip(tags: tags, onSolidSelection: onSolidSelection),
+            ),
           GiveWay.fill(
             minWidth: _ThreadRow._titleMinWidth,
             _RowHover(
-              content: (context) => Text(
-                [
-                  session.title,
-                  projectLabel,
-                  ?indicator.label(l10n),
-                  time,
-                ].join('\n'),
-              ),
+              content: (context) =>
+                  _buildHover([projectLabel, ?indicator.label(l10n), time]),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: _buildTitle(foreground, hovered),
               ),
             ),
           ),
+          if (summarizingTitle)
+            GiveWay(
+              gap(
+                IdeHover(
+                  message: l10n.chatTitleSummarizing,
+                  child: IdeSpinning(
+                    Icon(
+                      Codicons.loading,
+                      size: 12,
+                      color: selected ? foreground : AppColors.textMuted,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (asides case (:final count, folded: true, :final onToggle))
             GiveWay(
               priority: 4,
@@ -681,6 +1081,32 @@ class _LinkedSessionRow extends StatelessWidget {
       ),
     );
   }
+
+  /// The whole title, its tags, and [more], as the row has no room for.
+  Widget _buildHover(List<String> more) => tags.isEmpty
+      ? Text([session.title, ...more].join('\n'))
+      : ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(session.title),
+              const SizedBox(height: 5),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final tag in tags)
+                    ThreadTagChip(tag: tag, maxLabelWidth: 160),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(more.join('\n')),
+            ],
+          ),
+        );
 
   Widget _buildTitle(Color foreground, bool hovered) {
     const strutStyle = StrutStyle(

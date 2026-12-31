@@ -888,9 +888,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// with, stopped or ended on an error (#1251).
   bool _canRetry(int prompt, int index) {
     final feed = _feed;
-    if (feed is! ChatSession || !feed.canEditMessages || feed.isStreaming) {
-      return false;
-    }
+    if (feed is! RevisesHistory || !feed.canRetry) return false;
     for (var i = index + 1; i < feed.itemCount; i++) {
       if (feed.itemAt(i) is UserMessageItem) return false;
     }
@@ -905,7 +903,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// sent: as if edited and sent unchanged, without a message to say go on.
   Future<void> _retryTurn(int prompt) async {
     final feed = _feed;
-    if (feed is! ChatSession || _askingRewind) return;
+    if (feed is! RevisesHistory || _askingRewind) return;
     final message = feed.itemAt(prompt);
     if (message is! UserMessageItem) return;
     _askingRewind = true;
@@ -925,63 +923,24 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _foldOpen.removeWhere((key, _) => key.$2 > prompt);
       _unfoldedTurns.clear();
     });
-    feed.editMessage(
-      prompt,
-      ComposerMessage(text: message.text, images: message.images),
-      from: UserPlace.computer,
-      revertFiles: revertFiles,
-    );
+    feed.retryTurn(prompt, message, revertFiles: revertFiles);
   }
 
   /// Rewinds the conversation to before the user message at [index],
   /// without sending it; null where it cannot.
   VoidCallback? _rewindAt(int index) {
-    if (_session == null ||
-        !_feed.canEditMessages ||
+    final feed = _feed;
+    if (feed is! RevisesHistory ||
+        !feed.canRewind ||
         index < 0 ||
-        index >= _feed.itemCount) {
+        index >= feed.itemCount) {
       return null;
     }
-    final item = _feed.itemAt(index);
+    final item = feed.itemAt(index);
     if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
       return null;
     }
     return () => unawaited(_rewindToMessage(index));
-  }
-
-  /// Resolves a previously snapshotted rewind target after an async dialog,
-  /// returning null if the message disappeared, changed, or became queued.
-  int? _resolveRewindTarget(
-    ChatSession feed, {
-    required int originalIndex,
-    required String? targetId,
-    required UserMessageItem snapshot,
-    required int userOrdinal,
-  }) {
-    bool matches(UserMessageItem item) =>
-        !item.queued &&
-        item.fromAgent == null &&
-        item.text == snapshot.text &&
-        listEquals(item.images, snapshot.images);
-
-    if (targetId != null) {
-      final at = feed.indexOfItem(targetId);
-      if (at == null || at < 0 || at >= feed.itemCount) return null;
-      final current = feed.itemAt(at);
-      return current is UserMessageItem && matches(current) ? at : null;
-    }
-    if (originalIndex < 0 ||
-        originalIndex >= feed.itemCount ||
-        feed.itemIdAt(originalIndex) != null) {
-      return null;
-    }
-    final current = feed.itemAt(originalIndex);
-    if (current is! UserMessageItem || !matches(current)) return null;
-    var ordinal = 0;
-    for (var i = 0; i < originalIndex; i++) {
-      if (feed.itemAt(i) is UserMessageItem) ordinal++;
-    }
-    return ordinal == userOrdinal ? originalIndex : null;
   }
 
   /// Rewinds the conversation to before the user message at [index]
@@ -989,7 +948,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// drops it and everything after, and puts it back in the composer.
   Future<void> _rewindToMessage(int index) async {
     final feed = _feed;
-    if (feed is! ChatSession || _askingRewind || !feed.canEditMessages) return;
+    if (feed is! RevisesHistory || _askingRewind || !feed.canRewind) return;
     if (index < 0 || index >= feed.itemCount) return;
     final initial = feed.itemAt(index);
     if (initial is! UserMessageItem ||
@@ -997,25 +956,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         initial.fromAgent != null) {
       return;
     }
-    final targetId = feed.itemIdAt(index);
-    var userOrdinal = 0;
-    if (targetId == null) {
-      for (var i = 0; i < index; i++) {
-        if (feed.itemAt(i) is UserMessageItem) userOrdinal++;
-      }
-    }
+    final target = feed.messageAt(index);
     _askingRewind = true;
     try {
       final revertFiles = await askRewindFiles(
         context,
         () {
-          final at = _resolveRewindTarget(
-            feed,
-            originalIndex: index,
-            targetId: targetId,
-            snapshot: initial,
-            userOrdinal: userOrdinal,
-          );
+          final at = target();
           return at == null ? Future.value(const []) : feed.rewindPlanAt(at);
         },
         sending: false,
@@ -1037,25 +984,21 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         },
       );
       if (revertFiles == null || !mounted || !identical(_feed, feed)) return;
-      final resolved = _resolveRewindTarget(
-        feed,
-        originalIndex: index,
-        targetId: targetId,
-        snapshot: initial,
-        userOrdinal: userOrdinal,
-      );
-      final message = resolved == null
-          ? null
-          : await feed.rewindToMessage(resolved, rewindFiles: revertFiles);
+      final resolved = target();
+      final ComposerMessage? message;
+      try {
+        message = resolved == null
+            ? null
+            : await feed.rewindToMessage(resolved, rewindFiles: revertFiles);
+      } on RewindFailure catch (failure) {
+        if (mounted && identical(_feed, feed)) {
+          await _tellRewindFailed(failure.tell(context.l10n));
+        }
+        return;
+      }
       if (message == null || resolved == null) {
         if (mounted && identical(_feed, feed)) {
-          await showIdeDialog(
-            context,
-            type: IdeDialogType.warning,
-            message: context.l10n.rewindHereFailed,
-            buttons: const [],
-            cancel: context.l10n.commonOk,
-          );
+          await _tellRewindFailed(context.l10n.rewindHereFailed);
         }
         return;
       }
@@ -1074,11 +1017,19 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           }
         });
       }
-      feed.draft.restore(message.text, message.images);
+      feed.putBack(message);
     } finally {
       _askingRewind = false;
     }
   }
+
+  Future<void> _tellRewindFailed(String message) => showIdeDialog(
+    context,
+    type: IdeDialogType.warning,
+    message: message,
+    buttons: const [],
+    cancel: context.l10n.commonOk,
+  );
 
   /// Under the status row of the turn under way, the last of all, whether
   /// the row shows or not: how fast the model writes, how long the turn
@@ -1616,7 +1567,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // Its size, for a slow frame's line in the event log.
     FrameWatch.notes[this] = _frameNote;
     _wasLive = _feed.isStreaming;
-    _prependedSeen = _session?.prependedCount ?? 0;
+    _prependedSeen = _prependedCount;
     _long = _longFeeds[_feed] ?? false;
     _syncOrchestratorBinding();
     _refold();
@@ -1665,7 +1616,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         : (
             index: shown.index,
             above: shown.above,
-            prepended: _session?.prependedCount ?? 0,
+            prepended: _prependedCount,
             expanded: {..._expanded},
             folds: {..._foldOpen},
             unfolded: {..._unfoldedTurns},
@@ -1677,7 +1628,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   void _goBack() {
     final left = _leftAt[_feed];
     if (left == null) return;
-    final moved = math.max(0, (_session?.prependedCount ?? 0) - left.prepended);
+    final moved = math.max(0, _prependedCount - left.prepended);
     _expanded.addAll({
       for (final MapEntry(:key, :value) in left.expanded.entries)
         key + moved: value,
@@ -1762,7 +1713,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _syncOrchestratorBinding();
       _refold();
       _syncUsageSession();
-      _prependedSeen = _session?.prependedCount ?? 0;
+      _prependedSeen = _prependedCount;
       _seeItems();
       _resumeEditing();
       _goBack();
@@ -1925,6 +1876,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   ChatSession? get _session => switch (_feed) {
     final ChatSession session => session,
     _ => null,
+  };
+
+  /// How many items were put before the others of the feed shown.
+  int get _prependedCount => switch (_feed) {
+    final ChatSession session => session.prependedCount,
+    final ReadsEarlier feed => feed.prependedCount,
+    _ => 0,
   };
 
   /// There are earlier turns to read, or they are being read: room for
@@ -3871,7 +3829,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   void _handleSessionChanged() {
-    final prepended = _session?.prependedCount ?? 0;
+    final prepended = _prependedCount;
     final moved = prepended - _prependedSeen;
     _prependedSeen = prepended;
     if (moved > 0) _shiftIndexes(moved);

@@ -67,6 +67,7 @@ import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/conversation_usage_view.dart';
 import '../../usage/usage_ledger.dart';
+import '../../orchestrator/orchestrator_board.dart' show OrchestratorMemberView;
 import '../../orchestrator/ui/orchestrator_side_panel.dart';
 import '../chat_session.dart';
 import '../widgets/agent_step.dart' show AgentStep;
@@ -1507,6 +1508,7 @@ class LinkedSidePanelView extends StatelessWidget {
     this.tools,
     this.colorize,
     this.onOpenInDefaultApp,
+    this.onOpenMember,
     this.titleBarInset = 0,
     this.leading,
     this.windowTitleBar = true,
@@ -1539,6 +1541,9 @@ class LinkedSidePanelView extends StatelessWidget {
   /// Open in Default App of one of its files (downloaded first).
   final ValueChanged<String>? onOpenInDefaultApp;
 
+  /// Opens a member's conversation, from the orchestrator page.
+  final ValueChanged<OrchestratorMemberView>? onOpenMember;
+
   /// See [AgentSidePanelView.titleBarInset].
   final double titleBarInset;
 
@@ -1550,7 +1555,7 @@ class LinkedSidePanelView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([panel, session]),
+    listenable: Listenable.merge([panel, session, session?.orchestratorBoard]),
     builder: (context, _) {
       final remote = session;
       final tools = this.tools;
@@ -1558,7 +1563,20 @@ class LinkedSidePanelView extends StatelessWidget {
         conversation,
         initialSection: SidePanelSection.files,
       );
-      final sections = linkedPanelSections(tools);
+      final sections = [
+        if (remote == null)
+          SidePanelSection.files
+        else
+          ...linkedPanelSections(tools, remote),
+      ];
+      // Kept in front while its conversation is still being read, which
+      // says whether it has a board.
+      if (tabs.section == SidePanelSection.orchestrator &&
+          remote != null &&
+          !remote.ready &&
+          !sections.contains(tabs.section)) {
+        sections.add(SidePanelSection.orchestrator);
+      }
       if (!sections.contains(tabs.section)) {
         tabs.section = SidePanelSection.files;
       }
@@ -1576,6 +1594,8 @@ class LinkedSidePanelView extends StatelessWidget {
           runningTasks: remote?.commandTasks
               .where((task) => task.status == 'running')
               .length,
+          runningMembers:
+              remote?.orchestratorBoard.snapshot.stoppableRunningCount,
           inset: titleBarInset,
           leading: leading,
           windowTitleBar: windowTitleBar,
@@ -1609,6 +1629,13 @@ class LinkedSidePanelView extends StatelessWidget {
           SidePanelSection.changes ||
           SidePanelSection.terminal ||
           SidePanelSection.usage => const _LinkedPageLoading(),
+          SidePanelSection.orchestrator when remote != null =>
+            OrchestratorSidePanel(
+              key: ValueKey(('page', SidePanelSection.orchestrator, remote)),
+              runtime: remote.orchestratorBoard,
+              stateKey: conversation,
+              onOpenMember: onOpenMember ?? (_) {},
+            ),
           _ => _filesPage(context, tabs),
         },
       );
@@ -2063,6 +2090,7 @@ class _SectionBar extends StatefulWidget {
     required this.changes,
     this.terminalLabel,
     this.runningTasks,
+    this.runningMembers,
     this.inset = 0,
     this.leading,
     this.windowTitleBar = true,
@@ -2082,6 +2110,9 @@ class _SectionBar extends StatefulWidget {
   /// [session] does not say.
   final String? terminalLabel;
   final int? runningTasks;
+
+  /// How many orchestrator members are at work, where [session] does not say.
+  final int? runningMembers;
   final SidePanelTabs tabs;
   final SidePanelSection shown;
 
@@ -2211,7 +2242,9 @@ class _SectionBarState extends State<_SectionBar> {
             .length ??
         0;
     final orchestratorRunning =
-        widget.session?.runningOrchestratorMemberCount ?? 0;
+        widget.runningMembers ??
+        widget.session?.runningOrchestratorMemberCount ??
+        0;
     String labelOf(SidePanelSection section) =>
         (section == SidePanelSection.terminal ? widget.terminalLabel : null) ??
         section.label(context);

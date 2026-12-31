@@ -4723,6 +4723,7 @@
   "desktopLinkPermissions": "批准权限",
   "desktopLinkApproval": "等待审批",
   "desktopLinkOtherInteraction": "此会话需要在 {name} 上处理。",
+  "desktopLinkMcpSignIn": "请在 {name} 上登录 {server}。",
   "desktopLinkSessionError": "无法加载此会话。",
   "desktopLinkGitStatusError": "无法读取远程电脑上的 Git 变更。",
   "desktopLinkGitDiffError": "无法读取此差异。请刷新变更列表后重试。",
@@ -4752,6 +4753,8 @@
   "desktopLinkStopError": "无法在所连接电脑上停止，可以重试。",
   "desktopLinkActionError": "无法在所连接电脑上完成这个操作，可以重试。",
   "desktopLinkActionUnsupported": "所连接电脑无法对这个会话执行这个操作。",
+  "desktopLinkRewindUnsure": "所连接电脑没有回应。对话可能已经回退，消息已放回输入框。",
+  "desktopLinkRewindTooLarge": "这条消息的图片超过 {size}，无法带回本机。请在所连接电脑上回退。",
   "desktopLinkChangesError": "无法在所连接电脑上保留或撤销这些改动。",
   "desktopLinkAttach": "发送文件给所连接电脑上的 agent",
   "desktopLinkUploadError": "无法把这个文件发送到所连接电脑。",
@@ -4759,5 +4762,8 @@
   "desktopLinkSessionActionError": "无法在 {name} 上修改这个会话。",
   "desktopLinkDeletePrompt": "删除 {name} 上的「{title}」？",
   "desktopLinkDeleteDetail": "会话会在那台电脑上删除，无法从这里恢复。",
+  "desktopLinkSessionsActionError": "{total} 个会话中有 {failed} 个无法在 {name} 上修改。",
+  "desktopLinkDeleteCountPrompt": "删除 {name} 上的 {count} 个会话？",
+  "desktopLinkDeleteCountDetail": "这些会话会在那台电脑上删除，无法从这里恢复。",
   "generalSettingsLoginItem": "登录系统时启动到托盘"
 }

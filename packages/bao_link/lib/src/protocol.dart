@@ -25,6 +25,10 @@ abstract final class LinkMethods {
   /// `"sessionUsage": true` offers [sessionUsage].
   /// `"queueHold": true` offers [setQueuedHeld] and the `held` flag on queued rows.
   /// `"chatActions": true` offers [editQueued], [chatMentions] and [chatCommand].
+  /// `"conversationActions": true` offers [aside], [fork], [retry], [rewind]
+  /// and [mcp], and `fast` to [choose]. `"sessionMenu": true` offers [tag],
+  /// [createTag] and [summarizeTitle]. `"orchestratorBoard": true` offers
+  /// [watchBoard], [unwatchBoard] and [boardControl].
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
@@ -102,6 +106,62 @@ abstract final class LinkMethods {
   /// or `keep` without asking. No files: nothing to ask. `unknown` from a
   /// desktop before it: nothing is asked, the files are left.
   static const rewindPlan = 'rewindPlan';
+
+  /// Desktop `conversationActions`. `{"session", "text", "images"?,
+  /// "imageRefs"?, "mentions"?, "stashes"?}` (as [send]'s): asked in a new
+  /// conversation beside the session (the desktop's `/btw`). Answered with
+  /// `{"session"}`, the new one's id; the session's own while it has nothing
+  /// to copy yet, the message sent there.
+  static const aside = 'aside';
+
+  /// Desktop `conversationActions`. A copy of the session (the desktop's
+  /// `/fork`), answered with its id, `{"session"}`: `{"session", "index"?,
+  /// "text"?, "images"?, "imageRefs"?, "mentions"?, "stashes"?}`. The
+  /// message, if any, is sent in the copy. With `index` (an item's, counted
+  /// as [edit]'s), up to the end of the turn that item is in.
+  static const fork = 'fork';
+
+  /// Desktop `conversationActions`. `{"session", "index", "text",
+  /// "revertFiles"?}`: runs the turn of the user message at `index` ([edit]'s)
+  /// again, the message as it was sent, its images too. `text` is what that
+  /// message says: `notFound` when another is there.
+  static const retry = 'retry';
+
+  /// Desktop `conversationActions`. `{"session", "index", "text",
+  /// "revertFiles"?}` (as [retry]'s): drops the user message at `index` and
+  /// all after it, sending nothing. Answered with the message, for the composer: `{"text",
+  /// "images"?}`, images as [send]'s.
+  static const rewind = 'rewind';
+
+  /// Desktop `conversationActions`. `{"session", "action", "server"?}`:
+  /// `refresh` reads [LinkSessionUpdate.mcpServers] anew; `enable`,
+  /// `disable` and `reconnect` do so to the one named `server`.
+  static const mcp = 'mcp';
+
+  /// Desktop `sessionMenu`. `{"session", "tag", "applied"}`: puts the tag
+  /// (its id among [LinkState.tags]) on the session, or takes it off.
+  static const tag = 'tag';
+
+  /// Desktop `sessionMenu`. `{"session", "label", "color"?}`: a new tag, on
+  /// the session. Answered with `{"tag"}`, its id.
+  static const createTag = 'createTag';
+
+  /// Desktop `sessionMenu`. `{"session"}`: titles the session anew from what
+  /// was said in it, as the desktop's menu does. Answered with `{"title"}`,
+  /// null when none could be made.
+  static const summarizeTitle = 'summarizeTitle';
+
+  /// Desktop `orchestratorBoard`. `{"session"}`: the session's orchestrator
+  /// board, answered with `{"board"}` whole; [LinkEvents.board] follows each
+  /// change until [unwatchBoard], or the session is closed.
+  static const watchBoard = 'watchBoard';
+
+  /// `{"session"}`: ends [watchBoard].
+  static const unwatchBoard = 'unwatchBoard';
+
+  /// Desktop `orchestratorBoard`. `{"session", "action", "member"?}`:
+  /// `pause` or `resume` of the member named, or of all the workers.
+  static const boardControl = 'boardControl';
 
   /// `{"session"}`: stops the turn under way.
   static const stop = 'stop';
@@ -625,6 +685,10 @@ abstract final class LinkEvents {
   /// A [LinkOutput]: what a task watched ([LinkMethods.watchOutput]) wrote.
   static const output = 'output';
 
+  /// `{"session", "board"}`: a board watched ([LinkMethods.watchBoard])
+  /// changed.
+  static const board = 'board';
+
   /// `{"session"}`: not sent: the phone's [LinkPeer] tells its app so when
   /// a session's update does not fit what it has (see
   /// [LinkSessionMirror]). The session should be opened again.
@@ -852,6 +916,10 @@ class SessionSummary {
     this.sidebarOrder,
     this.parentId,
     this.asideOrder,
+    this.sessionId,
+    this.tags = const [],
+    this.excerpt,
+    this.quiet = false,
   });
 
   factory SessionSummary.fromJson(Map<String, Object?> json) => SessionSummary(
@@ -873,6 +941,10 @@ class SessionSummary {
     sidebarOrder: json['sidebarOrder'] as int?,
     parentId: json['parentId'] as String?,
     asideOrder: json['asideOrder'] as int?,
+    sessionId: json['sessionId'] as String?,
+    tags: [...?(json['tags'] as List?)?.whereType<String>()],
+    excerpt: json['excerpt'] as String?,
+    quiet: json['quiet'] as bool? ?? false,
   );
 
   final String id;
@@ -887,6 +959,25 @@ class SessionSummary {
   /// Its creation order among the conversations listed under its [parentId],
   /// the first started first; null from before it said.
   final int? asideOrder;
+
+  /// Its agent's own id for it (to copy), told a desktop; null before its
+  /// first message.
+  final String? sessionId;
+
+  /// The ids of its tags among [LinkState.tags], told a desktop.
+  final List<String> tags;
+
+  /// What a notification of its [status] says after it, in a line, told a
+  /// desktop: what it asks of the user, or the start of its last reply.
+  /// Empty while it waits on the user: a plan is ready for their go-ahead.
+  /// Given (or empty) while [LinkSessionStatus.running]: its turn is over,
+  /// only a background command goes on.
+  final String? excerpt;
+
+  /// Whether what became of it is not told the user, on its own computer
+  /// either: a turn the user stopped, or one that failed or works for
+  /// another agent. What it asks of the user is told all the same.
+  final bool quiet;
 
   /// What the agents call it, when it is not [id]: a conversation the
   /// phone was told of before it had a session of its own goes by an id
@@ -920,6 +1011,10 @@ class SessionSummary {
     'sidebarOrder': ?sidebarOrder,
     'parentId': ?parentId,
     'asideOrder': ?asideOrder,
+    'sessionId': ?sessionId,
+    if (tags.isNotEmpty) 'tags': tags,
+    'excerpt': ?excerpt,
+    if (quiet) 'quiet': true,
   };
 }
 
@@ -1014,6 +1109,7 @@ class LinkState {
     this.bots = const [],
     this.groups = const [],
     this.screen,
+    this.tags = const [],
   });
 
   factory LinkState.fromJson(Map<String, Object?> json) => LinkState(
@@ -1040,9 +1136,14 @@ class LinkState {
       ),
       _ => null,
     },
+    tags: [for (final tag in (json['tags'] as List?) ?? const []) _map(tag)],
   );
 
   final DeviceInfo device;
+
+  /// The tags its conversations can have, told a desktop: `{"id", "label"?,
+  /// "color"?}` (the app's `ThreadTag`).
+  final List<Map<String, Object?>> tags;
   final List<ProjectInfo> projects;
   final List<SessionSummary> sessions;
 
@@ -1065,6 +1166,7 @@ class LinkState {
     if (groups.isNotEmpty)
       'groups': [for (final group in groups) group.toJson()],
     if (screen case final screen?) 'screen': screen.toJson(),
+    if (tags.isNotEmpty) 'tags': tags,
   };
 }
 
@@ -1203,6 +1305,11 @@ class LinkSessionUpdate {
     this.acceptsImages,
     this.branch,
     this.commands,
+    this.orchestratorMembers,
+    this.orchestrator = false,
+    this.interrupted = false,
+    this.canFork = false,
+    this.mcpServers,
   });
 
   factory LinkSessionUpdate.fromJson(Map<String, Object?> json) =>
@@ -1252,6 +1359,14 @@ class LinkSessionUpdate {
           final List<Object?> list => [
             for (final command in list) LinkCommand.fromJson(_map(command)),
           ],
+          _ => null,
+        },
+        orchestratorMembers: json['orchestratorMembers'] as int?,
+        orchestrator: json['orchestrator'] as bool? ?? false,
+        interrupted: json['interrupted'] as bool? ?? false,
+        canFork: json['canFork'] as bool? ?? false,
+        mcpServers: switch (json['mcpServers']) {
+          final List<Object?> list => [for (final entry in list) _map(entry)],
           _ => null,
         },
       );
@@ -1324,6 +1439,27 @@ class LinkSessionUpdate {
   /// when not advertised (a phone, or an older host).
   final List<LinkCommand>? commands;
 
+  /// How many of the session's orchestrator members are at work, for a
+  /// desktop to stop them, its turn under way or not; null when none are
+  /// (or not advertised).
+  final int? orchestratorMembers;
+
+  /// Whether the session has an orchestrator board to show (see
+  /// [LinkMethods.watchBoard]), told a desktop.
+  final bool orchestrator;
+
+  /// Whether its last turn was stopped or failed, told a desktop: it can be
+  /// run again ([LinkMethods.retry]).
+  final bool interrupted;
+
+  /// Whether it can be copied ([LinkMethods.fork]), told a desktop.
+  final bool canFork;
+
+  /// The MCP servers its agent has, told a desktop: `{"name", "status",
+  /// "error"?, "scope"?, "version"?, "tools"?}` (the app's `McpServer`); null
+  /// where the agent has no such thing.
+  final List<Map<String, Object?>>? mcpServers;
+
   Map<String, Object?> toJson() => {
     'session': session,
     'start': start,
@@ -1344,6 +1480,11 @@ class LinkSessionUpdate {
     'branch': ?branch,
     if (commands case final commands?)
       'commands': [for (final command in commands) command.toJson()],
+    'orchestratorMembers': ?orchestratorMembers,
+    if (orchestrator) 'orchestrator': true,
+    if (interrupted) 'interrupted': true,
+    if (canFork) 'canFork': true,
+    'mcpServers': ?mcpServers,
   };
 }
 

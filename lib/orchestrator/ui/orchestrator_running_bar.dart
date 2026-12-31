@@ -267,7 +267,7 @@ _RunningBarSummary _computeRunningBarSummary(
 class OrchestratorRunningBar extends StatefulWidget {
   const OrchestratorRunningBar({super.key, required this.runtime, this.onTap});
 
-  final OrchestratorRuntime? runtime;
+  final OrchestratorBoardView? runtime;
   final VoidCallback? onTap;
 
   /// Maximum overlapping circular kernel icons rendered before overflowing.
@@ -293,7 +293,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     _attachRuntime(widget.runtime);
   }
 
-  void _syncSummaryFrom(OrchestratorRuntime? runtime) {
+  void _syncSummaryFrom(OrchestratorBoardView? runtime) {
     if (runtime == null) {
       _lastSnapshot = null;
       _lastEnabled = false;
@@ -310,7 +310,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     _summary = _computeRunningBarSummary(snapshot, enabled: enabled);
   }
 
-  void _attachRuntime(OrchestratorRuntime? runtime) {
+  void _attachRuntime(OrchestratorBoardView? runtime) {
     runtime?.addListener(_onRuntimeChanged);
     _lastSnapshot = null;
     _syncSummaryFrom(runtime);

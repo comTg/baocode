@@ -13,6 +13,7 @@ import '../chat/review/change_review.dart' show RewindFile, RewindOutcome;
 import '../kernel/kernel_types.dart';
 import 'chat_codec.dart';
 import 'interaction_codec.dart';
+import 'linked_orchestrator_board.dart';
 import 'linked_project_files.dart';
 import 'linked_session_tools.dart';
 
@@ -38,6 +39,24 @@ class LinkedDraft extends ChangeNotifier {
   final mentions = <String>{};
   bool sending = false;
   String? _sendId;
+
+  /// Messages the conversation was taken back to before, for the composer
+  /// that shows this (or the next to) to put after what is typed.
+  final _putBack = <ComposerMessage>[];
+
+  bool get hasPutBack => _putBack.isNotEmpty;
+
+  void putBack(ComposerMessage message) {
+    _putBack.add(message);
+    notifyListeners();
+  }
+
+  /// What was [putBack], no longer waiting.
+  List<ComposerMessage> takePutBack() {
+    final messages = [..._putBack];
+    _putBack.clear();
+    return messages;
+  }
 
   int get _bytes =>
       text.length * 2 +
@@ -137,7 +156,9 @@ class DesktopLink extends ChangeNotifier {
   LinkedDraft draftFor(String hostId, String sessionId) {
     final key = (hostId, sessionId);
     final current = _drafts.remove(key) ?? LinkedDraft();
-    _drafts.removeWhere((_, draft) => draft.text.isEmpty && !draft.sending);
+    _drafts.removeWhere(
+      (_, draft) => draft.text.isEmpty && !draft.sending && !draft.hasPutBack,
+    );
     var bytes = _drafts.values.fold<int>(0, (sum, draft) => sum + draft._bytes);
     while (_drafts.length >= _maxDrafts || bytes > _maxDraftBytes) {
       bytes -= _drafts.remove(_drafts.keys.first)!._bytes;
@@ -168,12 +189,15 @@ class DesktopLink extends ChangeNotifier {
   /// started) is in, as the host lists it; null while it is not known.
   ProjectInfo? projectOf(DesktopSession current) {
     final state = this.state;
+    String? listed(String? session) => state?.sessions
+        .where((summary) => summary.id == session)
+        .firstOrNull
+        ?.project;
     final id =
         current.draftProject ??
-        state?.sessions
-            .where((session) => session.id == current.id)
-            .firstOrNull
-            ?.project;
+        listed(current.id) ??
+        // A member's, kept off the list, is its coordinator's.
+        listed(current.memberOf);
     return state?.projects.where((project) => project.id == id).firstOrNull;
   }
 
@@ -234,8 +258,29 @@ class DesktopLink extends ChangeNotifier {
         'model' || 'effort' => _active!.modelChoices,
         'mode' || 'permission' => _active!.sessionChoices,
         'context' => _active!.sessionControls,
+        'fast' => _active!.conversationActions,
         _ => false,
       };
+
+  /// Whether the host takes `/btw`, `/fork` and `/mcp`, a turn run again and
+  /// the conversation taken back to before a message.
+  bool get supportsConversationActions =>
+      connected && _active!.conversationActions;
+
+  /// Whether the host shows its orchestrator boards.
+  bool get supportsOrchestratorBoard => connected && _active!.orchestratorBoard;
+
+  /// Whether the host [id] takes its conversations' tags and titles.
+  bool supportsSessionMenuOn(String id) => switch (_connections[id]) {
+    final link? => link.connected && link.sessionMenu,
+    null => false,
+  };
+
+  /// Whether the host [id] can copy its conversations.
+  bool supportsForkOn(String id) => switch (_connections[id]) {
+    final link? => link.connected && link.conversationActions,
+    null => false,
+  };
 
   /// Whether the host takes the open conversation's own controls, as its
   /// card has them there: its turn and tasks stopped, its plan started, a
@@ -420,7 +465,7 @@ class DesktopLink extends ChangeNotifier {
     if (session case final previous?) {
       if (_activeId case final old? when _hosts.containsKey(old)) {
         _lastSessions[old] = (
-          id: previous.id,
+          id: previous.memberOf ?? previous.id,
           draftProject: previous.draftProject,
         );
       }
@@ -649,6 +694,9 @@ class DesktopLink extends ChangeNotifier {
       ..taskOutput = hello['taskOutput'] == true
       ..sessionUsage = hello['sessionUsage'] == true
       ..sessionControls = hello['sessionControls'] == true
+      ..conversationActions = hello['conversationActions'] == true
+      ..sessionMenu = hello['sessionMenu'] == true
+      ..orchestratorBoard = hello['orchestratorBoard'] == true
       ..attempt = 0
       ..error = null
       ..events = peer.events.listen((event) => _event(link, peer, event));
@@ -716,9 +764,16 @@ class DesktopLink extends ChangeNotifier {
     if (_active == link && session != null) {
       final current = session!;
       if (snapshot.sessions.any((summary) => summary.id == current.id)) {
-        current.draftProject = null;
-      } else if (current.draftProject == null ||
-          !snapshot.projects.any((p) => p.id == current.draftProject)) {
+        current
+          ..draftProject = null
+          .._unlisted = false;
+      } else if (snapshot.sessions.any(
+        (summary) => summary.id == current.memberOf,
+      )) {
+        // A member is off the list: here while its coordinator is on it.
+      } else if (!current._unlisted &&
+          (current.draftProject == null ||
+              !snapshot.projects.any((p) => p.id == current.draftProject))) {
         _drafts.remove((link.id, current.id));
         _unfollow(current);
         _clearSession();
@@ -745,7 +800,15 @@ class DesktopLink extends ChangeNotifier {
     switch (event.name) {
       case LinkEvents.session:
         current.apply(LinkSessionUpdate.fromJson(data));
+        current.orchestratorBoard.sync(
+          peer,
+          wanted: current.hasOrchestratorBoard && link.orchestratorBoard,
+        );
         notifyListeners();
+      case LinkEvents.board:
+        if (data['board'] case final Map<String, Object?> board) {
+          current.orchestratorBoard.receive(peer, board);
+        }
       case LinkEvents.earlier:
         current.prepend(
           (data['items'] as List?) ?? const [],
@@ -796,7 +859,31 @@ class DesktopLink extends ChangeNotifier {
     if (!_disposed) _selectSession(id);
   }
 
-  void _selectSession(String id, {String? draftProject}) {
+  /// Opens the conversation of a member of [coordinator]'s orchestration,
+  /// from its board.
+  void openMember(
+    DesktopSession coordinator, {
+    required String id,
+    required String name,
+  }) {
+    if (_disposed || session != coordinator) return;
+    _selectSession(id, memberOf: coordinator.id, memberName: name);
+  }
+
+  /// Whether [current] is a member kept off the host's list: looked at, sent
+  /// to, answered and stopped, the rest of it the host's alone.
+  bool isHiddenMember(DesktopSession current) =>
+      current.memberOf != null &&
+      !(state?.sessions.any((summary) => summary.id == current.id) ?? false);
+
+  /// [unlisted]: a copy just made, its host's state not yet with it.
+  void _selectSession(
+    String id, {
+    String? draftProject,
+    String? memberOf,
+    String? memberName,
+    bool unlisted = false,
+  }) {
     if (session?.id == id) return;
     if (session case final old?) _unfollow(old);
     _clearSession();
@@ -804,7 +891,9 @@ class DesktopLink extends ChangeNotifier {
       id,
       draftProject: draftProject,
       link: this,
-    );
+      memberOf: memberOf,
+      memberName: memberName,
+    ).._unlisted = unlisted;
     if (_peer case final peer? when !peer.isClosed) {
       unawaited(_open(peer, current));
     } else {
@@ -902,10 +991,14 @@ class DesktopLink extends ChangeNotifier {
     );
   }
 
-  Future<void> earlier() async {
-    if (readingEarlier) return;
+  Future<void> earlier() {
     final current = session;
-    if (current == null) return;
+    if (current == null) return Future.value();
+    return current._earlierRead ??= _earlier(current)
+        .whenComplete(() => current._earlierRead = null);
+  }
+
+  Future<void> _earlier(DesktopSession current) async {
     final peer = _sessionPeer(current);
     readingEarlier = true;
     notifyListeners();
@@ -940,6 +1033,23 @@ class DesktopLink extends ChangeNotifier {
     List<int> stashes = const [],
   }) async {
     final peer = _sessionPeer(current);
+    await peer.call(LinkMethods.send, {
+      'session': current.id,
+      ..._composed(current, message, images, mentions, stashes),
+      'id': id,
+      'suggest': suggestReplies,
+    });
+  }
+
+  /// What [current]'s composer holds, as [send], [aside] and [fork] take it,
+  /// refused here where its host would not take it.
+  Map<String, Object?> _composed(
+    DesktopSession current,
+    String message,
+    List<ImageAttachment> images,
+    List<String> mentions,
+    List<int> stashes,
+  ) {
     if (stashes.isNotEmpty && !supportsChatActions) {
       throw const LinkRemoteException(
         LinkErrors.unsupported,
@@ -956,15 +1066,80 @@ class DesktopLink extends ChangeNotifier {
         LinkLimits.sendImages) {
       throw const LinkRemoteException('bad', 'The images are too large');
     }
-    await peer.call(LinkMethods.send, {
-      'session': current.id,
+    return {
       ..._messageContent(message, images),
-      'id': id,
-      'suggest': suggestReplies,
       if (mentions.isNotEmpty && _active!.sessionControls) 'mentions': mentions,
       if (stashes.isNotEmpty) 'stashes': stashes,
-    });
+    };
   }
+
+  /// [current]'s `/btw`, `/fork` or `/mcp`, where its host takes them.
+  Future<Object?> _conversationAction(
+    DesktopSession current,
+    String method,
+    Map<String, Object?> Function() params,
+  ) {
+    final peer = _sessionPeer(current);
+    if (!supportsConversationActions) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'Conversation actions',
+      );
+    }
+    return peer.call(method, {...params(), 'session': current.id});
+  }
+
+  /// Asks [text] in a conversation beside [current] (`/btw`), which is left
+  /// open as the desktop leaves it: the new one is listed under it.
+  Future<void> aside(
+    DesktopSession current, {
+    String text = '',
+    List<ImageAttachment> images = const [],
+    List<String> mentions = const [],
+    List<int> stashes = const [],
+  }) => _conversationAction(
+    current,
+    LinkMethods.aside,
+    () => _composed(current, text, images, mentions, stashes),
+  );
+
+  /// Copies [current] on its host (`/fork`) and opens the copy, the message
+  /// sent there when there is one. With [index] (the host's, as [edit]'s),
+  /// only up to the end of the turn that item is in.
+  Future<void> fork(
+    DesktopSession current, {
+    int? index,
+    String text = '',
+    List<ImageAttachment> images = const [],
+    List<String> mentions = const [],
+    List<int> stashes = const [],
+  }) async {
+    final reply = await _conversationAction(
+      current,
+      LinkMethods.fork,
+      () => {
+        'index': ?index,
+        ..._composed(current, text, images, mentions, stashes),
+      },
+    );
+    if (reply case {'session': final String id} when id.isNotEmpty) {
+      // Left alone once the user has gone elsewhere.
+      if (_disposed || session != current) return;
+      final listed = state?.sessions.any((s) => s.id == id) ?? false;
+      _selectSession(id, unlisted: !listed);
+      return;
+    }
+    throw const LinkClosedException('No conversation returned');
+  }
+
+  /// What [current]'s `/mcp` panel does on its host: `refresh`, or `enable`,
+  /// `disable` or `reconnect` of [server].
+  Future<void> mcp(DesktopSession current, String action, [String? server]) =>
+      _conversationAction(
+        current,
+        LinkMethods.mcp,
+        () => {'action': action, 'server': ?server},
+      );
 
   Future<Map<String, Object?>> chatMentions(DesktopSession current) async {
     if (!supportsChatActions) return const {};
@@ -1105,7 +1280,8 @@ class DesktopLink extends ChangeNotifier {
     return peer.call(method, {...params, 'session': current.id});
   }
 
-  /// Stops [current]'s turn under way, its background tasks with it.
+  /// Stops [current]'s turn under way, its background tasks with it, and
+  /// its orchestrator members.
   Future<void> stop(DesktopSession current) =>
       _control(current, LinkMethods.stop);
 
@@ -1140,6 +1316,71 @@ class DesktopLink extends ChangeNotifier {
               when outcomes.containsKey(o))
             RewindFile(name, outcomes[o]!, name: name, created: false),
     ];
+  }
+
+  /// A turn run again, or [current] taken back to before a message
+  /// ([supportsConversationActions]): [text], what that message says, for
+  /// the host to refuse another.
+  Future<Object?> _revise(
+    DesktopSession current,
+    String method,
+    int index,
+    String text, {
+    required bool revertFiles,
+  }) {
+    final peer = _sessionPeer(current);
+    if (!_active!.conversationActions) {
+      throw const LinkRemoteException(LinkErrors.unsupported, 'Actions');
+    }
+    return peer.call(method, {
+      'session': current.id,
+      'index': index,
+      'text': text,
+      if (revertFiles) 'revertFiles': true,
+    }, const Duration(minutes: 2)); // Files put back may take a while.
+  }
+
+  /// Runs the turn of [current]'s message at [index] (the host's, from the
+  /// first it sent), which says [text], again.
+  Future<void> retry(
+    DesktopSession current,
+    int index,
+    String text, {
+    bool revertFiles = false,
+  }) => _revise(
+    current,
+    LinkMethods.retry,
+    index,
+    text,
+    revertFiles: revertFiles,
+  );
+
+  /// Drops [current]'s message at [index], which says [text], and all after
+  /// it: the message.
+  Future<ComposerMessage> rewind(
+    DesktopSession current,
+    int index,
+    String text, {
+    bool revertFiles = false,
+  }) async {
+    final reply = await _revise(
+      current,
+      LinkMethods.rewind,
+      index,
+      text,
+      revertFiles: revertFiles,
+    );
+    if (reply case {'text': final String text}) {
+      final decoded = ChatCodec.decode({
+        't': 'user',
+        'text': text,
+        'images': reply['images'],
+      });
+      if (decoded case UserMessageItem(:final images)) {
+        return ComposerMessage(text: text, images: images);
+      }
+    }
+    throw const FormatException('Invalid rewound message');
   }
 
   /// Sends [current]'s message at [index] (the host's, from the first it
@@ -1266,20 +1507,97 @@ class DesktopLink extends ChangeNotifier {
     _drafts.remove((hostId, session));
   }
 
-  Future<void> _sessionAction(
+  /// Puts the host's tag [tag] on its conversation [session], or takes it
+  /// off.
+  Future<void> tagSession(
+    String hostId,
+    String session,
+    String tag,
+    bool applied,
+  ) => _sessionAction(hostId, LinkMethods.tag, {
+    'session': session,
+    'tag': tag,
+    'applied': applied,
+  }, offered: (link) => link.sessionMenu);
+
+  /// A new tag on the host, put on [session]: its id.
+  Future<String> createTag(
+    String hostId,
+    String session, {
+    required String label,
+    String? color,
+  }) async {
+    final reply = await _sessionAction(hostId, LinkMethods.createTag, {
+      'session': session,
+      'label': label,
+      'color': ?color,
+    }, offered: (link) => link.sessionMenu);
+    if (reply case {'tag': final String id}) return id;
+    throw const LinkClosedException('No tag returned');
+  }
+
+  /// Has the host title [session] from what was said in it: the title, or
+  /// null when none could be made.
+  Future<String?> summarizeSessionTitle(String hostId, String session) async {
+    final reply = await _sessionAction(
+      hostId,
+      LinkMethods.summarizeTitle,
+      {'session': session},
+      offered: (link) => link.sessionMenu,
+      // A model writes it, after the conversation is read.
+      timeout: const Duration(minutes: 2),
+    );
+    return switch (reply) {
+      {'title': final String title} => title,
+      _ => null,
+    };
+  }
+
+  /// Copies [session] on the host, and opens the copy.
+  Future<void> forkSessionOn(String hostId, String session) async {
+    final reply = await _sessionAction(
+      hostId,
+      LinkMethods.fork,
+      {'session': session},
+      offered: (link) => link.conversationActions,
+      timeout: const Duration(minutes: 1),
+    );
+    if (reply case {'session': final String id} when id.isNotEmpty) {
+      // Listed before it is opened: a conversation the list does not have
+      // is closed.
+      final link = _connections[hostId];
+      if (link?.peer case final peer? when !peer.isClosed) {
+        try {
+          final state = await peer.call(LinkMethods.state);
+          if (link!.peer == peer && state is Map<String, Object?>) {
+            _applyState(link, state);
+          }
+        } on Object {
+          // Copied all the same: listed as the host next tells.
+        }
+      }
+      openSessionOn(hostId, id);
+      return;
+    }
+    throw const LinkClosedException('No conversation returned');
+  }
+
+  Future<Object?> _sessionAction(
     String hostId,
     String method,
-    Map<String, Object?> params,
-  ) async {
+    Map<String, Object?> params, {
+    bool Function(_DesktopConnection link)? offered,
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
     final link = _connections[hostId];
     final peer = link?.peer;
     if (link == null || peer == null || peer.isClosed) {
       throw const LinkClosedException('Host is disconnected');
     }
-    if (!link.sessionControls) {
+    if (!(offered?.call(link) ?? link.sessionControls)) {
       throw const LinkRemoteException(LinkErrors.unsupported, 'Controls');
     }
-    await peer.call(method, params);
+    return peer.call(method, params, timeout);
   }
 
   void _changed() {
@@ -1373,6 +1691,9 @@ class _DesktopConnection {
   bool taskOutput = false;
   bool sessionUsage = false;
   bool sessionControls = false;
+  bool conversationActions = false;
+  bool sessionMenu = false;
+  bool orchestratorBoard = false;
   LinkedSessionTools? sessionTools;
 
   /// [DesktopLink.projectFilesOf], by project: each over the [peer] it was
@@ -1448,16 +1769,42 @@ class LinkedFileChange extends FileChange {
 }
 
 class DesktopSession extends ChangeNotifier
-    implements ChatFeed, RewindsFiles, StartsPlan {
-  DesktopSession(this.id, {this.draftProject, this._link});
+    implements
+        ChatFeed,
+        RewindsFiles,
+        StartsPlan,
+        RevisesHistory,
+        ReadsEarlier {
+  DesktopSession(
+    this.id, {
+    this.draftProject,
+    this._link,
+    this.memberOf,
+    this.memberName,
+  }) : _hostId = _link?._activeId;
 
   final String id;
+
+  /// The conversation whose orchestration it is a member of, and its name
+  /// there, when it was opened from that one's board.
+  final String? memberOf;
+  final String? memberName;
+
+  /// That one's board, here: watched while [hasOrchestratorBoard].
+  late final orchestratorBoard = LinkedOrchestratorBoard(id);
+
+  /// The host it is on, for its draft once another is shown.
+  final String? _hostId;
+  Future<void>? _earlierRead;
 
   /// What it is asked of through: its host's link.
   final DesktopLink? _link;
 
   /// The project of a new conversation until the host lists it.
   String? draftProject;
+
+  /// Whether it is a copy its host's state does not list yet.
+  bool _unlisted = false;
   final List<ChatItem?> _items = [];
   List<ChatItem> _visible = const [];
 
@@ -1540,6 +1887,24 @@ class DesktopSession extends ChangeNotifier
   /// activity strip shows them.
   List<KernelTask> runningTasks = const [];
 
+  /// How many of its orchestrator members are at work on its host, its own
+  /// turn under way or not.
+  int orchestratorMembers = 0;
+
+  /// Whether it has an orchestrator board there to show.
+  bool hasOrchestratorBoard = false;
+
+  /// Whether its last turn was stopped or failed.
+  @override
+  bool lastTurnInterrupted = false;
+
+  /// Whether its host can copy it.
+  bool canFork = false;
+
+  /// Its agent's MCP servers; null where it has no such thing, or its host
+  /// does not say.
+  List<McpServer>? mcpServers;
+
   /// The files its agent changed and the user has not kept or undone yet.
   List<LinkedFileChange> changes = const [];
   List<Map<String, Object?>> _wireChanges = const [];
@@ -1614,7 +1979,16 @@ class DesktopSession extends ChangeNotifier
   int get wireCount => _items.length;
 
   bool get _controls =>
-      ready && _link?.session == this && _link?.supportsControls == true;
+      ready &&
+      _link?.session == this &&
+      _link?.supportsControls == true &&
+      !_link!.isHiddenMember(this);
+
+  @override
+  void dispose() {
+    orchestratorBoard.dispose();
+    super.dispose();
+  }
 
   void apply(LinkSessionUpdate update) {
     if (update.start < 0 || update.start > _items.length) return;
@@ -1636,6 +2010,11 @@ class DesktopSession extends ChangeNotifier
     acceptsImages = update.acceptsImages == true;
     _applyCommands(update.commands);
     branch = update.branch;
+    orchestratorMembers = update.orchestratorMembers ?? 0;
+    hasOrchestratorBoard = update.orchestrator;
+    lastTurnInterrupted = update.interrupted;
+    canFork = update.canFork;
+    mcpServers = _decodeMcpServers(update.mcpServers);
     hasEarlier = update.earlier == true;
     ready = true;
     isStreaming = update.live;
@@ -1703,6 +2082,26 @@ class DesktopSession extends ChangeNotifier
     ]);
   }
 
+  static List<McpServer>? _decodeMcpServers(List<Map<String, Object?>>? wire) =>
+      wire == null
+      ? null
+      : [
+          for (final server in wire)
+            if (server case {
+              'name': final String name,
+              'status': final String status,
+            })
+              if (McpServerStatus.values.asNameMap()[status] case final status?)
+                McpServer(
+                  name: name,
+                  status: status,
+                  error: server['error'] as String?,
+                  scope: server['scope'] as String?,
+                  version: server['version'] as String?,
+                  tools: [...?(server['tools'] as List?)?.whereType<String>()],
+                ),
+        ];
+
   void _applyCommands(List<LinkCommand>? wire) {
     // Null is an older host or one with nothing to complete. Every update
     // rebuilds the list, so equal commands keep the one already held.
@@ -1768,9 +2167,31 @@ class DesktopSession extends ChangeNotifier
     return null;
   }
 
+  @override
+  int prependedCount = 0;
+
+  @override
+  bool get hasEarlierToRead =>
+      hasEarlier && ready && _link?.session == this && _link!.connected;
+
+  @override
+  Future<bool> readEarlier() async {
+    final link = _link;
+    if (link == null || !hasEarlierToRead) return false;
+    final before = wireCount;
+    try {
+      await link.earlier();
+    } on Object {
+      return false;
+    }
+    return wireCount > before;
+  }
+
   void prepend(List<Object?> items, bool earlier) {
+    final before = _visible.length;
     _items.insertAll(0, items.map(ChatCodec.decode));
     _index();
+    prependedCount += _visible.length - before;
     hasEarlier = earlier;
     notifyListeners();
   }
@@ -1813,11 +2234,11 @@ class DesktopSession extends ChangeNotifier
   @override
   Future<List<RewindFile>> rewindPlanAt(int index) async {
     final link = _link;
-    if (link == null || index >= _wireIndexes.length || !_controls) {
+    if (link == null || index >= _visible.length || !_controls) {
       return const [];
     }
     try {
-      return await link.rewindPlan(this, _wireIndexes[index]);
+      return await _at(_visible[index], (wire) => link.rewindPlan(this, wire));
     } on Object {
       // Nothing to ask (a host before it): the files are left.
       return const [];
@@ -1831,10 +2252,161 @@ class DesktopSession extends ChangeNotifier
     UserPlace? from,
     bool revertFiles = false,
   }) {
-    if (index >= _wireIndexes.length || message.isEmpty) return;
-    final wire = _wireIndexes[index];
-    _ask((link) => link.edit(this, wire, message, revertFiles: revertFiles));
+    if (index >= _visible.length || message.isEmpty) return;
+    final item = _visible[index];
+    _ask(
+      (link) => _at(
+        item,
+        (wire) => link.edit(this, wire, message, revertFiles: revertFiles),
+      ),
+    );
   }
+
+  @override
+  bool get canRewind =>
+      _controls && _link!.supportsConversationActions && !isStreaming;
+
+  /// Messages waiting there would follow the turn.
+  @override
+  bool get canRetry => canRewind && queued.isEmpty;
+
+  /// Where [message] is now, the conversation having gone on: itself, or,
+  /// read anew, the one sent at the same moment with the same words.
+  int? _whereIs(ChatItem message) {
+    for (var i = _visible.length - 1; i >= 0; i--) {
+      if (identical(_visible[i], message)) return i;
+    }
+    if (message is! UserMessageItem || message.sentAt == null) return null;
+    final same = [
+      for (var i = 0; i < _visible.length; i++)
+        if (_visible[i] case UserMessageItem(:final text, :final sentAt)
+            when sentAt == message.sentAt && text == message.text)
+          i,
+    ];
+    return same.length == 1 ? same.single : null;
+  }
+
+  /// Has [send] ask the host of [item], where it has it, counted from the
+  /// first it sent. Earlier turns being read move that there before it is
+  /// known here, making it another item: they are waited for, and [send]
+  /// asks at once, before more are.
+  Future<T> _at<T>(ChatItem item, Future<T> Function(int wire) send) async {
+    while (_earlierRead != null) {
+      try {
+        await _earlierRead;
+      } on Object {
+        // Nothing moved.
+      }
+    }
+    final at = _whereIs(item);
+    if (at == null) {
+      throw const LinkRemoteException(LinkErrors.notFound, 'Gone');
+    }
+    return send(_wireIndexes[at]);
+  }
+
+  @override
+  int? Function() messageAt(int index) {
+    final message = _visible[index];
+    return () => _whereIs(message);
+  }
+
+  @override
+  void retryTurn(
+    int index,
+    UserMessageItem message, {
+    required bool revertFiles,
+  }) {
+    if (!canRetry) return;
+    _ask(
+      (link) => _at(
+        message,
+        (wire) =>
+            link.retry(this, wire, message.text, revertFiles: revertFiles),
+      ),
+    );
+  }
+
+  /// What the host turns a rewind down with, before it goes back.
+  static const _refusals = {
+    LinkErrors.notFound,
+    LinkErrors.unsupported,
+    LinkErrors.unknown,
+    'bad',
+    'busy',
+    'tooLarge',
+  };
+
+  @override
+  Future<ComposerMessage?> rewindToMessage(
+    int index, {
+    bool rewindFiles = false,
+  }) async {
+    final link = _link;
+    if (link == null || !canRewind || index < 0 || index >= _visible.length) {
+      return null;
+    }
+    final item = _visible[index];
+    if (item is! UserMessageItem) return null;
+    try {
+      return await _at(
+        item,
+        (wire) => link.rewind(this, wire, item.text, revertFiles: rewindFiles),
+      );
+    } on Object catch (error) {
+      if (error is LinkRemoteException && _refusals.contains(error.code)) {
+        throw RewindFailure(
+          (l10n) => switch (error.code) {
+            'tooLarge' => l10n.desktopLinkRewindTooLarge(
+              '${LinkLimits.sendImages ~/ (1024 * 1024)} MB',
+            ),
+            LinkErrors.unsupported => l10n.desktopLinkActionUnsupported,
+            _ => l10n.rewindHereFailed,
+          },
+        );
+      }
+      // No answer: it may have gone back all the same, its message not to
+      // be lost with it.
+      putBack(ComposerMessage(text: item.text, images: item.images));
+      throw RewindFailure((l10n) => l10n.desktopLinkRewindUnsure);
+    }
+  }
+
+  @override
+  void putBack(ComposerMessage message) {
+    final link = _link;
+    final host = _hostId;
+    if (link == null || host == null) return;
+    // Not [DesktopLink.draftFor], which lets other drafts go: the one shown
+    // may be another's.
+    (link._drafts[(host, id)] ??= LinkedDraft()).putBack(message);
+  }
+
+  /// What forks the conversation from the end of the turn item [index] ends
+  /// (see [ChatHistoryView.forkAfter]); null where the host cannot.
+  VoidCallback? forkAfter(int index) {
+    if (!canFork ||
+        !_controls ||
+        !_link!.supportsConversationActions ||
+        index < 0 ||
+        index >= _visible.length) {
+      return null;
+    }
+    final item = _visible[index];
+    return () {
+      if (_forking) return;
+      _forking = true;
+      _ask((link) async {
+        try {
+          await _at(item, (wire) => link.fork(this, index: wire));
+        } finally {
+          _forking = false;
+        }
+      });
+    };
+  }
+
+  bool _forking = false;
 
   /// None where the host cannot start it from here.
   @override

@@ -18,13 +18,75 @@ import '../workspace/thread_tag.dart';
 import '../workspace/workspace.dart';
 import 'thread_tag_view.dart';
 
+/// What [ThreadTagPicker] tags: this computer's agents, or a linked one's.
+abstract interface class ThreadTagTargets {
+  /// Told as the tags, or what is tagged, change.
+  Listenable get changes;
+
+  /// The tags there are to put on them.
+  List<ThreadTag> get tags;
+
+  /// The tag ids on each of those still there.
+  List<Set<String>> get tagged;
+
+  /// A new tag, put on them all.
+  void create({required String label, required String? color});
+  void setApplied(String tagId, bool applied);
+
+  /// Takes every tag off them.
+  void clear();
+
+  /// Where the tags themselves are changed and deleted; null where that is
+  /// not done from here.
+  Workspace? get library;
+}
+
+/// This computer's [agents].
+class _WorkspaceTagTargets implements ThreadTagTargets {
+  _WorkspaceTagTargets(this.library, this.agents);
+
+  @override
+  final Workspace library;
+  final List<AgentThread> agents;
+
+  List<AgentThread> get _live {
+    final live = library.threads.toSet();
+    return [
+      for (final agent in agents)
+        if (live.contains(agent)) agent,
+    ];
+  }
+
+  @override
+  Listenable get changes => library;
+
+  @override
+  List<ThreadTag> get tags => library.threadTags;
+
+  @override
+  List<Set<String>> get tagged => [
+    for (final agent in _live)
+      {for (final tag in library.tagsOf(agent)) tag.id},
+  ];
+
+  @override
+  void create({required String label, required String? color}) =>
+      library.createThreadTag(label: label, color: color, attachTo: _live);
+
+  @override
+  void setApplied(String tagId, bool applied) =>
+      library.setThreadTagAll(_live, tagId, applied);
+
+  @override
+  void clear() => library.clearThreadTags(_live);
+}
+
 /// Popover for creating, toggling, editing, and deleting conversation tags,
 /// modeled on [ProjectIconPicker] for surface, palette dots, keyboard flow,
 /// and anchoring.
 class ThreadTagPicker extends StatefulWidget {
   const ThreadTagPicker({
     super.key,
-    required this.workspace,
     required this.targets,
     required this.onClose,
     this.closeOnCreate = false,
@@ -32,8 +94,7 @@ class ThreadTagPicker extends StatefulWidget {
     this.onDisposed,
   });
 
-  final Workspace workspace;
-  final List<AgentThread> targets;
+  final ThreadTagTargets targets;
   final VoidCallback onClose;
 
   /// When true (opened from "Add Tag…" / "New Tag…"), submitting a new tag
@@ -67,6 +128,24 @@ class ThreadTagPicker extends StatefulWidget {
     String? editingTagId,
   }) {
     if (targets.isEmpty) return;
+    openOn(
+      context,
+      targets: _WorkspaceTagTargets(workspace, targets),
+      anchor: anchor,
+      closeOnCreate: closeOnCreate,
+      editingTagId: editingTagId,
+    );
+    _shownFor = List.unmodifiable(targets);
+  }
+
+  /// [open] on what [targets] stands for.
+  static void openOn(
+    BuildContext context, {
+    required ThreadTagTargets targets,
+    required Rect anchor,
+    bool closeOnCreate = false,
+    String? editingTagId,
+  }) {
     close();
     final overlay = Overlay.of(context);
     late final OverlayEntry entry;
@@ -84,7 +163,6 @@ class ThreadTagPicker extends StatefulWidget {
           groupId: tapRegion,
           onTapOutside: (_) => close(),
           child: ThreadTagPicker(
-            workspace: workspace,
             targets: targets,
             closeOnCreate: closeOnCreate,
             initialEditingTagId: editingTagId,
@@ -94,7 +172,6 @@ class ThreadTagPicker extends StatefulWidget {
         ),
       ),
     );
-    _shownFor = List.unmodifiable(targets);
     overlay.insert(entry);
     FloatingRegistry.openPopover(_owner, close);
   }
@@ -112,8 +189,6 @@ class ThreadTagPicker extends StatefulWidget {
 
   static const width = 280.0;
   static const _listMaxHeight = 196.0;
-  static const _maxLabelLength = 32;
-
   @override
   State<ThreadTagPicker> createState() => _ThreadTagPickerState();
 }
@@ -185,24 +260,14 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
   /// Right-click context menu on an existing tag row: position and tag.
   ({Offset at, ThreadTag tag})? _menu;
 
-  Workspace get _workspace => widget.workspace;
-
-  List<AgentThread> get _liveTargets {
-    final live = _workspace.threads.toSet();
-    return [
-      for (final target in widget.targets)
-        if (live.contains(target)) target,
-    ];
-  }
+  ThreadTagTargets get _targets => widget.targets;
 
   @override
   void initState() {
     super.initState();
     final initialEdit = widget.initialEditingTagId;
     if (initialEdit != null) {
-      final tag = _workspace.threadTags
-          .where((t) => t.id == initialEdit)
-          .firstOrNull;
+      final tag = _targets.tags.where((t) => t.id == initialEdit).firstOrNull;
       if (tag != null) {
         _editingId = tag.id;
         _color = tag.color;
@@ -213,7 +278,7 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
       _color = _nextSuggestedColor();
     }
     _label.addListener(_labelChanged);
-    _workspace.addListener(_workspaceChanged);
+    _targets.changes.addListener(_targetsChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _labelFocus.requestFocus();
     });
@@ -222,7 +287,7 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
   @override
   void dispose() {
     widget.onDisposed?.call();
-    _workspace.removeListener(_workspaceChanged);
+    _targets.changes.removeListener(_targetsChanged);
     _label.removeListener(_labelChanged);
     _label.dispose();
     _labelFocus.dispose();
@@ -232,22 +297,21 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
 
   void _labelChanged() => setState(() {});
 
-  void _workspaceChanged() {
+  void _targetsChanged() {
     if (!mounted) return;
-    if (_liveTargets.isEmpty) {
+    if (_targets.tagged.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.onClose();
       });
       return;
     }
     if (_editingId != null &&
-        !_workspace.threadTags.any((tag) => tag.id == _editingId)) {
+        !_targets.tags.any((tag) => tag.id == _editingId)) {
       _editingId = null;
       _label.clear();
       _color = _nextSuggestedColor();
     }
-    if (_menu != null &&
-        !_workspace.threadTags.any((tag) => tag.id == _menu!.tag.id)) {
+    if (_menu != null && !_targets.tags.any((tag) => tag.id == _menu!.tag.id)) {
       _menu = null;
     }
     setState(() {});
@@ -256,7 +320,7 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
   /// Picks the first unused chromatic color in [ThreadTag.palette] so creating
   /// multiple tags yields distinct colors automatically.
   String? _nextSuggestedColor() {
-    final used = {for (final tag in _workspace.threadTags) tag.color};
+    final used = {for (final tag in _targets.tags) tag.color};
     for (final color in ThreadTag.palette) {
       if (color != null && !used.contains(color)) return color;
     }
@@ -289,7 +353,11 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
   void _submit() {
     final editingId = _editingId;
     if (editingId != null) {
-      _workspace.updateThreadTag(editingId, label: _label.text, color: _color);
+      _targets.library?.updateThreadTag(
+        editingId,
+        label: _label.text,
+        color: _color,
+      );
       setState(() {
         _editingId = null;
         _label.clear();
@@ -298,12 +366,7 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
       _labelFocus.requestFocus();
       return;
     }
-    final targets = _liveTargets;
-    _workspace.createThreadTag(
-      label: _label.text,
-      color: _color,
-      attachTo: targets,
-    );
+    _targets.create(label: _label.text.trim(), color: _color);
     if (widget.closeOnCreate) {
       widget.onClose();
       return;
@@ -338,26 +401,19 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
   }
 
   void _toggleTag(ThreadTag tag) {
-    final targets = _liveTargets;
-    if (targets.isEmpty) return;
-    final allHave = targets.every(
-      (thread) => _workspace.hasThreadTag(thread, tag.id),
-    );
-    _workspace.setThreadTagAll(targets, tag.id, !allHave);
+    final tagged = _targets.tagged;
+    if (tagged.isEmpty) return;
+    _targets.setApplied(tag.id, !tagged.every((ids) => ids.contains(tag.id)));
     _labelFocus.requestFocus();
   }
 
   void _deleteTag(ThreadTag tag) {
     setState(() => _menu = null);
-    _workspace.deleteThreadTag(tag.id);
+    _targets.library?.deleteThreadTag(tag.id);
     _labelFocus.requestFocus();
   }
 
-  void _clearTags() {
-    final targets = _liveTargets;
-    if (targets.isEmpty) return;
-    _workspace.clearThreadTags(targets);
-  }
+  void _clearTags() => _targets.clear();
 
   void _openRowMenu(ThreadTag tag, Offset globalPosition) {
     final box = context.findRenderObject() as RenderBox?;
@@ -377,11 +433,9 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colors = themeColors;
-    final tags = _workspace.threadTags;
-    final targets = _liveTargets;
-    final anyAttached = targets.any(
-      (thread) => _workspace.tagsOf(thread).isNotEmpty,
-    );
+    final tags = _targets.tags;
+    final tagged = _targets.tagged;
+    final anyAttached = tagged.any((ids) => ids.isNotEmpty);
 
     final panel = OpticalDialogSurface.wrap(
       width: ThreadTagPicker.width,
@@ -406,7 +460,7 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
         children: [
           _buildHeader(l10n, anyAttached: anyAttached),
           _buildEditor(l10n),
-          if (tags.isNotEmpty) _buildTagList(l10n, tags, targets),
+          if (tags.isNotEmpty) _buildTagList(l10n, tags, tagged),
           _buildFooter(l10n),
         ],
       ),
@@ -483,7 +537,7 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
                     focusNode: _labelFocus,
                     inputFormatters: [
                       LengthLimitingTextInputFormatter(
-                        ThreadTagPicker._maxLabelLength,
+                        ThreadTag.maxLabelLength,
                       ),
                     ],
                     style: TextStyle(
@@ -557,8 +611,9 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
   Widget _buildTagList(
     AppLocalizations l10n,
     List<ThreadTag> tags,
-    List<AgentThread> targets,
+    List<Set<String>> tagged,
   ) {
+    final editable = _targets.library != null;
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border(top: BorderSide(color: themeColors['menu.border'])),
@@ -594,23 +649,19 @@ class _ThreadTagPickerState extends State<ThreadTagPicker> {
                       tag: tag,
                       l10n: l10n,
                       checked:
-                          targets.isNotEmpty &&
-                          targets.every(
-                            (thread) => _workspace.hasThreadTag(thread, tag.id),
-                          ),
+                          tagged.isNotEmpty &&
+                          tagged.every((ids) => ids.contains(tag.id)),
                       partial:
-                          targets.length > 1 &&
-                          targets.any(
-                            (thread) => _workspace.hasThreadTag(thread, tag.id),
-                          ) &&
-                          !targets.every(
-                            (thread) => _workspace.hasThreadTag(thread, tag.id),
-                          ),
+                          tagged.length > 1 &&
+                          tagged.any((ids) => ids.contains(tag.id)) &&
+                          !tagged.every((ids) => ids.contains(tag.id)),
                       editing: tag.id == _editingId,
                       onToggle: () => _toggleTag(tag),
-                      onEdit: () => _startEdit(tag),
+                      onEdit: editable ? () => _startEdit(tag) : null,
                       onDelete: () => _deleteTag(tag),
-                      onSecondaryTap: (pos) => _openRowMenu(tag, pos),
+                      onSecondaryTap: editable
+                          ? (pos) => _openRowMenu(tag, pos)
+                          : null,
                     ),
                 ],
               ),
@@ -724,9 +775,11 @@ class _TagRow extends StatelessWidget {
   final bool partial;
   final bool editing;
   final VoidCallback onToggle;
-  final VoidCallback onEdit;
+
+  /// Null, with [onDelete] unused, where the tag is not edited from here.
+  final VoidCallback? onEdit;
   final VoidCallback onDelete;
-  final ValueChanged<Offset> onSecondaryTap;
+  final ValueChanged<Offset>? onSecondaryTap;
 
   @override
   Widget build(BuildContext context) {
@@ -741,7 +794,10 @@ class _TagRow extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onToggle,
-          onSecondaryTapUp: (details) => onSecondaryTap(details.globalPosition),
+          onSecondaryTapUp: switch (onSecondaryTap) {
+            final open? => (details) => open(details.globalPosition),
+            null => null,
+          },
           child: Container(
             height: 28,
             margin: const EdgeInsets.symmetric(vertical: 1),
@@ -792,20 +848,22 @@ class _TagRow extends StatelessWidget {
                     ],
                   ),
                 ),
-                _RowIconButton(
-                  icon: Icons.edit_outlined,
-                  label: l10n.tagPickerEdit,
-                  subtle: !hovered && !editing,
-                  onTap: onEdit,
-                ),
-                if (hovered || editing) ...[
-                  const SizedBox(width: 2),
+                if (onEdit case final edit?) ...[
                   _RowIconButton(
-                    icon: Icons.delete_outline_rounded,
-                    label: l10n.commonDelete,
-                    destructive: true,
-                    onTap: onDelete,
+                    icon: Icons.edit_outlined,
+                    label: l10n.tagPickerEdit,
+                    subtle: !hovered && !editing,
+                    onTap: edit,
                   ),
+                  if (hovered || editing) ...[
+                    const SizedBox(width: 2),
+                    _RowIconButton(
+                      icon: Icons.delete_outline_rounded,
+                      label: l10n.commonDelete,
+                      destructive: true,
+                      onTap: onDelete,
+                    ),
+                  ],
                 ],
               ],
             ),

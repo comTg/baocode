@@ -2,9 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
-import '../chat/chat_models.dart';
-import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
+import '../link/desktop_link.dart';
 import '../orchestrator/orchestrator_board.dart';
 import '../scheduler/scheduled_task.dart';
 import '../scheduler/task_scheduler_service.dart';
@@ -12,6 +11,8 @@ import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'attention_host.dart';
 import 'attention_settings.dart';
+import 'attention_text.dart';
+import 'linked_attention.dart';
 import 'notification_sound.dart';
 import 'webhook_dispatcher.dart';
 import 'webhook_settings.dart';
@@ -21,7 +22,9 @@ import 'webhook_settings.dart';
 /// ([AttentionEvent.finished]) — a notification of the system's and a
 /// sound, unless they are looking at it; the Dock's bounce (taskbar's
 /// flash) for a question. Keeps the count on the app's icon (agents
-/// waiting or unread) and the tray icon's menu current.
+/// waiting or unread) and the tray icon's menu current. The conversations of
+/// the computers linked to count and are told of the same (see
+/// [LinkedAttention]); their webhooks are their own computer's.
 class AttentionService {
   AttentionService({
     required this.workspace,
@@ -33,6 +36,9 @@ class AttentionService {
     this.shown,
     this.webhook,
     this.scheduler,
+    this.link,
+    this.shownLinked,
+    this.onOpenLinked,
     bool Function()? focused,
   }) : _focused = focused ?? _windowFocused;
 
@@ -56,6 +62,21 @@ class AttentionService {
   /// Optional built-in scheduler observed for `schedule_done` and
   /// `schedule_failed` webhook events.
   final TaskSchedulerService? scheduler;
+
+  /// The computers linked to; null where the window shows none.
+  final DesktopLink? link;
+
+  /// Whether a linked computer's conversation shows in the window; by
+  /// default, whether it is the one opened on [link].
+  final bool Function(String host, String session)? shownLinked;
+
+  /// As [onOpen], for one of a linked computer's.
+  final void Function(String host, String session)? onOpenLinked;
+
+  late final LinkedAttention? _linked = switch (link) {
+    final link? => LinkedAttention(link),
+    null => null,
+  };
 
   /// The app's language now.
   final AppLocalizations Function() l10n;
@@ -97,6 +118,7 @@ class AttentionService {
   void start() {
     host.onOpen = _open;
     workspace.addListener(_update);
+    link?.addListener(_linkChanged);
     settingsChanges?.addListener(_update);
     scheduler?.addRunListener(_onScheduleRun);
     _lifecycle = AppLifecycleListener(onStateChange: (_) => _focusChanged());
@@ -107,6 +129,7 @@ class AttentionService {
   void dispose() {
     host.onOpen = null;
     workspace.removeListener(_update);
+    link?.removeListener(_linkChanged);
     settingsChanges?.removeListener(_update);
     scheduler?.removeRunListener(_onScheduleRun);
     _lifecycle?.dispose();
@@ -124,10 +147,18 @@ class AttentionService {
     workspace.windowActive = _focused();
   }
 
+  void _linkChanged() {
+    if (_linked!.changed) _update();
+  }
+
   String _id(AgentThread thread) => _ids[thread] ??= '${_nextId++}';
 
   void _open(String? id) {
     if (id == null) return;
+    if (_linked?.conversationOf(id) case final conversation?) {
+      onOpenLinked?.call(conversation.host, conversation.session);
+      return;
+    }
     for (final thread in workspace.threads) {
       if (_ids[thread] == id) {
         if (thread.archived) workspace.setArchived(thread, false);
@@ -138,8 +169,9 @@ class AttentionService {
   }
 
   void _update() {
-    var badge = 0;
-    var running = 0;
+    final linked = _linked?.look();
+    var badge = linked?.badge ?? 0;
+    var running = linked?.running ?? 0;
     final waiting = <AgentThread>[];
     final threads = workspace.threads;
     final liveThreads = <AgentThread>{};
@@ -246,6 +278,9 @@ class AttentionService {
       }
       _wasSwarm[thread] = isSwarmNow;
     }
+    for (final news in linked?.news ?? const <LinkedNews>[]) {
+      _notifyLinked(news);
+    }
     _statuses.removeWhere((thread, _) => !liveThreads.contains(thread));
     _coordinatorBlocks.removeWhere(
       (thread, _) => !liveThreads.contains(thread),
@@ -255,10 +290,14 @@ class AttentionService {
       _badge = badge;
       unawaited(host.setBadge(badge));
     }
-    _updateTray(waiting, running);
+    _updateTray(waiting, linked?.waiting ?? const [], running);
   }
 
-  void _updateTray(List<AgentThread> waiting, int running) {
+  void _updateTray(
+    List<AgentThread> threads,
+    List<({String id, String title})> linked,
+    int running,
+  ) {
     if (!settings().tray) {
       _traySeq++;
       if (_trayShown) unawaited(host.setTray(null));
@@ -267,12 +306,14 @@ class AttentionService {
       return;
     }
     final l10n = this.l10n();
+    final waiting = [
+      for (final thread in threads)
+        (id: _id(thread), title: thread.localizedTitle(l10n)),
+      ...linked,
+    ];
     final tray = TrayState(
       dot: (_badge ?? 0) > 0,
-      waiting: [
-        for (final thread in waiting)
-          (id: _id(thread), title: thread.localizedTitle(l10n)),
-      ],
+      waiting: waiting,
       tooltip: waiting.isEmpty
           ? 'BaoCode'
           : 'BaoCode · ${l10n.trayWaitingCount(waiting.length)}',
@@ -309,36 +350,62 @@ class AttentionService {
     final settings = this.settings();
     if (thread.archived || !settings.notifies(event)) return;
     if (settings.when == NotifyWhen.unfocused && _inView(thread)) return;
-    final l10n = this.l10n();
-    final String body;
-    switch (event) {
-      case AttentionEvent.needsInput:
-        final session = thread.session;
-        if (session.pendingInteraction == null && session.canStartPlan) {
-          // A plan put to the user: what waits on them is their go-ahead,
-          // not a request to answer. Said as such, not as a question.
-          body = l10n.attentionPlanReady;
-        } else {
-          final detail = _request(session.pendingInteraction, l10n);
-          body = detail == null
-              ? l10n.attentionNeedsInput
-              : '${l10n.attentionNeedsInput} · $detail';
-        }
-        unawaited(host.requestAttention());
-      case AttentionEvent.finished:
-        final reply = _lastReply(thread);
-        body = reply == null
-            ? l10n.attentionFinished
-            : '${l10n.attentionFinished} · $reply';
+    final session = thread.session;
+    final needsInput = event == AttentionEvent.needsInput;
+    final plan =
+        needsInput &&
+        session.pendingInteraction == null &&
+        session.canStartPlan;
+    _tell(
+      event,
+      id: _id(thread),
+      title: thread.localizedTitle(l10n()),
+      detail: needsInput
+          ? requestExcerpt(session.pendingInteraction)
+          : replyExcerpt(session),
+      plan: plan,
+      sound: sound,
+    );
+  }
+
+  void _notifyLinked(LinkedNews news) {
+    final settings = this.settings();
+    if (!settings.notifies(news.event)) return;
+    final (:host, :session) = news.conversation;
+    if (settings.when == NotifyWhen.unfocused &&
+        _focused() &&
+        (shownLinked?.call(host, session) ??
+            (link?.host?.id == host && link?.session?.id == session))) {
+      return;
+    }
+    _tell(
+      news.event,
+      id: news.id,
+      title: news.title,
+      detail: news.detail,
+      plan: news.plan,
+    );
+  }
+
+  void _tell(
+    AttentionEvent event, {
+    required String id,
+    required String title,
+    required String? detail,
+    required bool plan,
+    bool sound = true,
+  }) {
+    if (event == AttentionEvent.needsInput) {
+      unawaited(host.requestAttention());
     }
     unawaited(
       host.notify(
-        id: _id(thread),
-        title: thread.localizedTitle(l10n),
-        body: body,
+        id: id,
+        title: title,
+        body: attentionBody(event, l10n(), detail: detail, plan: plan),
       ),
     );
-    if (sound) _sound(settings.sound);
+    if (sound) _sound(settings().sound);
   }
 
   void _notifyWebhookForThread(AgentThread thread, WebhookEvent event) {
@@ -418,21 +485,4 @@ class AttentionService {
     _lastSound = now;
     unawaited(NotificationSound.play(host, sound));
   }
-
-  /// What the agent waits on, in a line.
-  static String? _request(InteractionRequest? request, AppLocalizations l10n) =>
-      switch (request) {
-        QuestionRequest(:final questions) when questions.isNotEmpty =>
-          oneLineExcerpt(questions.first.prompt),
-        InteractionRequest(:final title) when title.trim().isNotEmpty =>
-          oneLineExcerpt(title),
-        _ => null,
-      };
-
-  /// The start of what the agent last said, if it said anything this run.
-  static String? _lastReply(AgentThread thread) =>
-      switch (thread.session.lastReply) {
-        final reply? => oneLineExcerpt(reply),
-        null => null,
-      };
 }

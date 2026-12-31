@@ -53,6 +53,7 @@ import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/models/codex/codex_service.dart';
 import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/app_settings.dart';
@@ -3364,6 +3365,77 @@ void main() {
     expect(workspace.threads, isNot(contains(thread)));
   });
 
+  testWidgets('picks Orchestrator Mode on the linked computer and stops its '
+      'members', (tester) async {
+    await openLinkedDesktop(tester);
+    // In place of the app's own, put there as it starts.
+    final members = _FakeMembers();
+    OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) => members;
+    addTearDown(() => OrchestratorRuntime.defaultHostBuilder = null);
+    final remote = client.desktops.session!;
+    final hosted = thread.session;
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> pick(String from, String to) async {
+      await tester.tap(find.text(from).hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(to).hitTestable().last);
+      await settle();
+    }
+
+    await pick('Agent', 'Orchestrator');
+    expect(hosted.isOrchestratorMode, isTrue);
+    expect(find.text('Orchestrator').hitTestable(), findsOneWidget);
+    final composer = _linkedComposer(
+      'Describe your goal; specify any model, effort, or agent directly in '
+      'chat…',
+    );
+    expect(composer, findsOneWidget);
+
+    // The members work on after the coordinator's turn: they can be stopped
+    // from here, a message being written or not.
+    expect(remote.isStreaming, isFalse);
+    await hosted.orchestrator.recordSpawn(
+      name: 'worker-1',
+      sessionId: 'worker-1',
+      agent: 'fixture',
+      model: 'lite',
+      brief: 'Check the links',
+    );
+    members.streaming.add('worker-1');
+    hosted.orchestrator.notifyLiveChanged();
+    await settle();
+    expect(remote.orchestratorMembers, 1);
+    List<bool> buttons() => [
+      for (final button in tester.widgetList<ComposerSendButton>(
+        find.byType(ComposerSendButton),
+      ))
+        button.streaming,
+    ];
+    expect(buttons(), [true]);
+    await _enterDraft(tester, composer, 'Skip the slow ones');
+    expect(buttons(), [true, false]);
+    final cancels = kernel.cancels;
+    await tester.tap(find.byType(ComposerSendButton).first);
+    await tester.pumpAndSettle();
+    expect(find.text('Stop all running orchestrator members?'), findsOneWidget);
+    await tester.tap(find.text('Stop All'));
+    await settle();
+    expect(members.stops, 1);
+    expect(kernel.cancels, cancels);
+    expect(remote.orchestratorMembers, 0);
+    expect(buttons(), [false]);
+
+    await pick('Orchestrator', 'Agent');
+    expect(hosted.isOrchestratorMode, isFalse);
+    expect(_linkedComposer(), findsOneWidget);
+    await closeLinkedDesktop(tester);
+  });
+
   testWidgets('stops the hosted turn from the linked composer', (tester) async {
     await setUpLinks(disposeClientWorkspace: false);
     final first = kernel;
@@ -3505,7 +3577,7 @@ void main() {
       await expectLater(
         desktop.call(LinkMethods.choose, {
           'session': session,
-          'kind': 'fast',
+          'kind': 'account',
           'option': 'on',
         }),
         blocked,
@@ -3663,6 +3735,24 @@ Future<void> _until(bool Function() done, [String? reason]) async {
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   expect(done(), isTrue, reason: reason);
+}
+
+class _FakeMembers extends NoopOrchestratorHostDelegate {
+  final streaming = <String>{};
+  int stops = 0;
+
+  @override
+  OrchestratorLiveProbe probeMember(String name, String? sessionId) =>
+      OrchestratorLiveProbe(
+        isOpen: true,
+        isStreaming: streaming.contains(name),
+      );
+
+  @override
+  void stopAllMembers() {
+    stops++;
+    streaming.clear();
+  }
 }
 
 class _SharedPlatform extends FakeLinkPlatform {

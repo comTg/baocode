@@ -143,7 +143,7 @@ class ModelSettingChoice {
 /// waiting, the model in effect) is projected from those or read from the
 /// kernel. The UI reaches what the kernel can do through the facets here,
 /// null when the kernel does not declare it.
-class ChatSession extends ChangeNotifier implements ChatFeed {
+class ChatSession extends ChangeNotifier implements ChatFeed, RevisesHistory {
   ChatSession({
     KernelDescriptor? kernel,
     List<KernelDescriptor>? kernels,
@@ -1276,6 +1276,63 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _ => false,
   };
 
+  @override
+  bool get canRewind => canEditMessages;
+
+  @override
+  bool get canRetry => canEditMessages && !isStreaming;
+
+  @override
+  int? Function() messageAt(int index) {
+    final message = itemAt(index);
+    final id = itemIdAt(index);
+    var ordinal = 0;
+    if (id == null) {
+      for (var i = 0; i < index; i++) {
+        if (itemAt(i) is UserMessageItem) ordinal++;
+      }
+    }
+    bool same(ChatItem item) =>
+        message is UserMessageItem &&
+        item is UserMessageItem &&
+        !item.queued &&
+        item.fromAgent == null &&
+        item.text == message.text &&
+        listEquals(item.images, message.images);
+    return () {
+      if (id != null) {
+        final at = indexOfItem(id);
+        if (at == null || at < 0 || at >= itemCount) return null;
+        return same(itemAt(at)) ? at : null;
+      }
+      // One of an earlier history read whole: found by its position, and
+      // that of its message among the user's.
+      if (index >= itemCount || itemIdAt(index) != null) return null;
+      if (!same(itemAt(index))) return null;
+      var before = 0;
+      for (var i = 0; i < index; i++) {
+        if (itemAt(i) is UserMessageItem) before++;
+      }
+      return before == ordinal ? index : null;
+    };
+  }
+
+  @override
+  void retryTurn(
+    int index,
+    UserMessageItem message, {
+    required bool revertFiles,
+  }) => editMessage(
+    index,
+    ComposerMessage(text: message.text, images: message.images),
+    from: UserPlace.computer,
+    revertFiles: revertFiles,
+  );
+
+  @override
+  void putBack(ComposerMessage message) =>
+      draft.restore(message.text, message.images);
+
   /// Messages can be sent while the agent works.
   bool get canQueue => _kernel is QueuesMessages;
 
@@ -1473,6 +1530,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   /// Whether the last turn to end was stopped rather than done.
+  @override
   bool get lastTurnInterrupted => _transcript.lastTurnInterrupted;
 
   /// Whether the last turn to end was stopped explicitly by [stop] or
@@ -2691,6 +2749,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Rewinds to before the user message at [index] without resending it,
   /// optionally undoing file changes ([rewindFiles]). Returns the original
   /// message for the composer, or null if the rewind did not happen.
+  @override
   Future<ComposerMessage?> rewindToMessage(
     int index, {
     bool rewindFiles = false,
@@ -2766,6 +2825,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// What sending the message at [index] again could put back of the
   /// files the turns from it on changed: empty when nothing.
+  @override
   Future<List<RewindFile>> rewindPlanAt(int index) async {
     final review = _activeReview;
     if (review == null ||

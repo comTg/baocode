@@ -149,7 +149,7 @@ class OrchestratorSidePanel extends StatefulWidget {
     this.onStopAll,
   });
 
-  final OrchestratorRuntime? runtime;
+  final OrchestratorBoardView? runtime;
   final Object? stateKey;
   final ValueChanged<OrchestratorMemberView>? onOpenMember;
   final VoidCallback? onStopAll;
@@ -237,14 +237,14 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     _attachRuntime(widget.runtime);
   }
 
-  void _attachRuntime(OrchestratorRuntime? runtime) {
+  void _attachRuntime(OrchestratorBoardView? runtime) {
     runtime?.addListener(_onRuntimeChanged);
     _snapshot = runtime?.snapshot ?? OrchestratorSnapshot.empty;
     _headerSummary = _computePanelHeaderSummary(
       runtime == null ? null : _snapshot,
     );
     _lastStructureRevision = runtime?.structureRevision ?? -1;
-    _lastCoordinatorStreaming = runtime?.host.isCoordinatorWorking() ?? false;
+    _lastCoordinatorStreaming = runtime?.isCoordinatorWorking ?? false;
   }
 
   void _resetDerivedCaches() {
@@ -267,7 +267,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     final nextSnapshot = runtime.snapshot;
     final nextSummary = _computePanelHeaderSummary(nextSnapshot);
     final nextStructureRev = runtime.structureRevision;
-    final nextCoordStreaming = runtime.host.isCoordinatorWorking();
+    final nextCoordStreaming = runtime.isCoordinatorWorking;
 
     // Board feed and graph tabs never render live `currentActivity` or
     // `stepsCount` ticks; skip panel rebuilds when only non-structural live
@@ -295,7 +295,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     final nextSnapshot = runtime.snapshot;
     final nextSummary = _computePanelHeaderSummary(nextSnapshot);
     final nextStructureRev = runtime.structureRevision;
-    final nextCoordStreaming = runtime.host.isCoordinatorWorking();
+    final nextCoordStreaming = runtime.isCoordinatorWorking;
     if ((identical(nextSnapshot, _snapshot) || nextSnapshot == _snapshot) &&
         nextSummary == _headerSummary &&
         nextStructureRev == _lastStructureRevision &&
@@ -346,7 +346,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
         _snapshot = runtime.snapshot;
         _headerSummary = _computePanelHeaderSummary(_snapshot);
         _lastStructureRevision = runtime.structureRevision;
-        _lastCoordinatorStreaming = runtime.host.isCoordinatorWorking();
+        _lastCoordinatorStreaming = runtime.isCoordinatorWorking;
       }
     });
   }
@@ -444,7 +444,10 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
       _openMember(context, match);
       return;
     }
-    if (!isOrchestratorCoordinatorName(name) &&
+    // Where members are opened another way, a name is not a conversation
+    // here.
+    if (widget.onOpenMember == null &&
+        !isOrchestratorCoordinatorName(name) &&
         !isOrchestratorSystemName(name)) {
       SessionLinks.of(context)?.open(name);
     }
@@ -703,7 +706,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
       _snapshot = runtime.snapshot;
       _headerSummary = _computePanelHeaderSummary(_snapshot);
       _lastStructureRevision = runtime.structureRevision;
-      _lastCoordinatorStreaming = runtime.host.isCoordinatorWorking();
+      _lastCoordinatorStreaming = runtime.isCoordinatorWorking;
     } else {
       _snapshot = OrchestratorSnapshot.empty;
       _headerSummary = _PanelHeaderSummary.empty;
@@ -1017,7 +1020,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     BuildContext context,
     OrchestratorSnapshot snapshot,
   ) {
-    final coordDefaults = widget.runtime?.host.coordinatorDefaults();
+    final coordDefaults = widget.runtime?.coordinatorDefaults;
     return switch (_activeTab) {
       _OrchestratorPanelTab.overview => _buildOverviewTab(context, snapshot),
       _OrchestratorPanelTab.board => OrchestratorBoardFeed(
@@ -1037,8 +1040,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
         coordinatorAgent: coordDefaults?.agentId,
         coordinatorModel: coordDefaults?.modelId,
         coordinatorEffort: coordDefaults?.effort,
-        coordinatorStreaming:
-            widget.runtime?.host.isCoordinatorWorking() ?? false,
+        coordinatorStreaming: widget.runtime?.isCoordinatorWorking ?? false,
         fillHeight: true,
       ),
     };
@@ -1139,7 +1141,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
   }
 
   Widget _buildCoordinatorPausedStrip() {
-    final coordDefaults = widget.runtime?.host.coordinatorDefaults();
+    final coordDefaults = widget.runtime?.coordinatorDefaults;
     final coordKernelId = resolveOrchestratorKernelId(
       agent: coordDefaults?.agentId,
       model: coordDefaults?.modelId,

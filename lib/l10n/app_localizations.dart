@@ -28398,6 +28398,12 @@ abstract class AppLocalizations {
   /// **'This conversation needs a response on {name}.'**
   String desktopLinkOtherInteraction(String name);
 
+  /// No description provided for @desktopLinkMcpSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to {server} on {name}.'**
+  String desktopLinkMcpSignIn(String server, String name);
+
   /// No description provided for @desktopLinkSessionError.
   ///
   /// In en, this message translates to:
@@ -28572,6 +28578,18 @@ abstract class AppLocalizations {
   /// **'The connected computer can\'t do this for this conversation.'**
   String get desktopLinkActionUnsupported;
 
+  /// No description provided for @desktopLinkRewindUnsure.
+  ///
+  /// In en, this message translates to:
+  /// **'No answer from the connected computer. The conversation may have gone back; your message is in the input box.'**
+  String get desktopLinkRewindUnsure;
+
+  /// No description provided for @desktopLinkRewindTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'This message\'s pictures are more than {size}, too many to bring here. Rewind it on the connected computer.'**
+  String desktopLinkRewindTooLarge(String size);
+
   /// No description provided for @desktopLinkChangesError.
   ///
   /// In en, this message translates to:
@@ -28613,6 +28631,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'It is deleted on that computer and can\'t be restored from here.'**
   String get desktopLinkDeleteDetail;
+
+  /// No description provided for @desktopLinkSessionsActionError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to change {failed} of {total} conversations on {name}.'**
+  String desktopLinkSessionsActionError(int failed, int total, String name);
+
+  /// No description provided for @desktopLinkDeleteCountPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete {count} agents on {name}?'**
+  String desktopLinkDeleteCountPrompt(int count, String name);
+
+  /// No description provided for @desktopLinkDeleteCountDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'They are deleted on that computer and can\'t be restored from here.'**
+  String get desktopLinkDeleteCountDetail;
 
   /// No description provided for @generalSettingsLoginItem.
   ///

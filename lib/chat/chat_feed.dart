@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../l10n/app_localizations.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
 import 'composer/composer_draft.dart';
@@ -49,6 +50,68 @@ abstract interface class RewindsFiles implements ChatFeed {
     UserPlace? from,
     bool revertFiles = false,
   });
+}
+
+/// A feed whose last turn is run again and whose conversation is taken back
+/// to before a message: a session's, and a linked desktop's.
+abstract interface class RevisesHistory implements ChatFeed {
+  /// Whether it can be taken back to a message now.
+  bool get canRewind;
+
+  /// Whether its last turn can be run again now, where it was stopped or
+  /// ended on an error.
+  bool get canRetry;
+
+  /// Whether its last turn was stopped or failed.
+  bool get lastTurnInterrupted;
+
+  /// What going back to the message at [index] would put back of the files
+  /// (see [ChatSession.rewindPlanAt]).
+  Future<List<RewindFile>> rewindPlanAt(int index);
+
+  /// The message at [index], to be found again once asked about (a dialog,
+  /// the conversation going on meanwhile): where it is then, or null once it
+  /// is gone or changed.
+  int? Function() messageAt(int index);
+
+  /// Runs the turn begun by [message], at [index], again, as it was sent.
+  void retryTurn(
+    int index,
+    UserMessageItem message, {
+    required bool revertFiles,
+  });
+
+  /// Drops the message at [index] and all after it, sending nothing. The
+  /// message, for [putBack]; null when it did not go back. Throws a
+  /// [RewindFailure] where more is known of why.
+  Future<ComposerMessage?> rewindToMessage(
+    int index, {
+    bool rewindFiles = false,
+  });
+
+  /// Puts [message], taken back, in the composer of the conversation.
+  void putBack(ComposerMessage message);
+}
+
+/// Why a message was not taken back, or may have been all the same, in
+/// [tell]'s words.
+class RewindFailure implements Exception {
+  const RewindFailure(this.tell);
+
+  final String Function(AppLocalizations) tell;
+}
+
+/// A feed that reads its earlier turns a page at a time, put before the
+/// others, and can only search what it has read: a linked desktop's.
+abstract interface class ReadsEarlier implements ChatFeed {
+  /// How many items were put before the others so far.
+  int get prependedCount;
+
+  /// Whether there are turns before its first item to read now.
+  bool get hasEarlierToRead;
+
+  /// Reads a page of them; false when nothing came.
+  Future<bool> readEarlier();
 }
 
 /// A conversation that is no [ChatSession] whose plan, put to the user, is

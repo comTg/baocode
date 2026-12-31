@@ -17501,6 +17501,11 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String desktopLinkMcpSignIn(String server, String name) {
+    return 'Hãy đăng nhập $server trên $name.';
+  }
+
+  @override
   String get desktopLinkSessionError => 'Unable to load this conversation.';
 
   @override
@@ -17612,6 +17617,15 @@ class AppLocalizationsVi extends AppLocalizations {
       'The connected computer can\'t do this for this conversation.';
 
   @override
+  String get desktopLinkRewindUnsure =>
+      'Máy tính được kết nối không phản hồi. Cuộc trò chuyện có thể đã quay lại; tin nhắn của bạn đang ở ô nhập.';
+
+  @override
+  String desktopLinkRewindTooLarge(String size) {
+    return 'Ảnh của tin nhắn này lớn hơn $size, không thể đưa về máy này. Hãy quay lại trên máy tính được kết nối.';
+  }
+
+  @override
   String get desktopLinkChangesError =>
       'Unable to keep or undo these changes on the connected computer.';
 
@@ -17639,6 +17653,20 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get desktopLinkDeleteDetail =>
       'It is deleted on that computer and can\'t be restored from here.';
+
+  @override
+  String desktopLinkSessionsActionError(int failed, int total, String name) {
+    return 'Không thể thay đổi $failed trong số $total cuộc trò chuyện trên $name.';
+  }
+
+  @override
+  String desktopLinkDeleteCountPrompt(int count, String name) {
+    return 'Xóa $count agent trên $name?';
+  }
+
+  @override
+  String get desktopLinkDeleteCountDetail =>
+      'Chúng sẽ bị xóa trên máy tính đó và không thể khôi phục từ đây.';
 
   @override
   String get generalSettingsLoginItem =>

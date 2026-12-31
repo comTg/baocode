@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show KeyUpEvent, PlatformException;
 import 'package:path/path.dart' as p;
 
+import '../base/mouse_navigation.dart';
 import '../chat/agent_view.dart' show SubagentHeader;
 import '../chat/chat_feed.dart' show SubagentFeed;
 import '../chat/chat_history_view.dart';
@@ -22,11 +23,12 @@ import '../chat/chat_models.dart'
         imageReference,
         imageReferencePattern;
 import '../chat/chat_screen.dart' show ChatScreen, ConversationColumn;
-import '../chat/chat_session.dart' show ComposerMessage;
+import '../chat/chat_session.dart' show ComposerMessage, ModelSettingChoice;
 import '../chat/chat_width.dart';
 import '../chat/composer/composer.dart' show ComposerSendButton;
 import '../chat/composer/composer_context_menu.dart';
 import '../chat/composer/composer_controller.dart';
+import '../chat/composer/composer_draft.dart' show ComposerDraft;
 import '../chat/composer/composer_embeds.dart';
 import '../chat/composer/composer_files.dart'
     show ComposerFile, PastedText, codeAppendix, fileReferenceText;
@@ -44,8 +46,11 @@ import '../chat/panels/activity_strip.dart';
 import '../chat/panels/context_usage_panel.dart';
 import '../chat/panels/goal_panel.dart';
 import '../chat/panels/interaction_panel.dart';
+import '../chat/panels/mcp_servers_panel.dart';
 import '../chat/panels/queue_panel.dart';
 import '../chat/panels/reply_suggestion_bar.dart';
+import '../chat/panels/todo_panel.dart';
+import '../chat/todo_board.dart';
 import '../chat/widgets/chat_minimap.dart';
 import '../chat/widgets/context_meter.dart';
 import '../chat/widgets/hover_scroll_text.dart';
@@ -59,6 +64,8 @@ import '../kernel/kernel_types.dart';
 import '../kernel/prompt_suggestions.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
+import '../orchestrator/orchestrator_board.dart' show orchestratorModeId;
+import '../orchestrator/ui/orchestrator_running_bar.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
@@ -80,6 +87,7 @@ class DesktopConversationView extends StatelessWidget {
     this.sidePanelToggle,
     this.onOpenInPanel,
     this.onOpenTask,
+    this.onOpenOrchestrator,
   });
 
   final DesktopLink link;
@@ -96,6 +104,9 @@ class DesktopConversationView extends StatelessWidget {
   /// Shows a background command's output (by its task's id) in the side
   /// panel.
   final ValueChanged<String>? onOpenTask;
+
+  /// Shows the conversation's orchestrator board in the side panel.
+  final VoidCallback? onOpenOrchestrator;
 
   @override
   Widget build(BuildContext context) {
@@ -134,6 +145,7 @@ class DesktopConversationView extends StatelessWidget {
                               child: TitleBarDragHandle(
                                 child: HoverScrollText(
                                   title ??
+                                      session?.memberName ??
                                       (draftProject == null
                                           ? host.name
                                           : l10n.sidebarNewAgentIn(
@@ -191,6 +203,7 @@ class DesktopConversationView extends StatelessWidget {
                           host: host,
                           onOpenInPanel: onOpenInPanel,
                           onOpenTask: onOpenTask,
+                          onOpenOrchestrator: onOpenOrchestrator,
                         ),
                 ),
               ],
@@ -288,6 +301,7 @@ class _DesktopSessionView extends StatefulWidget {
     required this.host,
     this.onOpenInPanel,
     this.onOpenTask,
+    this.onOpenOrchestrator,
   });
 
   final DesktopLink link;
@@ -295,6 +309,7 @@ class _DesktopSessionView extends StatefulWidget {
   final LinkedDesktop host;
   final ValueChanged<FileOpenRequest>? onOpenInPanel;
   final ValueChanged<String>? onOpenTask;
+  final VoidCallback? onOpenOrchestrator;
 
   @override
   State<_DesktopSessionView> createState() => _DesktopSessionViewState();
@@ -322,6 +337,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   bool _choosing = false;
   bool _changingQueue = false;
   bool _contextPanelOpen = false;
+  bool _mcpPanelOpen = false;
+  final _modePickerKey = GlobalKey<ComposerPickerState>();
+  final _modelPickerKey = GlobalKey<ComposerPickerState>();
   List<String> _pickedReplies = const [];
   AssistantTextItem? _sentSuggestionReply;
   String? _answering;
@@ -348,15 +366,19 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   /// moves to another one or goes.
   ({int start, SuggestionKind kind})? _dismissed;
 
-  /// The session's commands as suggestions, kept while its list is the same.
+  /// The session's commands as suggestions, kept while its list is the same
+  /// and the app's own among them.
   List<LinkCommand>? _commandSource;
+  (bool, bool) _ownCommands = (false, false);
   List<Suggestion> _commandSuggestions = const [];
 
   bool get _ready => widget.link.connected && widget.session.ready;
   bool get _controls => _ready && widget.link.supportsControls;
   bool get _canSend =>
       _ready && !_sending && !_choosing && !_pasting && _uploading == 0;
-  bool get _canStop => _controls && widget.session.isStreaming;
+  bool get _canStop =>
+      _controls &&
+      (widget.session.isStreaming || widget.session.orchestratorMembers > 0);
   bool get _canUpload =>
       _controls &&
       canUpload &&
@@ -403,6 +425,8 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   Object? chatContextKey(String key) => switch (key) {
     ChatContextKeys.inChat => _keyScope.hasFocus,
     ChatContextKeys.subagentVisible => _agents.isNotEmpty,
+    ChatContextKeys.asideVisible =>
+      widget.session.memberOf != null && _agents.isEmpty,
     ChatContextKeys.inChatInput => _inputFocus.hasFocus,
     // Don't let Ctrl+Enter submit while an approval is being acknowledged.
     ChatContextKeys.hasToolConfirmation => _approvalId != null,
@@ -423,6 +447,8 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final approval = _queueEdit == null ? _approvalId : null;
     return {
       ChatCommandIds.find: () => ChatHistoryView.find(_historyKey),
+      if (widget.session.memberOf != null)
+        ChatCommandIds.closeSubagent: _toCoordinator,
       if (approval != null &&
           _ready &&
           _answering == null &&
@@ -440,6 +466,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       if (_canStop) ChatCommandIds.cancel: () => unawaited(_stop()),
       if (_canUpload && WindowControls.canPickFiles)
         ChatCommandIds.attachContext: () => unawaited(_attach()),
+      // The pickers as they are shown, and deaf as their buttons are.
+      if (_canSend) ...{
+        if (_modePickerKey.currentState case final picker?) ...{
+          ChatCommandIds.openModePicker: picker.toggle,
+          ChatCommandIds.nextMode: _nextMode,
+        },
+        if (_modelPickerKey.currentState case final picker?)
+          ChatCommandIds.openModelPicker: picker.toggle,
+      },
       if (_menuShown) ...{
         ChatCommandIds.selectNextSuggestion: () => _moveHighlight(1),
         ChatCommandIds.selectPrevSuggestion: () => _moveHighlight(-1),
@@ -464,6 +499,40 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       }
     });
     _focusVisibleLayer();
+  }
+
+  /// Back to the conversation whose member this one is.
+  void _toCoordinator() {
+    if (widget.session.memberOf case final id?) widget.link.openSession(id);
+  }
+
+  /// [conversation] under the way back to its coordinator, as here.
+  Widget _withBack(Widget conversation, double width) {
+    final coordinator = widget.session.memberOf;
+    if (coordinator == null) return conversation;
+    final title = widget.link.state?.sessions
+        .where((summary) => summary.id == coordinator)
+        .firstOrNull
+        ?.title;
+    return MouseNavigation(
+      onBack: () {
+        if (_agents.isNotEmpty) return false;
+        _toCoordinator();
+        return true;
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SubagentHeader(
+            trail: const [],
+            backText: title ?? widget.host.name,
+            onBack: (_) => _toCoordinator(),
+            maxContentWidth: width,
+          ),
+          Expanded(child: conversation),
+        ],
+      ),
+    );
   }
 
   void _focusVisibleLayer() {
@@ -495,9 +564,49 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     setState(() {});
   }
 
-  void _toggleContextPanel() {
-    setState(() => _contextPanelOpen = !_contextPanelOpen);
+  /// The mode after the one picked, Orchestrator Mode (listed last by the
+  /// host) among them, as the composer goes round them.
+  void _nextMode() {
+    final modes = widget.session.choice('mode');
+    if (modes == null || modes.options.isEmpty) return;
+    final at = modes.options.indexWhere((o) => o.id == modes.selected);
+    unawaited(
+      _choose('mode', modes.options[(at + 1) % modes.options.length].id),
+    );
   }
+
+  void _toggleContextPanel() {
+    setState(() {
+      _contextPanelOpen = !_contextPanelOpen;
+      if (_contextPanelOpen) _mcpPanelOpen = false;
+    });
+  }
+
+  void _openMcpPanel() {
+    setState(() {
+      _mcpPanelOpen = true;
+      _contextPanelOpen = false;
+    });
+    unawaited(_mcp('refresh'));
+  }
+
+  Future<void> _mcp(String action, [String? server]) async {
+    setState(() => _error = null);
+    try {
+      await widget.link.mcp(widget.session, action, server);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = _failureText(error));
+    }
+  }
+
+  /// Signing in opens a browser on the computer the server runs on.
+  Future<void> _signInMcpServer(McpServer server) => showIdeDialog(
+    context,
+    message: context.l10n.desktopLinkMcpSignIn(server.name, widget.host.name),
+    buttons: [context.l10n.commonOk],
+    cancel: null,
+    type: IdeDialogType.info,
+  );
 
   Future<bool> _paste() async {
     if (_pasting) return true;
@@ -525,6 +634,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     if (!_hasDraft || !_canSend || _imagesRefused) return;
     final text = _draft.plainText.trim();
     final images = _images;
+    if (widget.link.supportsConversationActions && _intercept(text)) return;
     final reply = widget.session.suggestedReply?.item;
     setState(() {
       _error = null;
@@ -539,10 +649,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
           suggestReplies: PromptSuggestions.current(),
           images: images,
           stashes: _draft.stashIds,
-          mentions: [
-            for (final path in _mentions)
-              if (text.contains(fileReferenceText(path))) path,
-          ],
+          mentions: _mentionsIn(text),
         ),
       );
       if (mounted && reply != null) _sentSuggestionReply = reply;
@@ -561,27 +668,157 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     }
   }
 
+  /// The files [text] still names.
+  List<String> _mentionsIn(String text) => [
+    for (final path in _mentions)
+      if (text.contains(fileReferenceText(path))) path,
+  ];
+
+  /// What follows the app's own [command] at the start of [text]; null when
+  /// it does not start with it.
+  static String? _argumentOf(String text, String command) =>
+      text.startsWith(RegExp('^/$command(\\s|\$)'))
+      ? text.substring(command.length + 1).trim()
+      : null;
+
+  /// Takes `/btw`, `/fork` and `/mcp`, the app's own and not the agent's, as
+  /// the composer here does (see [ChatScreen]): true when [text] was one.
+  bool _intercept(String text) {
+    // A member's conversation takes none of them: said, not sent to its
+    // agent as a message.
+    if (widget.link.isHiddenMember(widget.session)) {
+      final own = [
+        ComposerDraft.asideCommand,
+        ComposerDraft.forkCommand,
+        _mcpCommand,
+      ].any((command) => _argumentOf(text, command) != null);
+      if (own) {
+        setState(() => _error = context.l10n.desktopLinkActionUnsupported);
+      }
+      return own;
+    }
+    if (widget.session.mcpServers?.isNotEmpty == true &&
+        _argumentOf(text, _mcpCommand) != null) {
+      _draft.clear();
+      _openMcpPanel();
+      return true;
+    }
+    for (final command in const [
+      ComposerDraft.asideCommand,
+      ComposerDraft.forkCommand,
+    ]) {
+      if (_argumentOf(text, command) case final argument?) {
+        unawaited(_branch(command, argument, mentions: _mentionsIn(text)));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// `/btw` or `/fork`. The draft stays as typed until the host has made the
+  /// copy, so that it is still there when it could not.
+  Future<void> _branch(
+    String command,
+    String argument, {
+    required List<String> mentions,
+  }) async {
+    final current = widget.session;
+    final forks = command == ComposerDraft.forkCommand;
+    final text = argument + codeAppendix(_draft.quotes);
+    final images = _images;
+    // `/btw` alone asks nothing.
+    if (!forks && text.isEmpty && images.isEmpty && mentions.isEmpty) {
+      _draft.clear();
+      return;
+    }
+    if (forks && !current.canFork) {
+      setState(() => _error = context.l10n.forkUnavailable);
+      return;
+    }
+    final stashes = _draft.stashIds;
+    setState(() {
+      _error = null;
+      current.failure = null;
+    });
+    try {
+      await _saved.send(
+        (_) => forks
+            ? widget.link.fork(
+                current,
+                text: text,
+                images: images,
+                mentions: mentions,
+                stashes: stashes,
+              )
+            : widget.link.aside(
+                current,
+                text: text,
+                images: images,
+                mentions: mentions,
+                stashes: stashes,
+              ),
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      final l10n = context.l10n;
+      setState(
+        () => _error = switch (error) {
+          LinkRemoteException(code: 'failed') => l10n.forkFailed,
+          LinkRemoteException(code: LinkErrors.unsupported)
+              when images.isNotEmpty && !current.acceptsImages =>
+            l10n.desktopLinkImagesUnsupported,
+          LinkRemoteException(code: LinkErrors.unsupported) when forks =>
+            l10n.forkUnavailable,
+          _ => _failureText(error),
+        },
+      );
+    }
+  }
+
   void _sendFinished() {
     if (_saved.text.isEmpty) {
       _pickedReplies = const [];
       _draft.clear();
     }
+    _takePutBack();
     setState(() {});
   }
 
-  /// Stops the host's turn, once asked when tasks run in the background:
-  /// they stop with it, as here.
+  /// Puts a message the conversation was taken back to before after what is
+  /// typed.
+  void _takePutBack() {
+    for (final message in _saved.takePutBack()) {
+      _draft.insertMessage(message.text, message.images);
+      _inputFocus.requestFocus();
+    }
+  }
+
+  /// Stops the host's turn, once asked when tasks run in the background or
+  /// orchestrator members are at work: they stop with it, as here.
   Future<void> _stop() async {
     final current = widget.session;
     if (!_canStop || _stopping) return;
-    final background = current.runningTasks.length;
-    if (background > 0) {
+    // With its turn over, its members stop alone.
+    final background = current.isStreaming ? current.runningTasks.length : 0;
+    final members = current.orchestratorMembers;
+    if (background > 0 || members > 0) {
       final l10n = context.l10n;
       final choice = await showIdeDialog(
         context,
-        message: l10n.stopConfirmMessage,
-        detail: l10n.stopConfirmDetail(background),
-        buttons: [l10n.stopConfirmStop],
+        message: members > 0
+            ? l10n.stopConfirmOrchestratorMessage
+            : l10n.stopConfirmMessage,
+        detail: switch ((members, background)) {
+          (0, _) => l10n.stopConfirmDetail(background),
+          (_, 0) => l10n.stopConfirmOrchestratorDetail(members),
+          _ => l10n.stopConfirmOrchestratorAndBackgroundDetail(
+            members,
+            background,
+          ),
+        },
+        buttons: [
+          members > 0 ? l10n.stopConfirmOrchestratorStop : l10n.stopConfirmStop,
+        ],
         type: IdeDialogType.question,
       );
       if (choice != 0 || !mounted || !_canStop) return;
@@ -719,15 +956,51 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
   static bool _isBoundary(String char) =>
       char.trim().isEmpty || char == MdAtoms.open || char == MdAtoms.close;
 
-  /// The session's slash commands as suggestions, kept while its list is
-  /// the same.
+  static const _mcpCommand = 'mcp';
+
+  /// The session's slash commands as suggestions, after the app's own where
+  /// its host takes them (see [_intercept]).
   List<Suggestion> _commandSuggestionsOf() {
     final commands = widget.session.commands;
-    if (!identical(commands, _commandSource)) {
+    final actions =
+        widget.link.supportsConversationActions &&
+        !widget.link.isHiddenMember(widget.session);
+    final own = (
+      actions,
+      actions && widget.session.mcpServers?.isNotEmpty == true,
+    );
+    if (!identical(commands, _commandSource) || own != _ownCommands) {
       _commandSource = commands;
+      _ownCommands = own;
+      final (branches, mcp) = own;
       _commandSuggestions = [
+        if (branches) ...[
+          Suggestion(
+            kind: SuggestionKind.command,
+            label: ComposerDraft.asideCommand,
+            detail: context.l10n.btwCommandDetail,
+            icon: Codicons.commentDiscussion,
+          ),
+          Suggestion(
+            kind: SuggestionKind.command,
+            label: ComposerDraft.forkCommand,
+            detail: context.l10n.forkCommandDetail,
+            icon: Codicons.repoForked,
+          ),
+        ],
+        if (mcp)
+          Suggestion(
+            kind: SuggestionKind.command,
+            label: _mcpCommand,
+            detail: context.l10n.mcpServers,
+            icon: Codicons.server,
+          ),
         for (final command in commands)
-          if (command.name.isNotEmpty)
+          if (command.name.isNotEmpty &&
+              (!branches ||
+                  command.name != ComposerDraft.asideCommand &&
+                      command.name != ComposerDraft.forkCommand) &&
+              (!mcp || command.name != _mcpCommand))
             Suggestion(
               kind: SuggestionKind.command,
               label: command.name,
@@ -1085,7 +1358,13 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     }
   }
 
-  Widget _picker(LinkChoice choice, {String? model}) {
+  /// [fast] goes with the model picker, as a setting of the model picked.
+  Widget _picker(
+    LinkChoice choice, {
+    String? model,
+    LinkChoice? fast,
+    Key? pickerKey,
+  }) {
     final l10n = context.l10n;
     final kind = KernelChoiceKind.values.byName(choice.kind);
     final (title, icon) = switch (kind) {
@@ -1105,6 +1384,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
       _ => (l10n.composerSettingEffort, Icons.speed_rounded),
     };
     KernelOption convert(LinkOption option) {
+      if (kind == KernelChoiceKind.mode && option.id == orchestratorModeId) {
+        return orchestratorModeOption(context);
+      }
       final value = KernelOption(
         option.id,
         option.label,
@@ -1126,11 +1408,22 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final options = choice.options.map(convert).toList();
     final selected = options.where((o) => o.id == choice.selected).firstOrNull;
     final isModel = kind == KernelChoiceKind.model;
+    final speeds = [
+      for (final option in fast?.options ?? const <LinkOption>[])
+        KernelOption(
+          option.id,
+          option.label,
+          Icons.bolt_rounded,
+          option.description,
+        ),
+    ];
+    final speed = speeds.where((o) => o.id == fast?.selected).firstOrNull;
     // Keep the menu's overlay under its own node in the accessibility tree.
     return Semantics(
       key: ValueKey(kind),
       container: true,
       child: ComposerPicker(
+        key: pickerKey,
         options: options,
         selected: selected ?? KernelOption('', title, icon, ''),
         label:
@@ -1138,9 +1431,30 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                     kind == KernelChoiceKind.context) &&
                 selected != null
             ? '$title · ${selected.label}'
+            : selected != null && speed != null
+            ? '${selected.label} · ${speed.label}'
             : null,
+        // What is told of the settings is the picked model's only.
+        settingsOf: speeds.isEmpty
+            ? null
+            : (option) => [
+                if (option.id == choice.selected)
+                  ModelSettingChoice(
+                    kind: KernelChoiceKind.fast,
+                    options: speeds,
+                    selected: speed,
+                    // One option of its own is on or off.
+                    toggle: speeds.length == 1,
+                    onSelected: (picked) => unawaited(
+                      _choose('fast', picked.id, model: choice.selected),
+                    ),
+                  ),
+              ],
         describes: !isModel,
         emphasized: kind == KernelChoiceKind.mode,
+        pillAccent: selected?.id == orchestratorModeId
+            ? AppColors.accent
+            : null,
         title: kind == KernelChoiceKind.permission ? title : null,
         menuWidth: kind == KernelChoiceKind.permission ? 290 : 248,
         focusNode: _inputFocus,
@@ -1196,6 +1510,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     _imageCount = _draft.images.length;
     _saved.addListener(_sendFinished);
     _draft.addListener(_draftChanged);
+    _takePutBack();
   }
 
   @override
@@ -1206,13 +1521,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final missing = _agents.indexWhere((layer) => layer.feed.agent == null);
     if (missing >= 0) _backTo(missing);
     final trigger = _trigger;
-    if (trigger?.kind == SuggestionKind.command &&
-        !identical(widget.session.commands, _commandSource)) {
+    if (trigger?.kind == SuggestionKind.command) {
+      final kept = _commandSuggestions;
       final commands = _commandSuggestionsOf();
-      _matches = _dismissed == null
-          ? rankSuggestions(commands, trigger!.query)
-          : const [];
-      _highlighted = _highlighted.clamp(0, math.max(0, _matches.length - 1));
+      if (!identical(kept, commands)) {
+        _matches = _dismissed == null
+            ? rankSuggestions(commands, trigger!.query)
+            : const [];
+        _highlighted = _highlighted.clamp(0, math.max(0, _matches.length - 1));
+      }
     }
   }
 
@@ -1265,7 +1582,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final width = ChatWidth.current.value;
     final link = widget.link;
     final enabled = _ready;
-    final queueActions = enabled && link.supportsQueueActions;
+    // Its host takes a message, an answer and a stop for it, and no more.
+    final member = link.isHiddenMember(current);
+    final queueActions = enabled && !member && link.supportsQueueActions;
     final interaction = current.interaction;
     final question = link.supportsQuestionAnswers
         ? InteractionCodec.decodeQuestion(interaction)
@@ -1274,7 +1593,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final usage = current.context;
     LinkChoice? choice(String kind) => switch (current.choice(kind)) {
       final choice?
-          when link.supportsChoice(kind) && choice.options.isNotEmpty =>
+          when !member &&
+              link.supportsChoice(kind) &&
+              choice.options.isNotEmpty =>
         choice,
       _ => null,
     };
@@ -1283,8 +1604,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     final model = choice('model');
     final effort = choice('effort');
     final project = link.projectOf(current);
-    final controls = enabled && link.supportsControls;
+    final controls = enabled && !member && link.supportsControls;
     final contextSize = choice('context');
+    final fast = choice('fast');
     final failure = _failureText(current.failure);
     // Its plan's card starts it there, where the host takes it (see
     // [DesktopSession.awaitingPlan]).
@@ -1302,6 +1624,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
         markable: false,
         messageEditor: controls ? _messageEditor : null,
         onSetGoal: setGoal,
+        forkAfter: current.forkAfter,
         onOpenAgent: _openAgent,
         onFindClosed: () {
           if (mounted) _inputFocus.requestFocus();
@@ -1370,6 +1693,12 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                 listenable: _draft,
                 builder: (context, _) => _replySuggestions(),
               ),
+              // Under the suggestions and above all else, as here.
+              OrchestratorRunningBar(
+                key: ValueKey(('orchestrator-running-bar', current)),
+                runtime: current.orchestratorBoard,
+                onTap: widget.onOpenOrchestrator,
+              ),
               if (interaction case {'t': 'approval', 'id': final String request}
                   when _answered != request)
                 _DesktopApproval(
@@ -1424,6 +1753,15 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                         );
                 },
               ),
+              TodoDock(
+                key: ObjectKey(current),
+                stateKey: _saved,
+                board: todoBoardOf(
+                  current.itemCount,
+                  current.itemAt,
+                  running: current.isStreaming,
+                ),
+              ),
               if (current.goal case final goal?)
                 GoalPanel(
                   key: ValueKey((goal.condition, goal.setAt)),
@@ -1449,6 +1787,19 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                         ? () => current.runCommand('compact')
                         : null,
                   ),
+                ),
+              if (current.mcpServers case final servers?
+                  when _mcpPanelOpen && link.supportsConversationActions)
+                McpServersPanel(
+                  servers: servers,
+                  onClose: () => setState(() => _mcpPanelOpen = false),
+                  onRefresh: () => _mcp('refresh'),
+                  onSetEnabled: (server, enabled) => unawaited(
+                    _mcp(enabled ? 'enable' : 'disable', server.name),
+                  ),
+                  onReconnect: (server) =>
+                      unawaited(_mcp('reconnect', server.name)),
+                  onSignIn: (server) => unawaited(_signInMcpServer(server)),
                 ),
               if (controls &&
                   ActivityStrip.hasContent(
@@ -1607,7 +1958,9 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                         enabled: enabled,
                         minHeight: 50,
                         maxHeight: 86,
-                        placeholder: current.draftProject == null
+                        placeholder: mode?.selected == orchestratorModeId
+                            ? orchestratorPlaceholder(context)
+                            : current.draftProject == null
                             ? l10n.desktopLinkContinue
                             : l10n.desktopLinkFirstMessage,
                         onPaste: _paste,
@@ -1651,10 +2004,19 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                                                 onPressed: () =>
                                                     unawaited(_attach()),
                                               ),
-                                      if (mode != null) _picker(mode),
+                                      if (mode != null)
+                                        _picker(
+                                          mode,
+                                          pickerKey: _modePickerKey,
+                                        ),
                                       if (permission != null)
                                         _picker(permission),
-                                      if (model != null) _picker(model),
+                                      if (model != null)
+                                        _picker(
+                                          model,
+                                          fast: fast,
+                                          pickerKey: _modelPickerKey,
+                                        ),
                                       if (model?.selected case final id?
                                           when effort != null)
                                         _picker(effort, model: id),
@@ -1688,15 +2050,22 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                                 // what there is cannot wait its turn there.
                                 final stops =
                                     _canStop &&
-                                    !(_hasDraft && current.canQueue);
-                                return ComposerSendButton(
+                                    !(_hasDraft &&
+                                        (current.canQueue ||
+                                            !current.isStreaming));
+                                final members = current.orchestratorMembers > 0;
+                                final onStop = _stopping
+                                    ? null
+                                    : () => unawaited(_stop());
+                                final button = ComposerSendButton(
                                   streaming: stops,
+                                  stopTooltip: members
+                                      ? l10n.composerStopOrchestrator
+                                      : null,
                                   enabled:
                                       _canSend && _hasDraft && !_imagesRefused,
                                   onSend: () => unawaited(_send()),
-                                  onStop: _stopping
-                                      ? null
-                                      : () => unawaited(_stop()),
+                                  onStop: onStop,
                                   tooltip: stops
                                       ? null
                                       : ChatKeys.titleWithKey(
@@ -1707,6 +2076,26 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
                                             ChatContextKeys.inputHasText: true,
                                           },
                                         ),
+                                );
+                                if (stops || !members || !_canStop) {
+                                  return button;
+                                }
+                                // Its members can be stopped while a message
+                                // is written, too.
+                                return Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  spacing: 4,
+                                  children: [
+                                    ComposerSendButton(
+                                      streaming: true,
+                                      enabled: false,
+                                      stopTooltip:
+                                          l10n.composerStopOrchestrator,
+                                      onSend: () {},
+                                      onStop: onStop,
+                                    ),
+                                    button,
+                                  ],
                                 );
                               },
                             ),
@@ -1736,7 +2125,7 @@ class _DesktopSessionViewState extends State<_DesktopSessionView>
     return IndexedStack(
       index: _agents.length,
       children: [
-        main,
+        _withBack(main, width),
         for (final (i, layer) in _agents.indexed)
           Column(
             children: [
@@ -1876,6 +2265,45 @@ class _LinkedDraft extends ComposerController {
     selection = saved.selection.isValid && saved.selection.end <= length
         ? saved.selection
         : TextSelection.collapsed(offset: length);
+  }
+
+  /// [message] put after what is typed, its pictures' numbers kept but for
+  /// those taken here.
+  void insertMessage(String message, List<ImageAttachment> images) {
+    var last = images.fold(_lastNumber, (n, i) => math.max(n, i.number ?? 0));
+    final renumbered = <ImageAttachment>[];
+    final numbers = <int, int>{};
+    for (final image in images) {
+      final number = image.number;
+      if (number != null &&
+          !_pool.containsKey(number) &&
+          !renumbered.any((other) => other.number == number)) {
+        renumbered.add(image);
+        continue;
+      }
+      renumbered.add(image.withNumber(++last));
+      if (number != null) numbers[number] = last;
+    }
+    final other = _LinkedDraft.fromMessage(
+      message.replaceAllMapped(
+        imageReferencePattern,
+        (match) => switch (numbers[int.tryParse(match[1]!)]) {
+          final number? => imageReference(number),
+          null => match[0]!,
+        },
+      ),
+      renumbered,
+    );
+    _addToPool(other._pool);
+    breakUndo();
+    replace(
+      length,
+      length,
+      other.text,
+      selection: TextSelection.collapsed(offset: length + other.text.length),
+    );
+    breakUndo();
+    other.dispose();
   }
 
   List<int> get stashIds {

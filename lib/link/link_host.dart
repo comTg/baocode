@@ -2153,6 +2153,9 @@ class LinkHost extends ChangeNotifier {
     'taskOutput': true,
     'sessionUsage': true,
     'sessionControls': true,
+    'conversationActions': true,
+    'sessionMenu': true,
+    'orchestratorBoard': true,
     'device': _deviceInfo().toJson(),
   };
 
@@ -2195,6 +2198,17 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.chatCommand:
       case LinkMethods.editQueued:
       case LinkMethods.desktopTaskOutput:
+      case LinkMethods.aside:
+      case LinkMethods.fork:
+      case LinkMethods.retry:
+      case LinkMethods.rewind:
+      case LinkMethods.mcp:
+      case LinkMethods.tag:
+      case LinkMethods.createTag:
+      case LinkMethods.summarizeTitle:
+      case LinkMethods.watchBoard:
+      case LinkMethods.unwatchBoard:
+      case LinkMethods.boardControl:
         return bridge.handle(method, params);
       // A project's files, as the phone browses them (the side panel's):
       // a project's only, not a bot's folder.
@@ -2262,7 +2276,13 @@ class LinkHost extends ChangeNotifier {
         });
       case LinkMethods.choose:
         if (params case {
-          'kind': 'model' || 'effort' || 'context' || 'mode' || 'permission',
+          'kind':
+              'model' ||
+              'effort' ||
+              'context' ||
+              'fast' ||
+              'mode' ||
+              'permission',
           'option': String(),
         }) {
           return bridge.handle(method, params);

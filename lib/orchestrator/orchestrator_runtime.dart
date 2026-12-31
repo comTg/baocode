@@ -6,8 +6,10 @@ import 'package:flutter/foundation.dart';
 import '../workspace/orchestrator_session_bridge.dart'
     show OrchestratorAgentModels, OrchestratorModelEntry;
 import 'orchestrator_board.dart';
+import 'orchestrator_board_view.dart';
 
 export 'orchestrator_board.dart';
+export 'orchestrator_board_view.dart';
 
 /// Actionable error thrown when an orchestration constraint blocks spawning,
 /// board posting, or member control.
@@ -625,7 +627,8 @@ abstract final class OrchestratorRuntimeRegistry {
 /// per-reader `lastReadSeq` cursors, live session-id overrides, and the current
 /// stall alert. Every member view, message feed, and communication graph is
 /// derived purely on demand via [foldOrchestratorBoard].
-class OrchestratorRuntime extends ChangeNotifier {
+class OrchestratorRuntime extends ChangeNotifier
+    implements OrchestratorBoardView {
   OrchestratorRuntime({
     String? runtimeId,
     OrchestratorHostDelegate? host,
@@ -695,7 +698,15 @@ class OrchestratorRuntime extends ChangeNotifier {
   String? get cwd => _cwd;
   String get boardKey => _boardKey;
   String? get boardPath => boardStore.boardPathFor(_boardKey);
+  @override
   bool get isEnabled => _enabled;
+
+  @override
+  bool get isCoordinatorWorking => host.isCoordinatorWorking();
+
+  @override
+  ({String agentId, String modelId, String effort})? get coordinatorDefaults =>
+      host.coordinatorDefaults();
 
   /// Whether this runtime explicitly owns cwd scoping (either currently in
   /// Orchestrator Mode, or exited while an explicit worker is still streaming).
@@ -725,11 +736,13 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Monotonic structural revision incremented when board events, mode state,
   /// session binding, stall alerts, or live worker running/idle/error states
   /// change — NOT on pure streaming activity-text or step-count ticks.
+  @override
   int get structureRevision => _structureRevision;
 
   /// Purely derived board snapshot combining [_events], live thread probes,
   /// reader cursors, and the current stall alert. Memoized until invalidated
   /// by board event appends, cursor updates, or live state changes.
+  @override
   OrchestratorSnapshot get snapshot => _cachedSnapshot ??= _eventFolder.project(
     probeMember: host.probeMember,
     lastReadSeq: _lastReadSeq,
@@ -2093,6 +2106,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Pauses [nameOrSession] (`指挥官`/`coordinator`, a worker name/sessionId,
   /// or `"all"`) via kernel-agnostic `stop()` + cancel queued turns without
   /// destroying its session or worktree, and appends a `pause` event.
+  @override
   Future<OrchestratorEvent> pauseMember(
     String nameOrSession, {
     String? reason,
@@ -2154,6 +2168,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Resumes [nameOrSession] (`指挥官`/`coordinator`, a worker name/sessionId,
   /// or `"all"`) via kernel-agnostic `send()` (reviving if `stopped`), with an
   /// optional steering [text], and appends a `resume` event.
+  @override
   Future<OrchestratorEvent> resumeMember(
     String nameOrSession, {
     String? text,
@@ -2220,6 +2235,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Pauses ONLY non-killed, currently unpaused workers, persists their `pause`
   /// events, and NEVER stops the main coordinator. Returns the paused worker
   /// names.
+  @override
   Future<List<String>> pauseWorkers({String? reason}) async {
     final snap = snapshot;
     final targets = [
@@ -2252,6 +2268,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Resumes ONLY currently `paused` (non-killed) workers. NEVER wakes idle or
   /// waiting unpaused workers, and NEVER touches the main coordinator. Returns
   /// the resumed worker names.
+  @override
   Future<List<String>> resumeWorkers({String? text}) async {
     final preSnap = snapshot;
     final pausedTargets = [

@@ -4714,6 +4714,7 @@
   "desktopLinkPermissions": "Approval permissions",
   "desktopLinkApproval": "Awaiting approval",
   "desktopLinkOtherInteraction": "This conversation needs a response on {name}.",
+  "desktopLinkMcpSignIn": "Hãy đăng nhập {server} trên {name}.",
   "desktopLinkSessionError": "Unable to load this conversation.",
   "desktopLinkGitStatusError": "Unable to read Git changes on the connected computer.",
   "desktopLinkGitDiffError": "Unable to read this diff. Refresh the changes list and try again.",
@@ -4743,6 +4744,8 @@
   "desktopLinkStopError": "Unable to stop it on the connected computer. Try again.",
   "desktopLinkActionError": "Unable to do this on the connected computer. Try again.",
   "desktopLinkActionUnsupported": "The connected computer can't do this for this conversation.",
+  "desktopLinkRewindUnsure": "Máy tính được kết nối không phản hồi. Cuộc trò chuyện có thể đã quay lại; tin nhắn của bạn đang ở ô nhập.",
+  "desktopLinkRewindTooLarge": "Ảnh của tin nhắn này lớn hơn {size}, không thể đưa về máy này. Hãy quay lại trên máy tính được kết nối.",
   "desktopLinkChangesError": "Unable to keep or undo these changes on the connected computer.",
   "desktopLinkAttach": "Send files to the agent on the connected computer",
   "desktopLinkUploadError": "Unable to send this file to the connected computer.",
@@ -4750,5 +4753,8 @@
   "desktopLinkSessionActionError": "Unable to change this conversation on {name}.",
   "desktopLinkDeletePrompt": "Delete “{title}” on {name}?",
   "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here.",
+  "desktopLinkSessionsActionError": "Không thể thay đổi {failed} trong số {total} cuộc trò chuyện trên {name}.",
+  "desktopLinkDeleteCountPrompt": "Xóa {count} agent trên {name}?",
+  "desktopLinkDeleteCountDetail": "Chúng sẽ bị xóa trên máy tính đó và không thể khôi phục từ đây.",
   "generalSettingsLoginItem": "Khởi động vào khay hệ thống khi đăng nhập"
 }

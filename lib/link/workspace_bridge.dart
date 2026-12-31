@@ -10,6 +10,7 @@ import 'package:bao_link/bao_link.dart';
 import 'package:bao_link/sync.dart' show CatalogScreenCapability;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:path/path.dart' as p;
 
 import '../bots/bot.dart';
@@ -34,6 +35,8 @@ import '../images/picture_bytes.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import '../kernel/kernel_types.dart';
+import '../notifications/attention_text.dart';
+import '../orchestrator/orchestrator_runtime.dart';
 import '../platform/data_dir.dart';
 import '../platform/event_log.dart';
 import '../platform/native_path.dart';
@@ -46,6 +49,7 @@ import '../usage/usage_ledger.dart';
 import '../usage/usage_record.dart';
 import '../workspace/agent_work_path.dart';
 import '../workspace/session_tools.dart';
+import '../workspace/thread_tag.dart';
 import '../workspace/workspace.dart';
 import 'chat_codec.dart';
 import 'desktop_file_preview_stub.dart'
@@ -54,8 +58,15 @@ import 'desktop_task_output_stub.dart'
     if (dart.library.io) 'desktop_task_output.dart';
 import 'interaction_codec.dart';
 import 'link_quota.dart';
+import 'orchestrator_board_codec.dart';
 import 'linked_git_host_stub.dart' if (dart.library.io) 'linked_git_host.dart';
 import 'screen_host_service.dart';
+
+part 'bridge/attention.dart';
+part 'bridge/conversation_actions.dart';
+part 'bridge/message_actions.dart';
+part 'bridge/orchestrator_board.dart';
+part 'bridge/session_menu.dart';
 
 /// A project's files, on its host, and how it spells their paths.
 typedef ProjectFiles = ({IdeFileService files, p.Context paths});
@@ -216,6 +227,9 @@ class WorkspaceBridge {
   /// Task outputs the phone watches, by session and task.
   final Map<String, OutputWatch> _watches = {};
 
+  /// Orchestrator boards watched, by session.
+  final Map<String, _BoardWatch> _boards = {};
+
   /// In-flight prompt polish requests from the phone, keyed by request id.
   final Map<String, Completer<void>> _polishing = {};
   StreamSubscription<LinkEvent>? _events;
@@ -245,6 +259,9 @@ class WorkspaceBridge {
       for (final watch in _watches.values) {
         watch.setAway(true);
       }
+      for (final board in _boards.values) {
+        board.setAway(true);
+      }
       return;
     }
     if (_groupDirty) {
@@ -256,6 +273,9 @@ class WorkspaceBridge {
     }
     for (final watch in _watches.values) {
       watch.setAway(false);
+    }
+    for (final board in _boards.values) {
+      board.setAway(false);
     }
     if (_stateDirty) {
       _stateDirty = false;
@@ -302,6 +322,10 @@ class WorkspaceBridge {
       watch.dispose();
     }
     _watches.clear();
+    for (final board in _boards.values) {
+      board.dispose();
+    }
+    _boards.clear();
     for (final cancel in _polishing.values) {
       if (!cancel.isCompleted) cancel.complete();
     }
@@ -310,7 +334,7 @@ class WorkspaceBridge {
 
   /// A command task's output as it is now; null when there is none.
   Future<String?> _outputOf(Object? session, Object? task) async {
-    final thread = _thread(session);
+    final thread = _thread(session, member: true);
     final path = _task(thread.session, task)?.outputFile;
     if (path == null) return null;
     try {
@@ -438,15 +462,17 @@ class WorkspaceBridge {
     };
   }
 
-  AgentThread _thread(Object? id) {
+  /// The thread [id] names, where the other end may reach it. [member]: an
+  /// orchestration's member too, kept off the sidebar; asked for what looks
+  /// at it, sends to it, answers or stops it, and nothing else.
+  AgentThread _thread(Object? id, {bool member = false}) {
     if (id is String) {
       for (final thread in workspace.threads) {
         if (idOf(thread) != id) continue;
         if (!desktop) return thread;
-        if (thread.archived ||
-            !workspace.sidebarProjects.contains(thread.project)) {
-          continue;
-        }
+        if (thread.archived) continue;
+        if (member && _isListedMember(thread)) return thread;
+        if (!workspace.sidebarProjects.contains(thread.project)) continue;
         final ownDraft =
             thread.untouched &&
             _desktopDrafts[thread]?.contains(peer.remote) == true;
@@ -566,6 +592,12 @@ class WorkspaceBridge {
             sidebarOrder: order[thread],
             parentId: asides[thread]?.parentId,
             asideOrder: asides[thread]?.asideOrder,
+            sessionId: desktop ? thread.id : null,
+            tags: desktop
+                ? [for (final tag in workspace.tagsOf(thread)) tag.id]
+                : const [],
+            excerpt: desktop ? _excerptOf(thread) : null,
+            quiet: desktop && _isQuiet(thread),
             alias: _aliasOf(thread),
             project: thread.project.path,
             title: thread.localizedTitle(l10n),
@@ -598,6 +630,9 @@ class WorkspaceBridge {
           for (final group in groups.groups) _linkGroup(groups, group),
       ],
       screen: screenHost?.capability(),
+      tags: desktop
+          ? [for (final tag in workspace.threadTags) tag.toJson()]
+          : const [],
     );
   }
 
@@ -766,10 +801,11 @@ class WorkspaceBridge {
   /// Follows anew the agents whose conversation was opened again (see
   /// [Workspace.reload]): the phone sent all of it, as when it opened it.
   void _refollow() {
+    _refollowBoards();
     for (final MapEntry(key: id, value: follow) in [..._follows.entries]) {
       final AgentThread thread;
       try {
-        thread = _thread(id);
+        thread = _thread(id, member: true);
       } on LinkRemoteException {
         if (desktop) _follows.remove(id)?.dispose();
         continue;
@@ -829,7 +865,7 @@ class WorkspaceBridge {
       // What the user might say next, as the phone's switch has it.
       notes = _bots().suggestionNotes(bot, wanted: params['suggest'] == true);
     } else if (params['session'] case final Object id) {
-      thread = _thread(id);
+      thread = _thread(id, member: true);
     } else if (params['project'] case final String path) {
       thread = workspace.startAgent(_project(path));
     } else {
@@ -886,7 +922,14 @@ class WorkspaceBridge {
         return json;
       case LinkMethods.open:
         final sw = Stopwatch()..start();
-        final thread = _thread(params['session']);
+        // A member not opened here yet is, as its board has it.
+        if (desktop) {
+          if (params['session'] case final String id
+              when !workspace.threads.any((thread) => idOf(thread) == id)) {
+            _restoreMember(id);
+          }
+        }
+        final thread = _thread(params['session'], member: true);
         final id = idOf(thread);
         if (bots?.botAt(thread.project.path) case final bot?) {
           bots!.seen(bot);
@@ -966,16 +1009,17 @@ class WorkspaceBridge {
         }
         return result;
       case LinkMethods.quota:
-        final thread = _thread(params['session']);
+        final thread = _thread(params['session'], member: true);
         await quota?.refresh(thread.session);
         return null;
       case LinkMethods.close:
         if (params['session'] case final String id) {
           _follows.remove(id)?.dispose();
+          _boards.remove(id)?.dispose();
         }
         return null;
       case LinkMethods.markSeen when desktop:
-        final thread = _thread(params['session']);
+        final thread = _thread(params['session'], member: true);
         final follow = _follows[idOf(thread)];
         if (params['readToken'] case final String token
             when follow != null &&
@@ -1033,11 +1077,33 @@ class WorkspaceBridge {
           ],
           'setting': RewindFilesSetting.current().name,
         };
+      case LinkMethods.aside || LinkMethods.fork || LinkMethods.mcp
+          when desktop:
+        return _conversationAction(method, params);
+      case LinkMethods.retry || LinkMethods.rewind when desktop:
+        return _messageAction(method, params);
+      case LinkMethods.tag ||
+              LinkMethods.createTag ||
+              LinkMethods.summarizeTitle
+          when desktop:
+        return _menuAction(method, params);
+      case LinkMethods.watchBoard ||
+              LinkMethods.unwatchBoard ||
+              LinkMethods.boardControl
+          when desktop:
+        return _boardAction(method, params);
       case LinkMethods.stop:
-        _thread(params['session']).session.stop();
+        final session = _thread(params['session'], member: true).session;
+        // Its turn over and only its orchestrator members at work: they
+        // stop alone, as from the composer here.
+        if (!session.isStreaming && session.hasRunningOrchestratorMembers) {
+          session.stopOrchestratorMembers();
+        } else {
+          session.stop();
+        }
         return null;
       case LinkMethods.chatMentions when desktop:
-        final from = _thread(params['session']);
+        final from = _thread(params['session'], member: true);
         final l10n = workspace.l10n();
         return {
           'sessions': [
@@ -1143,7 +1209,7 @@ class WorkspaceBridge {
         final updatedId = await session.setQueuedHeld(id, held: held);
         return {'changed': updatedId != null, 'id': ?updatedId};
       case LinkMethods.answer:
-        final session = _thread(params['session']).session;
+        final session = _thread(params['session'], member: true).session;
         final pending = session.pendingInteraction;
         final answer = InteractionCodec.decodeAnswer(params['answer']);
         if (pending == null || pending.id != params['request']) {
@@ -1196,13 +1262,20 @@ class WorkspaceBridge {
         // Another computer picks for the model it shows, and is told when
         // what it picked is gone.
         if (desktop &&
-            (kind == 'effort' || kind == 'context') &&
+            (kind == 'effort' || kind == 'context' || kind == 'fast') &&
             (params['model'] is! String ||
                 params['model'] != session.models?.selected.id)) {
           throw const LinkRemoteException(
             LinkErrors.unsupported,
             'The selected model has changed',
           );
+        }
+        if (desktop &&
+            kind == 'mode' &&
+            option == orchestratorModeId &&
+            session.modes != null) {
+          session.enterOrchestratorMode();
+          return null;
         }
         if (!_choose(session, kind, option) && desktop) {
           throw const LinkRemoteException(
@@ -2432,7 +2505,7 @@ class WorkspaceBridge {
     String method,
     Map<String, Object?> params,
   ) async {
-    final thread = _thread(params['session']);
+    final thread = _thread(params['session'], member: true);
     final id = idOf(thread);
     final project = thread.project;
     final follow = _follows[id];
@@ -2441,7 +2514,7 @@ class WorkspaceBridge {
           follow == null ||
           !identical(_follows[id], follow) ||
           !identical(thread.session, follow.session) ||
-          _thread(id).project != project) {
+          _thread(id, member: true).project != project) {
         throw const LinkRemoteException(
           LinkErrors.notFound,
           'No agent followed',
@@ -2579,7 +2652,7 @@ class WorkspaceBridge {
   }
 
   Future<Map<String, Object?>> _filePreview(Map<String, Object?> params) async {
-    final thread = _thread(params['session']);
+    final thread = _thread(params['session'], member: true);
     final id = idOf(thread);
     final project = thread.project;
     final follow = _follows[id];
@@ -2587,7 +2660,7 @@ class WorkspaceBridge {
       if (_disposed ||
           follow == null ||
           !identical(_follows[id], follow) ||
-          _thread(id).project != project) {
+          _thread(id, member: true).project != project) {
         throw const LinkRemoteException(
           LinkErrors.notFound,
           'No agent followed',
@@ -3512,6 +3585,17 @@ class _Follow {
     final token = readToken;
     final acceptsImages = desktop ? session.acceptsImages : null;
     final commands = _sessionCommands();
+    final orchestratorMembers =
+        switch (session.runningOrchestratorMemberCount) {
+          final running when desktop && running > 0 => running,
+          _ => null,
+        };
+    final orchestrator =
+        desktop &&
+        (session.isOrchestratorMode || session.isOrchestratorSwarmActive);
+    final interrupted = desktop && session.lastTurnInterrupted;
+    final canFork = desktop && session.canFork;
+    final mcpServers = desktop ? _mcpServersOf(session) : null;
     final rest = <Object?>[
       earlier,
       goal,
@@ -3527,6 +3611,11 @@ class _Follow {
       acceptsImages,
       _branch,
       commands,
+      orchestratorMembers,
+      orchestrator,
+      interrupted,
+      canFork,
+      mcpServers,
     ];
     if (!full &&
         start == count &&
@@ -3564,6 +3653,11 @@ class _Follow {
       acceptsImages: acceptsImages,
       branch: _branch,
       commands: commands,
+      orchestratorMembers: orchestratorMembers,
+      orchestrator: orchestrator,
+      interrupted: interrupted,
+      canFork: canFork,
+      mcpServers: mcpServers,
     );
   }
 
@@ -3715,7 +3809,7 @@ class _Follow {
     final model = session.models;
     return [
       ?of('model', model),
-      ?of('mode', session.modes),
+      ?desktop ? _desktopModes() : of('mode', session.modes),
       // Named so another computer can say its options in its own words.
       ?of(
         'permission',
@@ -3732,6 +3826,25 @@ class _Follow {
             ),
     ];
   }
+
+  /// The modes another computer picks from: the kernel's, and Orchestrator
+  /// Mode, the app's own, as the composer here lists them.
+  LinkChoice? _desktopModes() => switch (session.modes) {
+    final modes? => LinkChoice(
+      kind: 'mode',
+      selected: session.activeModeId,
+      options: [
+        for (final option in modes.options) _option(option),
+        const LinkOption(
+          id: orchestratorModeId,
+          label: 'Orchestrator',
+          description:
+              'Multi-agent board orchestration; describe your goal directly',
+        ),
+      ],
+    ),
+    null => null,
+  };
 
   static LinkOption _option(KernelOption option) => LinkOption(
     id: option.id,

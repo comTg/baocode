@@ -215,7 +215,9 @@ class ThreadTagMenuSection extends StatelessWidget {
   final bool Function(ThreadTag tag)? isPartial;
   final ValueChanged<ThreadTag> onToggle;
   final VoidCallback onCreate;
-  final VoidCallback onEdit;
+
+  /// Null where the tags themselves are not edited from here.
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -247,13 +249,15 @@ class ThreadTagMenuSection extends StatelessWidget {
                 label: l10n.sidebarNewTag,
                 onTap: onCreate,
               ),
-              const SizedBox(width: 2),
-              _MenuTagActionButton(
-                icon: Icons.edit_outlined,
-                iconSize: 12.5,
-                label: l10n.sidebarEditTags,
-                onTap: onEdit,
-              ),
+              if (onEdit case final edit?) ...[
+                const SizedBox(width: 2),
+                _MenuTagActionButton(
+                  icon: Icons.edit_outlined,
+                  iconSize: 12.5,
+                  label: l10n.sidebarEditTags,
+                  onTap: edit,
+                ),
+              ],
             ],
           ),
         ),

@@ -24,6 +24,9 @@ class ThreadTag {
     null,
   ];
 
+  /// How long a [label] can be, in characters.
+  static const maxLabelLength = 32;
+
   /// Stable identifier persisted in `state.json`.
   final String id;
 

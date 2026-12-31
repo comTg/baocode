@@ -72,6 +72,7 @@ class ChatFind extends ChangeNotifier {
     if (_visible) feed?.addListener(_feedChanged);
     _texts.clear();
     _pendingEarlier = null;
+    _reading = null;
     _search(keep: false);
   }
 
@@ -151,6 +152,7 @@ class ChatFind extends ChangeNotifier {
     _revealFound = false;
     _pendingEarlier = null;
     _searchGen++;
+    _reading = null;
     _feed?.removeListener(_feedChanged);
     _matches = const [];
     _loadedMatches = const [];
@@ -198,6 +200,7 @@ class ChatFind extends ChangeNotifier {
         ? (by > 0 ? 0 : _matches.length - 1)
         : (_current + by) % _matches.length;
     _reveals++;
+    _noteCurrent();
     notifyListeners();
   }
 
@@ -234,6 +237,15 @@ class ChatFind extends ChangeNotifier {
   List<ChatFindMatch> _earlierMatches = const [];
   ({String promptUuid, int occurrence})? _pendingEarlier;
 
+  /// The search the earlier turns of a [ReadsEarlier] are being read for,
+  /// and which reading it is: another (or none) ends it.
+  ({String source, bool caseSensitive, int run})? _reading;
+  int _runs = 0;
+
+  /// The item of the match at hand, to find it again once others are put
+  /// before it.
+  ChatItem? _currentItem;
+
   /// Each item's text as last searched: an item streamed or edited is a
   /// new one, its text found anew.
   final Map<ChatItem, String> _texts = Map.identity();
@@ -244,10 +256,24 @@ class ChatFind extends ChangeNotifier {
     _due = false;
     _searched = text.text;
     final gen = ++_searchGen;
-    final before = currentMatch;
+    var before = currentMatch;
+    final held = before;
     final pattern = _pattern = _compile();
     final feed = _feed;
     final found = <ChatFindMatch>[];
+    // Where the match at hand's item is now, earlier turns put before it.
+    if (keep &&
+        feed is ReadsEarlier &&
+        held != null &&
+        held.item >= 0 &&
+        _currentItem != null) {
+      for (var i = 0; i < feed.itemCount; i++) {
+        if (identical(feed.itemAt(i), _currentItem)) {
+          before = ChatFindMatch(i, held.occurrence, held.fraction);
+          break;
+        }
+      }
+    }
     if (_visible && pattern != null && feed != null) {
       final texts = <ChatItem, String>{};
       for (var i = 0; i < feed.itemCount; i++) {
@@ -282,6 +308,7 @@ class ChatFind extends ChangeNotifier {
       _current = found.isEmpty ? -1 : 0;
       if (reveal && found.isNotEmpty) _reveals++;
     }
+    _noteCurrent();
     notifyListeners();
 
     if (_visible &&
@@ -297,6 +324,53 @@ class ChatFind extends ChangeNotifier {
         ),
       );
     }
+
+    if (_visible && pattern != null && feed is ReadsEarlier) {
+      // The same words read on; other ones start over.
+      if (_reading?.source != pattern.pattern ||
+          _reading?.caseSensitive != pattern.isCaseSensitive) {
+        final run = ++_runs;
+        _reading = (
+          source: pattern.pattern,
+          caseSensitive: pattern.isCaseSensitive,
+          run: run,
+        );
+        // Brought into view once the turns read hold one.
+        if (reveal && found.isEmpty && feed.hasEarlierToRead) {
+          _revealFound = true;
+        }
+        unawaited(_readEarlier(run, feed));
+      }
+    } else {
+      _reading = null;
+    }
+  }
+
+  /// Reads [feed]'s earlier turns, a page at a time (the matches in each
+  /// found as it comes), until there are none, or another search. One that
+  /// brought nothing is not asked for again until then.
+  Future<void> _readEarlier(int run, ReadsEarlier feed) async {
+    bool wanted() => _reading?.run == run && _visible && identical(_feed, feed);
+    while (wanted()) {
+      // Nothing to read for now (none left, not loaded yet): looked at
+      // again as the conversation changes.
+      if (!feed.hasEarlierToRead) {
+        _reading = null;
+        return;
+      }
+      if (!await feed.readEarlier()) return;
+      // Searched and shown before the next is asked for.
+      await SchedulerBinding.instance.endOfFrame;
+    }
+  }
+
+  void _noteCurrent() {
+    final match = currentMatch;
+    final feed = _feed;
+    _currentItem =
+        match != null && !match.isEarlier && match.item < (feed?.itemCount ?? 0)
+        ? feed!.itemAt(match.item)
+        : null;
   }
 
   Future<void> _searchEarlier(
@@ -376,6 +450,7 @@ class ChatFind extends ChangeNotifier {
   @override
   void dispose() {
     _due = false;
+    _reading = null;
     _feed?.removeListener(_feedChanged);
     text.dispose();
     focusNode.dispose();

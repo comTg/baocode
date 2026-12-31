@@ -814,6 +814,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           onOpen: (thread) => _windows != null
               ? _windows!.showAgent(thread)
               : _openNotifiedAgent(thread),
+          link: _desktopLink,
+          shownLinked: (host, session) =>
+              _showsLinked &&
+              _desktopLink?.host?.id == host &&
+              _desktopLink?.session?.id == session,
+          onOpenLinked: _openNotifiedLinked,
         )
       : null;
 
@@ -1667,8 +1673,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           _sidePanel.atLeft = !_sidePanel.atLeft,
       if (_sidePanel.hasFocus)
         ChatCommandIds.sidePanelCloseTab: _closeSidePanelTab,
-      for (final section in linkedPanelSections(link.toolsOf(linked.session)))
-        section.command!: () => _showSidePanelSection(section),
+      for (final section in linkedPanelSections(
+        link.toolsOf(linked.session),
+        linked.session,
+      ))
+        ?section.command: () => _showSidePanelSection(section),
     };
   }
 
@@ -1871,6 +1880,21 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (folder != _ideFolder) _openIdeFolder(folder);
     _openIdeChat(folder, thread);
     _afterBuild(() => _ide?.showChat());
+  }
+
+  /// As [_openNotifiedAgent], for a linked computer's conversation: the
+  /// chat in place of whatever else shows, the IDE too.
+  void _openNotifiedLinked(String host, String session) {
+    final link = _desktopLink;
+    if (link == null) return;
+    _closeDrawer();
+    _closeCustomize();
+    if (_windows case final windows? when _multi) {
+      windows.showChat();
+    } else if (_workspace.layout == WorkspaceLayout.ide) {
+      _workspace.layout = WorkspaceLayout.chat;
+    }
+    link.openSessionOn(host, session);
   }
 
   /// The agent [step] away from the current one in the sidebar's order,
@@ -4939,7 +4963,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (_desktopLink case final link? when _showsLinked) {
       if (_linkedFiles(link) case final linked?) {
         final tools = link.toolsOf(linked.session);
-        if (linkedPanelSections(tools).contains(section)) {
+        if (linkedPanelSections(tools, linked.session).contains(section)) {
           _sidePanel.showSection(linked.conversation, section);
         }
       }
@@ -5155,6 +5179,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           title: linked.project.name,
           explorerKey: 'link:${link.host?.id}:${linked.project.id}',
           colorize: _colorizeCode,
+          onOpenMember: (member) {
+            if (member.sessionId case final id? when id.isNotEmpty) {
+              link.openMember(linked.session, id: id, name: member.name);
+            }
+          },
           // Downloaded here first, how far shown in the window's toasts.
           onOpenInDefaultApp: canSaveDownloads
               ? (path) => unawaited(
@@ -5166,6 +5195,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       child: DesktopConversationView(
         link: link,
         host: link.host!,
+        onOpenOrchestrator: linked == null
+            ? null
+            : () => _sidePanel.toggleSection(
+                linked.conversation,
+                SidePanelSection.orchestrator,
+                currentlyShown: panelShown(),
+              ),
         // On its card, as this computer's conversations have it.
         sidePanelToggle: linked == null
             ? null

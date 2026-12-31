@@ -2,7 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:bao_link/bao_link.dart'
-    show LinkSessionStatus, LinkState, ProjectInfo, SessionSummary;
+    show
+        LinkErrors,
+        LinkRemoteException,
+        LinkSessionStatus,
+        LinkState,
+        ProjectInfo,
+        SessionSummary;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -590,6 +596,7 @@ class _SidebarState extends State<Sidebar>
 
   AgentThread? _renaming;
   final Set<AgentThread> _summarizing = {};
+  final Set<_LinkedId> _linkedSummarizing = {};
 
   /// Renaming the SSH host switched to, in the heading.
   bool _renamingHost = false;
@@ -617,6 +624,13 @@ class _SidebarState extends State<Sidebar>
   double? _listViewportHeight;
   final FocusNode _listFocus = FocusNode();
   final IdeListSelection<AgentThread> _listSelection = IdeListSelection();
+
+  /// The linked conversations picked, all of one computer: never along with
+  /// this computer's (see [_LinkedList._tapLinked]).
+  final IdeListSelection<_LinkedId> _linkedSelection = IdeListSelection();
+
+  /// The linked conversations listed, top to bottom.
+  List<_LinkedRow> _orderedLinked = const [];
 
   /// Slides the single-row selection highlight between agent rows.
   final ValueNotifier<double> _selectionSlideProgress = ValueNotifier(0);
@@ -773,6 +787,7 @@ class _SidebarState extends State<Sidebar>
             oldWidget.customizing ||
             oldWidget.stashing)) {
       _listSelection.select(null);
+      _linkedSelection.select(null);
     }
   }
 
@@ -962,6 +977,7 @@ class _SidebarState extends State<Sidebar>
   /// A plain click opens immediately; modifier clicks only change selection.
   void _handleRowTap(AgentThread thread) {
     _listFocus.requestFocus();
+    _linkedSelection.select(null);
     final keyboard = HardwareKeyboard.instance;
     if (keyboard.isShiftPressed) {
       _selectRange(thread);
@@ -978,8 +994,10 @@ class _SidebarState extends State<Sidebar>
 
   List<AgentThread> get _selectable => _orderedThreads;
 
-  void _selectRange(AgentThread thread) =>
-      setState(() => _listSelection.range(thread, _selectable));
+  void _selectRange(AgentThread thread) => setState(() {
+    _linkedSelection.select(null);
+    _listSelection.range(thread, _selectable);
+  });
 
   List<AgentThread> _targetsFor(AgentThread thread) =>
       _listSelection.values.length < 2 ||
@@ -1010,14 +1028,19 @@ class _SidebarState extends State<Sidebar>
 
   @override
   bool get listHasSelection =>
-      _listSelection.focused != null || _listSelection.values.isNotEmpty;
+      _listSelection.focused != null ||
+      _listSelection.values.isNotEmpty ||
+      _linkedSelection.values.isNotEmpty;
 
   @override
   void listFocusAt(int index) {
     final visible = _selectable;
     if (visible.isEmpty) return;
     final thread = visible[index.clamp(0, visible.length - 1)];
-    setState(() => _listSelection.select(thread));
+    setState(() {
+      _linkedSelection.select(null);
+      _listSelection.select(thread);
+    });
     _revealRow(thread);
   }
 
@@ -1038,10 +1061,16 @@ class _SidebarState extends State<Sidebar>
   }
 
   @override
-  void listSelectAll() => setState(() => _listSelection.selectAll(_selectable));
+  void listSelectAll() => setState(() {
+    _linkedSelection.select(null);
+    _listSelection.selectAll(_selectable);
+  });
 
   @override
-  void listClear() => setState(() => _listSelection.select(null));
+  void listClear() => setState(() {
+    _linkedSelection.select(null);
+    _listSelection.select(null);
+  });
 
   KeyEventResult _onListKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent || _renaming != null) {
@@ -1920,6 +1949,9 @@ class _SidebarState extends State<Sidebar>
         : null;
   }
 
+  /// [setState], for what the linked conversations' extensions change.
+  void _update(VoidCallback change) => setState(change);
+
   void _setLinkedSearch(String? query) {
     if (query == _linkedSearch) return;
     if (_listScroll.hasClients) _listScroll.jumpTo(0);
@@ -2767,6 +2799,7 @@ class _SidebarState extends State<Sidebar>
     if (_listSelection.values.length == 1) {
       thread = _listSelection.values.single;
     } else if (_listSelection.values.isEmpty &&
+        _linkedSelection.values.isEmpty &&
         !_onPage &&
         !_listFocus.hasFocus) {
       thread = _current;
@@ -2964,6 +2997,7 @@ class _SidebarState extends State<Sidebar>
       _rowsDirty = true;
     }
     if (!_rowsDirty) return;
+    final openedLinked = open != _listedLinkedOpen;
     _listedCurrent = _current;
     _listedShowingLinked = showingLinked;
     _listedFilteredHost = filtered;
@@ -3181,6 +3215,10 @@ class _SidebarState extends State<Sidebar>
     _rowIndices = {for (final (index, row) in rows.indexed) row.key: index};
     final locations = <AgentThread, _ThreadLocation>{};
     final orderedThreads = <AgentThread>[];
+    _orderedLinked = [
+      for (final row in rows)
+        for (final one in row.sectionRows ?? [row]) ?one.linked,
+    ];
     for (final (index, row) in rows.indexed) {
       if (row.thread case final thread?) {
         locations[thread] = (
@@ -3215,6 +3253,16 @@ class _SidebarState extends State<Sidebar>
         _onPage || !_threadLocations.containsKey(_current) ? null : _current,
       );
     }
+    // The linked rows picked follow the linked conversation open likewise.
+    final openLinked = switch (open) {
+      (final host?, final session?) => (host: host, session: session),
+      _ => null,
+    };
+    if (switched && !showingLinked) {
+      _linkedSelection.select(null);
+    } else if (openedLinked && !_linkedSelection.values.contains(openLinked)) {
+      _linkedSelection.select(_onOwnPage ? null : openLinked);
+    }
     // And the list goes to it, laid out first; not from its own row,
     // clicked: that moving away under the pointer.
     if (switched) {
@@ -3234,6 +3282,14 @@ class _SidebarState extends State<Sidebar>
       }
       if (!_threadLocations.containsKey(_listSelection.anchor)) {
         _listSelection.anchor = null;
+      }
+      final linked = {for (final row in _orderedLinked) row.id};
+      _linkedSelection.values.retainWhere(linked.contains);
+      if (!linked.contains(_linkedSelection.focused)) {
+        _linkedSelection.focused = null;
+      }
+      if (!linked.contains(_linkedSelection.anchor)) {
+        _linkedSelection.anchor = null;
       }
     }
     _rowsDirty = false;
@@ -3709,6 +3765,7 @@ class _SidebarState extends State<Sidebar>
             (!_onPage &&
                 !_listFocus.hasFocus &&
                 _listSelection.values.isEmpty &&
+                _linkedSelection.values.isEmpty &&
                 identical(thread, _current)),
         paintSelection:
             !(_selectionSliding && identical(thread, _selectionThread)),

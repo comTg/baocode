@@ -2,11 +2,17 @@ part of 'side_panel_view.dart';
 
 /// The tabs, quick entries and keyboard shortcuts must agree, including
 /// when the paired computer only offers file browsing.
-List<SidePanelSection> linkedPanelSections(LinkedSessionTools? tools) => [
+List<SidePanelSection> linkedPanelSections(
+  LinkedSessionTools? tools,
+  DesktopSession session,
+) => [
   SidePanelSection.files,
   if (tools?.gitChanges == true) SidePanelSection.changes,
   if (tools?.taskOutput == true) SidePanelSection.terminal,
   if (tools?.sessionUsage == true) SidePanelSection.usage,
+  // As [isOrchestratorSectionOffered] here; only a host that shows its
+  // boards says there is one.
+  if (session.hasOrchestratorBoard) SidePanelSection.orchestrator,
 ];
 
 class LinkedSidePanelRail extends StatefulWidget {
@@ -96,15 +102,21 @@ class _LinkedSidePanelRailState extends State<LinkedSidePanelRail> {
   Widget build(BuildContext context) => FutureBuilder<int>(
     key: ObjectKey(widget.tools),
     future: _count,
-    builder: (context, snapshot) => _SectionRail(
-      sections: linkedPanelSections(widget.tools),
-      onSelect: widget.onSelect,
-      terminalLabel: context.l10n.desktopLinkTaskOutput,
-      count: (section) => switch (section) {
-        SidePanelSection.changes => snapshot.data ?? 0,
-        SidePanelSection.terminal => _commands,
-        _ => 0,
-      },
+    // The members at work, told apart from the conversation.
+    builder: (context, snapshot) => ListenableBuilder(
+      listenable: widget.session.orchestratorBoard,
+      builder: (context, _) => _SectionRail(
+        sections: linkedPanelSections(widget.tools, widget.session),
+        onSelect: widget.onSelect,
+        terminalLabel: context.l10n.desktopLinkTaskOutput,
+        count: (section) => switch (section) {
+          SidePanelSection.changes => snapshot.data ?? 0,
+          SidePanelSection.terminal => _commands,
+          SidePanelSection.orchestrator =>
+            widget.session.orchestratorBoard.snapshot.stoppableRunningCount,
+          _ => 0,
+        },
+      ),
     ),
   );
 }

@@ -2728,14 +2728,10 @@ class ChatComposerState extends State<ChatComposer>
   }
 
   String _resolvePlaceholder(BuildContext context) {
-    final l10n = context.l10n;
     if (widget.onSubmit == null && widget.session.isOrchestratorMode) {
-      final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
-      return isZh
-          ? '直接描述目标，需指定模型/思考强度/适配器直接在对话里说…'
-          : 'Describe your goal; specify any model, effort, or agent directly in chat…';
+      return orchestratorPlaceholder(context);
     }
-    return l10n.composerPlaceholder;
+    return context.l10n.composerPlaceholder;
   }
 
   Widget _buildMarkdownEditor(BuildContext context) {
@@ -2936,18 +2932,6 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
-  KernelOption _orchestratorModeOption(BuildContext context) {
-    final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
-    return KernelOption(
-      orchestratorModeId,
-      'Orchestrator',
-      Codicons.typeHierarchySub,
-      isZh
-          ? '多智能体协作编排，直接描述目标启动团队协作'
-          : 'Multi-agent board orchestration; describe your goal directly',
-    );
-  }
-
   Widget _buildModePicker(
     ChatSession session,
     KernelChoice mode,
@@ -2968,7 +2952,7 @@ class ChatComposerState extends State<ChatComposer>
       );
     }
     final inOrch = session.isOrchestratorMode;
-    final orchOption = _orchestratorModeOption(context);
+    final orchOption = orchestratorModeOption(context);
     final options = [...mode.options, orchOption];
     final selectedOption = inOrch ? orchOption : mode.selected;
 

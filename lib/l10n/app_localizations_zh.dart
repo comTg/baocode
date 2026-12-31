@@ -16474,6 +16474,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String desktopLinkMcpSignIn(String server, String name) {
+    return '请在 $name 上登录 $server。';
+  }
+
+  @override
   String get desktopLinkSessionError => '无法加载此会话。';
 
   @override
@@ -16567,6 +16572,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get desktopLinkActionUnsupported => '所连接电脑无法对这个会话执行这个操作。';
 
   @override
+  String get desktopLinkRewindUnsure => '所连接电脑没有回应。对话可能已经回退，消息已放回输入框。';
+
+  @override
+  String desktopLinkRewindTooLarge(String size) {
+    return '这条消息的图片超过 $size，无法带回本机。请在所连接电脑上回退。';
+  }
+
+  @override
   String get desktopLinkChangesError => '无法在所连接电脑上保留或撤销这些改动。';
 
   @override
@@ -16590,6 +16603,19 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopLinkDeleteDetail => '会话会在那台电脑上删除，无法从这里恢复。';
+
+  @override
+  String desktopLinkSessionsActionError(int failed, int total, String name) {
+    return '$total 个会话中有 $failed 个无法在 $name 上修改。';
+  }
+
+  @override
+  String desktopLinkDeleteCountPrompt(int count, String name) {
+    return '删除 $name 上的 $count 个会话？';
+  }
+
+  @override
+  String get desktopLinkDeleteCountDetail => '这些会话会在那台电脑上删除，无法从这里恢复。';
 
   @override
   String get generalSettingsLoginItem => '登录系统时启动到托盘';

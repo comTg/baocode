@@ -11014,6 +11014,17 @@
       }
     }
   },
+  "desktopLinkMcpSignIn": "Sign in to {server} on {name}.",
+  "@desktopLinkMcpSignIn": {
+    "placeholders": {
+      "server": {
+        "type": "String"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "desktopLinkSessionError": "Unable to load this conversation.",
   "desktopLinkGitStatusError": "Unable to read Git changes on the connected computer.",
   "desktopLinkGitDiffError": "Unable to read this diff. Refresh the changes list and try again.",
@@ -11069,6 +11080,15 @@
   "desktopLinkStopError": "Unable to stop it on the connected computer. Try again.",
   "desktopLinkActionError": "Unable to do this on the connected computer. Try again.",
   "desktopLinkActionUnsupported": "The connected computer can't do this for this conversation.",
+  "desktopLinkRewindUnsure": "No answer from the connected computer. The conversation may have gone back; your message is in the input box.",
+  "desktopLinkRewindTooLarge": "This message's pictures are more than {size}, too many to bring here. Rewind it on the connected computer.",
+  "@desktopLinkRewindTooLarge": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
   "desktopLinkChangesError": "Unable to keep or undo these changes on the connected computer.",
   "desktopLinkAttach": "Send files to the agent on the connected computer",
   "desktopLinkUploadError": "Unable to send this file to the connected computer.",
@@ -11093,5 +11113,31 @@
     }
   },
   "desktopLinkDeleteDetail": "It is deleted on that computer and can't be restored from here.",
+  "desktopLinkSessionsActionError": "Unable to change {failed} of {total} conversations on {name}.",
+  "@desktopLinkSessionsActionError": {
+    "placeholders": {
+      "failed": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkDeleteCountPrompt": "Delete {count} agents on {name}?",
+  "@desktopLinkDeleteCountPrompt": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "desktopLinkDeleteCountDetail": "They are deleted on that computer and can't be restored from here.",
   "generalSettingsLoginItem": "Start in the tray at login"
 }

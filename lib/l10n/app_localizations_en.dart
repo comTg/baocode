@@ -17513,6 +17513,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String desktopLinkMcpSignIn(String server, String name) {
+    return 'Sign in to $server on $name.';
+  }
+
+  @override
   String get desktopLinkSessionError => 'Unable to load this conversation.';
 
   @override
@@ -17624,6 +17629,15 @@ class AppLocalizationsEn extends AppLocalizations {
       'The connected computer can\'t do this for this conversation.';
 
   @override
+  String get desktopLinkRewindUnsure =>
+      'No answer from the connected computer. The conversation may have gone back; your message is in the input box.';
+
+  @override
+  String desktopLinkRewindTooLarge(String size) {
+    return 'This message\'s pictures are more than $size, too many to bring here. Rewind it on the connected computer.';
+  }
+
+  @override
   String get desktopLinkChangesError =>
       'Unable to keep or undo these changes on the connected computer.';
 
@@ -17651,6 +17665,20 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get desktopLinkDeleteDetail =>
       'It is deleted on that computer and can\'t be restored from here.';
+
+  @override
+  String desktopLinkSessionsActionError(int failed, int total, String name) {
+    return 'Unable to change $failed of $total conversations on $name.';
+  }
+
+  @override
+  String desktopLinkDeleteCountPrompt(int count, String name) {
+    return 'Delete $count agents on $name?';
+  }
+
+  @override
+  String get desktopLinkDeleteCountDetail =>
+      'They are deleted on that computer and can\'t be restored from here.';
 
   @override
   String get generalSettingsLoginItem => 'Start in the tray at login';
