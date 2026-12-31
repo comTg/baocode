@@ -15,9 +15,14 @@ import 'transcript.dart';
 /// from the summary: a boundary in the session's file, then the summary as
 /// the conversation's first message.
 class Compaction {
-  Compaction(this.session);
+  Compaction(this.session, {this.summaryRequest});
 
   final AgentSession session;
+
+  /// The agent's own request with the ask for the summary at its end, which
+  /// reads the conversation from the cache; without it, or where it gives
+  /// no summary, one of its own is made.
+  final ModelRequest Function(String ask)? summaryRequest;
 
   static const _system =
       'You write the summary of a conversation between a user and a coding '
@@ -96,7 +101,10 @@ class Compaction {
     session.emitSystem('status', {'status': 'compacting'});
     final String summary;
     try {
-      summary = await _summarize(messages, custom, cancel);
+      // Too long as the agent's request, it is again with more to it.
+      summary =
+          (tooLong ? null : await _fromCache(custom, cancel)) ??
+          await _summarize(messages, custom, cancel);
     } on Object {
       session.emitSystem('status', {'status': null});
       rethrow;
@@ -191,6 +199,24 @@ class Compaction {
     return out;
   }
 
+  /// The model's summary asked for with the agent's own request; null when
+  /// it is refused, or its answer is no whole summary (the tools are there
+  /// to be called, the thinking may take up the room).
+  Future<String?> _fromCache(String? instructions, CancelToken cancel) async {
+    final build = summaryRequest;
+    if (build == null) return null;
+    try {
+      final answer = await _stream(build(compactPrompt(instructions)), cancel);
+      final whole =
+          answer.text.contains('</summary>') ||
+          (answer.stopReason == 'end_turn' && answer.text.isNotEmpty);
+      return whole ? answer.text : null;
+    } on ApiError catch (error) {
+      if (error.status == 400 || error.promptTooLong) return null;
+      rethrow;
+    }
+  }
+
   /// The model's summary of [messages]: the oldest left out for as long
   /// as they do not fit.
   Future<String> _summarize(
@@ -241,8 +267,7 @@ class Compaction {
       });
     }
     final maxTokens = info.known ? math.min(20000, info.maxOutput) : 16000;
-    var accumulator = MessageAccumulator();
-    await for (final event in session.client.stream(
+    final answer = await _stream(
       ModelRequest(
         {
           'model': model,
@@ -258,18 +283,31 @@ class Compaction {
         },
         headers: requestHints(session.environment, requestClass: 'compaction'),
       ),
-      cancel: cancel,
-    )) {
+      cancel,
+    );
+    return answer.text;
+  }
+
+  /// The text the model answers [request] with, and why it stopped.
+  Future<({String text, String? stopReason})> _stream(
+    ModelRequest request,
+    CancelToken cancel,
+  ) async {
+    var accumulator = MessageAccumulator();
+    await for (final event in session.client.stream(request, cancel: cancel)) {
       if (event['type'] == 'stream_restart') {
         accumulator = MessageAccumulator();
         continue;
       }
       accumulator.add(event);
     }
-    session.addUsage(accumulator.model ?? model, accumulator.usage);
-    return [
-      for (final block in accumulator.content)
-        if (block['type'] == 'text') '${block['text']}',
-    ].join().trim();
+    session.addUsage(accumulator.model ?? request.model, accumulator.usage);
+    return (
+      text: [
+        for (final block in accumulator.content)
+          if (block['type'] == 'text') '${block['text']}',
+      ].join().trim(),
+      stopReason: accumulator.stopReason,
+    );
   }
 }

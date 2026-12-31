@@ -442,6 +442,10 @@ class AgentSession {
   /// Whether the model ever answered a request: the session is real.
   bool requested = false;
 
+  /// The main agent's last request answered: the model asked, and when. Its
+  /// conversation is in that model's cache for a while from then.
+  ({String model, DateTime at})? lastAsked;
+
   /// Told when a background task ends, with what to tell the model.
   void Function(BackgroundTask task, String notification)? onTaskEnded;
 

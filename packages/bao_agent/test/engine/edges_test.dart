@@ -421,11 +421,7 @@ void main() {
         ]);
         await h.turn('write');
         await h.turn('/compact');
-        final summarizing = h.model.requests.lastWhere(
-          (r) =>
-              jsonEncode(r.body['system'])
-                  .contains('summary of a conversation'),
-        );
+        final summarizing = h.model.turns.last;
         expect(sentIn(summarizing), contains('Keep the API notes.'));
         final summary = h
             .of('user')
@@ -445,6 +441,8 @@ void main() {
           await h.turn('question $i');
         }
         h.model.script.addAll([
+          // As the agent's own request, then alone.
+          Reply.failing(const ApiError('prompt is too long', status: 400)),
           Reply.failing(const ApiError('prompt is too long', status: 400)),
           Reply.text('<summary>Later part.</summary>'),
         ]);
@@ -463,12 +461,122 @@ void main() {
       },
     );
 
+    for (final firstParty in [true, false]) {
+      test('the summary asked for with the agent\'s own request, all before '
+          'the ask as it was cached'
+          '${firstParty ? '' : " (a provider's API)"}', () async {
+        h = await Harness.start(
+          model: 'claude-opus-5-5',
+          firstParty: firstParty,
+          files: {'a.txt': 'apples'},
+          script: [
+            Reply.tool('Read', {'file_path': 'a.txt'}),
+            Reply([
+              {'type': 'thinking', 'thinking': 'hm'},
+              {'type': 'text', 'text': 'They are apples.'},
+            ]),
+            Reply.text('<summary>Apples.</summary>'),
+          ],
+        );
+        await h.turn('read it');
+        final before = h.model.turns.last.body;
+        await h.turn('/compact');
+        expect(h.lastResult['result'], 'Compacted.');
+        expect(h.model.turns, hasLength(3));
+        final asked = h.model.turns.last;
+        for (final key in [
+          'model',
+          'system',
+          'tools',
+          'thinking',
+          'context_management',
+          'output_config',
+        ]) {
+          expect(asked.body[key], before[key], reason: key);
+        }
+        expect(asked.betas, h.model.turns[1].betas);
+        // The marks move on with the conversation; its words do not change.
+        String plain(Object? message) =>
+            jsonEncode(message)
+                .replaceAll(',"cache_control":{"type":"ephemeral"}', '');
+        final sent = asked.body['messages']! as List;
+        final cached = before['messages']! as List;
+        expect(
+          [for (final m in sent.take(cached.length)) plain(m)],
+          [for (final m in cached) plain(m)],
+        );
+        expect(jsonEncode(sent), contains('cache_control'));
+        final last = sent.last as Map;
+        expect(last['role'], 'user');
+        final ask = (last['content'] as List).last as Map;
+        expect(ask['text'], contains('<summary>'));
+        expect(ask.containsKey('cache_control'), isFalse);
+      });
+    }
+
+    test('nothing written to the cache for it once the cache is gone, or '
+        'for another model', () async {
+      h = await Harness.start(
+        script: [
+          Reply.text('one'),
+          Reply.text('<summary>One.</summary>'),
+          Reply.text('two'),
+          Reply.text('<summary>Two.</summary>'),
+        ],
+      );
+      final session = h.engine.session;
+      await h.turn('hi');
+      session.lastAsked = (
+        model: session.resolvedModel,
+        at: DateTime.now().subtract(const Duration(minutes: 6)),
+      );
+      await h.turn('/compact');
+      expect(
+        jsonEncode(h.model.turns.last.body),
+        isNot(contains('cache_control')),
+      );
+      await h.turn('again');
+      session.lastAsked = (model: 'another', at: DateTime.now());
+      await h.turn('/compact');
+      expect(h.model.turns, hasLength(4));
+      expect(
+        jsonEncode(h.model.turns.last.body),
+        isNot(contains('cache_control')),
+      );
+    });
+
+    test('a tool called in place of the summary: asked again on its '
+        'own, without tools', () async {
+      h = await Harness.start(
+        script: [
+          Reply.text('one'),
+          Reply.tool('Read', {'file_path': 'a.txt'}, text: 'First I look.'),
+          Reply.text('<summary>One.</summary>'),
+        ],
+      );
+      await h.turn('hi');
+      await h.turn('/compact');
+      expect(h.lastResult['result'], 'Compacted.');
+      final alone = h.model.turns.last;
+      expect(alone.body['tools'], isNull);
+      expect(
+        jsonEncode(alone.body['system']),
+        contains('summary of a conversation'),
+      );
+      final summary = h
+          .of('user')
+          .lastWhere((m) => m['isCompactSummary'] == true);
+      expect(jsonEncode(summary), contains('One.'));
+      expect(jsonEncode(summary), isNot(contains('First I look.')));
+    });
+
     test('nothing to compact; the summary failing', () async {
       h = await Harness.start();
       await h.turn('/compact');
       expect(h.lastResult['result'], 'Nothing to compact.');
       h.model.script.addAll([
         Reply.text('one'),
+        Reply.failing(const ApiError('invalid', status: 400)),
         Reply.failing(const ApiError('invalid', status: 400)),
       ]);
       await h.turn('hi');

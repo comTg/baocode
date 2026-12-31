@@ -182,11 +182,7 @@ void main() {
         ]);
         await h.turn('tell me about apples');
         await h.turn('/compact keep the fruit');
-        final summarizing = h.model.requests.firstWhere(
-          (r) =>
-              jsonEncode(r.body['system'])
-                  .contains('summary of a conversation'),
-        );
+        final summarizing = h.model.turns.last;
         expect(sentIn(summarizing), contains('keep the fruit'));
         final boundary = h.of('system', 'compact_boundary').single;
         expect((boundary['compact_metadata'] as Map)['trigger'], 'manual');

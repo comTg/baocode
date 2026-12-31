@@ -1004,10 +1004,10 @@ class AgentEngine {
     await _runModel(turn);
   }
 
-  /// Runs the main agent on the conversation as it stands, and reports.
-  Future<LoopResult> _runModel(_Turn turn) async {
+  /// The main agent, on the conversation as it stands.
+  AgentLoop _mainLoop() {
     final tools = session.toolbox.main();
-    final loop = AgentLoop(
+    return AgentLoop(
       session: session,
       run: session.mainRun,
       store: session.store,
@@ -1017,6 +1017,11 @@ class AgentEngine {
       maxTurns: options.maxTurns,
       takeQueued: _takeNext,
     );
+  }
+
+  /// Runs the main agent on the conversation as it stands, and reports.
+  Future<LoopResult> _runModel(_Turn turn) async {
+    final loop = _mainLoop();
     final result = await loop.runTurn(turn.cancel);
     _emitResult(turn, result, denials: loop.denials);
     if (result.ok && _promptSuggestions && _queue.isEmpty) {
@@ -1353,12 +1358,16 @@ class AgentEngine {
         }
         typed();
         try {
-          final done = await Compaction(session).compact(
-            store,
-            trigger: 'manual',
-            instructions: args.isEmpty ? null : args,
-            cancel: turn.cancel,
-          );
+          final done =
+              await Compaction(
+                session,
+                summaryRequest: (ask) => _mainLoop().summaryRequest(ask),
+              ).compact(
+                store,
+                trigger: 'manual',
+                instructions: args.isEmpty ? null : args,
+                cancel: turn.cancel,
+              );
           _emitResult(
             turn,
             _localResult(done ? 'Compacted.' : 'Nothing to compact.'),

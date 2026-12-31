@@ -193,7 +193,10 @@ class AgentLoop {
       }
       if (isMain && !compactedForLength) {
         try {
-          await Compaction(session).autoCompactIfNeeded(store, cancel);
+          await Compaction(
+            session,
+            summaryRequest: summaryRequest,
+          ).autoCompactIfNeeded(store, cancel);
         } on Cancelled {
           return _interrupted(during: false);
         }
@@ -322,13 +325,19 @@ class AgentLoop {
   }
 
   /// The request as it stands: the conversation, the tools, the system
-  /// prompt, the model's settings.
-  ModelRequest buildRequest({List<Map<String, Object?>>? messages}) {
+  /// prompt, the model's settings; marked for the cache unless not
+  /// [marked], the plan mode told of unless not [reminded].
+  ModelRequest buildRequest({
+    List<Map<String, Object?>>? messages,
+    bool marked = true,
+    bool reminded = true,
+  }) {
     final info = session.catalog.info(model);
     final inline = _systemMessages;
     final conversation =
         messages ?? toApiMessages(store.chain, systemNotes: inline);
-    final cache = !_truthy(session.environment['DISABLE_PROMPT_CACHING']);
+    final cache =
+        marked && !_truthy(session.environment['DISABLE_PROMPT_CACHING']);
     final maxTokens = _maxTokens(info);
     final settings = _thinking(info, maxTokens);
     _addContext(conversation, inline: inline, settings: settings);
@@ -353,7 +362,7 @@ class AgentLoop {
       };
     }
     if (cache) _markCache(conversation, last: inline ? 1 : 2);
-    _addPlanReminder(conversation);
+    if (reminded) _addPlanReminder(conversation);
     final body = <String, Object?>{
       'model': model,
       'messages': conversation,
@@ -371,6 +380,63 @@ class AgentLoop {
         agentId: run.agentId,
         agentType: run.agentType,
       ),
+    );
+  }
+
+  /// How long the API keeps what was cached since it was last read.
+  static const _cacheLife = Duration(minutes: 5);
+
+  /// The room a summary is given, past what the model may think.
+  static const _summaryTokens = 20000;
+
+  /// The request for the conversation's summary: the agent's next one,
+  /// [ask] at its end, so that all before it is read from the cache. Once
+  /// the cache is gone, nothing is marked for it: the conversation is about
+  /// to be cleared, and writing it costs more than sending it.
+  ModelRequest summaryRequest(String ask) {
+    final last = session.lastAsked;
+    final request = buildRequest(
+      marked:
+          last != null &&
+          last.model == model &&
+          DateTime.now().difference(last.at) < _cacheLife,
+      reminded: false,
+    );
+    final conversation = [
+      ...request.body['messages']! as List<Map<String, Object?>>,
+    ];
+    final block = {'type': 'text', 'text': ask};
+    // A system message is answered by the model, not followed by the user's:
+    // the ask goes with the user's message before it.
+    var at = conversation.length - 1;
+    while (at > 0 && conversation[at]['role'] == 'system') {
+      at--;
+    }
+    if (at >= 0 && conversation[at]['role'] == 'user') {
+      conversation[at] = {
+        ...conversation[at],
+        'content': [..._asBlocks(conversation[at]['content']), block],
+      };
+    } else {
+      conversation.add({
+        'role': 'user',
+        'content': [block],
+      });
+    }
+    // The thinking stays as it was, or the cache would not match.
+    final thinking = asMap(request.body['thinking']);
+    final room =
+        _summaryTokens +
+        (asInt(thinking['budget_tokens']) ??
+            (thinking['type'] == 'adaptive' ? 12000 : 0));
+    return ModelRequest(
+      {
+        ...request.body,
+        'messages': conversation,
+        'max_tokens': math.min(request.body['max_tokens']! as int, room),
+      },
+      betas: request.betas,
+      headers: requestHints(session.environment, requestClass: 'compaction'),
     );
   }
 
@@ -790,6 +856,7 @@ class AgentLoop {
     if (isMain) {
       session.lastUsage = {...accumulator.usage};
       session.requested = true;
+      session.lastAsked = (model: model, at: started);
     }
     for (final block in blocks) {
       if (block['type'] == 'text') {
