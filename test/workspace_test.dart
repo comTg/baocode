@@ -981,6 +981,40 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets("Claude Code's own name for a message with an image does not "
+      'keep the generated title out', (tester) async {
+    final renames = <String>[];
+    final generated = Completer<String?>();
+    final workspace = await pumpLoaded(
+      tester,
+      kernel: titledClaude(renames),
+      titler: (_, {model, location, session}) => generated.future,
+    );
+    final thread = workspace.selected;
+    thread.session.send(const ComposerMessage(text: '[Image #1] 远程文件夹右键没有反应'));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(thread.title, '远程文件夹右键没有反应');
+
+    _Renames.last!.say({
+      'type': 'system',
+      'subtype': 'session_title_changed',
+      'title': '[Image #1]',
+    });
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(thread.title, '远程文件夹右键没有反应');
+    expect(renames, isEmpty);
+
+    generated.complete('远程文件夹右键菜单');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(thread.title, '远程文件夹右键菜单');
+    expect(renames, ['远程文件夹右键菜单']);
+    thread.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets(
     'auxiliary title wins over a faster backend automatic title (#1449)',
     (tester) async {

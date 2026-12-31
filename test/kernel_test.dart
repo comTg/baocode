@@ -10255,6 +10255,14 @@ exec /usr/bin/env "\$@"
       session('untitled', [
         {'type': 'ai-title', 'aiTitle': '  ', 'sessionId': 'u'},
       ]);
+      // Named by Claude Code itself after the image its message begins with.
+      session('image', [
+        {'type': 'custom-title', 'customTitle': '[Image #1]', 'sessionId': 'i'},
+        {'type': 'ai-title', 'aiTitle': 'Red button', 'sessionId': 'i'},
+      ]);
+      session('imageOnly', [
+        {'type': 'custom-title', 'customTitle': '[Image #1]', 'sessionId': 'o'},
+      ]);
 
       final projects = await ClaudeStorage(configDir: config).projects();
       expect(
@@ -10266,6 +10274,8 @@ exec /usr/bin/env "\$@"
           'generated': 'List project files',
           'named': 'Files',
           'untitled': 'list the files',
+          'image': 'Red button',
+          'imageOnly': 'list the files',
         },
       );
     });

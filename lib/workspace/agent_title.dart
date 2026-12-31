@@ -40,6 +40,38 @@ String? agentImageTitle(
   return name == null ? l10n.agentImageUntitled : l10n.agentImageTitle(name);
 }
 
+/// The first line of [text] that says something besides its images
+/// (`[Image #1]`), without them; empty when none does.
+String askedLine(String text) => text
+    .replaceAll(imageReferencePattern, '')
+    .split('\n')
+    .map((line) => line.replaceAll(_spaces, ' ').trim())
+    .firstWhere((line) => line.isNotEmpty, orElse: () => '');
+
+/// Whether [title] says nothing but images (`[Image #1]`): no name anyone
+/// gave.
+bool isImageReferences(String title) =>
+    title.trim().isNotEmpty &&
+    title.replaceAll(imageReferencePattern, '').trim().isEmpty;
+
+/// Whether [title] is only what Claude Code itself names a conversation
+/// from its first message [asked], told as though the user had: the
+/// message's first block (`[Image #1]`, for one with an image, sent ahead of
+/// the text), cut to 200 characters.
+bool isPromptTitle(String title, String? asked) {
+  if (isImageReferences(title)) return true;
+  if (asked == null) return false;
+  final name = title.replaceAll(_spaces, ' ').trim();
+  final message = asked.replaceAll(_spaces, ' ').trim();
+  if (name.isEmpty) return false;
+  return name == message ||
+      name.length >= 100 &&
+          name.endsWith('…') &&
+          message.startsWith(name.substring(0, name.length - 1).trimRight());
+}
+
+final _spaces = RegExp(r'\s+');
+
 /// One line, so that it passes through a shell unchanged.
 const _system =
     'You title conversations between a user and a coding agent. You are '
@@ -116,11 +148,7 @@ List<String> askedTitles(ChatSession session) {
   final titles = <String>{};
   for (var i = session.itemCount - 1; i >= 0; i--) {
     if (session.itemAt(i) case UserMessageItem(:final text)) {
-      final line = text
-          .replaceAll(imageReferencePattern, '')
-          .split('\n')
-          .map((line) => line.trim())
-          .firstWhere((line) => line.isNotEmpty, orElse: () => '');
+      final line = askedLine(text);
       if (line.isEmpty) continue;
       const most = 80;
       titles.add(

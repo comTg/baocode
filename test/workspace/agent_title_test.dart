@@ -25,6 +25,25 @@ void main() {
     expect(agentImageTitle('hi', const [], l10n), isNull);
   });
 
+  test('a message is titled past its images', () {
+    expect(askedLine('[Image #1]\n右键没有反应'), '右键没有反应');
+    expect(askedLine('Fix [Image #1] login\nplease'), 'Fix login');
+    expect(askedLine('[Image #1] [Image #2]'), isEmpty);
+  });
+
+  test('the name Claude Code makes of the first message is no rename', () {
+    const asked = '[Image #1] 右键没有反应\n看下';
+    expect(isPromptTitle('[Image #1]', asked), isTrue);
+    expect(isPromptTitle('[Image #1]', null), isTrue);
+    expect(isPromptTitle('Fix  the\nlogin', 'Fix the login'), isTrue);
+    final long = 'word ' * 60;
+    expect(isPromptTitle('${long.substring(0, 199)}…', long), isTrue);
+    // The user's own.
+    expect(isPromptTitle('右键菜单', asked), isFalse);
+    expect(isPromptTitle('Fix…', 'Fix the login'), isFalse);
+    expect(isPromptTitle('Fix', 'Fix the login'), isFalse);
+  });
+
   test('a reply is cleaned into a title', () {
     expect(cleanAgentTitle('Fix flaky login test'), 'Fix flaky login test');
     expect(cleanAgentTitle('"Fix flaky login test."'), 'Fix flaky login test');

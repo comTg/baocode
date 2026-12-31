@@ -1342,12 +1342,16 @@ class _Summary {
     if (hidden) return null;
     final cwd = this.cwd;
     if (cwd == null) return null;
+    String? worded(String? title) =>
+        title?.replaceAll(_imageRef, '').replaceAll(_whitespace, ' ').trim();
+    // Claude Code names a session itself after its first message's first
+    // block: for one with an image, `[Image #1]`, which is no title.
     String? titled(String? title) =>
-        title == null || title.isEmpty ? null : title;
+        title == null || (worded(title) ?? '').isEmpty ? null : title;
     final title =
         titled(named) ??
         titled(generated) ??
-        prompt ??
+        worded(prompt) ??
         (replied ? command : null);
     if (title == null) return null;
     final name = p.basename(path);

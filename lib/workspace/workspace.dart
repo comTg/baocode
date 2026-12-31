@@ -4378,7 +4378,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _showArchived = sidebar['showArchived'] == true;
       _pinned.addAll(list('pinned'));
       _archived.addAll(list('archived'));
-      _names.addAll(strings(sidebar['names']));
+      // Not the image placeholders once taken for a name.
+      _names
+        ..addAll(strings(sidebar['names']))
+        ..removeWhere((_, name) => isImageReferences(name));
       _folders.addAll(list('folders'));
       _expandedGroups.addAll([
         for (final group in list('expanded'))
@@ -4825,7 +4828,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (session.takeRenamed() case (:final title, :final automatic)?) {
       if (automatic) {
         _noteAutomaticTitle(thread, title);
-      } else {
+      } else if (!isPromptTitle(title, _firstAsked(session))) {
+        // Not the name Claude Code makes of the first message by itself:
+        // taken for the user's, it would keep the generated title out.
         _applyRename(thread, title, manual: !session.loadingHistory);
       }
     }
@@ -4837,7 +4842,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     } else {
       if (thread._title.isEmpty && session.itemCount > 0) {
         if (session.itemAt(0) case UserMessageItem(:final text)) {
-          thread._title = text.trim().split('\n').first;
+          final line = askedLine(text);
+          thread._title = line.isEmpty && isImageReferences(text)
+              ? l10n().agentImageUntitled
+              : line;
         }
       }
       if (thread._wantsTitle) _askTitle(thread);
@@ -6323,6 +6331,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         return;
       }
     }
+  }
+
+  /// The first message of [session]'s as read; null when none is.
+  String? _firstAsked(ChatSession session) {
+    for (var i = 0; i < session.itemCount; i++) {
+      if (session.itemAt(i) case UserMessageItem(:final text)) return text;
+    }
+    return null;
   }
 
   /// Titles [thread] after [text] and [images], what it was first asked
