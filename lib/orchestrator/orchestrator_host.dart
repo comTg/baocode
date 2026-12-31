@@ -325,6 +325,7 @@ typedef _WorkerLiveSummary = ({
   String activityText,
   String? errorText,
   bool failureIsQuota,
+  int backgroundTasks,
   bool taskDone,
   bool paused,
   bool waitingOnUser,
@@ -343,6 +344,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     this.pluginManager,
     this.modelProviders,
     this.stallDelay = const Duration(seconds: 4),
+    this.backgroundStallDelay = const Duration(minutes: 30),
     this.liveThrottleDuration = const Duration(milliseconds: 120),
     this.doneIdleReleaseDelay = const Duration(seconds: 15),
     DateTime Function()? clock,
@@ -357,6 +359,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   /// Debounce duration before the 0-token stall watchdog fires after all
   /// threads settle idle (injectable in tests).
   final Duration stallDelay;
+
+  /// As [stallDelay], while a worker or the coordinator has tasks running in
+  /// the background (a test run, say): it goes on by itself as they end. Not
+  /// for ever, as some never do (a development server).
+  final Duration backgroundStallDelay;
 
   /// Coalescing window for non-structural streaming activity/step-count
   /// updates emitted while a worker is streaming (injectable in tests).
@@ -403,12 +410,6 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
     return '${cleaned.substring(0, cut).trimRight()}…';
   }
-
-  static const List<String> _unattendedDisallowedTools = [
-    'AskUserQuestion',
-    'EnterPlanMode',
-    'ExitPlanMode',
-  ];
 
   /// Pattern matching rate-limit / quota / capacity error notices emitted by
   /// Claude Code, Codex, Antigravity, or custom providers.
@@ -630,7 +631,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     ({
       String name,
       OrchestratorMemberView member,
-      OrchestratorBoardMessage? wakeMessage,
+      List<OrchestratorBoardMessage> wakeMessages,
       String? resumeText,
       bool isResume,
     })
@@ -668,6 +669,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   // 0-token stall watchdog state.
   Timer? _stallTimer;
+
+  /// Whether [_stallTimer] waits [backgroundStallDelay].
+  bool _stallTimerInBackground = false;
+
+  /// The user stopped the team: the watchdog leaves it so until the
+  /// coordinator's next turn, or a member is resumed.
+  bool _haltedByUser = false;
   int _stallAlertHead = -1;
   int _stallAlertCountForHead = 0;
   final Set<String> _singleAlertSignatures = {};
@@ -841,10 +849,22 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String? coordinatorModel,
     Set<String> triedKeys = const {},
   }) {
-    String keyOf(String agentId, String model) =>
-        '${canonicalOrchestratorAgentId(agentId)}::${model.trim().toLowerCase()}';
+    // A plugin's model goes by its own name or as `@plugin:<id>/<model>`: the
+    // same one either way.
+    (String, String) named(String agentId, String model) =>
+        switch (parsePluginModelRef(model.trim())) {
+          final ref? => (ref.pluginId, ref.modelId),
+          null => (agentId, model),
+        };
 
-    String upstreamOf(String agentId, String model) {
+    String keyOf(String rawAgentId, String rawModel) {
+      final (agentId, model) = named(rawAgentId, rawModel);
+      return '${canonicalOrchestratorAgentId(agentId)}::'
+          '${model.trim().toLowerCase()}';
+    }
+
+    String upstreamOf(String rawAgentId, String rawModel) {
+      final (agentId, model) = named(rawAgentId, rawModel);
       final ref = parseModelRef(model.trim());
       if (ref != null && ref.provider.isNotEmpty) {
         return 'provider:${ref.provider.toLowerCase()}';
@@ -877,15 +897,28 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
     }
 
+    // On another upstream: the same model where one has it, else what the
+    // user's new conversations start with, else the first listed.
+    final failedName = formatOrchestratorShortModel(failedModel).toLowerCase();
+    AutoFallbackTarget? standard;
+    AutoFallbackTarget? first;
     for (final agent in catalog) {
       if (!agent.available) continue;
       for (final m in agent.models) {
-        if (!excluded.contains(keyOf(agent.agentId, m.id)) &&
-            upstreamOf(agent.agentId, m.id) != failedUp) {
-          return (agentId: agent.agentId, modelId: m.id);
+        if (excluded.contains(keyOf(agent.agentId, m.id)) ||
+            upstreamOf(agent.agentId, m.id) == failedUp) {
+          continue;
         }
+        final target = (agentId: agent.agentId, modelId: m.id);
+        if (failedName.isNotEmpty &&
+            formatOrchestratorShortModel(m.id).toLowerCase() == failedName) {
+          return target;
+        }
+        if (m.isDefaultForNew) standard ??= target;
+        first ??= target;
       }
     }
+    if (standard ?? first case final target?) return target;
 
     for (final agent in catalog) {
       if (!agent.available) continue;
@@ -1023,6 +1056,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _inCoordinatorListener = false;
     _resumingCoordinator = false;
     _suppressedCoordinatorErrorId = null;
+    _haltedByUser = false;
     _runtime = null;
   }
 
@@ -1101,6 +1135,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       currentActivity: currentActivity,
       failure: failure,
       failureIsQuota: failureIsQuota,
+      backgroundTasks: session.tasks?.length ?? 0,
     );
   }
 
@@ -1259,7 +1294,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         (_deferredWorkerWakes[member.name] ??= []).add(message);
         return;
       }
-      final sentTurnId = _deliverBoardWakeToWorker(session, member, message);
+      final sentTurnId = _deliverBoardWakeToWorker(session, member, [message]);
       if (sentTurnId != null && _revivingWorkers.contains(member.name)) {
         _reviveStartEndSeq[member.name] = session.lastTurnEndSeq;
       }
@@ -1362,41 +1397,40 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         existing != null && existing.isOpen && !existing.session.isDisposed;
 
     var requiresRestart = forceRestart;
+    // Its agent starts again on the conversation for this model (another
+    // provider's), as its next turn begins.
+    var restartsAgent = false;
     if (!requiresRestart && hasLiveThread) {
       final session = existing.session;
-      final targetKernel = _findKernel(targetAgent);
-      final kernelDiffers =
-          targetKernel != null && targetKernel.id != session.kernel.id;
-      final matchedOpt = resolveModelSelection(
-        session.models?.options ?? const [],
-        agentId: targetAgent,
-        modelId: targetModel,
-        sessionKernelId: session.kernel.id,
-      );
-      if (kernelDiffers ||
-          (matchedOpt != null && session.switchRestarts(matchedOpt.id))) {
-        requiresRestart = true;
-      }
+      final matchedOpt = _optionInPlace(session, targetAgent, targetModel);
+      restartsAgent =
+          matchedOpt != null && session.switchRestarts(matchedOpt.id);
+      requiresRestart =
+          _kernelDiffers(session, targetAgent) ||
+          // The user's own conversation: theirs to be asked first.
+          (restartsAgent && member.adopted);
     }
 
     // Path A: In-place switch preserving full conversation context.
     if (hasLiveThread && !requiresRestart) {
       final session = existing.session;
-      KernelOption? matched;
-      // The orchestrator's pick, in a conversation of the user's it took in
-      // too: not what their next new agents start with.
-      workspace.pickFor(existing, () {
-        matched = applyModelSelection(
-          session,
-          agentId: targetAgent,
-          modelId: targetModel,
-          effort: targetEffort.isNotEmpty ? targetEffort : null,
-        );
-      });
-      final resolvedModel = _stripPluginPrefix(
-        matched?.id ?? targetModel,
-        targetAgent,
+      final resolvedModel = _switchInPlace(
+        existing,
+        agentId: targetAgent,
+        modelId: targetModel,
+        effort: targetEffort,
       );
+      if (restartsAgent && session.isStreaming) {
+        // Now, as asked, rather than once the turn under way is over.
+        final why = reason?.trim() ?? '';
+        _deferredWorkerResumes[member.name] = (
+          text: _continueOnModelText(
+            resolvedModel,
+            why: why.isEmpty ? '' : ' ($why)',
+          ),
+        );
+        session.stop();
+      }
       return (
         agentId: targetAgent,
         modelId: resolvedModel,
@@ -1405,7 +1439,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       );
     }
 
-    // Path B: Cross-kernel restart, switchRestarts, or explicit forceRestart handover.
+    // Path B: Cross-kernel restart or explicit forceRestart handover.
     // Never replace an adopted pre-existing user conversation with a hidden
     // full-permission shadow worker.
     if (member.adopted) {
@@ -1445,9 +1479,59 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     );
   }
 
-  /// Automatic 429 / quota handover: selects a distinct fallback upstream,
-  /// replaces the worker in the same cwd/worktree keeping its short name, and
-  /// appends a `model` event with `reason`.
+  bool _kernelDiffers(ChatSession session, String agentId) {
+    final kernel = _findKernel(agentId);
+    return kernel != null && kernel.id != session.kernel.id;
+  }
+
+  /// The option of [session]'s that is [agentId]'s [modelId], to go on with
+  /// its conversation on; null where only another agent has it.
+  KernelOption? _optionInPlace(
+    ChatSession session,
+    String agentId,
+    String modelId,
+  ) => _kernelDiffers(session, agentId)
+      ? null
+      : resolveModelSelection(
+          session.models?.options ?? const [],
+          agentId: agentId,
+          modelId: modelId,
+          sessionKernelId: session.kernel.id,
+        );
+
+  /// Switches [thread] to [modelId], its conversation kept. Returns the model
+  /// as the board names it.
+  String _switchInPlace(
+    AgentThread thread, {
+    required String agentId,
+    required String modelId,
+    required String effort,
+  }) {
+    KernelOption? matched;
+    // The orchestrator's pick, in a conversation of the user's it took in
+    // too: not what their next new agents start with.
+    workspace.pickFor(thread, () {
+      matched = applyModelSelection(
+        thread.session,
+        agentId: agentId,
+        modelId: modelId,
+        effort: effort.isNotEmpty ? effort : null,
+      );
+    });
+    return _stripPluginPrefix(matched?.id ?? modelId, agentId);
+  }
+
+  static String _continueOnModelText(String modelId, {required String why}) =>
+      'You are now on '
+      '${sanitizeWorkerErrorText('${formatOrchestratorShortModel(modelId)}$why')}. '
+      'Continue your task from where you left off without repeating completed '
+      'work, and post `@$orchestratorCoordinatorName [done] <summary>` when '
+      'finished.';
+
+  /// Automatic 429 / quota handover: selects a distinct fallback upstream and
+  /// goes on there with the worker's own conversation where its agent has the
+  /// model, else replaces the worker in the same cwd/worktree keeping its
+  /// short name; and appends a `model` event with `reason`.
   Future<AgentThread?> handoverOnRateLimit(
     String memberName, {
     required String reason,
@@ -1502,6 +1586,51 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         '${canonicalOrchestratorAgentId(target.agentId)}::${target.modelId.trim().toLowerCase()}',
       );
 
+      final live = _resolveLiveWorkerThread(member.name, member.sessionId);
+      if (live != null &&
+          live.isOpen &&
+          !live.session.isDisposed &&
+          _optionInPlace(live.session, target.agentId, target.modelId) !=
+              null) {
+        final model = _switchInPlace(
+          live,
+          agentId: target.agentId,
+          modelId: target.modelId,
+          effort: member.effort,
+        );
+        _consumeWorkerTurnError(member.name, live.session);
+        await runtime.recordModelSwitch(
+          nameOrSession: member.name,
+          agent: target.agentId,
+          model: model,
+          effort: member.effort,
+          reason: 'rate_limit: $reason',
+        );
+        if (_disposed || !live.isOpen || live.session.isDisposed) return live;
+        // Stopped, paused, ended or closed meanwhile: it stays so.
+        final now = runtime.snapshot.memberByNameOrSession(member.name);
+        if (!identical(_rateLimitInFlight[memberName], token) ||
+            runtime.snapshot.closed ||
+            now == null ||
+            now.paused ||
+            now.status == OrchestratorLiveStatus.killed) {
+          return live;
+        }
+        _deferredWorkerResumes[member.name] = (
+          text: _continueOnModelText(
+            model,
+            why:
+                ' (${member.model.isEmpty ? member.agent : formatOrchestratorShortModel(member.model)} '
+                'hit a rate limit)',
+          ),
+        );
+        // Sent as the turn that failed is over: here if it is, else as its
+        // end is told.
+        if (live.session.isStreaming) live.session.stop();
+        scheduleMicrotask(() => _flushDeferredWorkerWakes(member.name, live));
+        return live;
+      }
+
       final replacement = _spawnReplacementWorker(
         member: member,
         targetAgent: target.agentId,
@@ -1545,6 +1674,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   @override
   Future<void> pauseMember(OrchestratorMemberView member) async {
     _cancelDoneIdleTimer(member.name);
+    // A move to another model under way would set it to work again.
+    _rateLimitInFlight.remove(member.name);
     _cancelReviveFor(member.name);
     final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
     if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
@@ -1584,6 +1715,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String? text,
   }) async {
     if (_disposed || member.status == OrchestratorLiveStatus.killed) return;
+    _haltedByUser = false;
     _cancelDoneIdleTimer(member.name);
     final existing = _resolveLiveWorkerThread(member.name, member.sessionId);
     if (existing != null && existing.isOpen && !existing.session.isDisposed) {
@@ -1619,6 +1751,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         coord.session.isDisposed) {
       return;
     }
+    _haltedByUser = false;
     _ensureCoordinatorListener(coord);
     final detected = detectCoordinatorBlock(coord.session, now: _clock());
     if (detected != null) {
@@ -1696,6 +1829,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   @override
   void stopAllMembers() {
+    _haltedByUser = true;
     _stallTimer?.cancel();
     _stallTimer = null;
     _cancelAllDoneIdleTimers();
@@ -2419,7 +2553,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           _releaseReviveSlot(memberName);
         }
       }
-      if (wasStreaming || _stallTimer == null) {
+      if (wasStreaming || _stallTimerOutdated) {
         _scheduleStallCheck();
       }
       if (!rateLimitPending) {
@@ -2637,6 +2771,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       activityText: probe.currentActivity,
       errorText: probe.failure,
       failureIsQuota: probe.failureIsQuota,
+      backgroundTasks: probe.backgroundTasks,
       taskDone: member?.taskDone ?? false,
       paused: member?.paused ?? false,
       waitingOnUser: probe.waitingOnUser,
@@ -2698,6 +2833,12 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       return;
     }
 
+    final readSeq = runtime.lastReadSeqFor(member.name);
+    final unread = [
+      for (final msg in queue ?? const <OrchestratorBoardMessage>[])
+        if (msg.seq > readSeq) msg,
+    ];
+    _deferredWorkerWakes.remove(memberName);
     if (pendingResume != null) {
       _deferredWorkerResumes.remove(memberName);
       final startEndSeq = session.lastTurnEndSeq;
@@ -2708,6 +2849,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         session,
         member,
         pendingResume.text,
+        posts: unread,
       );
       if (sentTurnId == null && _revivingWorkers.contains(memberName)) {
         _releaseReviveSlot(memberName);
@@ -2719,12 +2861,6 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       return;
     }
 
-    final readSeq = runtime.lastReadSeqFor(member.name);
-    final unread = [
-      for (final msg in queue!)
-        if (msg.seq > readSeq) msg,
-    ];
-    _deferredWorkerWakes.remove(memberName);
     if (unread.isEmpty) {
       if (_revivingWorkers.contains(memberName)) {
         _releaseReviveSlot(memberName);
@@ -2735,7 +2871,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (_revivingWorkers.contains(memberName)) {
       _reviveStartEndSeq[memberName] = startEndSeq;
     }
-    final sentTurnId = _deliverBoardWakeToWorker(session, member, unread.last);
+    final sentTurnId = _deliverBoardWakeToWorker(session, member, unread);
     if (sentTurnId == null && _revivingWorkers.contains(memberName)) {
       _releaseReviveSlot(memberName);
     } else if (_revivingWorkers.contains(memberName) &&
@@ -2745,49 +2881,68 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
   }
 
+  static String _postsText(
+    List<OrchestratorBoardMessage> posts, {
+    required bool named,
+  }) => [
+    for (final post in posts)
+      'Board #${post.seq}${named ? ' (${post.from})' : ''}: ${post.text}',
+  ].join('\n\n');
+
   String? _deliverBoardWakeToWorker(
     ChatSession session,
     OrchestratorMemberView member,
-    OrchestratorBoardMessage message,
+    List<OrchestratorBoardMessage> messages,
   ) {
-    final safeFrom = message.from.replaceAll('"', "'");
+    final senders = {for (final message in messages) message.from};
+    final safeFrom = senders.join(', ').replaceAll('"', "'");
+    final body = _postsText(messages, named: senders.length > 1);
+    final replyTo = [
+      for (final sender in senders)
+        if (sender != orchestratorCoordinatorName) '`@$sender`',
+      '`@$orchestratorCoordinatorName`',
+    ].join(' or ');
     final note = member.adopted
         ? '<system-reminder>'
               'You are "${member.name}" participating in the shared BaoCode '
               'orchestration board. Use `board_read(since: ${member.lastReadSeq})` '
               'for context, and share updates via `board_post` (mention '
-              '`@${message.from}` or `@$orchestratorCoordinatorName`; prefix '
+              '$replyTo; prefix '
               '`[done]` when your slice is complete). Keep normal user '
               'approvals and questions intact.'
               '</system-reminder>'
         : '<system-reminder>$orchestratorInternalSessionMarker'
               'You are "${member.name}" on the shared BaoCode orchestration board. '
               'Use `board_read(since: ${member.lastReadSeq})` if you need full context, '
-              'and reply via `board_post` (mention `@${message.from}` or `@指挥官`; '
+              'and reply via `board_post` (mention $replyTo; '
               'prefix `[done]` once your task is complete). Do NOT ask the user questions.'
               '</system-reminder>';
     return session.send(
       ComposerMessage(
-        text:
-            '<agent-message from="$safeFrom">'
-            'Board #${message.seq}: ${message.text}</agent-message>',
+        text: '<agent-message from="$safeFrom">$body</agent-message>',
       ),
       now: true,
       notes: [note],
     );
   }
 
+  /// Has [member] go on, with the [posts] that waited on it in the same
+  /// message: sent after it, they would cut the turn it starts short.
   String? _deliverResumeToWorker(
     ChatSession session,
     OrchestratorMemberView member,
-    String? text,
-  ) {
+    String? text, {
+    List<OrchestratorBoardMessage> posts = const [],
+  }) {
     final trimmed = text?.trim() ?? '';
-    final prompt = trimmed.isNotEmpty
+    final instruction = trimmed.isNotEmpty
         ? trimmed
         : 'Resume your task for "${member.name}" from where you left off. '
               'Call `board_read(since: ${member.lastReadSeq})` if needed and '
               'post `@$orchestratorCoordinatorName [done] <summary>` when finished.';
+    final prompt = posts.isEmpty
+        ? instruction
+        : '$instruction\n\n${_postsText(posts, named: true)}';
     final note = member.adopted
         ? '<system-reminder>'
               'Your conversation "${member.name}" has been resumed on the '
@@ -2865,7 +3020,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _revivingWorkers.add(member.name);
     _startAndDeliverRevivedWorker(
       member: member,
-      wakeMessage: wakeMessage,
+      wakeMessages: [?wakeMessage],
       resumeText: resumeText,
       isResume: isResume,
     );
@@ -2883,7 +3038,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       _pendingRevives[idx] = (
         name: member.name,
         member: member,
-        wakeMessage: wakeMessage ?? prev.wakeMessage,
+        wakeMessages: [...prev.wakeMessages, ?wakeMessage],
         resumeText: isResume ? resumeText : prev.resumeText,
         isResume: isResume || prev.isResume,
       );
@@ -2892,15 +3047,20 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _pendingRevives.add((
       name: member.name,
       member: member,
-      wakeMessage: wakeMessage,
+      wakeMessages: [?wakeMessage],
       resumeText: resumeText,
       isResume: isResume,
     ));
   }
 
+  void _deferWakes(String name, List<OrchestratorBoardMessage> messages) {
+    if (messages.isEmpty) return;
+    (_deferredWorkerWakes[name] ??= []).addAll(messages);
+  }
+
   void _startAndDeliverRevivedWorker({
     required OrchestratorMemberView member,
-    OrchestratorBoardMessage? wakeMessage,
+    List<OrchestratorBoardMessage> wakeMessages = const [],
     String? resumeText,
     bool isResume = false,
   }) {
@@ -2919,28 +3079,28 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (isResume) {
         if (!_canDeliverNow(session)) {
           _deferredWorkerResumes[member.name] = (text: resumeText);
-          if (wakeMessage != null) {
-            (_deferredWorkerWakes[member.name] ??= []).add(wakeMessage);
-          }
+          _deferWakes(member.name, wakeMessages);
           deferredForLoad =
               session.loadingHistory || session.pendingInteraction != null;
         } else {
           startEndSeq = session.lastTurnEndSeq;
           _reviveStartEndSeq[member.name] = startEndSeq;
-          sentTurnId = _deliverResumeToWorker(session, member, resumeText);
-          if (wakeMessage != null) {
-            (_deferredWorkerWakes[member.name] ??= []).add(wakeMessage);
-          }
+          sentTurnId = _deliverResumeToWorker(
+            session,
+            member,
+            resumeText,
+            posts: wakeMessages,
+          );
         }
-      } else if (wakeMessage != null) {
+      } else if (wakeMessages.isNotEmpty) {
         if (!_canDeliverNow(session)) {
-          (_deferredWorkerWakes[member.name] ??= []).add(wakeMessage);
+          _deferWakes(member.name, wakeMessages);
           deferredForLoad =
               session.loadingHistory || session.pendingInteraction != null;
         } else {
           startEndSeq = session.lastTurnEndSeq;
           _reviveStartEndSeq[member.name] = startEndSeq;
-          sentTurnId = _deliverBoardWakeToWorker(session, member, wakeMessage);
+          sentTurnId = _deliverBoardWakeToWorker(session, member, wakeMessages);
         }
       }
     } on Object {
@@ -3011,9 +3171,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         if (entry.isResume) {
           _deferredWorkerResumes[entry.name] = (text: entry.resumeText);
         }
-        if (entry.wakeMessage case final msg?) {
-          (_deferredWorkerWakes[entry.name] ??= []).add(msg);
-        }
+        _deferWakes(entry.name, entry.wakeMessages);
         continue;
       }
       final current =
@@ -3028,18 +3186,25 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         if (entry.isResume) {
           if (!_canDeliverNow(existing.session)) {
             _deferredWorkerResumes[current.name] = (text: entry.resumeText);
+            _deferWakes(current.name, entry.wakeMessages);
           } else {
-            _deliverResumeToWorker(existing.session, current, entry.resumeText);
+            _deliverResumeToWorker(
+              existing.session,
+              current,
+              entry.resumeText,
+              posts: entry.wakeMessages,
+            );
           }
-          if (entry.wakeMessage case final msg?) {
-            (_deferredWorkerWakes[current.name] ??= []).add(msg);
-          }
-        } else if (entry.wakeMessage case final msg?) {
+        } else if (entry.wakeMessages.isNotEmpty) {
           if (existing.session.isStreaming ||
               !_canDeliverNow(existing.session)) {
-            (_deferredWorkerWakes[current.name] ??= []).add(msg);
+            _deferWakes(current.name, entry.wakeMessages);
           } else {
-            _deliverBoardWakeToWorker(existing.session, current, msg);
+            _deliverBoardWakeToWorker(
+              existing.session,
+              current,
+              entry.wakeMessages,
+            );
           }
         }
         continue;
@@ -3048,7 +3213,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       try {
         _startAndDeliverRevivedWorker(
           member: current,
-          wakeMessage: entry.wakeMessage,
+          wakeMessages: entry.wakeMessages,
           resumeText: entry.resumeText,
           isResume: entry.isResume,
         );
@@ -3142,7 +3307,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             ),
       approvesAll: true,
       noQuestions: true,
-      disallowedTools: _unattendedDisallowedTools,
+      disallowedTools: unattendedWorkerDisallowedTools,
       hideFromSidebar: true,
       parentSessionId: parentSid,
       workerName: member.name,
@@ -3220,7 +3385,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       cwd: workerCwd,
       approvesAll: true,
       noQuestions: true,
-      disallowedTools: _unattendedDisallowedTools,
+      disallowedTools: unattendedWorkerDisallowedTools,
       hideFromSidebar: true,
       parentSessionId: parentSid,
       workerName: member.name,
@@ -3378,6 +3543,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           _stallTimer?.cancel();
           _stallTimer = null;
           if (!wasStreaming) {
+            _haltedByUser = false;
             _suppressedCoordinatorErrorId = null;
             _runtime?.clearCoordinatorBlock();
           }
@@ -3442,7 +3608,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         if (_pendingCoordinatorWakes.isNotEmpty) {
           scheduleMicrotask(_flushCoordinatorWakes);
         }
-        if (wasStreaming || clearedOnModelSwitch || _stallTimer == null) {
+        if (wasStreaming || clearedOnModelSwitch || _stallTimerOutdated) {
           _scheduleStallCheck();
         }
       } finally {
@@ -3588,10 +3754,32 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     return coord.session.isStreaming;
   }
 
+  /// Whether a worker or the coordinator has tasks running in the background.
+  bool _worksInBackground(OrchestratorSnapshot snap) {
+    if (snap.members.any((m) => !m.paused && m.backgroundTasks > 0)) {
+      return true;
+    }
+    final coord = _coordinatorThread();
+    return coord != null &&
+        coord.isOpen &&
+        !coord.session.isDisposed &&
+        (coord.session.tasks?.isNotEmpty ?? false);
+  }
+
+  /// Whether no check is due, or one at the wrong time: tasks in the
+  /// background started or ended since.
+  bool get _stallTimerOutdated {
+    final snap = _runtime?.snapshot;
+    return _stallTimer == null ||
+        (snap != null && _stallTimerInBackground != _worksInBackground(snap));
+  }
+
   void _scheduleStallCheck() {
     _stallTimer?.cancel();
     _stallTimer = null;
-    if (_disposed || _pendingCoordinatorWakes.isNotEmpty) return;
+    if (_disposed || _haltedByUser || _pendingCoordinatorWakes.isNotEmpty) {
+      return;
+    }
     final runtime = _runtime;
     if (runtime == null || !runtime.isScopeActive) return;
     final snap = runtime.snapshot;
@@ -3612,12 +3800,18 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         _stallAlertCountForHead >= maxStallAlertsPerHead) {
       return;
     }
-    _stallTimer = Timer(stallDelay, _evaluateStall);
+    _stallTimerInBackground = _worksInBackground(snap);
+    _stallTimer = Timer(
+      _stallTimerInBackground ? backgroundStallDelay : stallDelay,
+      _evaluateStall,
+    );
   }
 
   void _evaluateStall() {
     _stallTimer = null;
-    if (_disposed || _pendingCoordinatorWakes.isNotEmpty) return;
+    if (_disposed || _haltedByUser || _pendingCoordinatorWakes.isNotEmpty) {
+      return;
+    }
     final runtime = _runtime;
     if (runtime == null || !runtime.isScopeActive) return;
     final snap = runtime.snapshot;
@@ -3632,6 +3826,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         _isCoordinatorStreaming() ||
         _revivingWorkers.isNotEmpty ||
         _pendingRevives.isNotEmpty) {
+      return;
+    }
+    final inBackground = _worksInBackground(snap);
+    if (inBackground && !_stallTimerInBackground) {
+      _scheduleStallCheck();
       return;
     }
     if (_stallAlertHead != snap.head) {
@@ -3659,9 +3858,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     _stallAlertCountForHead++;
+    final reason = inBackground
+        ? '${diagnosis.reason} (a background task has been running for '
+              '${backgroundStallDelay.inMinutes} minutes or more)'
+        : diagnosis.reason;
     final alert = OrchestratorStallAlert(
       seq: snap.head,
-      reason: diagnosis.reason,
+      reason: reason,
       targetName: diagnosis.targetName,
       createdAt: _clock(),
     );
@@ -3671,7 +3874,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       wakeCoordinator(
         from: 'watchdog',
         message:
-            '[Stall Watchdog #${snap.head}] ${diagnosis.reason}. '
+            '[Stall Watchdog #${snap.head}] $reason. '
             'Inspect via `board_read(status: true)`, nudge/switch/kill stuck '
             'workers, or post `[done]` to close.',
         seq: snap.head,

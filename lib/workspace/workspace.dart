@@ -33,7 +33,8 @@ import '../orchestrator/orchestrator_board.dart'
     show
         OrchestratorBoardStore,
         OrchestratorCoordinatorBlock,
-        orchestratorModeId;
+        orchestratorModeId,
+        unattendedWorkerDisallowedTools;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntimeRegistry;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
@@ -5595,7 +5596,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       cwd: workerCwd,
     );
     final workerDisallowedTools = hideFromSidebar
-        ? const ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']
+        ? unattendedWorkerDisallowedTools
         : const <String>[];
     final settings = _sanitizeModeForAgent(
       _setUp(project.path, {

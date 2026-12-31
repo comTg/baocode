@@ -191,7 +191,14 @@ void main() {
     expect(workerLaunch.noQuestions, isTrue);
     expect(
       workerLaunch.disallowedTools,
-      containsAll(['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']),
+      containsAll([
+        'AskUserQuestion',
+        'EnterPlanMode',
+        'ExitPlanMode',
+        // Not theirs to do: only their descriptions in the context.
+        'Workflow',
+        'ScheduleWakeup',
+      ]),
     );
     expect(workspace.preferredKernel.id, userDefaultKernelBefore);
 

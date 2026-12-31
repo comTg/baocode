@@ -26,7 +26,8 @@ import '../orchestrator/orchestrator_board.dart'
     show
         canonicalOrchestratorAgentId,
         formatOrchestratorShortModel,
-        orchestratorRateLimitPattern;
+        orchestratorRateLimitPattern,
+        unattendedWorkerDisallowedTools;
 import '../remote/project_host.dart';
 import '../remote/remote_location.dart';
 import '../remote/remote_services.dart' show remoteGitService;
@@ -1434,11 +1435,7 @@ abstract final class SessionTools {
                     resume: forkedRecord,
                     approvesAll: true,
                     noQuestions: true,
-                    disallowedTools: const [
-                      'AskUserQuestion',
-                      'EnterPlanMode',
-                      'ExitPlanMode',
-                    ],
+                    disallowedTools: unattendedWorkerDisallowedTools,
                     hideFromSidebar: true,
                     parentSessionId: plan.parentSessionId,
                     workerName: plan.assignedName,

@@ -29,6 +29,25 @@ const String orchestratorModeId = '__orchestrator__';
 /// automatic worker turn-error wakeups).
 const String orchestratorSystemName = 'system';
 
+/// Claude Code's tools an unattended worker is not given: those that wait on
+/// the user, and those that are the coordinator's or BaoCode's own to do
+/// (starting teams, timers, publishing pages), whose descriptions would only
+/// fill the worker's context.
+const List<String> unattendedWorkerDisallowedTools = [
+  'AskUserQuestion',
+  'EnterPlanMode',
+  'ExitPlanMode',
+  'Workflow',
+  'ScheduleWakeup',
+  'CronCreate',
+  'CronDelete',
+  'CronList',
+  'ListAgents',
+  'ShareOnboardingGuide',
+  'Artifact',
+  'mcp__claude-artifacts',
+];
+
 /// Whether [raw] matches the reserved framework sender name case-insensitively.
 bool isOrchestratorSystemName(String raw) =>
     raw.trim().toLowerCase() == orchestratorSystemName;
@@ -712,6 +731,7 @@ class OrchestratorLiveProbe {
     this.currentActivity = '',
     this.failure,
     this.failureIsQuota = false,
+    this.backgroundTasks = 0,
   });
 
   static const empty = OrchestratorLiveProbe();
@@ -724,6 +744,10 @@ class OrchestratorLiveProbe {
   final String? failure;
   final bool failureIsQuota;
 
+  /// How many tasks it runs in the background: it goes on by itself as they
+  /// end, though its turn is over.
+  final int backgroundTasks;
+
   @override
   bool operator ==(Object other) =>
       other is OrchestratorLiveProbe &&
@@ -733,7 +757,8 @@ class OrchestratorLiveProbe {
       other.stepsCount == stepsCount &&
       other.currentActivity == currentActivity &&
       other.failure == failure &&
-      other.failureIsQuota == failureIsQuota;
+      other.failureIsQuota == failureIsQuota &&
+      other.backgroundTasks == backgroundTasks;
 
   @override
   int get hashCode => Object.hash(
@@ -744,6 +769,7 @@ class OrchestratorLiveProbe {
     currentActivity,
     failure,
     failureIsQuota,
+    backgroundTasks,
   );
 }
 
@@ -777,6 +803,7 @@ class OrchestratorMemberView {
     this.currentActivity = '',
     this.failure,
     this.failureIsQuota = false,
+    this.backgroundTasks = 0,
     this.fallbackCount = 0,
     this.failedOverFrom,
   }) : filesOwned = List.unmodifiable(filesOwned);
@@ -807,8 +834,17 @@ class OrchestratorMemberView {
   final String currentActivity;
   final String? failure;
   final bool failureIsQuota;
+
+  /// See [OrchestratorLiveProbe.backgroundTasks].
+  final int backgroundTasks;
   final int fallbackCount;
   final String? failedOverFrom;
+
+  /// Whether it is at work: a turn under way, or tasks in the background that
+  /// it goes on from by itself.
+  bool get isAtWork =>
+      status == OrchestratorLiveStatus.working ||
+      (status == OrchestratorLiveStatus.waiting && backgroundTasks > 0);
 
   /// Whether this member currently holds an active write lock over [filesOwned].
   bool get holdsWriteLock =>
@@ -845,6 +881,7 @@ class OrchestratorMemberView {
       other.currentActivity == currentActivity &&
       other.failure == failure &&
       other.failureIsQuota == failureIsQuota &&
+      other.backgroundTasks == backgroundTasks &&
       other.fallbackCount == fallbackCount &&
       other.failedOverFrom == failedOverFrom;
 
@@ -876,6 +913,7 @@ class OrchestratorMemberView {
     currentActivity,
     failure,
     failureIsQuota,
+    backgroundTasks,
     fallbackCount,
     failedOverFrom,
   ]);
@@ -2307,6 +2345,7 @@ final class OrchestratorEventFolder {
           currentActivity: probe.currentActivity,
           failure: probe.failure,
           failureIsQuota: probe.failureIsQuota,
+          backgroundTasks: probe.backgroundTasks,
           fallbackCount: m.fallbackCount,
           failedOverFrom: m.failedOverFrom,
         ),

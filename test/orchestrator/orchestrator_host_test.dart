@@ -8,6 +8,8 @@ import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/orchestrator/orchestrator_host.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/orchestrator_tools.dart';
+import 'package:baocode/workspace/orchestrator_session_bridge.dart'
+    show OrchestratorAgentModels, OrchestratorModelEntry;
 import 'package:baocode/workspace/session_links_host.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
@@ -69,7 +71,8 @@ class _FakeKernel
         SelectsModel,
         SelectsEffort,
         ConfirmsModelSwitch,
-        LoadsHistory {
+        LoadsHistory,
+        RunsBackgroundTasks {
   _FakeKernel(
     this.descriptor, {
     required this.sessionId,
@@ -179,6 +182,30 @@ class _FakeKernel
 
   @override
   Future<void> loadUntil(String promptUuid) async {}
+
+  @override
+  bool get interruptStopsBackgroundTasks => false;
+
+  @override
+  void stopTask(String taskId) {}
+
+  @override
+  void moveToBackground(String toolUseId) {}
+
+  /// Reports a command in the background, running or [ended].
+  void emitBackgroundTask({bool ended = false}) {
+    _events.add(
+      TasksReported(++_seq, [
+        KernelTask(
+          id: 'task-1',
+          description: 'flutter test',
+          kind: KernelTaskKind.command,
+          status: ended ? CommandStatus.succeeded : CommandStatus.running,
+          startedAt: DateTime(2026),
+        ),
+      ]),
+    );
+  }
 
   void setLoadingHistory(bool loading) {
     _loadingHistory = loading;
@@ -369,6 +396,65 @@ void main() {
     });
   });
 
+  group('WorkspaceOrchestratorHost.selectAutoFallbackTarget', () {
+    OrchestratorAgentModels claude(List<OrchestratorModelEntry> models) =>
+        OrchestratorAgentModels(
+          agentId: 'claude-code',
+          agentLabel: 'Claude Code',
+          models: models,
+        );
+    const own = OrchestratorModelEntry(
+      id: 'claude-sonnet-5-6',
+      label: 'Sonnet',
+      groupId: 'claude-code',
+    );
+    const small = OrchestratorModelEntry(id: '@relay/tiny', label: 'Tiny');
+    const usual = OrchestratorModelEntry(
+      id: '@relay/usual',
+      label: 'Usual',
+      isDefaultForNew: true,
+    );
+    const same = OrchestratorModelEntry(
+      id: '@relay/claude-sonnet-5-6',
+      label: 'Sonnet (relay)',
+    );
+
+    String? pick(List<OrchestratorModelEntry> models) =>
+        WorkspaceOrchestratorHost.selectAutoFallbackTarget(
+          failedAgentId: 'claude-code',
+          failedModel: 'claude-sonnet-5-6',
+          catalog: [claude(models)],
+        )?.modelId;
+
+    test('the same model elsewhere, else the usual one, else the first', () {
+      expect(pick([own, small, usual, same]), same.id);
+      expect(pick([own, small, usual]), usual.id);
+      expect(pick([own, small]), small.id);
+      expect(pick([own]), isNull);
+    });
+
+    test("a plugin's model that failed is not picked by its other name", () {
+      final target = WorkspaceOrchestratorHost.selectAutoFallbackTarget(
+        failedAgentId: 'codex',
+        failedModel: 'gpt-5.4-codex',
+        catalog: [
+          const OrchestratorAgentModels(
+            agentId: 'codex',
+            agentLabel: 'Codex',
+            models: [
+              OrchestratorModelEntry(
+                id: '@plugin:codex/gpt-5.4-codex',
+                label: 'GPT 5.4 Codex',
+              ),
+            ],
+          ),
+          claude([small]),
+        ],
+      );
+      expect(target?.modelId, small.id);
+    });
+  });
+
   group('WorkspaceOrchestratorHost live integration', () {
     late List<_FakeKernel> spawnedKernels;
     late Workspace workspace;
@@ -379,6 +465,7 @@ void main() {
 
     void setupWorkspace({
       Duration stallDelay = const Duration(milliseconds: 40),
+      Duration backgroundStallDelay = const Duration(minutes: 30),
       Duration liveThrottleDuration = const Duration(milliseconds: 120),
       Duration doneIdleReleaseDelay = const Duration(seconds: 15),
       String? coordInitialModel,
@@ -448,6 +535,7 @@ void main() {
         coordinatorSessionId: 'coord-live',
         cwd: '/repo',
         stallDelay: stallDelay,
+        backgroundStallDelay: backgroundStallDelay,
         liveThrottleDuration: liveThrottleDuration,
         doneIdleReleaseDelay: doneIdleReleaseDelay,
       );
@@ -784,7 +872,7 @@ void main() {
       expect(wKernel.effort.selected, 'high');
     });
 
-    test('cross-kernel switch, switchRestarts, and explicit forceRestart take Path B and preserve reason in handover prompt', () async {
+    test("another provider's model keeps the conversation; cross-kernel switch and explicit forceRestart take Path B and preserve reason in handover prompt", () async {
       setupWorkspace(restartingModels: const {'@provider/gpt-6.3-astra'});
       final project = workspace.projectAt('/repo');
       final wThread = workspace.startAgent(project, hideFromSidebar: true);
@@ -800,7 +888,7 @@ void main() {
       );
       host.attachWorkerThread('后端', wThread);
 
-      // 1. switchRestarts == true triggers Path B with reason in handover.
+      // 1. A model its agent restarts for goes on with the same conversation.
       final restarted = await runtime.switchMemberModel(
         nameOrSession: '后端',
         agent: 'claude-code',
@@ -808,15 +896,36 @@ void main() {
         effort: 'high',
         reason: '需要重启进程以切换模型',
       );
-      expect(restarted.sessionId, isNotNull);
-      expect(restarted.sessionId, isNot(wKernel.sessionId));
+      expect(restarted.sessionId, isNull);
       expect(restarted.reason, '需要重启进程以切换模型');
-      final restartedThread = host.threadForMember('后端')!;
-      expect(restartedThread, isNot(same(wThread)));
-      expect(
-        spawnedKernels.last.receivedTurns.single.text,
-        contains('需要重启进程以切换模型'),
+      expect(host.threadForMember('后端'), same(wThread));
+      expect(wThread.session.models!.selected.id, '@provider/gpt-6.3-astra');
+      // Idle, it is not set to work by the switch.
+      expect(wKernel.receivedTurns, isEmpty);
+
+      // At work, it goes on at once on the new model.
+      await runtime.switchMemberModel(
+        nameOrSession: '后端',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
       );
+      wThread.session.send(const ComposerMessage(text: 'working'));
+      await Future<void>.delayed(Duration.zero);
+      await runtime.switchMemberModel(
+        nameOrSession: '后端',
+        agent: 'claude-code',
+        model: 'gpt-6.3-astra',
+        reason: '换个上游',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(host.threadForMember('后端'), same(wThread));
+      expect(wKernel.cancelCalls, 1);
+      expect(wKernel.receivedTurns, hasLength(2));
+      expect(
+        wKernel.receivedTurns.last.text,
+        allOf(contains('gpt-6.3-astra (换个上游)'), contains('left off')),
+      );
+      final restartedThread = wThread;
 
       // 2. Explicit forceRestart: true triggers Path B even on same kernel
       //    and non-restarting model, preserving reason in handover prompt.
@@ -828,7 +937,7 @@ void main() {
         forceRestart: true,
       );
       expect(forced.sessionId, isNotNull);
-      expect(forced.sessionId, isNot(restarted.sessionId));
+      expect(forced.sessionId, isNot(wKernel.sessionId));
       expect(forced.reason, '手动重置会话');
       final forcedThread = host.threadForMember('后端')!;
       expect(forcedThread, isNot(same(restartedThread)));
@@ -908,6 +1017,246 @@ void main() {
       expect(runtime.snapshot.coordinatorPaused, isFalse);
       expect(coordKernel.receivedTurns.length, coordBefore + 1);
       expect(coordKernel.receivedTurns.last.text, contains('continue wrap-up'));
+    });
+
+    Future<(AgentThread, _FakeKernel)> startWorker(
+      String name, {
+      bool working = true,
+    }) async {
+      final thread = workspace.startAgent(
+        workspace.projectAt('/repo'),
+        hideFromSidebar: true,
+      );
+      thread.session;
+      final kernel = spawnedKernels.last;
+      await runtime.recordSpawn(
+        name: name,
+        sessionId: kernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Work',
+      );
+      host.attachWorkerThread(name, thread);
+      if (working) {
+        thread.session.send(const ComposerMessage(text: 'go'));
+        await Future<void>.delayed(Duration.zero);
+      }
+      return (thread, kernel);
+    }
+
+    test(
+      'a task in the background is work: the watchdog waits for it',
+      () async {
+        setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+        final (_, kernel) = await startWorker('w');
+        kernel.emitBackgroundTask();
+        kernel.finishLastTurn(reply: 'the tests run in the background');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(coordKernel.receivedTurns, isEmpty);
+        expect(runtime.snapshot.stallAlert, isNull);
+        expect(
+          runtime.readBoard(reader: '指挥官', status: true),
+          contains('waiting(background task running)'),
+        );
+
+        // Over without the worker going on from it: that is a stall.
+        kernel.emitBackgroundTask(ended: true);
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(coordKernel.receivedTurns, hasLength(1));
+        expect(
+          coordKernel.receivedTurns.single.text,
+          contains('Stall Watchdog'),
+        );
+      },
+    );
+
+    test("the coordinator's own task in the background is work too", () async {
+      setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+      final (_, kernel) = await startWorker('w');
+      coordKernel.emitBackgroundTask();
+      kernel.finishLastTurn(reply: 'idle');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(coordKernel.receivedTurns, isEmpty);
+    });
+
+    test(
+      'a background task that never ends does not hide a stall for ever',
+      () async {
+        setupWorkspace(
+          stallDelay: const Duration(milliseconds: 10),
+          backgroundStallDelay: const Duration(milliseconds: 60),
+        );
+        final (_, kernel) = await startWorker('w');
+        kernel.emitBackgroundTask();
+        kernel.finishLastTurn(reply: 'the server is up');
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(coordKernel.receivedTurns, isEmpty);
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(coordKernel.receivedTurns, hasLength(1));
+        expect(
+          coordKernel.receivedTurns.single.text,
+          contains('a background task has been running'),
+        );
+      },
+    );
+
+    test(
+      'a team the user stopped stays stopped until the coordinator goes on',
+      () async {
+        setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+        await startWorker('w');
+        coordThread.session.send(const ComposerMessage(text: 'coordinate'));
+        await Future<void>.delayed(Duration.zero);
+        final turns = coordKernel.receivedTurns.length;
+
+        // As the coordinator's stop button does.
+        coordThread.session.stop();
+        runtime.stopAllMembers();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(coordKernel.receivedTurns, hasLength(turns));
+        expect(runtime.snapshot.stallAlert, isNull);
+
+        // The user writes to it again: watched as before.
+        coordThread.session.send(const ComposerMessage(text: 'go on'));
+        await Future<void>.delayed(Duration.zero);
+        coordKernel.finishLastTurn(reply: 'waiting for w');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(coordKernel.receivedTurns, hasLength(turns + 2));
+        expect(coordKernel.receivedTurns.last.text, contains('Stall Watchdog'));
+      },
+    );
+
+    test(
+      'all the posts that waited on a busy worker reach it, in one turn',
+      () async {
+        setupWorkspace(stallDelay: const Duration(seconds: 30));
+        final (_, kernel) = await startWorker('w');
+        await startWorker('peer', working: false);
+        await runtime.postMessage(from: '指挥官', text: '@w STOP using API-A');
+        await runtime.postMessage(from: 'peer', text: '@w FYI the docs moved');
+        expect(kernel.receivedTurns, hasLength(1));
+
+        kernel.finishLastTurn(reply: 'ok');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(kernel.receivedTurns, hasLength(2));
+        final turn = kernel.receivedTurns.last;
+        expect(turn.text, contains('from="指挥官, peer"'));
+        expect(turn.text, contains('(指挥官): @w STOP using API-A'));
+        expect(turn.text, contains('(peer): @w FYI the docs moved'));
+        expect(turn.notes.join(), contains('`@peer` or `@指挥官`'));
+      },
+    );
+
+    test('all the posts to a worker waiting to be revived reach it', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      for (var i = 1; i <= 4; i++) {
+        await runtime.recordSpawn(
+          name: 'q$i',
+          sessionId: 'queued-sid-$i',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Q$i',
+        );
+      }
+      final before = spawnedKernels.length;
+      await runtime.postMessage(from: '指挥官', text: '@q1 @q2 @q3 @q4 start');
+      await runtime.postMessage(from: '指挥官', text: '@q4 and keep the API');
+      await Future<void>.delayed(Duration.zero);
+      expect(spawnedKernels.length - before, 3);
+      await runtime.pauseMember('q1');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(spawnedKernels.length - before, 4);
+      expect(
+        spawnedKernels.last.receivedTurns.single.text,
+        allOf(contains('start'), contains('keep the API')),
+      );
+    });
+
+    test("a rate limit goes on with the worker's own conversation where its "
+        'agent has another model', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 30),
+        coordInitialModel: '@provider/gpt-6.3-astra',
+        restartingModels: const {'@provider/gpt-6.3-astra'},
+      );
+      final (thread, kernel) = await startWorker('w');
+      final kernels = spawnedKernels.length;
+      await runtime.postMessage(from: '指挥官', text: '@w mind the API');
+
+      kernel.emitError('API Error: 429 rate limit exceeded');
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(host.threadForMember('w'), same(thread));
+      expect(spawnedKernels, hasLength(kernels));
+      expect(kernel.forceReleaseCalls, 0);
+      expect(thread.session.models!.selected.id, '@provider/gpt-6.3-astra');
+      final member = runtime.snapshot.memberByNameOrSession('w')!;
+      expect(member.model, '@provider/gpt-6.3-astra');
+      expect(member.fallbackCount, 1);
+      expect(member.sessionId, kernel.sessionId);
+      expect(host.isRateLimitInFlight('w'), isFalse);
+      // Told to go on, once, with what waited in the same message.
+      expect(kernel.receivedTurns, hasLength(2));
+      expect(
+        kernel.receivedTurns.last.text,
+        allOf(
+          contains('You are now on gpt-6.3-astra'),
+          contains('left off'),
+          contains('(指挥官): @w mind the API'),
+        ),
+      );
+      kernel.finishLastTurn(reply: 'went on');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(kernel.receivedTurns, hasLength(2));
+      // Not a failure of the worker's to the coordinator.
+      expect(coordKernel.receivedTurns, isEmpty);
+    });
+
+    test('a rate limit as the turn ends goes on as well', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 30),
+        coordInitialModel: '@provider/gpt-6.3-astra',
+      );
+      final (thread, kernel) = await startWorker('w');
+      kernel.emitError('429 Too Many Requests');
+      kernel.finishLastTurn(interrupted: true);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(host.threadForMember('w'), same(thread));
+      expect(kernel.receivedTurns, hasLength(2));
+      expect(kernel.receivedTurns.last.text, contains('left off'));
+      expect(coordKernel.receivedTurns, isEmpty);
+    });
+
+    test('[done] does not close the board on a worker still at work', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      final (thread, kernel) = await startWorker('w');
+      final head = runtime.snapshot.head;
+      Future<void> close() =>
+          runtime.postMessage(from: '指挥官', text: '[done] all merged');
+      final refused = throwsA(
+        isA<OrchestratorGateException>()
+            .having((e) => e.code, 'code', 'workers_at_work')
+            .having(
+              (e) => e.message,
+              'message',
+              contains('w is still at work'),
+            ),
+      );
+      await expectLater(close(), refused);
+      expect(runtime.snapshot.head, head);
+      expect(thread.session.isStreaming, isTrue);
+      expect(kernel.forceReleaseCalls, 0);
+
+      // Nor on one whose task runs in the background.
+      kernel.emitBackgroundTask();
+      kernel.finishLastTurn(reply: 'testing');
+      await Future<void>.delayed(Duration.zero);
+      await expectLater(close(), refused);
+
+      // Its own [done] is enough, though it has not stopped yet.
+      await runtime.postMessage(from: 'w', text: '@指挥官 [done] ok');
+      await close();
+      expect(runtime.snapshot.closed, isTrue);
     });
 
     test('0-token Stall Watchdog detects idle deadlock, caps at 3 per head, and skips paused/closed boards', () async {
@@ -2816,7 +3165,7 @@ void main() {
       k4.finishLastTurn(reply: 'ok');
       k5.finishLastTurn(reply: 'ok');
       k6.finishLastTurn(reply: 'ok');
-      await runtime.postMessage(from: '指挥官', text: '[done] closing board');
+      await runtime.closeCompletedBoardSilently();
       await Future<void>.delayed(Duration.zero);
       expect(runtime.snapshot.closed, isTrue);
       // w7 might have started on the microtask right before close; ensure no extra beyond 7.
@@ -2845,7 +3194,7 @@ void main() {
         expect(spawnedKernels.length - before, 3);
 
         // Close board BEFORE freeing any slots -> c4 and c5 must never spawn.
-        await runtime.postMessage(from: '指挥官', text: '[done] abort');
+        await runtime.closeCompletedBoardSilently();
         await runtime.pauseMember('c1');
         await runtime.pauseMember('c2');
         await runtime.pauseMember('c3');
@@ -2960,7 +3309,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       // Close board immediately, then reopen via a non-done post -> stale
       // queued revives must stay cleared and never fire.
-      await runtime.postMessage(from: '指挥官', text: '[done] close now');
+      await runtime.closeCompletedBoardSilently();
       await runtime.postMessage(from: '指挥官', text: 'reopen without mentions');
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(spawnedKernels.length, beforeCloseQueue);
@@ -3335,6 +3684,41 @@ void main() {
       expect(host.isRateLimitInFlight('后端'), isFalse);
     });
 
+    for (final (how, halt) in [
+      ('stopped', () async => runtime.stopAllMembers()),
+      ('paused', () => runtime.pauseMember('w')),
+    ]) {
+      test('a worker $how as a rate limit moves it to another model stays '
+          'so', () async {
+        setupWorkspace(
+          stallDelay: const Duration(seconds: 60),
+          syncEvents: true,
+          coordInitialModel: '@provider/gpt-6.3-astra',
+        );
+        final harness = makeRateLimitMicrotaskHarness();
+        final thread = harness.startCapturedWorker(
+          workspace.projectAt('/repo'),
+        );
+        final kernel = spawnedKernels.last;
+        await runtime.recordSpawn(
+          name: 'w',
+          sessionId: kernel.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Work',
+        );
+        host.attachWorkerThread('w', thread);
+        thread.session.send(const ComposerMessage(text: 'turn 1'));
+        for (final fn in harness.emitRateLimit(kernel)) {
+          fn();
+        }
+        await halt();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(kernel.receivedTurns, hasLength(1));
+        expect(host.isRateLimitInFlight('w'), isFalse);
+      });
+    }
+
     test('rate-limit handover microtask skips when board closes during window '
         'and releases lock', () async {
       setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
@@ -3358,7 +3742,7 @@ void main() {
       expect(microtasks, isNotEmpty);
       expect(host.isRateLimitInFlight('后端'), isTrue);
 
-      await runtime.postMessage(from: '指挥官', text: '[done] close board');
+      await runtime.closeCompletedBoardSilently();
       for (final fn in microtasks) {
         fn();
       }

@@ -1449,6 +1449,11 @@ class OrchestratorRuntime extends ChangeNotifier
       allMemberNames,
     );
     final isDone = OrchestratorMentions.isDoneMessage(trimmedText);
+    final closesBoard =
+        canonicalFrom == orchestratorCoordinatorName &&
+        isDone &&
+        parsed.mentions.isEmpty;
+    if (closesBoard) _ensureNoneAtWork(preSnap);
 
     // Partition parsed mentions into active mentions (recorded on the event)
     // vs killed members (reported under `skipped_killed`).
@@ -1533,9 +1538,7 @@ class OrchestratorRuntime extends ChangeNotifier
 
     // Coordinator closing `[done]` without explicit `@name` closes the board
     // even if prose mentions a broadcast token (since `isDone` suppresses it).
-    if (canonicalFrom == orchestratorCoordinatorName &&
-        isDone &&
-        parsed.mentions.isEmpty) {
+    if (closesBoard) {
       await _append(
         (seq) => OrchestratorEvent(
           seq: seq,
@@ -1717,6 +1720,29 @@ class OrchestratorRuntime extends ChangeNotifier
     );
   }
 
+  /// Refuses to close the board while a worker is still at work on its task:
+  /// closing stops every worker at once, and its work would be cut short
+  /// unnoticed. Not for those paused, done, or the user's own conversations
+  /// (which closing leaves running).
+  static void _ensureNoneAtWork(OrchestratorSnapshot snap) {
+    final atWork = [
+      for (final m in snap.members)
+        if (m.isAtWork && !m.adopted && !m.paused && !m.taskDone) m.name,
+    ];
+    if (atWork.isEmpty) return;
+    throw OrchestratorGateException(
+      code: 'workers_at_work',
+      message:
+          'Not posted: [done] without @mentions closes the board and stops '
+          'every worker, and ${atWork.join(', ')} '
+          '${atWork.length == 1 ? 'is' : 'are'} still at work.',
+      nextAction:
+          'End your turn and wait for their [done], or end those no longer '
+          'needed with orchestrator_control(action: "kill"), then post [done] '
+          'again. For a progress note, leave [done] out.',
+    );
+  }
+
   /// Reads recent board posts (updating [reader]'s `lastReadSeq`) or returns a
   /// live member status table (including the coordinator row) when [status] is
   /// `true`.
@@ -1810,7 +1836,11 @@ class OrchestratorRuntime extends ChangeNotifier
         final modelCol = modelLabel.isEmpty
             ? m.agent
             : '${m.agent}/$modelLabel';
-        final statusCol = m.paused ? '${m.status.name}(paused)' : m.status.name;
+        final statusCol = m.paused
+            ? '${m.status.name}(paused)'
+            : m.status == OrchestratorLiveStatus.waiting && m.isAtWork
+            ? '${m.status.name}(background task running)'
+            : m.status.name;
         final wtCol = m.worktreeBranch == null
             ? '-'
             : '${m.worktreeBranch}${m.merged ? '(merged)' : ''}';

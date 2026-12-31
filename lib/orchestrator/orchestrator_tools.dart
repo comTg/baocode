@@ -136,7 +136,7 @@ abstract final class OrchestratorTools {
             'never broadcast). '
             'Prefix [done] to mark your task complete and immediately release '
             'your files_owned lock (coordinator posting [done] without @mentions '
-            'closes the board).',
+            'closes the board; refused while a worker is still at work).',
         inputSchema: _boardPostSchema,
         kind: ToolKind.message,
         offeredIn: offeredIn,
