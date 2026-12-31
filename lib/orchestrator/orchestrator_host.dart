@@ -761,6 +761,35 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             pluginOptions.first;
       }
 
+      if (wanted.isNotEmpty) {
+        final providerOptions = [
+          for (final o in options)
+            if (parsePluginModelRef(o.id) == null &&
+                (parseModelRef(o.id)?.provider.toLowerCase() ==
+                        canonicalAgent ||
+                    o.group?.id.toLowerCase() == canonicalAgent ||
+                    o.group?.label.toLowerCase() == canonicalAgent))
+              o,
+        ];
+        if (providerOptions.isNotEmpty) {
+          final rawLower = rawModel.toLowerCase();
+          return providerOptions
+                  .where((o) => o.id.toLowerCase() == rawLower)
+                  .firstOrNull ??
+              providerOptions
+                  .where((o) => o.id.toLowerCase() == wanted)
+                  .firstOrNull ??
+              providerOptions
+                  .where(
+                    (o) => parseModelRef(o.id)?.model.toLowerCase() == wanted,
+                  )
+                  .firstOrNull ??
+              providerOptions
+                  .where((o) => o.label.toLowerCase() == wanted)
+                  .firstOrNull;
+        }
+      }
+
       // No `@plugin:<agent>/*` options exist: only fall back to bare id/label
       // when running directly on that native plugin kernel or on a test/mock
       // kernel that exposes no `@plugin:` options at all.
@@ -3254,21 +3283,22 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         );
         return existing;
       }
-      final fallbackProjectPath = member.projectPath?.trim();
-      final project =
-          (fallbackProjectPath != null && fallbackProjectPath.isNotEmpty)
-          ? workspace.projectAt(fallbackProjectPath)
-          : _resolveProject();
+      final project = _resolveProjectForMember(member);
       final resumableId = _isResumableSessionId(member.sessionId)
           ? member.sessionId!.trim()
           : null;
       if (project == null || resumableId == null) return null;
+      final workerCwd =
+          resolveOrchestratorMemberCwd(member, fallbackCwd: project.path) ??
+          project.path;
       final restored = workspace.ensureOrchestratorWorkerThread(
         project,
         sessionId: resumableId,
         title: member.name,
         kernel: _findKernel(member.agent),
-        cwd: member.worktreePath ?? fallbackProjectPath ?? project.path,
+        model: member.model.isNotEmpty ? member.model : null,
+        effort: member.effort.isNotEmpty ? member.effort : null,
+        cwd: workerCwd,
         parentSessionId: _runtime?.sessionId ?? coordinatorSessionId,
         hideFromSidebar: false,
       );
@@ -3282,12 +3312,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       return restored;
     }
 
-    final project = _resolveProject();
+    final project = _resolveProjectForMember(member);
     if (project == null) return null;
     final workerCwd =
-        (member.worktreePath != null && member.worktreePath!.trim().isNotEmpty)
-        ? member.worktreePath!.trim()
-        : project.path;
+        resolveOrchestratorMemberCwd(member, fallbackCwd: project.path) ??
+        project.path;
     final parentSid = _runtime?.sessionId ?? coordinatorSessionId;
     final resumableId = _isResumableSessionId(member.sessionId)
         ? member.sessionId!.trim()
@@ -3349,7 +3378,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             'hidden worker session.',
       );
     }
-    final project = _resolveProject();
+    final project = _resolveProjectForMember(member);
     if (project == null) {
       throw OrchestratorGateException(
         code: 'no_project',
@@ -3360,9 +3389,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       );
     }
     final workerCwd =
-        (member.worktreePath != null && member.worktreePath!.trim().isNotEmpty)
-        ? member.worktreePath!.trim()
-        : project.path;
+        resolveOrchestratorMemberCwd(member, fallbackCwd: project.path) ??
+        project.path;
     final parentSid = _runtime?.sessionId ?? coordinatorSessionId;
 
     // Capture uncommitted diff summary read-only before starting replacement.
@@ -4082,6 +4110,14 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
     }
     return workspace.current;
+  }
+
+  Project? _resolveProjectForMember(OrchestratorMemberView member) {
+    final memberProjectPath = member.projectPath?.trim();
+    if (memberProjectPath != null && memberProjectPath.isNotEmpty) {
+      return workspace.projectAt(memberProjectPath);
+    }
+    return _resolveProject();
   }
 
   Project? _resolveProject() {

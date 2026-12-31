@@ -357,6 +357,187 @@ RRect _rrectFor(Rect r, BorderRadius br, BoxShape sh, double stroke) {
   );
 }
 
+/// Whether all four corners of [rr] share an identical circular radius (so
+/// Skia Ganesh keeps `Canvas.drawRRect` on its analytic `GrRRectOp` path
+/// instead of falling back to `AAHairLinePathRenderer` with conic arcs).
+bool _isUniformCircularRRect(RRect rr) {
+  final r = rr.tlRadiusX;
+  return rr.tlRadiusY == r &&
+      rr.trRadiusX == r &&
+      rr.trRadiusY == r &&
+      rr.brRadiusX == r &&
+      rr.brRadiusY == r &&
+      rr.blRadiusX == r &&
+      rr.blRadiusY == r;
+}
+
+/// Appends a clockwise 90° elliptical quarter-arc around ([cx], [cy]) with
+/// radii ([rx], [ry]) from [startAngle] to ([endX], [endY]) using four
+/// C1-continuous quadratic Bézier segments (22.5° each, max radial error
+/// ~0.00019 * r, i.e. < 0.006 px at r = 16 @ 2x).
+///
+/// Emitting quadratic curves (`kQuad_Verb`) instead of conics (`Path.arcToPoint`
+/// / `Path.arcTo`) avoids Skia Ganesh Metal's `HairlineConicOp` defect where
+/// 1-physical-pixel stroked paths drop radial specular shaders and dim linear
+/// rim shaders across rounded corners.
+void addOpticalQuarterArc(
+  Path path,
+  double cx,
+  double cy,
+  double rx,
+  double ry,
+  double startAngle,
+  double endX,
+  double endY,
+) {
+  if (rx <= 0 || ry <= 0) {
+    path.lineTo(endX, endY);
+    return;
+  }
+  const segs = 4;
+  const step = math.pi * 0.5 / segs;
+  const secHalf = 1.0195911582625209; // 1 / cos(pi / 16)
+  for (var i = 0; i < segs; i++) {
+    final aMid = startAngle + (i + 0.5) * step;
+    final cpx = cx + rx * secHalf * math.cos(aMid);
+    final cpy = cy + ry * secHalf * math.sin(aMid);
+    if (i == segs - 1) {
+      path.quadraticBezierTo(cpx, cpy, endX, endY);
+    } else {
+      final aEnd = startAngle + (i + 1) * step;
+      path.quadraticBezierTo(
+        cpx,
+        cpy,
+        cx + rx * math.cos(aEnd),
+        cy + ry * math.sin(aEnd),
+      );
+    }
+  }
+}
+
+/// Normalizes single-axis-zero elliptical corners (`rx <= 0 || ry <= 0`) to
+/// `Radius.zero` before scaling radii to fit [rr], matching Skia's `SkRRect`
+/// semantics where any corner with a non-positive axis degenerates to square.
+RRect _normalizeOpticalRRect(RRect rr) {
+  final tlDeg = (rr.tlRadiusX <= 0) != (rr.tlRadiusY <= 0);
+  final trDeg = (rr.trRadiusX <= 0) != (rr.trRadiusY <= 0);
+  final brDeg = (rr.brRadiusX <= 0) != (rr.brRadiusY <= 0);
+  final blDeg = (rr.blRadiusX <= 0) != (rr.blRadiusY <= 0);
+  if (!tlDeg && !trDeg && !brDeg && !blDeg) return rr.scaleRadii();
+  return RRect.fromLTRBAndCorners(
+    rr.left,
+    rr.top,
+    rr.right,
+    rr.bottom,
+    topLeft: tlDeg ? Radius.zero : rr.tlRadius,
+    topRight: trDeg ? Radius.zero : rr.trRadius,
+    bottomRight: brDeg ? Radius.zero : rr.brRadius,
+    bottomLeft: blDeg ? Radius.zero : rr.blRadius,
+  ).scaleRadii();
+}
+
+/// Builds a clockwise rounded-rectangle [Path] using quadratic Bézier corner
+/// arcs (zero `kConic_Verb`), optionally omitting the flat top segment
+/// `[topGapLeft, topGapRight]` so tabbed islands skip the tab foot without
+/// `ClipOp.difference` (which would force a Metal stencil attachment).
+Path _buildOpticalRRectPath(
+  RRect rr, {
+  double? topGapLeft,
+  double? topGapRight,
+}) {
+  final s = _normalizeOpticalRRect(rr);
+  final tlX = s.tlRadiusX > 0 && s.tlRadiusY > 0 ? s.tlRadiusX : 0.0;
+  final tlY = tlX > 0 ? s.tlRadiusY : 0.0;
+  final trX = s.trRadiusX > 0 && s.trRadiusY > 0 ? s.trRadiusX : 0.0;
+  final trY = trX > 0 ? s.trRadiusY : 0.0;
+  final brX = s.brRadiusX > 0 && s.brRadiusY > 0 ? s.brRadiusX : 0.0;
+  final brY = brX > 0 ? s.brRadiusY : 0.0;
+  final blX = s.blRadiusX > 0 && s.blRadiusY > 0 ? s.blRadiusX : 0.0;
+  final blY = blX > 0 ? s.blRadiusY : 0.0;
+  final openTop = topGapLeft != null && topGapRight != null;
+  final startX = openTop ? topGapRight : s.left + tlX;
+  final path = Path()..moveTo(startX, s.top);
+  if (s.right - trX > startX) {
+    path.lineTo(s.right - trX, s.top);
+  }
+  if (trX > 0) {
+    addOpticalQuarterArc(
+      path,
+      s.right - trX,
+      s.top + trY,
+      trX,
+      trY,
+      -math.pi * 0.5,
+      s.right,
+      s.top + trY,
+    );
+  }
+  if (s.bottom - brY > s.top + trY) {
+    path.lineTo(s.right, s.bottom - brY);
+  }
+  if (brX > 0) {
+    addOpticalQuarterArc(
+      path,
+      s.right - brX,
+      s.bottom - brY,
+      brX,
+      brY,
+      0.0,
+      s.right - brX,
+      s.bottom,
+    );
+  }
+  if (s.right - brX > s.left + blX) {
+    path.lineTo(s.left + blX, s.bottom);
+  }
+  if (blX > 0) {
+    addOpticalQuarterArc(
+      path,
+      s.left + blX,
+      s.bottom - blY,
+      blX,
+      blY,
+      math.pi * 0.5,
+      s.left,
+      s.bottom - blY,
+    );
+  }
+  if (s.bottom - blY > s.top + tlY) {
+    path.lineTo(s.left, s.top + tlY);
+  }
+  if (tlX > 0) {
+    addOpticalQuarterArc(
+      path,
+      s.left + tlX,
+      s.top + tlY,
+      tlX,
+      tlY,
+      math.pi,
+      s.left + tlX,
+      s.top,
+    );
+  }
+  if (openTop) {
+    if (topGapLeft > s.left + tlX) {
+      path.lineTo(topGapLeft, s.top);
+    }
+  } else {
+    path.close();
+  }
+  return path;
+}
+
+@visibleForTesting
+Path debugBuildOpticalRRectPath(
+  RRect rr, {
+  double? topGapLeft,
+  double? topGapRight,
+}) => _buildOpticalRRectPath(
+  rr,
+  topGapLeft: topGapLeft,
+  topGapRight: topGapRight,
+);
+
 double _defaultDpr() =>
     ui.PlatformDispatcher.instance.implicitView?.devicePixelRatio ?? 2.0;
 

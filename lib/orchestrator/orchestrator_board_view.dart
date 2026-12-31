@@ -8,6 +8,9 @@ import 'orchestrator_board.dart';
 abstract interface class OrchestratorBoardView implements Listenable {
   OrchestratorSnapshot get snapshot;
 
+  /// Tells one board from another.
+  String get boardKey;
+
   /// See `OrchestratorRuntime.structureRevision`.
   int get structureRevision;
 

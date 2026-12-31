@@ -2042,6 +2042,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// and cold-start restoration can open them for 1-on-1 chat, while
   /// [listsInSidebar] hides them from the sidebar.
   final Set<AgentThread> _orchestratorWorkerThreads = Set.identity();
+  final Set<AgentThread> _isolatedModelChoiceThreads = Set.identity();
 
   /// Coordinator `parentSessionId` bound to an orchestrator worker thread
   /// (before and after its kernel session id arrives), for usage roll-up and
@@ -4879,13 +4880,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final snapshot = thread._snapshot;
     if (snapshot == before) return;
     var changed = _keepChoices(thread, snapshot);
-    // Picked for an agent of the app's own (a bot's) or an orchestrator
-    // worker, or by an agent ([pickFor]): its alone, never overwriting the
-    // user's global defaults.
+    // Picked for an agent of the app's own (a bot's), an orchestrator
+    // worker, or an isolated thread (e.g. scheduled task), or by an agent
+    // ([pickFor]): its alone, never overwriting the user's global defaults.
     if (before != null &&
         !thread._apart &&
         !isAppFolder(thread.project.path) &&
-        !isOrchestratorWorkerThread(thread)) {
+        !isOrchestratorWorkerThread(thread) &&
+        !_isolatedModelChoiceThreads.contains(thread)) {
       // Picked for this agent: the next new one starts with it too.
       if (before.kernel != snapshot.kernel) {
         _preferredKernel = thread.kernel;
@@ -5460,9 +5462,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }
 
   /// A new agent in [project] for something other than the window to send
-  /// to (a paired phone, `session_new`, or an orchestrator worker): not shown,
-  /// the window left as it is. When called with default options, an untouched
-  /// new agent there that does not show is reused.
+  /// to (a paired phone, `session_new`, an orchestrator worker, or a
+  /// scheduled task): not shown, the window left as it is. When called with
+  /// default options, an untouched new agent there that does not show is
+  /// reused. Set [fresh] to always create a new thread, and
+  /// [persistModelChoice] to `false` to prevent model/effort/kernel changes on
+  /// this thread from overwriting global workspace defaults.
   AgentThread startAgent(
     Project project, {
     KernelDescriptor? kernel,
@@ -5474,11 +5479,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     bool hideFromSidebar = false,
     String? parentSessionId,
     String? workerName,
+    bool fresh = false,
+    bool persistModelChoice = true,
   }) {
     final trimmedCwd = cwd?.trim();
     final trimmedParent = parentSessionId?.trim();
     final trimmedWorkerName = workerName?.trim();
     final customized =
+        fresh ||
+        !persistModelChoice ||
         kernel != null ||
         (trimmedCwd != null && trimmedCwd.isNotEmpty) ||
         resume != null ||
@@ -5494,6 +5503,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             _isUntouched(thread) &&
             !_hasPane(thread) &&
             !isOrchestratorWorkerThread(thread) &&
+            !_isolatedModelChoiceThreads.contains(thread) &&
             _untouchedMatchesMode(
               thread,
               project.path,
@@ -5521,6 +5531,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       workerName: trimmedWorkerName != null && trimmedWorkerName.isNotEmpty
           ? trimmedWorkerName
           : null,
+      persistModelChoice: persistModelChoice,
     );
     notifyListeners();
     return thread;
@@ -5550,6 +5561,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     required String sessionId,
     required String title,
     KernelDescriptor? kernel,
+    String? model,
+    String? effort,
     String? cwd,
     String? parentSessionId,
     String? workerName,
@@ -5598,10 +5611,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final workerDisallowedTools = hideFromSidebar
         ? unattendedWorkerDisallowedTools
         : const <String>[];
+    final trimmedModel = model?.trim();
+    final trimmedEffort = effort?.trim();
     final settings = _sanitizeModeForAgent(
       _setUp(project.path, {
         ..._preferredSettingsFor(project.path),
         KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+        ...?_agentSettings[trimmedId],
+        if (trimmedModel != null && trimmedModel.isNotEmpty)
+          KernelChoiceKind.model.name: trimmedModel,
+        if (trimmedEffort != null && trimmedEffort.isNotEmpty)
+          KernelChoiceKind.effort.name: trimmedEffort,
         KernelChoiceKind.mode.name: 'agent',
         if (hideFromSidebar)
           KernelChoiceKind.permission.name: 'bypassPermissions',
@@ -5710,6 +5730,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     String? parentSessionId,
     String? workerName,
     bool inheritOrchestrator = false,
+    bool persistModelChoice = true,
   }) {
     final resolvedKernel =
         kernel ??
@@ -5773,6 +5794,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           recordOrchestratorParentSession(resume.id, parentSessionId);
         }
       }
+    }
+    if (!persistModelChoice) {
+      _isolatedModelChoiceThreads.add(thread);
     }
     _add(thread);
     _listen(thread); // Opens it.
@@ -6201,6 +6225,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _snapshots.remove(thread);
     if (_draftKeys.remove(thread) case final key?) _forgetDraft(key);
     _orchestratorWorkerThreads.remove(thread);
+    _isolatedModelChoiceThreads.remove(thread);
     _orchestratorParentByThread.remove(thread);
     _workerDirectWatchReady.remove(thread);
     _seenWorkerUserMessageKeys.remove(thread);
@@ -6561,6 +6586,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _snapshots.remove(thread);
     _turnsRun.remove(thread);
     _orchestratorWorkerThreads.remove(thread);
+    _isolatedModelChoiceThreads.remove(thread);
     _orchestratorParentByThread.remove(thread);
     _workerDirectWatchReady.remove(thread);
     _seenWorkerUserMessageKeys.remove(thread);

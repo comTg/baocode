@@ -3,7 +3,6 @@
 // drop below it and fold.
 
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_feed.dart';
 import 'package:baocode/chat/chat_history_view.dart';
@@ -184,16 +183,7 @@ void main() {
     expect(tester.getRect(speed).right, lessThan(tester.getRect(tokens).left));
     // From the line's start: no copy button's place before it.
     final footer = find.byType(TurnFooter);
-    expect(
-      tester
-          .getRect(
-            find
-                .descendant(of: footer, matching: find.byType(SvgPicture))
-                .first,
-          )
-          .left,
-      tester.getRect(footer).left,
-    );
+    expect(tester.getRect(time).left, tester.getRect(footer).left);
     // Under the status row.
     expect(
       tester.getRect(tokens).top,

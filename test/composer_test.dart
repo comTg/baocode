@@ -44,6 +44,7 @@ import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:baocode/platform/native_md_clipboard.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/thickness_border.dart';
 
 Future<ChatSession> pumpScreen(
   WidgetTester tester, {
@@ -1361,14 +1362,8 @@ void main() {
     expect(menuRow, findsOneWidget);
     final focus = tester.widget<MarkdownEditor>(composerEditor()).focusNode!;
     expect(focus.hasFocus, isTrue);
-    await pressKey(
-      tester,
-      LogicalKeyboardKey.arrowDown,
-    ); // Plan -> Orchestrator
-    await pressKey(
-      tester,
-      LogicalKeyboardKey.arrowDown,
-    ); // Orchestrator -> Agent
+    await pressKey(tester, LogicalKeyboardKey.arrowDown); // Plan -> Swarm
+    await pressKey(tester, LogicalKeyboardKey.arrowDown); // Swarm -> Agent
     await pressKey(tester, LogicalKeyboardKey.enter);
     await settleAnimations(tester);
     expect(menuRow, findsNothing);
@@ -1413,7 +1408,7 @@ void main() {
 
     expect(
       [await next(), await next(), await next(), await next()],
-      ['Ask', 'Plan', 'Orchestrator', 'Agent'],
+      ['Ask', 'Plan', 'Swarm', 'Agent'],
     );
     // The input keeps its focus and its text.
     expect(focus.hasFocus, isTrue);
@@ -1800,6 +1795,140 @@ void main() {
       await tester.pump();
       expect(controller.selection.textInside(controller.text), 'hello world');
     });
+
+    testWidgets(
+      'inline edit composer mounts directly in focused state without a '
+      'redundant post-focus rebuild',
+      (tester) async {
+        final session = await pumpScreen(tester);
+        const index = 8; // 第 2 轮
+        await reveal(tester, '第 2 轮');
+
+        final isDark =
+            Theme.of(tester.element(find.byType(ChatScreen))).brightness ==
+            Brightness.dark;
+        final focusedDecoration = ThicknessBorderDecoration.fromSurface(
+          color: AppColors.bubbleFill,
+          borderRadius: 12,
+          isDark: isDark,
+          emphasized: true,
+          tint: AppColors.accent,
+          tintStrength: 0.18,
+        );
+        final unfocusedDecoration = ThicknessBorderDecoration.fromSurface(
+          color: AppColors.bubbleFill,
+          borderRadius: 12,
+          isDark: isDark,
+          emphasized: false,
+        );
+        expect(focusedDecoration, isNot(equals(unfocusedDecoration)));
+
+        var editComposerBuilds = 0;
+        Decoration? firstBuildDecoration;
+        bool? firstBuildPrimaryFocusWasInEditComposer;
+        final previousCallback = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          previousCallback?.call(element, builtOnce);
+          final widget = element.widget;
+          if (widget is ChatComposer && widget.onSubmit != null) {
+            editComposerBuilds++;
+          } else if (firstBuildDecoration == null &&
+              widget is AnimatedContainer &&
+              widget.decoration is ThicknessBorderDecoration &&
+              element.findAncestorWidgetOfExactType<ChatComposer>()?.onSubmit !=
+                  null) {
+            firstBuildDecoration = widget.decoration;
+            final primary = FocusManager.instance.primaryFocus;
+            firstBuildPrimaryFocusWasInEditComposer =
+                primary?.context
+                    ?.findAncestorWidgetOfExactType<ChatComposer>()
+                    ?.onSubmit !=
+                null;
+          }
+        };
+        addTearDown(() => debugOnRebuildDirtyWidget = previousCallback);
+
+        await tester.tap(bubble('第 2 轮'));
+        await tester.pump();
+        // Frame 1 paints directly in focused styling even before the post-frame
+        // focus request runs.
+        expect(firstBuildPrimaryFocusWasInEditComposer, isFalse);
+        expect(firstBuildDecoration, equals(focusedDecoration));
+        expect(editComposerBuilds, 1);
+        expect(
+          tester.widget<MarkdownEditor>(editorInHistory()).focusNode!.hasFocus,
+          isTrue,
+        );
+        expect(session.editing?.index, index);
+
+        // Drain two more frames (mid-morph) to catch any post-frame or
+        // microtask setState triggered by focus acquisition.
+        await tester.pump();
+        expect(editComposerBuilds, 1);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(editComposerBuilds, 1);
+        expect(
+          tester.widget<MarkdownEditor>(editorInHistory()).focusNode!.hasFocus,
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      'inline edit composer reverts to unfocused state when initial focus '
+      'is denied',
+      (tester) async {
+        final session = ChatSession(historyCount: 0);
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: ExcludeFocus(
+                excluding: true,
+                child: ChatComposer(
+                  session: session,
+                  initialText: 'Blocked focus edit',
+                  onSubmit: (_) {},
+                  onCancel: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        final isDark =
+            Theme.of(tester.element(find.byType(ChatComposer))).brightness ==
+            Brightness.dark;
+        final unfocusedDecoration = ThicknessBorderDecoration.fromSurface(
+          color: AppColors.bubbleFill,
+          borderRadius: 12,
+          isDark: isDark,
+          emphasized: false,
+        );
+
+        // Drain the post-frame focus denial + fallback rebuild.
+        await tester.pump();
+        final editor = find.descendant(
+          of: find.byType(ChatComposer),
+          matching: find.byType(MarkdownEditor),
+        );
+        expect(
+          tester.widget<MarkdownEditor>(editor).focusNode!.hasFocus,
+          isFalse,
+        );
+        final box = tester.widget<AnimatedContainer>(
+          find.descendant(
+            of: find.byType(ChatComposer),
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is AnimatedContainer &&
+                  w.decoration is ThicknessBorderDecoration,
+            ),
+          ),
+        );
+        expect(box.decoration, equals(unfocusedDecoration));
+      },
+    );
 
     testWidgets('dragging across a message selects instead of editing', (
       tester,

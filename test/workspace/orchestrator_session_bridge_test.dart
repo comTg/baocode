@@ -555,6 +555,8 @@ void main() {
         title: '测试',
         projectPath: app,
         agentId: 'codex',
+        model: 'gpt-5.4-codex',
+        effort: 'high',
         cwd: app,
         parentSessionId: coord.id!,
         adopted: false,
@@ -564,6 +566,8 @@ void main() {
         title: '审阅',
         projectPath: app,
         agentId: 'claude',
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
         cwd: app,
         parentSessionId: coord.id!,
         adopted: false,
@@ -795,7 +799,10 @@ void main() {
       'params': const <String, Object?>{},
     }, ClaudeSdkCall(cwd: app, sessionId: coord.id));
     final instructions = (init['result'] as Map)['instructions'] as String;
-    expect(instructions, contains('BaoCode Orchestrator Mode is active'));
+    expect(
+      instructions,
+      contains('BaoCode Orchestrator Mode (Swarm) is active'),
+    );
     expect(instructions, contains('do NOT send automatic full-reply'));
     expect(instructions, contains('end your turn'));
     expect(instructions, isNot(contains('reports back by itself')));
@@ -1288,6 +1295,8 @@ class _FakeBridge extends OrchestratorSessionBridge {
       String title,
       String? projectPath,
       String? agentId,
+      String? model,
+      String? effort,
       String? cwd,
       String? parentSessionId,
       bool adopted,
@@ -1431,6 +1440,8 @@ class _FakeBridge extends OrchestratorSessionBridge {
     String title,
     String? projectPath,
     String? agentId,
+    String? model,
+    String? effort,
     String? cwd,
     String? parentSessionId,
     bool adopted,

@@ -111,6 +111,8 @@ extension _OrchestratorBoards on WorkspaceBridge {
           sessionId: id,
           title: member.name,
           kernel: SessionTools.kernelNamed(workspace, member.agent),
+          model: member.model,
+          effort: member.effort,
           cwd: member.worktreePath ?? runtime.cwd,
           parentSessionId:
               runtime.sessionId ?? WorkspaceBridge.idOf(coordinator),

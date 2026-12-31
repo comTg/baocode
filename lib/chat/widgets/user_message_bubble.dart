@@ -1374,9 +1374,18 @@ class _MessageShape extends OutlinedBorder {
     ];
     final path = Path()
       ..moveTo(left + r, top)
-      ..lineTo(body - r, top)
-      ..arcToPoint(Offset(body, top + r), radius: Radius.circular(r))
-      ..lineTo(body, bottom - 16);
+      ..lineTo(body - r, top);
+    addOpticalQuarterArc(
+      path,
+      body - r,
+      top + r,
+      r,
+      r,
+      -math.pi * 0.5,
+      body,
+      top + r,
+    );
+    path.lineTo(body, bottom - 16);
     for (var i = 0; i < corner.length; i += 3) {
       path.cubicTo(
         corner[i].dx,
@@ -1387,12 +1396,20 @@ class _MessageShape extends OutlinedBorder {
         corner[i + 2].dy,
       );
     }
-    return path
-      ..lineTo(left + r, bottom)
-      ..arcToPoint(Offset(left, bottom - r), radius: Radius.circular(r))
-      ..lineTo(left, top + r)
-      ..arcToPoint(Offset(left + r, top), radius: Radius.circular(r))
-      ..close();
+    path.lineTo(left + r, bottom);
+    addOpticalQuarterArc(
+      path,
+      left + r,
+      bottom - r,
+      r,
+      r,
+      math.pi * 0.5,
+      left,
+      bottom - r,
+    );
+    path.lineTo(left, top + r);
+    addOpticalQuarterArc(path, left + r, top + r, r, r, math.pi, left + r, top);
+    return path..close();
   }
 
   @override
@@ -1748,8 +1765,10 @@ class _RenderEditMorph extends RenderProxyBox {
     markNeedsPaint();
   }
 
-  final _clip = LayerHandle<ClipPathLayer>();
+  final _clip = LayerHandle<ClipRRectLayer>();
   final _opacity = LayerHandle<OpacityLayer>();
+  final Paint _fillPaint = Paint();
+  final Paint _borderPaint = Paint()..style = PaintingStyle.stroke;
 
   @override
   bool get alwaysNeedsCompositing => child != null && _progress < 1;
@@ -1771,50 +1790,96 @@ class _RenderEditMorph extends RenderProxyBox {
     final radius =
         _from.radius + (UserMessageEditMorph.radius - _from.radius) * t;
     final tail = _from.tail * (1 - t);
-    Path outline(Rect rect) =>
-        _MessageShape._path(rect, tail: tail, radius: radius);
+    final hasTail = tail > 0.001;
 
     // From a frame as wide as this, the editor's text is where the
     // message's was: it shows from the start. From a narrower one (a bubble)
     // it is not; it comes in over the first part of the way.
     final moves =
         from.left.abs() > 0.5 || (from.right - size.width).abs() > 0.5;
-    final alpha = moves
+    final rawAlpha = moves
         ? (Curves.easeOut.transform(math.min(1, t * 1.5)) * 255).round()
         : 255;
-    context.canvas.drawPath(
-      outline(rect).shift(offset),
-      Paint()
-        ..color = _closing
-            ? _fill.withValues(alpha: _fill.a * alpha / 255)
-            : _fill,
+
+    _fillPaint.color = _closing
+        ? _fill.withValues(alpha: _fill.a * rawAlpha / 255)
+        : _fill;
+    if (hasTail) {
+      context.canvas.drawPath(
+        _MessageShape._path(rect, tail: tail, radius: radius).shift(offset),
+        _fillPaint,
+      );
+    } else {
+      context.canvas.drawRRect(
+        RRect.fromRectAndRadius(rect.shift(offset), Radius.circular(radius)),
+        _fillPaint,
+      );
+    }
+
+    // On the opening frame before reveal starts (t == 0, rawAlpha == 0), paint
+    // at alpha 1/255 (visually invisible) so the engine rasterizes the
+    // composited editor layer and compiles its pipeline before the 220ms
+    // animation clock starts. On closing at alpha 0, skip painting the child.
+    final paintAlpha = !_closing && rawAlpha == 0 ? 1 : rawAlpha;
+    final bodyRight = math.max(
+      rect.left,
+      rect.right - _MessageShape.tailWidth * tail,
     );
-    _clip.layer = context.pushClipPath(
-      needsCompositing,
-      offset,
-      rect,
-      outline(rect),
-      (context, offset) {
-        if (alpha == 255) {
-          _opacity.layer = null;
-          super.paint(context, offset);
-          return;
-        }
-        _opacity.layer = context.pushOpacity(
-          offset,
-          alpha,
-          super.paint,
-          oldLayer: _opacity.layer,
-        );
-      },
-      oldLayer: _clip.layer,
-    );
-    context.canvas.drawPath(
-      outline(rect.deflate(0.5)).shift(offset),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..color = Color.lerp(_fromBorder, _border, t)!,
-    );
+    final bodyRect = Rect.fromLTRB(rect.left, rect.top, bodyRight, rect.bottom);
+
+    // Clip the editor to the bubble's analytic rounded-rect body rather than
+    // the tailed cubic-bezier path: the editor never paints inside the 7px
+    // tail, and ClipRRect stays on Skia/Metal's analytic hardware path without
+    // triggering first-frame custom ClipPath mask/stencil PSO compilation.
+    if (paintAlpha > 0 && bodyRect.width > 0 && bodyRect.height > 0) {
+      final clipRRect = RRect.fromRectAndRadius(
+        bodyRect,
+        Radius.circular(radius),
+      );
+      _clip.layer = context.pushClipRRect(
+        needsCompositing,
+        offset,
+        bodyRect,
+        clipRRect,
+        (context, offset) {
+          if (paintAlpha == 255) {
+            _opacity.layer = null;
+            super.paint(context, offset);
+            return;
+          }
+          _opacity.layer = context.pushOpacity(
+            offset,
+            paintAlpha,
+            super.paint,
+            oldLayer: _opacity.layer,
+          );
+        },
+        oldLayer: _clip.layer,
+      );
+    } else {
+      _clip.layer = null;
+      _opacity.layer = null;
+    }
+
+    _borderPaint.color = Color.lerp(_fromBorder, _border, t)!;
+    if (hasTail) {
+      context.canvas.drawPath(
+        _MessageShape._path(
+          rect.deflate(0.5),
+          tail: tail,
+          radius: radius,
+        ).shift(offset),
+        _borderPaint,
+      );
+    } else {
+      context.canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          rect.deflate(0.5).shift(offset),
+          Radius.circular(math.max(0, radius - 0.5)),
+        ),
+        _borderPaint,
+      );
+    }
   }
 
   @override

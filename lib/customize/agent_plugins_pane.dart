@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart'
     show
         Colors,
@@ -23,6 +24,7 @@ import '../chat/floating/floating_registry.dart';
 import '../chat/panels/limit_reset_panel.dart' show resetTime;
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
+import '../forge/forge_accounts.dart';
 import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_input.dart';
@@ -64,7 +66,55 @@ import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
 import '../workspace/workspace_page_header.dart' show WorkspaceWidthBuilder;
 import 'customizations.dart';
+import 'plugin_comments_section.dart';
 import 'plugin_model_proxy_ui.dart';
+import 'plugin_readme_section.dart';
+
+const _communityPluginsSubmitUrl =
+    'https://github.com/baocode-dev/baocode/tree/main/site/community-plugins';
+
+String? _currentOperatingSystem() => switch (defaultTargetPlatform) {
+  TargetPlatform.macOS => 'macos',
+  TargetPlatform.windows => 'windows',
+  TargetPlatform.linux => 'linux',
+  _ => null,
+};
+
+bool _isOfficialCatalogId(KernelPluginManager manager, String id) =>
+    manager.catalog.any((entry) => entry.id == id);
+
+CatalogEntry? _findCatalogEntry(KernelPluginManager manager, String id) {
+  for (final entry in manager.catalog) {
+    if (entry.id == id) return entry;
+  }
+  for (final entry in manager.communityCatalog) {
+    if (entry.id == id) return entry;
+  }
+  return null;
+}
+
+CatalogEntry? _communityEntryForInstalled(
+  KernelPluginManager manager,
+  InstalledPluginRecord record,
+) {
+  if (record.isLinked || record.source.startsWith('bundled:')) return null;
+  if (_isOfficialCatalogId(manager, record.id)) return null;
+  for (final entry in manager.communityCatalog) {
+    if (entry.id == record.id &&
+        PluginUpdateInfo.isSameGitHubPackage(record.source, entry.source)) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+String _formatUpdateTarget(PluginUpdateInfo update) {
+  final version = _formatVersion(update.latestVersion);
+  if (version != null) return version;
+  final ref = update.latestRef?.trim() ?? '';
+  if (ref.isEmpty) return '';
+  return ref.length > 7 ? ref.substring(0, 7) : ref;
+}
 
 /// Responsive grid delegate used across plugins and Claude Code extensions.
 SliverGridDelegateWithMaxCrossAxisExtent pluginGridDelegate() =>
@@ -79,10 +129,7 @@ SliverGridDelegateWithMaxCrossAxisExtent pluginGridDelegate() =>
 enum PluginFilterTab { all, enabled, available }
 
 /// Builds the pinned browse header rendered above the plugins grid.
-typedef PluginBrowseHeaderBuilder = Widget Function(
-  BuildContext context, {
-  required bool scrolled,
-});
+typedef PluginBrowseHeaderBuilder = Widget Function(BuildContext context);
 
 /// Builds a grid card for an existing Claude Code extension inside
 /// [AgentPluginsPane].
@@ -124,6 +171,8 @@ class AgentPluginsPane extends StatefulWidget {
     this.pickFile,
     this.pickDirectory,
     this.openUrl,
+    this.commentsService,
+    this.forgeAccounts,
   });
 
   /// Active plugin manager; defaults to [KernelPluginManager.current] when
@@ -183,6 +232,13 @@ class AgentPluginsPane extends StatefulWidget {
   /// External URL launcher override for tests.
   final Future<void> Function(String url)? openUrl;
 
+  /// Optional GitHub comments service override (primarily for tests).
+  final PluginCommentsService? commentsService;
+
+  /// Optional [ForgeAccounts] override for the comments section (defaults to
+  /// [ForgeAccounts.current]).
+  final ForgeAccounts? forgeAccounts;
+
   static Future<String?> _defaultPickFile() async {
     final paths = await WindowControls.pickOpenFiles(multiple: false);
     return paths.isEmpty ? null : paths.single;
@@ -234,7 +290,6 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
   KernelPluginManager? _attachedManager;
   bool _wasInitialized = false;
   bool _installModalOpen = false;
-  bool _browseScrolled = false;
   _PluginSelection? _selection;
   String? _pendingPluginId;
 
@@ -259,7 +314,6 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
   @override
   void initState() {
     super.initState();
-    _browseScroll.addListener(_onBrowseScroll);
     KernelPluginManager.currentChanges.addListener(_onCurrentManagerChanged);
     _syncManager();
     if (widget.selectedPluginId case final id? when id.isNotEmpty) {
@@ -297,19 +351,10 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
   @override
   void dispose() {
     _toastTimer?.cancel();
-    _browseScroll
-      ..removeListener(_onBrowseScroll)
-      ..dispose();
+    _browseScroll.dispose();
     KernelPluginManager.currentChanges.removeListener(_onCurrentManagerChanged);
     _attachedManager?.removeListener(_onManagerChanged);
     super.dispose();
-  }
-
-  void _onBrowseScroll() {
-    final next = _browseScroll.hasClients && _browseScroll.offset > 8;
-    if (next != _browseScrolled && mounted) {
-      setState(() => _browseScrolled = next);
-    }
   }
 
   void _onCurrentManagerChanged() {
@@ -338,6 +383,11 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     next.addListener(_onManagerChanged);
     _wasInitialized = next.initialized;
     _syncPinnedEnabled();
+    unawaited(
+      next.refreshCommunityCatalog().catchError((Object error) {
+        debugPrint('Community plugin catalog refresh failed: $error');
+      }),
+    );
     if (next.initialized ||
         next.installed.isNotEmpty ||
         next.catalog.isNotEmpty) {
@@ -387,10 +437,18 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     }
     switch (_selection) {
       case _CatalogSelection(:final id):
-        if (manager.installed.any((record) => record.id == id)) {
-          _selection = _InstalledSelection(id);
-          changed = true;
-        } else if (!manager.catalog.any((entry) => entry.id == id)) {
+        final installedRecord = manager.installed
+            .where((record) => record.id == id)
+            .firstOrNull;
+        final catalogEntry = _findCatalogEntry(manager, id);
+        if (installedRecord != null) {
+          final isCommunityEntry = catalogEntry?.isCommunity ?? false;
+          if (!isCommunityEntry ||
+              _communityEntryForInstalled(manager, installedRecord) != null) {
+            _selection = _InstalledSelection(id);
+            changed = true;
+          }
+        } else if (catalogEntry == null) {
           _selection = null;
           changed = true;
         }
@@ -413,7 +471,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     if (manager.installed.any((record) => record.id == id)) {
       return _InstalledSelection(id);
     }
-    if (manager.catalog.any((entry) => entry.id == id)) {
+    if (_findCatalogEntry(manager, id) != null) {
       return _CatalogSelection(id);
     }
     return null;
@@ -510,7 +568,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     final l10n = context.l10n;
     final PluginSource source;
     try {
-      source = entry.bundled
+      source = entry.bundled && !entry.isCommunity
           ? BundledPluginSource(entry.id)
           : PluginSource.parse(entry.source);
     } on FormatException catch (error) {
@@ -520,7 +578,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
       }
       return;
     }
-    if (!source.isOfficial) {
+    if (entry.isCommunity || !source.isOfficial) {
       await openInstallModal(initialSource: entry.source);
       return;
     }
@@ -631,7 +689,10 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     final query = widget.query.trim().toLowerCase();
     final searching = query.isNotEmpty;
     final installedAll = manager?.installed ?? const <InstalledPluginRecord>[];
-    final installedIds = {for (final record in installedAll) record.id};
+    final installedById = {
+      for (final record in installedAll) record.id: record,
+    };
+    final installedIds = installedById.keys.toSet();
     final installed = [
       for (final record in installedAll)
         if (!searching ||
@@ -669,11 +730,27 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
             (entry.cli?.binary ?? '').toLowerCase().contains(query))
           entry,
     ];
+    final currentOs = _currentOperatingSystem();
+    final communityAllMatching = [
+      for (final entry in manager?.communityCatalog ?? const <CatalogEntry>[])
+        if ((currentOs == null || entry.supportsPlatform(currentOs)) &&
+            (!searching ||
+                entry.id.toLowerCase().contains(query) ||
+                entry.label.toLowerCase().contains(query) ||
+                entry.labelFor(locale).toLowerCase().contains(query) ||
+                entry.description.toLowerCase().contains(query) ||
+                entry.descriptionFor(locale).toLowerCase().contains(query) ||
+                (entry.author ?? '').toLowerCase().contains(query) ||
+                (entry.repository ?? '').toLowerCase().contains(query) ||
+                entry.tags.any((tag) => tag.toLowerCase().contains(query))))
+          entry,
+    ];
+    final communityUninstalledMatching = [
+      for (final entry in communityAllMatching)
+        if (!installedById.containsKey(entry.id)) entry,
+    ];
 
-    final header = widget.browseHeaderBuilder?.call(
-      context,
-      scrolled: _browseScrolled,
-    );
+    final header = widget.browseHeaderBuilder?.call(context);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -690,6 +767,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                 required int count,
                 required List<Widget> cards,
                 Widget? empty,
+                Widget? headingTrailing,
               }) {
                 final topGap = firstSection
                     ? (header == null ? 16.0 : 8.0)
@@ -699,7 +777,11 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(side + 4, topGap, side, 10),
                     sliver: SliverToBoxAdapter(
-                      child: PluginSectionHeading(title: title, count: count),
+                      child: PluginSectionHeading(
+                        title: title,
+                        count: count,
+                        trailing: headingTrailing,
+                      ),
                     ),
                   ),
                 );
@@ -726,9 +808,19 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
               Widget installedCard(InstalledPluginRecord record) {
                 final label = record.manifest.labelFor(locale);
                 final description = record.manifest.descriptionFor(locale);
+                final busyState = manager!.pluginBusyOf(record.id);
                 final busy =
-                    manager!.isTogglingPlugin(record.id) ||
-                    manager.pluginBusyOf(record.id) != null;
+                    manager.isTogglingPlugin(record.id) || busyState != null;
+                final update = manager.availableUpdates[record.id];
+                final updating = busyState?.kind == PluginBusyKind.updating;
+                final switchControl = IdeSwitch(
+                  value: record.enabled,
+                  enabled: !busy,
+                  height: 18,
+                  semanticLabel: l10n.pluginsToggleSemantic(label),
+                  onChanged: (enabled) =>
+                      unawaited(_toggleEnabled(manager, record.id, enabled)),
+                );
                 return PluginGridCard(
                   key: ValueKey('installed-row:${record.id}'),
                   title: label,
@@ -738,39 +830,117 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                     packageDir: manager.installDirOf(record.id),
                   ),
                   onTap: () => _select(_InstalledSelection(record.id)),
-                  trailing: IdeSwitch(
-                    value: record.enabled,
-                    enabled: !busy,
-                    height: 18,
-                    semanticLabel: l10n.pluginsToggleSemantic(label),
-                    onChanged: (enabled) =>
-                        unawaited(_toggleEnabled(manager, record.id, enabled)),
-                  ),
+                  trailing: update == null
+                      ? switchControl
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IdeActionButton(
+                              icon: Codicons.arrowUp,
+                              tooltip: l10n.pluginsUpdateAvailableTooltip(
+                                _formatUpdateTarget(update),
+                              ),
+                              color: AppColors.accent,
+                              spinning: updating,
+                              onPressed: busy
+                                  ? null
+                                  : () => unawaited(
+                                      manager.startPluginUpdate(record.id).then(
+                                        (updated) {
+                                          if (!mounted ||
+                                              updated != null ||
+                                              _selection != null) {
+                                            return;
+                                          }
+                                          final err = manager.pluginErrorOf(
+                                            record.id,
+                                          );
+                                          if (err != null) {
+                                            _showToast(_formatError(l10n, err));
+                                          }
+                                        },
+                                      ),
+                                    ),
+                            ),
+                            const SizedBox(width: 6),
+                            switchControl,
+                          ],
+                        ),
                 );
               }
+
+              Widget submitPluginLink() => HoverBuilder(
+                cursor: SystemMouseCursors.click,
+                builder: (context, hovered) => GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => unawaited(_openUrl(_communityPluginsSubmitUrl)),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        l10n.pluginsSubmitPlugin,
+                        style: SettingsText.description.copyWith(
+                          color: hovered
+                              ? SettingsColors.textPrimary
+                              : SettingsColors.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(width: 3),
+                      Icon(
+                        Codicons.linkExternal,
+                        size: 11.5,
+                        color: hovered
+                            ? SettingsColors.textPrimary
+                            : SettingsColors.textSecondary,
+                      ),
+                    ],
+                  ),
+                ),
+              );
 
               Widget catalogCard(CatalogEntry entry) {
                 final label = entry.labelFor(locale);
                 final description = entry.descriptionFor(locale);
+                final installedRecord = installedById[entry.id];
                 final installing = manager?.catalogInstallOf(entry.id);
                 return PluginGridCard(
                   key: ValueKey('catalog-row:${entry.id}'),
                   title: label,
                   description: description,
                   iconBuilder: manager?.catalogIconOf(entry),
-                  onTap: () => _select(_CatalogSelection(entry.id)),
-                  trailing: _CatalogAddControl(
-                    label: label,
-                    installingStage: installing == null
-                        ? null
-                        : _localizeStage(
-                            l10n,
-                            installing.stage,
-                            fallback: l10n.pluginsInstalling,
-                          ),
-                    onInstall: () =>
-                        unawaited(_installCatalogEntry(manager!, entry)),
-                  ),
+                  onTap: () {
+                    if (installedRecord != null &&
+                        entry.isCommunity &&
+                        _communityEntryForInstalled(
+                              manager!,
+                              installedRecord,
+                            ) !=
+                            null) {
+                      _select(_InstalledSelection(entry.id));
+                    } else {
+                      _select(_CatalogSelection(entry.id));
+                    }
+                  },
+                  trailing: installedRecord == null
+                      ? _CatalogAddControl(
+                          label: label,
+                          installingStage: installing == null
+                              ? null
+                              : _localizeStage(
+                                  l10n,
+                                  installing.stage,
+                                  fallback: l10n.pluginsInstalling,
+                                ),
+                          onInstall: () =>
+                              unawaited(_installCatalogEntry(manager!, entry)),
+                        )
+                      : Icon(
+                          Codicons.chevronRight,
+                          size: 14,
+                          color: SettingsColors.textTertiary,
+                        ),
+                  absorbTrailingTap: installedRecord == null,
                 );
               }
 
@@ -826,7 +996,8 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                 final hasHit =
                     installed.isNotEmpty ||
                     extensions.isNotEmpty ||
-                    available.isNotEmpty;
+                    available.isNotEmpty ||
+                    communityAllMatching.isNotEmpty;
                 if (!hasHit) {
                   slivers.add(
                     SliverFillRemaining(
@@ -862,6 +1033,16 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                       cards: [for (final e in available) catalogCard(e)],
                     );
                   }
+                  if (communityAllMatching.isNotEmpty) {
+                    addSection(
+                      title: l10n.pluginsSectionCommunity,
+                      count: communityAllMatching.length,
+                      headingTrailing: submitPluginLink(),
+                      cards: [
+                        for (final e in communityAllMatching) catalogCard(e),
+                      ],
+                    );
+                  }
                 }
               } else {
                 switch (widget.filter) {
@@ -870,6 +1051,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                         manager.initialized &&
                         installedAll.isEmpty &&
                         available.isEmpty &&
+                        communityAllMatching.isEmpty &&
                         extensions.isEmpty;
                     if (completelyEmpty) {
                       slivers.add(
@@ -944,6 +1126,17 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                           ),
                         );
                       }
+                      if (communityAllMatching.isNotEmpty) {
+                        addSection(
+                          title: l10n.pluginsSectionCommunity,
+                          count: communityAllMatching.length,
+                          headingTrailing: submitPluginLink(),
+                          cards: [
+                            for (final e in communityAllMatching)
+                              catalogCard(e),
+                          ],
+                        );
+                      }
                     }
                   case PluginFilterTab.enabled:
                     final enabled = [
@@ -982,7 +1175,12 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                       }
                     }
                   case PluginFilterTab.available:
-                    if (available.isEmpty) {
+                    final showCommunityLoading =
+                        manager.communityCatalogLoading &&
+                        communityUninstalledMatching.isEmpty;
+                    if (available.isEmpty &&
+                        communityUninstalledMatching.isEmpty &&
+                        !showCommunityLoading) {
                       slivers.add(
                         SliverFillRemaining(
                           hasScrollBody: false,
@@ -994,11 +1192,43 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                         ),
                       );
                     } else {
-                      addSection(
-                        title: l10n.pluginsSectionAvailable,
-                        count: available.length,
-                        cards: [for (final e in available) catalogCard(e)],
-                      );
+                      if (available.isNotEmpty ||
+                          (!manager.initialized &&
+                              communityUninstalledMatching.isEmpty)) {
+                        addSection(
+                          title: l10n.pluginsSectionAvailable,
+                          count: available.length,
+                          cards: [for (final e in available) catalogCard(e)],
+                          empty: !manager.initialized
+                              ? Text(
+                                  l10n.pluginsCatalogLoading,
+                                  style: SettingsText.description.copyWith(
+                                    color: SettingsColors.textTertiary,
+                                  ),
+                                )
+                              : null,
+                        );
+                      }
+                      if (communityUninstalledMatching.isNotEmpty ||
+                          showCommunityLoading) {
+                        addSection(
+                          title: l10n.pluginsSectionCommunity,
+                          count: communityUninstalledMatching.length,
+                          headingTrailing: submitPluginLink(),
+                          cards: [
+                            for (final e in communityUninstalledMatching)
+                              catalogCard(e),
+                          ],
+                          empty: showCommunityLoading
+                              ? Text(
+                                  l10n.pluginsCommunityLoading,
+                                  style: SettingsText.description.copyWith(
+                                    color: SettingsColors.textTertiary,
+                                  ),
+                                )
+                              : null,
+                        );
+                      }
                     }
                 }
               }
@@ -1089,10 +1319,12 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
             .where((item) => item.id == id)
             .firstOrNull;
         if (record == null) return null;
+        final communityEntry = _communityEntryForInstalled(manager, record);
         return _InstalledPluginDetail(
           key: ValueKey('installed-detail:$id'),
           manager: manager,
           record: record,
+          communityEntry: communityEntry,
           cliProbe: manager.cliProbes[id],
           onBack: () => _select(null),
           onToggleEnabled: (enabled) =>
@@ -1102,14 +1334,15 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
           pickDirectory: _pickDirectory,
           pickFile: _pickFile,
           openUrl: _openUrl,
+          commentsService: widget.commentsService,
+          forgeAccounts: widget.forgeAccounts,
         );
       case _CatalogSelection(:final id):
         if (manager == null) return null;
-        final entry = manager.catalog
-            .where((item) => item.id == id)
-            .firstOrNull;
+        final entry = _findCatalogEntry(manager, id);
         if (entry == null) return null;
         final catalogErr = manager.catalogInstallErrorOf(id);
+        final locale = _localeTag(context);
         return _CatalogPluginDetail(
           key: ValueKey('catalog-detail:$id'),
           entry: entry,
@@ -1119,9 +1352,14 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
           error: catalogErr == null
               ? null
               : _formatError(context.l10n, catalogErr),
+          loadReadme: entry.isCommunity
+              ? () => manager.loadPluginReadme(entry, locale)
+              : null,
           onBack: () => _select(null),
           onInstall: () => unawaited(_installCatalogEntry(manager, entry)),
           openUrl: _openUrl,
+          commentsService: widget.commentsService,
+          forgeAccounts: widget.forgeAccounts,
         );
       case _ExtensionSelection(:final identity):
         final item = widget.extensions
@@ -1162,31 +1400,42 @@ class PluginSectionHeading extends StatelessWidget {
   final Widget? trailing;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Flexible(
-        child: Text(
-          title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: SettingsText.heading,
+  Widget build(BuildContext context) {
+    final titleGroup = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: SettingsText.heading,
+          ),
         ),
-      ),
-      const SizedBox(width: 6),
-      Text(
-        '$count',
-        style: SettingsText.description.copyWith(
-          color: SettingsColors.textQuaternary,
-          fontFeatures: const [FontFeature.tabularFigures()],
+        const SizedBox(width: 6),
+        Text(
+          '$count',
+          style: SettingsText.description.copyWith(
+            color: SettingsColors.textQuaternary,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
-      ),
-      if (trailing case final trailing?) ...[
-        const Spacer(),
-        const SizedBox(width: 8),
-        trailing,
       ],
-    ],
-  );
+    );
+    if (trailing == null) return titleGroup;
+    return Row(
+      children: [
+        Expanded(
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: titleGroup,
+          ),
+        ),
+        const SizedBox(width: 8),
+        trailing!,
+      ],
+    );
+  }
 }
 
 /// Bare plugin icon without any background box or border.
@@ -1230,6 +1479,7 @@ class PluginGridCard extends StatefulWidget {
     this.iconBuilder,
     this.fallbackIcon = Codicons.package,
     this.trailing,
+    this.absorbTrailingTap = true,
     required this.onTap,
   });
 
@@ -1240,6 +1490,11 @@ class PluginGridCard extends StatefulWidget {
   final Widget Function(double size, Color color)? iconBuilder;
   final IconData fallbackIcon;
   final Widget? trailing;
+
+  /// When true, absorbs taps on [trailing] so interactive controls (switches,
+  /// '+' install buttons) never trigger [onTap]. Set false for passive
+  /// affordances such as a chevron.
+  final bool absorbTrailingTap;
   final VoidCallback onTap;
 
   @override
@@ -1339,13 +1594,16 @@ class _PluginGridCardState extends State<PluginGridCard> {
                 ),
                 if (widget.trailing case final trailing?) ...[
                   const SizedBox(width: 10),
-                  // Absorb tap gestures so toggling a switch or clicking '+'
-                  // never opens the detail view underneath.
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {},
-                    child: trailing,
-                  ),
+                  if (widget.absorbTrailingTap)
+                    // Absorb tap gestures so toggling a switch or clicking '+'
+                    // never opens the detail view underneath.
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {},
+                      child: trailing,
+                    )
+                  else
+                    trailing,
                 ],
               ],
             ),
@@ -1703,7 +1961,6 @@ class PluginDetailFrame extends StatefulWidget {
     this.body,
     this.backLabel,
     this.showMiniIcon = true,
-    this.scrolled = false,
     this.showMini = false,
     this.iconBuilder,
     this.fallbackIcon = Codicons.package,
@@ -1716,8 +1973,7 @@ class PluginDetailFrame extends StatefulWidget {
   final String? backLabel;
   final bool showMiniIcon;
 
-  /// External scroll state when [body] owns its own scrollable widget.
-  final bool scrolled;
+  /// External mini-title state when [body] owns its own scrollable widget.
   final bool showMini;
 
   final Widget Function(double size, Color color)? iconBuilder;
@@ -1741,7 +1997,6 @@ class PluginDetailFrame extends StatefulWidget {
 
 class _PluginDetailFrameState extends State<PluginDetailFrame> {
   final _scroll = SmoothScrollController();
-  bool _scrolled = false;
   bool _showMini = false;
 
   @override
@@ -1762,14 +2017,9 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
 
   void _onScroll() {
     if (!_scroll.hasClients) return;
-    final y = _scroll.offset;
-    final scrolled = y > 8;
-    final showMini = y > 76;
-    if ((scrolled != _scrolled || showMini != _showMini) && mounted) {
-      setState(() {
-        _scrolled = scrolled;
-        _showMini = showMini;
-      });
+    final showMini = _scroll.offset > 76;
+    if (showMini != _showMini && mounted) {
+      setState(() => _showMini = showMini);
     }
   }
 
@@ -1792,133 +2042,124 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
     final l10n = context.l10n;
     return WorkspaceWidthBuilder(
       builder: (context, side, _) {
-        final isScrolled = widget.body != null ? widget.scrolled : _scrolled;
         final isShowMini = widget.body != null ? widget.showMini : _showMini;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 140),
+            SizedBox(
               height: 52,
-              padding: EdgeInsets.symmetric(horizontal: side),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: isScrolled
-                        ? SettingsColors.divider
-                        : Colors.transparent,
-                  ),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Transform.translate(
-                    offset: const Offset(-6, 0),
-                    child: Semantics(
-                      container: true,
-                      button: true,
-                      label: l10n.customizeBack,
-                      excludeSemantics: true,
-                      child: HoverBuilder(
-                        cursor: SystemMouseCursors.click,
-                        builder: (context, hovered) => GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: widget.onBack,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 120),
-                            height: 28,
-                            padding: const EdgeInsets.fromLTRB(4, 0, 10, 0),
-                            decoration: BoxDecoration(
-                              color: hovered
-                                  ? SettingsColors.hover
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Codicons.chevronLeft,
-                                  size: 15,
-                                  color: hovered
-                                      ? SettingsColors.textPrimary
-                                      : SettingsColors.textSecondary,
-                                ),
-                                const SizedBox(width: 3),
-                                Text(
-                                  widget.backLabel ?? l10n.sidebarPlugins,
-                                  style: SettingsText.label.copyWith(
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: side),
+                child: Row(
+                  children: [
+                    Transform.translate(
+                      offset: const Offset(-6, 0),
+                      child: Semantics(
+                        container: true,
+                        button: true,
+                        label: l10n.customizeBack,
+                        excludeSemantics: true,
+                        child: HoverBuilder(
+                          cursor: SystemMouseCursors.click,
+                          builder: (context, hovered) => GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: widget.onBack,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 120),
+                              height: 28,
+                              padding: const EdgeInsets.fromLTRB(4, 0, 10, 0),
+                              decoration: BoxDecoration(
+                                color: hovered
+                                    ? SettingsColors.hover
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Codicons.chevronLeft,
+                                    size: 15,
                                     color: hovered
                                         ? SettingsColors.textPrimary
                                         : SettingsColors.textSecondary,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    widget.backLabel ?? l10n.sidebarPlugins,
+                                    style: SettingsText.label.copyWith(
+                                      color: hovered
+                                          ? SettingsColors.textPrimary
+                                          : SettingsColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  if (widget.trailing == null || isShowMini)
-                    Expanded(
-                      child: Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 140),
-                          child: isShowMini
-                              ? Row(
-                                  key: const ValueKey('detail-mini-title'),
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (widget.showMiniIcon) ...[
-                                      PluginBareIcon(
-                                        builder: widget.iconBuilder,
-                                        size: 18,
-                                        fallbackIcon: widget.fallbackIcon,
-                                        fallbackSize: 14,
-                                      ),
-                                      const SizedBox(width: 8),
-                                    ],
-                                    Flexible(
-                                      child: Text(
-                                        widget.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: SettingsText.label.copyWith(
-                                          fontWeight: FontWeight.w500,
+                    const SizedBox(width: 6),
+                    if (widget.trailing == null || isShowMini)
+                      Expanded(
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 140),
+                            child: isShowMini
+                                ? Row(
+                                    key: const ValueKey('detail-mini-title'),
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (widget.showMiniIcon) ...[
+                                        PluginBareIcon(
+                                          builder: widget.iconBuilder,
+                                          size: 18,
+                                          fallbackIcon: widget.fallbackIcon,
+                                          fallbackSize: 14,
+                                        ),
+                                        const SizedBox(width: 8),
+                                      ],
+                                      Flexible(
+                                        child: Text(
+                                          widget.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: SettingsText.label.copyWith(
+                                            fontWeight: FontWeight.w500,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  ],
-                                )
-                              : const SizedBox.shrink(),
+                                    ],
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
                         ),
                       ),
-                    ),
-                  if (widget.trailing case final trailing?)
-                    Expanded(
-                      flex: isShowMini ? 2 : 1,
-                      child: Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: trailing,
+                    if (widget.trailing case final trailing?)
+                      Expanded(
+                        flex: isShowMini ? 2 : 1,
+                        child: Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: trailing,
+                          ),
                         ),
+                      )
+                    else if (widget.miniTrailing case final trailing?)
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 140),
+                        child: isShowMini
+                            ? KeyedSubtree(
+                                key: const ValueKey('detail-mini-trailing'),
+                                child: trailing,
+                              )
+                            : const SizedBox.shrink(),
                       ),
-                    )
-                  else if (widget.miniTrailing case final trailing?)
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 140),
-                      child: isShowMini
-                          ? KeyedSubtree(
-                              key: const ValueKey('detail-mini-trailing'),
-                              child: trailing,
-                            )
-                          : const SizedBox.shrink(),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
             Expanded(
@@ -2079,6 +2320,7 @@ class _InstalledPluginDetail extends StatefulWidget {
     super.key,
     required this.manager,
     required this.record,
+    this.communityEntry,
     required this.cliProbe,
     required this.onBack,
     required this.onToggleEnabled,
@@ -2086,10 +2328,13 @@ class _InstalledPluginDetail extends StatefulWidget {
     required this.pickDirectory,
     required this.pickFile,
     required this.openUrl,
+    this.commentsService,
+    this.forgeAccounts,
   });
 
   final KernelPluginManager manager;
   final InstalledPluginRecord record;
+  final CatalogEntry? communityEntry;
   final PluginCliProbe? cliProbe;
   final VoidCallback onBack;
   final Future<void> Function(bool enabled) onToggleEnabled;
@@ -2097,6 +2342,8 @@ class _InstalledPluginDetail extends StatefulWidget {
   final Future<String?> Function() pickDirectory;
   final Future<String?> Function() pickFile;
   final Future<void> Function(String url) openUrl;
+  final PluginCommentsService? commentsService;
+  final ForgeAccounts? forgeAccounts;
 
   @override
   State<_InstalledPluginDetail> createState() => _InstalledPluginDetailState();
@@ -2953,6 +3200,16 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
           ),
           const SizedBox(height: 16),
         ],
+        if (manager.availableUpdates[record.id] case final update?
+            when busyState?.kind != PluginBusyKind.updating) ...[
+          _PluginUpdateBanner(
+            update: update,
+            fallbackCurrentVersion: record.version,
+            disabled: busy,
+            onUpdate: () => unawaited(_update()),
+          ),
+          const SizedBox(height: 16),
+        ],
         if (displayError case final error?) ...[
           _Banner(
             message: error,
@@ -2972,8 +3229,31 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
           if (i > 0) const SizedBox(height: 20),
           section,
         ],
+        PluginReadmeSection(
+          loadKey:
+              'installed:${record.id}:$locale:${record.resolvedRef ?? record.version}:${widget.communityEntry?.commit ?? ''}',
+          padding: EdgeInsets.only(top: sections.isEmpty ? 0 : 20),
+          loadReadme: () async {
+            final local = await manager.loadInstalledPluginReadme(record.id);
+            if (local != null && local.trim().isNotEmpty) return local;
+            if (widget.communityEntry case final entry?) {
+              return manager.loadPluginReadme(entry, locale);
+            }
+            return null;
+          },
+        ),
+        if (widget.communityEntry?.feedbackIssue case final feedbackIssue?) ...[
+          const SizedBox(height: 20),
+          PluginCommentsSection(
+            feedbackIssue: feedbackIssue,
+            pluginAuthor: widget.communityEntry?.author,
+            openUrl: widget.openUrl,
+            accounts: widget.forgeAccounts,
+            service: widget.commentsService,
+          ),
+        ],
         if (hasMoreInfo) ...[
-          SizedBox(height: sections.isEmpty ? 0 : 18),
+          const SizedBox(height: 18),
           _MoreInfoSection(
             open: _aboutOpen,
             onToggle: () => setState(() => _aboutOpen = !_aboutOpen),
@@ -3423,6 +3703,9 @@ class _CatalogPluginDetail extends StatelessWidget {
     required this.onBack,
     required this.onInstall,
     required this.openUrl,
+    this.loadReadme,
+    this.commentsService,
+    this.forgeAccounts,
   });
 
   final CatalogEntry entry;
@@ -3433,6 +3716,9 @@ class _CatalogPluginDetail extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback onInstall;
   final Future<void> Function(String url) openUrl;
+  final Future<String?> Function()? loadReadme;
+  final PluginCommentsService? commentsService;
+  final ForgeAccounts? forgeAccounts;
 
   @override
   Widget build(BuildContext context) {
@@ -3463,6 +3749,9 @@ class _CatalogPluginDetail extends StatelessWidget {
       onBack: onBack,
       onInstall: onInstall,
       openUrl: openUrl,
+      loadReadme: loadReadme,
+      commentsService: commentsService,
+      forgeAccounts: forgeAccounts,
     );
   }
 }
@@ -3483,6 +3772,9 @@ class _CatalogDetailStateful extends StatefulWidget {
     required this.onBack,
     required this.onInstall,
     required this.openUrl,
+    this.loadReadme,
+    this.commentsService,
+    this.forgeAccounts,
   });
 
   final CatalogEntry entry;
@@ -3499,6 +3791,9 @@ class _CatalogDetailStateful extends StatefulWidget {
   final VoidCallback onBack;
   final VoidCallback onInstall;
   final Future<void> Function(String url) openUrl;
+  final Future<String?> Function()? loadReadme;
+  final PluginCommentsService? commentsService;
+  final ForgeAccounts? forgeAccounts;
 
   @override
   State<_CatalogDetailStateful> createState() => _CatalogDetailStatefulState();
@@ -3541,6 +3836,10 @@ class _CatalogDetailStatefulState extends State<_CatalogDetailStateful> {
           iconBuilder: widget.iconBuilder,
           trailing: [installButton],
         ),
+        if (widget.entry.isCommunity) ...[
+          _CommunityMetaRow(entry: widget.entry, openUrl: widget.openUrl),
+          const SizedBox(height: 16),
+        ],
         if (active != null) ...[
           _TonalStrip(
             child: _BusyStatusLine(
@@ -3558,6 +3857,13 @@ class _CatalogDetailStatefulState extends State<_CatalogDetailStateful> {
           _Banner(message: err, tone: _BannerTone.error),
           const SizedBox(height: 16),
         ],
+        if (widget.loadReadme case final loadReadme?)
+          PluginReadmeSection(
+            loadKey:
+                'catalog:${widget.entry.id}:${_localeTag(context)}:${widget.entry.commit ?? ''}',
+            padding: const EdgeInsets.only(bottom: 20),
+            loadReadme: loadReadme,
+          ),
         if (widget.showCliSection)
           _CliSetupSection(
             cli: widget.cli,
@@ -3567,8 +3873,22 @@ class _CatalogDetailStatefulState extends State<_CatalogDetailStateful> {
             guideOpen: _cliGuideOpen,
             onToggleGuide: () => setState(() => _cliGuideOpen = !_cliGuideOpen),
           ),
+        if (widget.entry.feedbackIssue case final feedbackIssue?) ...[
+          SizedBox(height: widget.showCliSection ? 20 : 0),
+          PluginCommentsSection(
+            feedbackIssue: feedbackIssue,
+            pluginAuthor: widget.entry.author,
+            openUrl: widget.openUrl,
+            accounts: widget.forgeAccounts,
+            service: widget.commentsService,
+          ),
+        ],
         if (hasMoreInfo) ...[
-          SizedBox(height: widget.showCliSection ? 18 : 0),
+          SizedBox(
+            height: widget.showCliSection || widget.entry.feedbackIssue != null
+                ? 18
+                : 0,
+          ),
           _MoreInfoSection(
             open: _aboutOpen,
             onToggle: () => setState(() => _aboutOpen = !_aboutOpen),
@@ -3579,6 +3899,167 @@ class _CatalogDetailStatefulState extends State<_CatalogDetailStateful> {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _PluginUpdateBanner extends StatelessWidget {
+  const _PluginUpdateBanner({
+    required this.update,
+    required this.fallbackCurrentVersion,
+    required this.disabled,
+    required this.onUpdate,
+  });
+
+  final PluginUpdateInfo update;
+  final String fallbackCurrentVersion;
+  final bool disabled;
+  final VoidCallback onUpdate;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final current =
+        _formatVersion(update.currentVersion ?? fallbackCurrentVersion) ??
+        fallbackCurrentVersion;
+    final latest = _formatUpdateTarget(update);
+    return _TonalStrip(
+      child: Row(
+        children: [
+          Icon(Codicons.arrowUp, size: 14, color: AppColors.accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  l10n.pluginsUpdateBannerTitle,
+                  style: SettingsText.label.copyWith(
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                if (latest.isNotEmpty)
+                  Text(
+                    l10n.pluginsUpdateBannerVersion(current, latest),
+                    style: SettingsText.description.copyWith(
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          PluginPillButton(
+            label: l10n.pluginsUpdateNow,
+            icon: Codicons.arrowUp,
+            primary: true,
+            compact: true,
+            onTap: disabled ? null : onUpdate,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CommunityMetaRow extends StatelessWidget {
+  const _CommunityMetaRow({required this.entry, required this.openUrl});
+
+  final CatalogEntry entry;
+  final Future<void> Function(String url) openUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final items = <Widget>[];
+    final author = entry.author?.trim();
+    if (author != null && author.isNotEmpty) {
+      final authorUrl = entry.authorUrl;
+      final canOpen = authorUrl != null && _isHttpUrl(authorUrl);
+      items.add(
+        _MetaItem(
+          icon: Codicons.account,
+          label: '@$author',
+          onTap: canOpen ? () => unawaited(openUrl(authorUrl)) : null,
+        ),
+      );
+    }
+    final version = _formatVersion(entry.version);
+    if (version != null) {
+      items.add(_MetaItem(icon: Codicons.versions, label: version));
+    }
+    final repo = entry.repository;
+    if (repo != null && _isHttpUrl(repo)) {
+      items.add(
+        _MetaItem(
+          icon: Codicons.repo,
+          label: l10n.pluginsMetaSource,
+          trailingIcon: Codicons.linkExternal,
+          onTap: () => unawaited(openUrl(repo)),
+        ),
+      );
+    }
+    if (entry.platforms.isNotEmpty) {
+      items.add(
+        _MetaItem(
+          icon: Codicons.deviceDesktop,
+          label: entry.platforms.join(', '),
+        ),
+      );
+    }
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Wrap(spacing: 14, runSpacing: 6, children: items),
+    );
+  }
+}
+
+class _MetaItem extends StatelessWidget {
+  const _MetaItem({
+    required this.icon,
+    required this.label,
+    this.trailingIcon,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final IconData? trailingIcon;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final callback = onTap;
+    final row = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 12.5, color: SettingsColors.textTertiary),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: SettingsText.description.copyWith(
+            color: callback != null
+                ? SettingsColors.textSecondary
+                : SettingsColors.textTertiary,
+            fontSize: 12,
+          ),
+        ),
+        if (trailingIcon case final trailing?) ...[
+          const SizedBox(width: 3),
+          Icon(trailing, size: 11, color: SettingsColors.textTertiary),
+        ],
+      ],
+    );
+    if (callback == null) return row;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: callback,
+        child: row,
+      ),
     );
   }
 }

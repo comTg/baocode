@@ -43,6 +43,9 @@ class LinkedOrchestratorBoard extends ChangeNotifier
   OrchestratorSnapshot get snapshot => _snapshot;
 
   @override
+  String get boardKey => session;
+
+  @override
   int get structureRevision => _structureRevision;
 
   @override

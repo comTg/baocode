@@ -115,6 +115,7 @@ class ChatComposer extends StatefulWidget {
     this.hostFiles,
     this.voiceController,
     this.voiceHoldDuration = const Duration(milliseconds: 380),
+    this.suppressShadows = false,
   });
 
   final ChatSession session;
@@ -156,6 +157,11 @@ class ChatComposer extends StatefulWidget {
 
   /// Hold duration on Space before voice input activates.
   final Duration voiceHoldDuration;
+
+  /// Suppresses outer drop shadows while an outer clip transition (such as
+  /// [UserMessageEditMorph]) clips everything outside the composer's bounds,
+  /// avoiding wasted offscreen shadow-atlas baking during the morph animation.
+  final bool suppressShadows;
 
   @override
   State<ChatComposer> createState() => ChatComposerState();
@@ -250,19 +256,32 @@ class ChatComposerState extends State<ChatComposer>
   double? _measuredMenuMaxWidth;
   TextScaler? _measuredMenuScaler;
 
+  /// True on the first build of an inline edit composer before its post-frame
+  /// focus request runs, so frame 1 paints directly in the focused visual state
+  /// without baking idle shadows or triggering a second full rebuild on frame 2.
+  late bool _pendingInitialFocus = widget.onSubmit != null;
+
+  bool get _effectiveFocused => _focusNode.hasFocus || _pendingInitialFocus;
+
   Map<int, ImageAttachment> _initialPool() {
     if (widget.draft case final draft? when draft.saved) {
       return {for (final image in draft.images) ?image.number: image};
     }
+    if (widget.initialImages.isEmpty) return {};
     final pool = <int, ImageAttachment>{};
-    var next = widget.session.lastImageNumber + 1;
+    var hasUnnumbered = false;
+    var maxNumber = 0;
     for (final image in widget.initialImages) {
       if (image.number case final number?) {
         pool[number] = image;
-        next = math.max(next, number + 1);
+        if (number > maxNumber) maxNumber = number;
+      } else {
+        hasUnnumbered = true;
       }
     }
+    if (!hasUnnumbered) return pool;
     // Sent before images were numbered: numbered now.
+    var next = math.max(widget.session.lastImageNumber, maxNumber) + 1;
     for (final image in widget.initialImages) {
       if (image.number != null) continue;
       pool[next] = image.withNumber(next);
@@ -467,6 +486,18 @@ class ChatComposerState extends State<ChatComposer>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _focusNode.requestFocus();
+      if (_pendingInitialFocus) {
+        // Resolve the focus request synchronously so a successful focus gain
+        // runs _handleFocusChanged while _pendingInitialFocus is still true
+        // and skips a redundant frame-2 rebuild; a denied request still falls
+        // through below and reverts to the unfocused visual state.
+        FocusManager.instance.applyFocusChangesIfNeeded();
+        if (!mounted) return;
+        if (_pendingInitialFocus) {
+          _pendingInitialFocus = false;
+          if (!_focusNode.hasFocus) setState(() {});
+        }
+      }
       _takeDraftFiles();
       _takeDraftCode();
       _takeDraftQuotes();
@@ -800,6 +831,8 @@ class ChatComposerState extends State<ChatComposer>
   bool get _isComposing => _controller.isComposing;
 
   void _handleFocusChanged() {
+    final hadPending = _pendingInitialFocus;
+    _pendingInitialFocus = false;
     if (!_focusNode.hasFocus) {
       _cancelPendingSpaceHold();
       if (_voiceSessionOwned && (_attachedVoice?.isListening ?? false)) {
@@ -815,6 +848,7 @@ class ChatComposerState extends State<ChatComposer>
         }
       });
     }
+    if (hadPending && _focusNode.hasFocus) return;
     setState(() {});
   }
 
@@ -905,14 +939,16 @@ class ChatComposerState extends State<ChatComposer>
       images: _pool.keys.toSet(),
     );
     final end = _controller.length;
+    final selection = switch (message.selection) {
+      final sel? when sel.isValid && unreferred.isEmpty => TextSelection(
+        baseOffset: end + sel.baseOffset.clamp(0, content.length),
+        extentOffset: end + sel.extentOffset.clamp(0, content.length),
+      ),
+      _ => TextSelection.collapsed(offset: end + content.length),
+    };
     _controller
       ..breakUndo()
-      ..replace(
-        end,
-        end,
-        content,
-        selection: TextSelection.collapsed(offset: end + content.length),
-      )
+      ..replace(end, end, content, selection: selection)
       ..breakUndo();
     _focusNode.requestFocus();
   }
@@ -2268,7 +2304,7 @@ class ChatComposerState extends State<ChatComposer>
   @override
   Widget build(BuildContext context) {
     _shownBuilt = _shownOfText();
-    final focused = _focusNode.hasFocus;
+    final focused = _effectiveFocused;
     _suggestion = widget.onSubmit == null
         ? widget.session.replySuggestions.firstOrNull
         : null;
@@ -2372,9 +2408,10 @@ class ChatComposerState extends State<ChatComposer>
       _localPluginProject(session),
       widget.onSubmit == null,
       widget.tapRegionGroupId,
+      widget.suppressShadows,
       widget.contextPanelOpen,
       widget.onToggleContextPanel,
-      _focusNode.hasFocus,
+      _effectiveFocused,
       _ghostAt != null,
       _shownBuilt,
       _editor,
@@ -2471,7 +2508,9 @@ class ChatComposerState extends State<ChatComposer>
           innerTopHighlightColor: focused
               ? style.composerFocusedInnerHighlight
               : style.innerTopHighlightColor,
-          outsetShadows: focused && !running
+          outsetShadows: widget.suppressShadows
+              ? null
+              : focused && !running
               ? style.composerFocusedShadows
               : running
               ? style.composerRunningShadows
@@ -2937,13 +2976,23 @@ class ChatComposerState extends State<ChatComposer>
     KernelChoice mode,
     AppLocalizations l10n,
   ) {
+    KernelOption localizeMode(KernelOption option) => localizedKernelOption(
+      l10n,
+      session.kernel.id,
+      KernelChoiceKind.mode,
+      option,
+    );
+    final modeOptions = [
+      for (final option in mode.options) localizeMode(option),
+    ];
+    final selectedMode = localizeMode(mode.selected);
     final dock = widget.onSubmit == null;
     if (!dock) {
       return ComposerPicker(
         key: _modePickerKey,
         resetScope: session,
-        options: mode.options,
-        selected: mode.selected,
+        options: modeOptions,
+        selected: selectedMode,
         emphasized: true,
         tooltip: _hovers.mode,
         tapRegionGroupId: widget.tapRegionGroupId,
@@ -2953,8 +3002,8 @@ class ChatComposerState extends State<ChatComposer>
     }
     final inOrch = session.isOrchestratorMode;
     final orchOption = orchestratorModeOption(context);
-    final options = [...mode.options, orchOption];
-    final selectedOption = inOrch ? orchOption : mode.selected;
+    final options = [...modeOptions, orchOption];
+    final selectedOption = inOrch ? orchOption : selectedMode;
 
     return ComposerPicker(
       key: _modePickerKey,
@@ -2962,7 +3011,6 @@ class ChatComposerState extends State<ChatComposer>
       options: options,
       selected: selectedOption,
       emphasized: true,
-      pillAccent: inOrch ? AppColors.accent : null,
       tooltip: _hovers.mode,
       tapRegionGroupId: widget.tapRegionGroupId,
       focusNode: _focusNode,

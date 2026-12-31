@@ -83,6 +83,7 @@ import 'kernel/plugins/kernel_plugin_manager.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
 import 'chat/auto_keep_changes_setting.dart';
+import 'chat/side_panel/session_panel_isolation_setting.dart';
 import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import 'kernel/queued_messages.dart';
 import 'keybindings/keybindings_sync.dart';
@@ -704,6 +705,25 @@ void followSettingsFiles(SettingsFiles files) {
         )
         .catchError((Object error) {
           debugPrint('${AutoKeepChangesSetting.settingKey} not kept: $error');
+        }),
+  );
+  // Single-pane side panel and bottom terminal visibility: isolated per
+  // conversation by default; shared across conversations when off.
+  SessionPanelIsolationSetting.current = () =>
+      SessionPanelIsolationSetting.enabled(
+        files.settings[SessionPanelIsolationSetting.settingKey],
+      );
+  SessionPanelIsolationSetting.changes = files.settings;
+  SessionPanelIsolationSetting.write = (on) => unawaited(
+    files.settings
+        .update(
+          SessionPanelIsolationSetting.settingKey,
+          on ? null : SessionPanelIsolationSetting.off,
+        )
+        .catchError((Object error) {
+          debugPrint(
+            '${SessionPanelIsolationSetting.settingKey} not kept: $error',
+          );
         }),
   );
   // Settings → Customize's switches: the skills, MCP servers and tools

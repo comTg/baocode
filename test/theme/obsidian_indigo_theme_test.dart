@@ -6467,6 +6467,543 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'OpticalHoverRim uses quadratic-Bezier corner arcs for open-top gaps and '
+    'non-uniform RRects so top-right corners stay continuous without seam drop',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.obsidianIndigo;
+
+      // 1. addOpticalQuarterArc matches a 90° quarter-circle within 0.01px
+      //    radially, maintains C1 tangent collinearity across all 3 interior
+      //    segment joins (22.5°, 45°, 67.5°) and exact start/end tangents, and
+      //    handles degenerate 0-radius corners cleanly.
+      //    Sample at 100x scale so SkPathMeasure's fixed 0.5-unit flattening
+      //    error shrinks to <= 0.005px, exposing true Bézier curve accuracy.
+      const scale = 100.0;
+      const r = 16.0;
+      final scaledArc = Path()..moveTo(0, -r * scale);
+      addOpticalQuarterArc(
+        scaledArc,
+        0,
+        0,
+        r * scale,
+        r * scale,
+        -math.pi * 0.5,
+        r * scale,
+        0,
+      );
+      final metric = scaledArc.computeMetrics().single;
+      final idealLen = math.pi * 0.5 * r * scale;
+      expect((metric.length - idealLen).abs() / scale, lessThan(0.01));
+      for (var i = 0; i <= 32; i++) {
+        final pos = metric
+            .getTangentForOffset(metric.length * (i / 32))!
+            .position;
+        expect(pos.distance / scale, closeTo(r, 0.01));
+      }
+      final startTan = metric.getTangentForOffset(0)!;
+      final endTan = metric.getTangentForOffset(metric.length)!;
+      expect(startTan.position.dx / scale, closeTo(0.0, 1e-4));
+      expect(startTan.position.dy / scale, closeTo(-r, 1e-4));
+      expect(startTan.vector.dx, closeTo(1.0, 0.01));
+      expect(startTan.vector.dy, closeTo(0.0, 0.01));
+      expect(endTan.position.dx / scale, closeTo(r, 1e-4));
+      expect(endTan.position.dy / scale, closeTo(0.0, 1e-4));
+      expect(endTan.vector.dx, closeTo(0.0, 0.01));
+      expect(endTan.vector.dy, closeTo(1.0, 0.01));
+      // C1 tangent collinearity at all three interior segment joins.
+      for (final k in [1, 2, 3]) {
+        final joinDist = metric.length * (k / 4.0);
+        final before = metric.getTangentForOffset(joinDist - 1.0)!.vector;
+        final after = metric.getTangentForOffset(joinDist + 1.0)!.vector;
+        final dot = before.dx * after.dx + before.dy * after.dy;
+        expect(dot, greaterThan(0.999));
+        final theta = -math.pi * 0.5 + k * (math.pi / 8.0);
+        final idealTx = -math.sin(theta);
+        final idealTy = math.cos(theta);
+        expect(before.dx * idealTx + before.dy * idealTy, greaterThan(0.999));
+        expect(after.dx * idealTx + after.dy * idealTy, greaterThan(0.999));
+      }
+      final degPath = Path()..moveTo(0, 0);
+      addOpticalQuarterArc(degPath, 0, 0, 0, 16, -math.pi * 0.5, 10, 16);
+      expect(
+        degPath.computeMetrics().single.length,
+        closeTo(math.sqrt(10 * 10 + 16 * 16), 0.01),
+      );
+
+      // 1b. Single-axis-zero elliptical radii (e.g. Radius.elliptical(10, 0) /
+      //     Radius.elliptical(0, 10)) degenerate cleanly to square corners
+      //     matching Skia SkRRect semantics — no diagonal slash across the card.
+      final singleZeroRr = RRect.fromLTRBAndCorners(
+        0,
+        0,
+        100,
+        60,
+        topLeft: const Radius.circular(12),
+        topRight: const Radius.elliptical(10, 0),
+        bottomRight: const Radius.elliptical(0, 10),
+        bottomLeft: const Radius.circular(12),
+      );
+      for (final (built, trOffset, brOffset) in [
+        (debugBuildOpticalRRectPath(singleZeroRr), 88.0, 148.0),
+        (
+          debugBuildOpticalRRectPath(
+            singleZeroRr,
+            topGapLeft: 20,
+            topGapRight: 50,
+          ),
+          50.0,
+          110.0,
+        ),
+      ]) {
+        final m = built.computeMetrics().single;
+        final trPos = m.getTangentForOffset(trOffset)!.position;
+        final brPos = m.getTangentForOffset(brOffset)!.position;
+        expect((trPos - const Offset(100, 0)).distance, lessThan(1e-4));
+        expect((brPos - const Offset(100, 60)).distance, lessThan(1e-4));
+        for (var i = 0; i <= 200; i++) {
+          final p = m.getTangentForOffset(m.length * (i / 200))!.position;
+          // In the top-right / bottom-right 10x10 quadrants, every point must
+          // lie strictly on the square boundary (no diagonal slash through
+          // the interior).
+          if (p.dx > 90 && p.dy < 10) {
+            expect(math.min((100 - p.dx).abs(), p.dy.abs()), lessThan(0.05));
+          }
+          if (p.dx > 90 && p.dy > 50) {
+            expect(
+              math.min((100 - p.dx).abs(), (60 - p.dy).abs()),
+              lessThan(0.05),
+            );
+          }
+        }
+      }
+
+      // Pixel-level confirmation: OpticalHoverRim with Radius.elliptical(10, 0)
+      // lights the exact square corner vertex with zero diagonal interior slash.
+      {
+        final shotKey = GlobalKey();
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: MediaQuery(
+              data: const MediaQueryData(devicePixelRatio: 1.0),
+              child: Center(
+                child: RepaintBoundary(
+                  key: shotKey,
+                  child: ColoredBox(
+                    color: const Color(0xFF000000),
+                    child: OpticalHoverRim(
+                      scale: SpecularScale.surface,
+                      isolateRepaints: false,
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(14),
+                        topRight: Radius.elliptical(10, 0),
+                        bottomRight: Radius.elliptical(0, 10),
+                        bottomLeft: Radius.circular(14),
+                      ),
+                      showStaticRim: true,
+                      staticRimTopColor: const Color(0xFFFFFFFF),
+                      staticRimBottomColor: const Color(0xFFFFFFFF),
+                      child: const SizedBox(width: 120, height: 80),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final ro =
+            shotKey.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final img = await tester.runAsync(() => ro.toImage(pixelRatio: 1.0));
+        final bd = await tester.runAsync(
+          () => img!.toByteData(format: ui.ImageByteFormat.rawRgba),
+        );
+        final iw = img!.width;
+        img.dispose();
+        final px = bd!.buffer.asUint8List();
+        int luma(int x, int y) {
+          final i = (y * iw + x) * 4;
+          return math.max(px[i], math.max(px[i + 1], px[i + 2]));
+        }
+
+        // Exact square top-right (119, 0) and bottom-right (119, 79) vertices
+        // are lit; interior diagonal midpoints (115, 4) and (115, 75) stay 0.
+        expect(luma(119, 0), greaterThan(150));
+        expect(luma(119, 79), greaterThan(150));
+        expect(luma(115, 4), 0);
+        expect(luma(115, 75), 0);
+      }
+
+      // 2. RenderOpticalBox path selection + pixel-level top-right corner
+      //    continuity across gap/no-gap, uniform/asymmetric, hover/rest cards.
+      Future<
+        ({
+          bool usedQuadArcPath,
+          (int, int, int) topPre,
+          (int, int, int) arc15,
+          (int, int, int) arc45,
+          (int, int, int) arc75,
+          (int, int, int) rightPost,
+          int gapMaxLuma,
+        })
+      >
+      captureCard({
+        required BorderRadius borderRadius,
+        required ({double left, double right})? gapVal,
+        required Offset? hoverAt,
+      }) async {
+        const dpr = 2.0;
+        const pad = 10.0;
+        const cardW = 360.0;
+        const cardH = 140.0;
+        final gap = gapVal == null
+            ? null
+            : ValueNotifier<({double left, double right})?>(gapVal);
+        if (gap != null) addTearDown(gap.dispose);
+        final shotKey = GlobalKey();
+        final rimKey = GlobalKey();
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(500, 300),
+                devicePixelRatio: dpr,
+              ),
+              child: Center(
+                child: RepaintBoundary(
+                  key: shotKey,
+                  child: ColoredBox(
+                    color: const Color(0xFF0A0F17),
+                    child: Padding(
+                      padding: const EdgeInsets.all(pad),
+                      child: OpticalHoverRim(
+                        key: rimKey,
+                        scale: SpecularScale.surface,
+                        isolateRepaints: false,
+                        borderRadius: borderRadius,
+                        showStaticRim: true,
+                        showTopHighlight: true,
+                        topBorderGap: gap,
+                        child: OpticalCardSurface(
+                          style: style,
+                          frosted: true,
+                          borderRadius: borderRadius,
+                          child: const SizedBox(width: cardW, height: cardH),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        TestGesture? mouse;
+        if (hoverAt != null) {
+          final rect = tester.getRect(find.byKey(rimKey));
+          mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+          await mouse.addPointer(location: rect.topLeft + hoverAt);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+        }
+
+        final rimRo =
+            rimKey.currentContext!.findRenderObject()! as RenderOpticalBox;
+        expect(_countActiveRepaintBoundaries(rimRo), 0);
+
+        final ro =
+            shotKey.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final img = await tester.runAsync(() => ro.toImage(pixelRatio: dpr));
+        final bd = await tester.runAsync(
+          () => img!.toByteData(format: ui.ImageByteFormat.rawRgba),
+        );
+        final iw = img!.width;
+        img.dispose();
+        final px = bd!.buffer.asUint8List();
+
+        if (mouse != null) {
+          await mouse.removePointer();
+          await tester.pumpAndSettle();
+        }
+
+        (int, int, int) at(int x, int y) {
+          final i = (y * iw + x) * 4;
+          return (px[i], px[i + 1], px[i + 2]);
+        }
+
+        final ox = (pad * dpr).round();
+        final oy = (pad * dpr).round();
+        final cw = (cardW * dpr).round();
+        final rPx = (borderRadius.topRight.x * dpr).round();
+
+        (int, int, int) sampleArc(double deg) {
+          final a = -math.pi * 0.5 + deg * math.pi / 180.0;
+          final cx = ox + cw - rPx;
+          final cy = oy + rPx;
+          final ax = (cx + (rPx - 0.5) * math.cos(a)).round();
+          final ay = (cy + (rPx - 0.5) * math.sin(a)).round();
+          var best = (0, 0, 0);
+          for (var dy = -1; dy <= 1; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+              final c = at(ax + dx, ay + dy);
+              if (c.$1 + c.$2 + c.$3 > best.$1 + best.$2 + best.$3) best = c;
+            }
+          }
+          return best;
+        }
+
+        final gapX = ox + (90 * dpr).round();
+        final gapPx = at(gapX, oy);
+        final gapMaxLuma = math.max(gapPx.$1, math.max(gapPx.$2, gapPx.$3));
+
+        return (
+          usedQuadArcPath: rimRo.debugLastUsedQuadArcRimPath,
+          topPre: at(ox + cw - rPx - 6, oy),
+          arc15: sampleArc(15),
+          arc45: sampleArc(45),
+          arc75: sampleArc(75),
+          rightPost: at(ox + cw - 1, oy + rPx + 6),
+          gapMaxLuma: gapMaxLuma,
+        );
+      }
+
+      const uniformRadius = BorderRadius.all(Radius.circular(Islands.radius));
+      const squareTopLeftRadius = BorderRadius.only(
+        topLeft: Radius.zero,
+        topRight: Radius.circular(Islands.radius),
+        bottomLeft: Radius.circular(Islands.radius),
+        bottomRight: Radius.circular(Islands.radius),
+      );
+      const midAnimRadius = BorderRadius.only(
+        topLeft: Radius.circular(6),
+        topRight: Radius.circular(Islands.radius),
+        bottomLeft: Radius.circular(Islands.radius),
+        bottomRight: Radius.circular(Islands.radius),
+      );
+
+      // Uniform closed card stays on analytic drawRRect (reference).
+      final uniformNoGapHover = await captureCard(
+        borderRadius: uniformRadius,
+        gapVal: null,
+        hoverAt: const Offset(310, 4),
+      );
+      expect(uniformNoGapHover.usedQuadArcPath, isFalse);
+
+      // Open-top gap card (mid tab) uses quad-arc open rim path and matches
+      // the analytic drawRRect top-right corner continuously.
+      final openGapHover = await captureCard(
+        borderRadius: uniformRadius,
+        gapVal: (left: 48.0, right: 140.0),
+        hoverAt: const Offset(310, 4),
+      );
+      expect(openGapHover.usedQuadArcPath, isTrue);
+      expect(openGapHover.gapMaxLuma, lessThan(65));
+      // Indigo specular wraps continuously into the top-right arc with no cliff.
+      for (final sample in [
+        openGapHover.topPre,
+        openGapHover.arc15,
+        openGapHover.arc45,
+        openGapHover.arc75,
+        openGapHover.rightPost,
+      ]) {
+        expect(sample.$3 - sample.$1, greaterThanOrEqualTo(24));
+        expect(sample.$3, greaterThanOrEqualTo(100));
+      }
+      expect(
+        (openGapHover.arc45.$3 - uniformNoGapHover.arc45.$3).abs(),
+        lessThanOrEqualTo(6),
+      );
+      expect(
+        (openGapHover.topPre.$3 - uniformNoGapHover.topPre.$3).abs(),
+        lessThanOrEqualTo(4),
+      );
+
+      // Open-top gap card with square topLeft (first active tab) also stays
+      // on the quad-arc path with continuous top-right corner brightness.
+      final squareGapHover = await captureCard(
+        borderRadius: squareTopLeftRadius,
+        gapVal: (left: 1.0, right: 100.0),
+        hoverAt: const Offset(310, 4),
+      );
+      expect(squareGapHover.usedQuadArcPath, isTrue);
+      expect(
+        (squareGapHover.arc45.$3 - uniformNoGapHover.arc45.$3).abs(),
+        lessThanOrEqualTo(6),
+      );
+
+      // Non-uniform closed cards (square topLeft & mid-animation topLeft=6,
+      // no topBorderGap) also route through the quad-arc closed path instead
+      // of Skia's conic hairline fallback.
+      final asymNoGapHover = await captureCard(
+        borderRadius: squareTopLeftRadius,
+        gapVal: null,
+        hoverAt: const Offset(310, 4),
+      );
+      expect(asymNoGapHover.usedQuadArcPath, isTrue);
+      expect(
+        (asymNoGapHover.arc45.$3 - uniformNoGapHover.arc45.$3).abs(),
+        lessThanOrEqualTo(6),
+      );
+
+      final midAnimNoGapHover = await captureCard(
+        borderRadius: midAnimRadius,
+        gapVal: null,
+        hoverAt: const Offset(310, 4),
+      );
+      expect(midAnimNoGapHover.usedQuadArcPath, isTrue);
+      expect(
+        (midAnimNoGapHover.arc45.$3 - uniformNoGapHover.arc45.$3).abs(),
+        lessThanOrEqualTo(6),
+      );
+
+      // At rest (no hover), gap card matches no-gap reference across top-right arc.
+      final uniformNoGapRest = await captureCard(
+        borderRadius: uniformRadius,
+        gapVal: null,
+        hoverAt: null,
+      );
+      final openGapRest = await captureCard(
+        borderRadius: uniformRadius,
+        gapVal: (left: 48.0, right: 140.0),
+        hoverAt: null,
+      );
+      expect(openGapRest.usedQuadArcPath, isTrue);
+      expect(
+        (openGapRest.arc45.$3 - uniformNoGapRest.arc45.$3).abs(),
+        lessThanOrEqualTo(4),
+      );
+      expect(
+        (openGapRest.topPre.$3 - openGapRest.arc15.$3).abs(),
+        lessThanOrEqualTo(12),
+      );
+
+      // 3. Full IslandTabbedCard integration with active mid-tab + synchronized
+      //    hover over top-right corner stays continuous with 0 RepaintBoundaries.
+      final tabbedShotKey = GlobalKey();
+      final tabbedCardKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(500, 300),
+              devicePixelRatio: 2.0,
+            ),
+            child: Center(
+              child: RepaintBoundary(
+                key: tabbedShotKey,
+                child: ColoredBox(
+                  color: const Color(0xFF0A0F17),
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: SizedBox(
+                      key: tabbedCardKey,
+                      width: 360,
+                      height: 180,
+                      child: IslandTabbedCard(
+                        tabsHeight: 34,
+                        color: const Color(0xFF121622),
+                        tabs: Row(
+                          children: [
+                            const SizedBox(width: 48),
+                            IslandTab(
+                              active: true,
+                              color: const Color(0xFF121622),
+                              onTap: () {},
+                              builder: (_, fg) => const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 14),
+                                child: Center(child: Text('Tab')),
+                              ),
+                            ),
+                          ],
+                        ),
+                        body: const SizedBox.expand(),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      final tabbedRect = tester.getRect(find.byKey(tabbedCardKey));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(
+        location: tabbedRect.topLeft + const Offset(310, 38),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      final islandRimRo = tester.renderObject<RenderOpticalBox>(
+        find.descendant(
+          of: find.byKey(tabbedCardKey),
+          matching: find.byType(OpticalHoverRim),
+        ),
+      );
+      expect(islandRimRo.debugLastUsedQuadArcRimPath, isTrue);
+      expect(
+        _countActiveRepaintBoundaries(
+          tabbedCardKey.currentContext!.findRenderObject()!,
+        ),
+        0,
+      );
+
+      final tabbedRo =
+          tabbedShotKey.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      final tabbedImg = await tester.runAsync(
+        () => tabbedRo.toImage(pixelRatio: 2.0),
+      );
+      final tabbedBd = await tester.runAsync(
+        () => tabbedImg!.toByteData(format: ui.ImageByteFormat.rawRgba),
+      );
+      final tw = tabbedImg!.width;
+      tabbedImg.dispose();
+      final tpx = tabbedBd!.buffer.asUint8List();
+      (int, int, int) tat(int x, int y) {
+        final i = (y * tw + x) * 4;
+        return (tpx[i], tpx[i + 1], tpx[i + 2]);
+      }
+
+      const ox = 20;
+      const oy = 20 + 68; // pad(10)*2 + tabsHeight(34)*2
+      const cw = 720;
+      const rPx = 32;
+      final topPre = tat(ox + cw - rPx - 6, oy);
+      final cx = ox + cw - rPx;
+      final cy = oy + rPx;
+      var arc45 = (0, 0, 0);
+      for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+          final ax = (cx + (rPx - 0.5) * math.cos(-math.pi / 4)).round() + dx;
+          final ay = (cy + (rPx - 0.5) * math.sin(-math.pi / 4)).round() + dy;
+          final c = tat(ax, ay);
+          if (c.$1 + c.$2 + c.$3 > arc45.$1 + arc45.$2 + arc45.$3) arc45 = c;
+        }
+      }
+      final rightPost = tat(ox + cw - 1, oy + rPx + 6);
+      expect(topPre.$3 - topPre.$1, greaterThanOrEqualTo(24));
+      expect(arc45.$3 - arc45.$1, greaterThanOrEqualTo(24));
+      expect(rightPost.$3 - rightPost.$1, greaterThanOrEqualTo(24));
+      expect(arc45.$3, greaterThanOrEqualTo(100));
+
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+    },
+  );
 }
 
 Future<WorkbenchThemeService> _mountObsidianTheme(WidgetTester tester) async {

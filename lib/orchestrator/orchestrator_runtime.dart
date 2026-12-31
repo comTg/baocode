@@ -696,6 +696,7 @@ class OrchestratorRuntime extends ChangeNotifier
 
   String? get sessionId => _sessionId;
   String? get cwd => _cwd;
+  @override
   String get boardKey => _boardKey;
   String? get boardPath => boardStore.boardPathFor(_boardKey);
   @override
@@ -1231,6 +1232,11 @@ class OrchestratorRuntime extends ChangeNotifier
     }
     validateSpawn(
       filesOwned: normalizedFiles,
+      rootPath: resolveOrchestratorLocationCwd(
+        worktreePath: worktreePath,
+        projectPath: projectPath,
+        fallbackCwd: _cwd,
+      ),
       excludingReservation: reservation,
     );
 
@@ -2501,6 +2507,7 @@ class OrchestratorRuntime extends ChangeNotifier
   void validateSpawn({
     String? callerSessionId,
     List<String> filesOwned = const [],
+    String? rootPath,
     OrchestratorSpawnReservation? excludingReservation,
   }) {
     final caller = _nonEmpty(callerSessionId);
@@ -2525,10 +2532,24 @@ class OrchestratorRuntime extends ChangeNotifier
     ];
     if (normalizedFiles.isEmpty) return;
 
+    final reqRoot = (rootPath != null && rootPath.trim().isNotEmpty)
+        ? canonicalizeScopeRoot(rootPath)
+        : '';
+
     for (final active in snapshot.members) {
       if (!active.holdsWriteLock) continue;
+      final activeRoot = canonicalizeScopeRoot(
+        resolveOrchestratorMemberCwd(active, fallbackCwd: _cwd) ?? '',
+      );
+      final distinctRoots =
+          reqRoot.isNotEmpty && activeRoot.isNotEmpty && reqRoot != activeRoot;
       for (final req in normalizedFiles) {
         for (final owned in active.filesOwned) {
+          if (distinctRoots &&
+              !isAbsoluteScopePath(req) &&
+              !isAbsoluteScopePath(owned)) {
+            continue;
+          }
           if (orchestratorPathsOverlap(req, owned)) {
             throw OrchestratorOwnershipConflictException(
               requestedPath: req,
@@ -2577,49 +2598,38 @@ class OrchestratorRuntime extends ChangeNotifier
         ? snap.memberByNameOrSession(editorName)
         : snap.memberByNameOrSession(workerSessionId);
 
-    final editorRoot = editor?.worktreePath ?? _cwd;
-    final relPath = (editorRoot != null && editorRoot.trim().isNotEmpty)
-        ? resolveScopePathAgainstRoot(
-            trimmedPath,
-            rootPath: editorRoot,
-            cwd: editorRoot,
-          )
-        : normalizeOrchestratorScopePath(trimmedPath);
+    final editorRoot = editor != null
+        ? resolveOrchestratorMemberCwd(editor, fallbackCwd: _cwd)
+        : _cwd;
 
     for (final other in snap.members) {
       if (!other.holdsWriteLock) continue;
       if (editor != null && other.name == editor.name) continue;
-      final ownedRoot = other.worktreePath ?? _cwd ?? '';
+      final ownedRoot =
+          resolveOrchestratorMemberCwd(other, fallbackCwd: _cwd) ?? '';
       for (final owned in other.filesOwned) {
-        final bool overlaps;
-        final String displayPath;
-        if (isAbsoluteScopePath(owned)) {
-          overlaps = scopeEditOverlapsOwned(
-            trimmedPath,
-            owned,
-            ownedRoot: ownedRoot,
-            editCwd: editorRoot,
-          );
-          displayPath = normalizeOrchestratorScopePath(trimmedPath);
-        } else {
-          if (relPath == null || relPath.isEmpty) continue;
-          final normOwned = ownedRoot.trim().isNotEmpty
-              ? (resolveScopePathAgainstRoot(
-                      owned,
-                      rootPath: ownedRoot,
-                      cwd: ownedRoot,
-                    ) ??
-                    normalizeOrchestratorScopePath(owned))
-              : normalizeOrchestratorScopePath(owned);
-          overlaps = orchestratorPathsOverlap(relPath, normOwned);
-          displayPath = relPath;
+        if (!scopeEditOverlapsOwned(
+          trimmedPath,
+          owned,
+          ownedRoot: ownedRoot,
+          editCwd: editorRoot,
+        )) {
+          continue;
         }
-        if (overlaps) {
-          return 'Blocked edit to "$displayPath" (Claude Code edit hook): locked '
-              'by active worker "${other.name}" (files_owned: "$owned"). '
-              'Coordinate via board_post("@${other.name} ...") or wait until '
-              '"${other.name}" posts [done].';
-        }
+        final displayPath = isAbsoluteScopePath(owned)
+            ? normalizeOrchestratorScopePath(trimmedPath)
+            : (ownedRoot.trim().isNotEmpty
+                  ? (resolveScopePathAgainstRoot(
+                          trimmedPath,
+                          rootPath: ownedRoot,
+                          cwd: editorRoot,
+                        ) ??
+                        normalizeOrchestratorScopePath(trimmedPath))
+                  : normalizeOrchestratorScopePath(trimmedPath));
+        return 'Blocked edit to "$displayPath" (Claude Code edit hook): locked '
+            'by active worker "${other.name}" (files_owned: "$owned"). '
+            'Coordinate via board_post("@${other.name} ...") or wait until '
+            '"${other.name}" posts [done].';
       }
     }
     return null;
@@ -2727,11 +2737,11 @@ class OrchestratorRuntime extends ChangeNotifier
         : '\nBoard "${snap.title.isEmpty ? '编排协作' : snap.title}" '
               '(head #${snap.head}${snap.closed ? ', closed' : ''}): '
               '${snap.members.map((m) => '${m.name}[${m.status.name}${m.paused ? '/paused' : ''}${m.taskDone ? '/done' : ''}]').join(', ')}.';
-    return '<system-reminder>BaoCode Orchestrator Mode active (event-sourced board, no plan/confirm gate).\n'
-        '- Answer simple/sequential tasks directly; split parallel work via `session_new(name, text, files_owned?, worktree?, agent?, model?, effort?, fork?)`.\n'
-        '- After spawning workers, END your turn and wait for automatic `@指挥官` board wakeups — do NOT poll `board_read` in a loop.\n'
-        '- Omit model/effort/agent to inherit your current model & effort; call `session_models` only if another model/adapter is requested.\n'
-        '- Coordinate via `board_post` (`@name`/`@all`; post `[done]` with your final summary to close), inspect via `board_read(since?, mine_only?, unread_only?, status?)`, control via `orchestrator_control(title|model|pause|resume|kill)`, merge via `session_merge`.$liveLine</system-reminder>';
+    return '<system-reminder>BaoCode Orchestrator Mode active (Swarm, no plan/confirm gate).\n'
+        '- Do simple or sequential tasks yourself; hand out work that gains from running in parallel, or when the user asks: `session_new` (`worktree` optional when isolation helps, clean up after merge), or wake an existing worker via `board_post`.\n'
+        '- After delegating, END your turn and wait for `@指挥官` wakeups — do NOT poll `board_read`.\n'
+        '- Omit model/effort/agent to inherit model & effort; call `session_models` if another is requested.\n'
+        '- Board: `board_post` (`@name`/`@all`; `[done]` closes), `board_read`, `orchestrator_control(title|model|pause|resume|kill)`, `session_merge`.$liveLine</system-reminder>';
   }
 
   /// Consumes the one-shot note telling the coordinator that Orchestrator Mode

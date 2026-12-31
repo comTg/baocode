@@ -1,5 +1,8 @@
+import 'package:bao_markdown/bao_markdown.dart';
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/composer/composer_controller.dart';
 import 'package:baocode/chat/chat_width.dart';
+import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart';
 import 'package:baocode/customize/customization_store.dart';
 import 'package:baocode/customize/customizations.dart';
@@ -13,6 +16,7 @@ import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/kernel_types.dart' show KernelHealthStatus;
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
+import 'package:baocode/l10n/app_localizations_en.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/app_theme.dart';
@@ -714,12 +718,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(PluginsView), findsNothing);
       expect(find.byType(ChatScreen), findsOneWidget);
+      final en = AppLocalizationsEn();
+      final placeholder = en.pluginsCreatePromptPlaceholder;
+      final expectedPrompt = en.pluginsCreatePrompt(placeholder);
       expect(
-        find.textContaining(
-          'Help me build and connect a new BaoCode plugin for',
-          findRichText: true,
-        ),
+        find.textContaining(placeholder, findRichText: true),
         findsOneWidget,
+      );
+      final editor = tester.widget<MarkdownEditor>(find.byType(MarkdownEditor));
+      final controller = editor.controller as ComposerController;
+      expect(controller.text, expectedPrompt);
+      final start = expectedPrompt.indexOf(placeholder);
+      expect(
+        controller.selection,
+        TextSelection(
+          baseOffset: start,
+          extentOffset: start + placeholder.length,
+        ),
       );
     },
   );
@@ -845,6 +860,79 @@ void main() {
           expect(tester.getRect(editableFinder).top, idleEditable.top);
         }
       }
+    },
+  );
+
+  testWidgets(
+    'PluginsView browse header and PluginDetailFrame draw no bottom border when scrolled',
+    (tester) async {
+      tester.view.physicalSize = const Size(960, 420);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      bool hasHeaderBottomBorder(Finder headerContent) {
+        final boxes = tester.widgetList<DecoratedBox>(
+          find.ancestor(of: headerContent, matching: find.byType(DecoratedBox)),
+        );
+        for (final box in boxes) {
+          final dec = box.decoration;
+          if (dec is BoxDecoration && dec.border is Border) {
+            final bottom = (dec.border! as Border).bottom;
+            if (bottom != BorderSide.none) return true;
+          }
+        }
+        return false;
+      }
+
+      final manager = _FakePluginManager(
+        installed: [
+          for (var i = 0; i < 16; i++) _record('plug-$i', 'Plugin $i'),
+        ],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PluginsView(
+              store: _FakeStore(),
+              manager: manager,
+              projects: const [],
+              showTitleBar: false,
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Scroll the browse grid past the old divider threshold (> 8px).
+      expect(find.byType(ScrollEdgeFade), findsOneWidget);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -240));
+      await tester.pumpAndSettle();
+      expect(hasHeaderBottomBorder(find.text('Plugins')), isFalse);
+
+      // Verify PluginDetailFrame scrolled past mini-title threshold (> 76px):
+      // mini title still appears, and sticky back bar draws no bottom border.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PluginDetailFrame(
+              title: 'Antigravity',
+              onBack: () {},
+              children: [
+                const PluginDetailHero(title: 'Antigravity'),
+                for (var i = 0; i < 20; i++)
+                  SizedBox(height: 44, child: Text('Detail row $i')),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ScrollEdgeFade), findsOneWidget);
+      await tester.drag(find.byType(ListView), const Offset(0, -240));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('detail-mini-title')), findsOneWidget);
+      expect(hasHeaderBottomBorder(find.bySemanticsLabel('Back')), isFalse);
     },
   );
 }

@@ -47,6 +47,7 @@ import '../ide/ide_list.dart';
 import '../ide/ide_speed_search.dart';
 import '../ide/ide_spinning.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/plugins/kernel_plugin_manager.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../keybindings/default_keybindings.dart' show openSettingsCommandId;
 import '../keybindings/keybinding_service.dart';
@@ -413,6 +414,7 @@ class Sidebar extends StatefulWidget {
     this.onOpenSettings,
     this.onPlugins,
     this.pluginsOpen = false,
+    this.pluginManager,
     this.onSchedules,
     this.schedulesOpen = false,
     this.onCustomize,
@@ -508,6 +510,10 @@ class Sidebar extends StatefulWidget {
 
   /// It shows: the Plugins row is selected.
   final bool pluginsOpen;
+
+  /// Optional plugin manager whose [KernelPluginManager.availableUpdateCount]
+  /// drives the Plugins row's numeric badge.
+  final KernelPluginManager? pluginManager;
 
   /// Shows the built-in task scheduler in place of the chat; no Schedules row
   /// without it.
@@ -1854,13 +1860,31 @@ class _SidebarState extends State<Sidebar>
               ),
             ),
             if (widget.onPlugins case final plugins?)
-              _NavRow(
-                icon: Codicons.extensions,
-                label: context.l10n.sidebarPlugins,
-                hover: _thisMachineHint(context.l10n.sidebarPlugins),
-                selected: widget.pluginsOpen,
-                onTap: _onThisMachine(plugins, shown: widget.pluginsOpen),
-              ),
+              switch (widget.pluginManager) {
+                final manager? => ListenableBuilder(
+                  listenable: manager,
+                  builder: (context, _) => _NavRow(
+                    icon: Codicons.extensions,
+                    label: context.l10n.sidebarPlugins,
+                    selected: widget.pluginsOpen,
+                    hover: _thisMachineHint(context.l10n.sidebarPlugins),
+                    badge: manager.availableUpdateCount,
+                    badgeHover: manager.availableUpdateCount > 0
+                        ? context.l10n.pluginsUpdatesSidebarBadge(
+                            manager.availableUpdateCount,
+                          )
+                        : null,
+                    onTap: _onThisMachine(plugins, shown: widget.pluginsOpen),
+                  ),
+                ),
+                null => _NavRow(
+                  icon: Codicons.extensions,
+                  label: context.l10n.sidebarPlugins,
+                  hover: _thisMachineHint(context.l10n.sidebarPlugins),
+                  selected: widget.pluginsOpen,
+                  onTap: _onThisMachine(plugins, shown: widget.pluginsOpen),
+                ),
+              },
             if (widget.onSchedules case final schedules?)
               _NavRow(
                 icon: Codicons.clock,

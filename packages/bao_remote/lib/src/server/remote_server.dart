@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths, isSafeId, randomId;
 import 'package:path/path.dart' as p;
@@ -60,6 +61,14 @@ class RemoteServer {
     void Function(String message)? log,
   }) : _log = log ?? ((_) {}),
        _sessionId = sessionId ?? 'direct-$pid-${randomId(6)}' {
+    _sessionIndexDir = prepareSessionIndexDir(dataDir, log: _log);
+    if (_sessionIndexDir != null) {
+      _indexCacheOwners.add(this);
+      if (ClaudeSessions.indexCacheDir == null) {
+        ClaudeSessions.indexCacheDir = _sessionIndexDir;
+        _ownsGlobalIndexCacheDir = true;
+      }
+    }
     _lspRegistry = RemoteLspRegistry(
       file: File(p.join(dataDir, 'lsp-processes.json')),
       sessionId: _sessionId,
@@ -123,11 +132,50 @@ class RemoteServer {
   /// full 3-hour [ServerSession.defaultGrace]).
   static const defaultLspUnlinkedTimeout = Duration(seconds: 90);
 
+  /// Upper clamp applied to client-supplied `claude/readRaw` `maxBytes` so a
+  /// buggy or hostile request cannot force an unbounded tail buffer allocation.
+  static const maxClaudeReadRawBytes = 64 * 1024 * 1024;
+
+  /// Active [RemoteServer] instances with a valid per-instance index directory,
+  /// used to keep [ClaudeSessions.indexCacheDir] clean across multi-instance
+  /// lifecycles without leaking deleted temp dirs between tests.
+  static final List<RemoteServer> _indexCacheOwners = [];
+
+  /// Where per-session binary turn indexes (`.idx` / `.txt.gz`) are persisted
+  /// under [dataDir], or `null` if directory setup failed and paging degraded
+  /// to in-memory indexing.
+  String? get sessionIndexDir => _sessionIndexDir;
+
+  /// Creates and validates `<dataDir>/session-index` for persistent
+  /// [ClaudeSessions.indexCacheDir] storage, returning `null` on failure so
+  /// server startup degrades gracefully instead of crashing.
+  static String? prepareSessionIndexDir(
+    String dataDir, {
+    void Function(String message)? log,
+  }) {
+    if (dataDir.trim().isEmpty) return null;
+    try {
+      final base = p.normalize(p.absolute(dataDir));
+      final dir = p.normalize(p.join(base, 'session-index'));
+      if (!p.isWithin(base, dir)) {
+        log?.call('ignoring unsafe session-index path: $dir');
+        return null;
+      }
+      Directory(dir).createSync(recursive: true);
+      return dir;
+    } on Object catch (error) {
+      log?.call('failed to prepare session-index cache dir: $error');
+      return null;
+    }
+  }
+
   /// The build of the server, said in [RemoteHello.version].
   final String version;
   final Duration lspUnlinkedTimeout;
   final String _sessionId;
   final void Function(String message) _log;
+  late final String? _sessionIndexDir;
+  bool _ownsGlobalIndexCacheDir = false;
   late final RemoteLspRegistry _lspRegistry;
   late final ServerStreams _streams;
   late final ServerCli _cli;
@@ -592,9 +640,12 @@ class RemoteServer {
           path,
           turns: turns,
           before: args['before'] as String?,
+          until: args['until'] as String?,
           bytes: args['bytes'] as int? ?? ClaudeSessions.pageBytes,
           maxSingleTurnBytes:
               args['maxSingleTurnBytes'] as int? ?? ClaudeSessions.maxTurnBytes,
+          indexDir: _sessionIndexDir,
+          useIndexCache: _sessionIndexDir != null,
         );
         return page.toJson();
       }
@@ -639,11 +690,25 @@ class RemoteServer {
     handlers[RemoteProtocol.claudeReadRaw] = (params, _) async {
       final args = paramsOf(params);
       final (cwd, sessionId) = _requireSessionTarget(args);
+      final rawMaxBytes = args['maxBytes'];
+      int? maxBytes;
+      if (rawMaxBytes != null) {
+        if (rawMaxBytes is! int || rawMaxBytes <= 0) {
+          throw const RemoteException(
+            'maxBytes must be a positive integer',
+            code: RpcError.invalidParams,
+          );
+        }
+        maxBytes = math.min(rawMaxBytes, maxClaudeReadRawBytes);
+      }
       final path = await _claudeSessionFile(cwd, sessionId);
-      final file = File(path);
-      if (!await file.exists()) return null;
-      final bytes = await file.readAsBytes();
-      return {'file': path, 'text': utf8.decode(bytes, allowMalformed: true)};
+      final raw = await ClaudeSessions.readRawTail(path, maxBytes: maxBytes);
+      if (raw == null) return null;
+      return {
+        'file': path,
+        'text': raw.text,
+        if (raw.truncated) 'truncated': true,
+      };
     };
     handlers[RemoteProtocol.claudeAppend] = (params, _) async {
       final args = paramsOf(params);
@@ -857,6 +922,18 @@ class RemoteServer {
       _skills.dispose(),
     ]);
     await _lspRegistry.clearSession();
+    _indexCacheOwners.remove(this);
+    if (_ownsGlobalIndexCacheDir &&
+        ClaudeSessions.indexCacheDir == _sessionIndexDir) {
+      _ownsGlobalIndexCacheDir = false;
+      if (_indexCacheOwners.isNotEmpty) {
+        final nextOwner = _indexCacheOwners.first;
+        ClaudeSessions.indexCacheDir = nextOwner._sessionIndexDir;
+        nextOwner._ownsGlobalIndexCacheDir = true;
+      } else {
+        ClaudeSessions.indexCacheDir = null;
+      }
+    }
     peer.close();
   }();
 }

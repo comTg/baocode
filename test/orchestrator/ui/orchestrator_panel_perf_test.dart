@@ -6,9 +6,11 @@ import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/workbench_theme.dart'
     show ThemeSettingDefaults, WorkbenchThemeService;
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ContainerBoxParentData;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 
 class _PerfHostDelegate extends NoopOrchestratorHostDelegate {
@@ -257,7 +259,7 @@ void main() {
     });
 
     testWidgets(
-      'Overview tab virtually scrolls 250 members (active + killed) mounting only viewport rows',
+      'Agents tab virtually scrolls 250 members (active + killed) mounting only viewport rows',
       (tester) async {
         final fixture = await _buildLargeBoardFixture(
           sessionId: 'perf-overview-1',
@@ -266,6 +268,8 @@ void main() {
         addTearDown(runtime.dispose);
 
         await tester.pumpWidget(_wrapLargePanel(runtime));
+        await _pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
         await _pumpFrames(tester);
         expect(tester.takeException(), isNull);
 
@@ -329,7 +333,7 @@ void main() {
     );
 
     testWidgets(
-      'Board tab virtually scrolls 3000 messages & 250 filter chips, auto-follows bottom, filters, and jumps to #seq citations',
+      'Activity tab virtually scrolls 3000 messages & 250 filter chips, auto-follows bottom, filters, and jumps to #seq citations',
       (tester) async {
         final fixture = await _buildLargeBoardFixture(
           sessionId: 'perf-board-1',
@@ -339,7 +343,9 @@ void main() {
 
         await tester.pumpWidget(_wrapLargePanel(runtime));
         await _pumpFrames(tester);
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-activity')),
+        );
         await _pumpFrames(tester);
         expect(tester.takeException(), isNull);
 
@@ -361,16 +367,27 @@ void main() {
         expect(mountedRows, greaterThan(2));
         expect(mountedRows, lessThan(30));
 
-        // Horizontal poster filter strip also mounts only visible chips, NOT
-        // all 251 posters!
-        final mountedChips = _countKeyPrefix(tester, 'board-filter-');
-        expect(mountedChips, greaterThan(2));
-        expect(mountedChips, lessThan(25));
+        // Poster filter strip is removed.
+        expect(_countKeyPrefix(tester, 'board-filter-'), 0);
+
+        bool isJumpVisible() =>
+            tester
+                    .widget<AnimatedOpacity>(
+                      find.byKey(const ValueKey('board-jump-latest-opacity')),
+                    )
+                    .opacity ==
+                1.0 &&
+            !tester
+                .widget<IgnorePointer>(
+                  find.byKey(const ValueKey('board-jump-latest-ignore')),
+                )
+                .ignoring;
 
         // Auto-scrolled to the latest message (#3000); earliest (#2) is NOT
-        // mounted.
+        // mounted and scroll-to-bottom button is hidden.
         expect(find.byKey(const ValueKey('board-msg-3000')), findsOneWidget);
         expect(find.byKey(const ValueKey('board-msg-2')), findsNothing);
+        expect(isJumpVisible(), isFalse);
 
         // Appending a new message while at bottom auto-follows to #3001.
         await runtime.postMessage(
@@ -380,7 +397,7 @@ void main() {
         await _pumpFrames(tester);
         expect(find.byKey(const ValueKey('board-msg-3001')), findsOneWidget);
 
-        // Scroll up to top -> #2 mounts, #3001 unmounts, jump-latest appears.
+        // Scroll up to top -> #2 mounts, #3001 unmounts, jump-to-bottom appears.
         final boardScroll = find.byKey(
           const ValueKey('orchestrator-board-scroll'),
         );
@@ -390,18 +407,18 @@ void main() {
 
         expect(find.byKey(const ValueKey('board-msg-2')), findsOneWidget);
         expect(find.byKey(const ValueKey('board-msg-3001')), findsNothing);
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsOneWidget);
+        expect(isJumpVisible(), isTrue);
 
-        // Appending #3002 while scrolled up shows `最新 (+1)`.
+        // Appending #3002 while scrolled up keeps button visible without yanking.
         await runtime.postMessage(from: 'w-002', text: '@w-001 验证未读计数与引用跳转 #2');
         await _pumpFrames(tester);
-        expect(find.text('最新 (+1)'), findsOneWidget);
+        expect(isJumpVisible(), isTrue);
 
-        // Tapping `最新 (+1)` jumps straight back to #3002 cleanly.
+        // Tapping circular jump-to-bottom jumps straight back to #3002 cleanly.
         await tester.tap(find.byKey(const ValueKey('board-jump-latest')));
         await _pumpFrames(tester);
         expect(find.byKey(const ValueKey('board-msg-3002')), findsOneWidget);
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsNothing);
+        expect(isJumpVisible(), isFalse);
 
         // Clicking `#2` citation inside `#3002` jumps directly to `#2` and
         // highlights it without mounting all 3000 rows!
@@ -424,22 +441,12 @@ void main() {
             .evaluate()
             .length;
         expect(mountedAfterJump, lessThan(30));
-
-        // Poster filter narrows messages and resets cleanly to `全部`.
-        // Note: `w-103` is the first worker poster in chronological order
-        // (while `w-001` is far right and lazily culled until scrolled).
-        expect(find.byKey(const ValueKey('board-filter-w-001')), findsNothing);
-        await tester.tap(find.byKey(const ValueKey('board-filter-w-103')));
-        await _pumpFrames(tester);
-        expect(find.byKey(const ValueKey('board-msg-3002')), findsNothing);
-        await tester.tap(find.byKey(const ValueKey('board-filter-all')));
-        await _pumpFrames(tester);
         expect(tester.takeException(), isNull);
       },
     );
 
     testWidgets(
-      'Graph tab viewport-culls 250 nodes and skips layout recomputation on live ticks, hover, and status changes',
+      'Overview (Graph) tab viewport-culls 250 nodes and skips layout recomputation on live ticks, hover, and status changes',
       (tester) async {
         final fixture = await _buildLargeBoardFixture(
           sessionId: 'perf-graph-1',
@@ -453,8 +460,10 @@ void main() {
 
         await tester.pumpWidget(_wrapLargePanel(runtime));
         await _pumpFrames(tester);
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
-        await _pumpFrames(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-graph-tab-view')),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
 
         // Viewport culling: mounts only a bounded subset of the 251 nodes.
@@ -556,7 +565,7 @@ void main() {
     );
 
     testWidgets(
-      'keeps RenderObject count bounded across Overview/Board/Graph in both Bao Light and Obsidian Indigo themes',
+      'keeps RenderObject count bounded across Overview/Agents/Activity in both Bao Light and Obsidian Indigo themes',
       (tester) async {
         final previous = WorkbenchThemeService.instance;
         final themes = WorkbenchThemeService();
@@ -612,17 +621,17 @@ void main() {
           );
           expect(_countRenderObjects(panelRoot), lessThan(1600));
 
-          // Switch to Board
+          // Switch to Agents
           await tester.tap(
-            find.byKey(const ValueKey('orchestrator-tab-board')),
+            find.byKey(const ValueKey('orchestrator-tab-agents')),
           );
           await _pumpFrames(tester);
           expect(tester.takeException(), isNull);
           expect(_countRenderObjects(panelRoot), lessThan(1600));
 
-          // Switch to Graph
+          // Switch to Activity
           await tester.tap(
-            find.byKey(const ValueKey('orchestrator-tab-graph')),
+            find.byKey(const ValueKey('orchestrator-tab-activity')),
           );
           await _pumpFrames(tester);
           expect(tester.takeException(), isNull);
@@ -996,15 +1005,9 @@ void main() {
         expect(find.textContaining('Board A 原始消息 2'), findsOneWidget);
 
         // Replace with Board B (same seq 1,2 + extra seq 3) -> MUST rebuild
-        // cleanly with zero Board A posters or text remaining.
+        // cleanly with zero Board A text remaining.
         await tester.pumpWidget(wrapFeed(boardBMessages));
         await _pumpFrames(tester);
-        expect(find.byKey(const ValueKey('board-filter-alpha')), findsNothing);
-        expect(find.byKey(const ValueKey('board-filter-beta')), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('board-filter-gamma')),
-          findsOneWidget,
-        );
         expect(find.textContaining('Board A'), findsNothing);
         expect(find.textContaining('Board B 全新消息 3'), findsOneWidget);
 
@@ -1070,6 +1073,8 @@ void main() {
         );
 
         await tester.pumpWidget(wrapPanelWithKey(rtA));
+        await _pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
         await _pumpFrames(tester);
         expect(find.text('Board A 旧预览内容'), findsOneWidget);
 
@@ -1444,6 +1449,409 @@ void main() {
 
         expect(tempNode, findsNothing);
         expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), isNull);
+      },
+    );
+
+    testWidgets(
+      '304-node + 629-edge graph overview stays in zero-widget Canvas LOD with bounded RenderObjects, zero Picture/layout rebuilds on pan/zoom/ticks, and incremental node drag without 629-edge full reroutes',
+      (tester) async {
+        final fixture = await _buildLargeBoardFixture(
+          sessionId: 'perf-lod-304',
+          memberCount: 303,
+          workingCount: 3,
+          killedCount: 40,
+          totalEvents: 1200,
+        );
+        final runtime = fixture.runtime;
+        final host = fixture.host;
+        addTearDown(runtime.dispose);
+
+        OrchestratorGraphView.debugLayoutComputeCount = 0;
+        OrchestratorGraphView.debugStaticPictureBuildCount = 0;
+
+        await tester.pumpWidget(_wrapLargePanel(runtime));
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+
+        // Switch from auto-focused Active to All (304 nodes total).
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+
+        final graphFinder = find.byType(OrchestratorGraphView);
+        final graphState = tester.state(graphFinder);
+        expect(OrchestratorGraphView.debugNodeRectsFor(graphState).length, 304);
+
+        // Near-view default focus mounts strictly <= 32 interactive cards.
+        final nearMounted = _countKeyPrefix(tester, 'graph-node-');
+        expect(nearMounted, greaterThan(4));
+        expect(nearMounted, lessThanOrEqualTo(32));
+
+        // Drag a single visible worker node 6 steps -> MUST use incremental
+        // drag update (0 full layout recomputes, 0 static Picture rebuilds
+        // during pointer move updates!).
+        final dragTargetFinder = find
+            .byWidgetPredicate(
+              (w) =>
+                  w.key is ValueKey<String> &&
+                  (w.key! as ValueKey<String>).value.startsWith(
+                    'graph-node-w-',
+                  ),
+            )
+            .first;
+        expect(dragTargetFinder, findsOneWidget);
+        final dragStartCenter = tester.getCenter(dragTargetFinder);
+        final dragGesture = await tester.startGesture(
+          dragStartCenter,
+          kind: PointerDeviceKind.mouse,
+        );
+        await dragGesture.moveBy(const Offset(12, 0));
+        await tester.pump();
+        final layoutsDuringDragStart =
+            OrchestratorGraphView.debugLayoutComputeCount;
+        final picsDuringDragStart =
+            OrchestratorGraphView.debugStaticPictureBuildCount;
+        for (var step = 0; step < 6; step++) {
+          await dragGesture.moveBy(const Offset(8, 4));
+          await tester.pump();
+        }
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutsDuringDragStart,
+          reason: 'Dragging 1 node must not rerun full 304-node layout per px!',
+        );
+        expect(
+          OrchestratorGraphView.debugStaticPictureBuildCount,
+          picsDuringDragStart,
+          reason: 'Dragging 1 node must not rebuild static Picture per px!',
+        );
+        await dragGesture.up();
+        await dragGesture.removePointer();
+        await _pumpFrames(tester);
+
+        // Reset before entering 304-node Overview LOD.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await _pumpFrames(tester);
+
+        // Enter 304-node Overview -> zero mounted `_GraphNodeCard` widgets and
+        // drastically bounded RenderObject count (far below 304-card explosion!).
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsLodModeFor(graphState), isTrue);
+        expect(_countKeyPrefix(tester, 'graph-node-'), 0);
+        expect(
+          OrchestratorGraphView.debugMountedNodeCardCountFor(graphState),
+          0,
+        );
+        final graphRenderObj = tester.renderObject(graphFinder);
+        expect(_countRenderObjects(graphRenderObj), lessThan(220));
+
+        // Continuous pan + Ctrl+scroll zoom + 20 live streaming ticks in
+        // 304-node Overview MUST trigger ZERO layout recomputes and ZERO static
+        // Picture rebuilds!
+        final layoutsSteady = OrchestratorGraphView.debugLayoutComputeCount;
+        final picsSteady = OrchestratorGraphView.debugStaticPictureBuildCount;
+        final viewerRect = tester.getRect(find.byType(InteractiveViewer));
+
+        await tester.dragFrom(viewerRect.center, const Offset(70, -35));
+        await tester.pump();
+        await tester.dragFrom(viewerRect.center, const Offset(-50, 25));
+        await tester.pump();
+
+        for (var i = 0; i < 3; i++) {
+          tester.binding.handlePointerEvent(
+            PointerScrollEvent(
+              position: viewerRect.center,
+              scrollDelta: const Offset(0, -35),
+            ),
+          );
+          await tester.pump();
+        }
+        for (var i = 0; i < 3; i++) {
+          tester.binding.handlePointerEvent(
+            PointerScrollEvent(
+              position: viewerRect.center,
+              scrollDelta: const Offset(0, 35),
+            ),
+          );
+          await tester.pump();
+        }
+
+        for (var tick = 1; tick <= 20; tick++) {
+          host.setProbe(
+            'w-001',
+            OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              stepsCount: 100 + tick,
+              currentActivity: 'streaming burst $tick',
+            ),
+          );
+          runtime.notifyLiveChanged(structural: false);
+          await tester.pump();
+        }
+
+        expect(OrchestratorGraphView.debugLayoutComputeCount, layoutsSteady);
+        expect(OrchestratorGraphView.debugStaticPictureBuildCount, picsSteady);
+        expect(_countKeyPrefix(tester, 'graph-node-'), 0);
+
+        // Hover any node in 304-node Overview LOD -> sets hover with 0 rebuilds.
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        final w150Pos = OrchestratorGraphView.debugNodeGlobalCenterFor(
+          graphState,
+          'w-150',
+        )!;
+        await mouse.moveTo(w150Pos);
+        await tester.pump();
+        expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), 'w-150');
+        expect(OrchestratorGraphView.debugStaticPictureBuildCount, picsSteady);
+
+        // Zoom back to near-view focus -> restores <= 32 interactive cards.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsLodModeFor(graphState), isFalse);
+        final restored = _countKeyPrefix(tester, 'graph-node-');
+        expect(restored, greaterThan(4));
+        expect(restored, lessThanOrEqualTo(32));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'active edge flow on 304-node graph ticks with zero layout/Picture/widget rebuilds in Overview LOD and stops cleanly once all working agents finish',
+      (tester) async {
+        final fixture = await _buildLargeBoardFixture(
+          sessionId: 'perf-edge-flow-304',
+          memberCount: 303,
+          workingCount: 3,
+          killedCount: 40,
+          totalEvents: 1200,
+        );
+        final runtime = fixture.runtime;
+        final host = fixture.host;
+        addTearDown(runtime.dispose);
+
+        await tester.pumpWidget(_wrapLargePanel(runtime));
+        await _pumpFrames(tester);
+
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+
+        final graphState = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsLodModeFor(graphState), isTrue);
+        expect(_countKeyPrefix(tester, 'graph-node-'), 0);
+        expect(
+          OrchestratorGraphView.debugIsActiveFlowAnimatingFor(graphState),
+          isTrue,
+        );
+        final activeWorkerIds = {
+          for (final t in OrchestratorGraphView.debugActiveFlowTracksFor(
+            graphState,
+          ))
+            t.workerId,
+        };
+        expect(activeWorkerIds, {'w-001', 'w-002', 'w-003'});
+
+        final layoutsBefore = OrchestratorGraphView.debugLayoutComputeCount;
+        final picsBefore = OrchestratorGraphView.debugStaticPictureBuildCount;
+        final phaseStart = OrchestratorGraphView.debugActiveFlowPhaseFor(
+          graphState,
+        );
+
+        for (var f = 0; f < 15; f++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+
+        expect(
+          OrchestratorGraphView.debugActiveFlowPhaseFor(graphState),
+          isNot(closeTo(phaseStart, 1e-4)),
+        );
+        expect(OrchestratorGraphView.debugLayoutComputeCount, layoutsBefore);
+        expect(OrchestratorGraphView.debugStaticPictureBuildCount, picsBefore);
+        expect(_countKeyPrefix(tester, 'graph-node-'), 0);
+
+        // Transition all 3 working agents to waiting -> flow stops at 0 ticks/s.
+        for (final name in const ['w-001', 'w-002', 'w-003']) {
+          host.setProbe(
+            name,
+            const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+          );
+        }
+        runtime.notifyLiveChanged();
+        await tester.pump();
+
+        expect(
+          OrchestratorGraphView.debugIsActiveFlowAnimatingFor(graphState),
+          isFalse,
+        );
+        expect(
+          OrchestratorGraphView.debugActiveFlowTrackCountFor(graphState),
+          0,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'P0-3 & P1-1 regression: viewport RepaintBoundary isolates scroll, interaction clears hover, pure pan causes 0 _CanvasZoomControls rebuilds, and mouse/Cmd+scroll fires 1 atomic camera update',
+      (tester) async {
+        final fixture = await _buildLargeBoardFixture(
+          sessionId: 'perf-scroll-hud-304',
+          memberCount: 303,
+          workingCount: 0,
+          killedCount: 40,
+          totalEvents: 900,
+        );
+        final runtime = fixture.runtime;
+        addTearDown(runtime.dispose);
+
+        await tester.pumpWidget(_wrapLargePanel(runtime));
+        await _pumpFrames(tester);
+
+        // Enter 304-node Overview LOD.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        final graphState = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsLodModeFor(graphState), isTrue);
+
+        // 1. Viewport-level RepaintBoundary matches viewport size (never
+        //    inflated to the 2818x2044 world scene).
+        final boundaryFinder = find.byKey(
+          const ValueKey('orchestrator-graph-viewport-boundary'),
+        );
+        expect(boundaryFinder, findsOneWidget);
+        final boundarySize = tester.getSize(boundaryFinder);
+        final viewerRect = tester.getRect(find.byType(InteractiveViewer));
+        expect(boundarySize.width, closeTo(viewerRect.width, 0.5));
+        expect(boundarySize.height, closeTo(viewerRect.height, 0.5));
+
+        // 2. Starting an interaction immediately clears hover and suppresses
+        //    LOD hover while dragging.
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        final coordPos = OrchestratorGraphView.debugNodeGlobalCenterFor(
+          graphState,
+          'coordinator',
+        )!;
+        await mouse.moveTo(coordPos);
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugHoveredNodeFor(graphState),
+          'coordinator',
+        );
+
+        final pan = await tester.startGesture(
+          viewerRect.center,
+          kind: PointerDeviceKind.touch,
+        );
+        await pan.moveBy(const Offset(24, 18));
+        await tester.pump();
+        expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), isNull);
+        expect(OrchestratorGraphView.debugIsInteractingFor(graphState), isTrue);
+        // Hover over coordinator while still panning stays suppressed.
+        await mouse.moveTo(coordPos);
+        await tester.pump();
+        expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), isNull);
+        await pan.up();
+        await pan.removePointer();
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugIsInteractingFor(graphState),
+          isFalse,
+        );
+
+        // 3. Pure panning (off overview so `inOverview == false` and
+        //    `showReset == true` remain constant) triggers ZERO rebuilds of
+        //    `_CanvasZoomControls`.
+        await tester.dragFrom(viewerRect.center, const Offset(30, 20));
+        await tester.pump();
+        final zoomHudBuildsBeforePan =
+            OrchestratorGraphView.debugZoomControlsBuildCount;
+        for (final delta in const [
+          Offset(45, 25),
+          Offset(-60, -30),
+          Offset(35, -15),
+          Offset(-25, 40),
+          Offset(15, -20),
+        ]) {
+          await tester.dragFrom(viewerRect.center, delta);
+          await tester.pump();
+        }
+        expect(
+          OrchestratorGraphView.debugZoomControlsBuildCount,
+          zoomHudBuildsBeforePan,
+        );
+
+        // 4. Single mouse wheel, Cmd+mouse wheel, and Cmd+trackpad scroll each
+        //    emit EXACTLY 1 atomic camera notification and clear active hover.
+        final cam = OrchestratorGraphView.debugCameraControllerFor(graphState);
+        var camNotifications = 0;
+        void onCam() => camNotifications += 1;
+        cam.addListener(onCam);
+        addTearDown(() => cam.removeListener(onCam));
+
+        // Plain mouse wheel clears hover + notifies exactly once.
+        final coordAfterPan = OrchestratorGraphView.debugNodeGlobalCenterFor(
+          graphState,
+          'coordinator',
+        )!;
+        await mouse.moveTo(coordAfterPan);
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugHoveredNodeFor(graphState),
+          'coordinator',
+        );
+
+        camNotifications = 0;
+        final scaleBeforeMouse = cam.value.getMaxScaleOnAxis();
+        tester.binding.handlePointerEvent(
+          PointerScrollEvent(
+            position: viewerRect.center,
+            scrollDelta: const Offset(0, -40),
+          ),
+        );
+        await tester.pump();
+        expect(camNotifications, 1);
+        expect(cam.value.getMaxScaleOnAxis(), greaterThan(scaleBeforeMouse));
+        expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), isNull);
+
+        // Cmd + mouse wheel notifies exactly once (no outer double-zoom).
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        addTearDown(() => tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft));
+        camNotifications = 0;
+        final scaleBeforeCmdMouse = cam.value.getMaxScaleOnAxis();
+        tester.binding.handlePointerEvent(
+          PointerScrollEvent(
+            position: viewerRect.center,
+            scrollDelta: const Offset(0, -40),
+          ),
+        );
+        await tester.pump();
+        expect(camNotifications, 1);
+        expect(cam.value.getMaxScaleOnAxis(), greaterThan(scaleBeforeCmdMouse));
+
+        // Cmd + trackpad PointerScrollEvent zooms atomically in 1 notification.
+        camNotifications = 0;
+        final scaleBeforeCmdTrackpad = cam.value.getMaxScaleOnAxis();
+        tester.binding.handlePointerEvent(
+          PointerScrollEvent(
+            kind: PointerDeviceKind.trackpad,
+            position: viewerRect.center,
+            scrollDelta: const Offset(0, -40),
+          ),
+        );
+        await tester.pump();
+        expect(camNotifications, 1);
+        expect(
+          cam.value.getMaxScaleOnAxis(),
+          greaterThan(scaleBeforeCmdTrackpad),
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        expect(tester.takeException(), isNull);
       },
     );
   });

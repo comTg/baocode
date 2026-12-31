@@ -15074,7 +15074,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get pluginsCreateWithChat => '在对话中创建';
 
   @override
-  String get pluginsCreatePrompt => '帮我开发并接入一个新的 BaoCode 插件，目标 Agent 是：';
+  String pluginsCreatePrompt(String target) {
+    return '请实现 $target 插件\n\n你正在 BaoCode 内狗食开发这个插件（先读 `baocode-plugins` 技能）：\n1. 宿主源码参考：https://github.com/baocode-dev/baocode （按需查 `kernels/sdk`、`kernels/acp`、`kernels/plugins/antigravity`、`kernels/plugins/codex`、`lib/kernel/plugins` 核对协议与写法，只读不改宿主、不要整仓 clone）\n2. 能力对标官方 Antigravity 插件（`kernels/plugins/antigravity`）：目标 Agent/CLI 底层支持的每一项能力都要完整接入，拒绝只交最小可跑骨架——包括但不限于 Wire Protocol v2、流式输出与思考过程、工具调用与文件改动监听、权限与模式审批、模型/思考力度/斜杠命令、图片输入、MCP 桥接、上下文明细与 token 统计、无损跨插件交接、辅助标题/摘要、状态面板（`statusPanel`）与快捷操作（`actions`）、认证/多账号/配额、子代理/队列/远程支持；仅在底层明确不具备时如实省略，严禁虚标空壳 capability\n3. 产品图标：从 https://icon-sets.iconify.design 找贴合该产品的彩色 SVG 图标（优先 `thesvg-color` / `logos` / `selfhst`，调 `api.iconify.design` 拉取，保证 `viewBox` 完整、≤ 64 KB、`flutter_svg` 可渲染，深色背景看不清时补 `icon-dark.svg`）\n4. 跨平台：默认兼顾 macOS / Windows / Linux（路径探测、`.exe`、子进程 `windowsHide: true`），目标产品本身不支持的平台再在 `platforms` 里排除\n5. 真机狗食闭环：写完后必须走完 `plugin_validate` → `plugin_install(link: true)` → `plugin_check(refresh_models: true)`，有报错看 `plugin_logs` 修到在当前 BaoCode 里直接可用为止';
+  }
 
   @override
   String get pluginsSearchPlaceholder => '搜索插件…';
@@ -16137,7 +16139,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String orchestratorRunningCount(int count) {
-    return '$count 个在运行';
+    return '正在运行 $count';
   }
 
   @override
@@ -16619,4 +16621,191 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get generalSettingsLoginItem => '登录系统时启动到托盘';
+
+  @override
+  String get composerModeAgentDetail => '规划、编辑并运行代码';
+
+  @override
+  String get composerModeAskDetail => '讨论思路并给出修改建议';
+
+  @override
+  String get composerModePlanDetail => '先调研规划，再动手实现';
+
+  @override
+  String get composerModeSwarmDetail => '多智能体并行协作完成任务';
+
+  @override
+  String get pluginsCreatePromptPlaceholder =>
+      '(替换成你要实现的插件具体名称，最好附上本机安装路径或运行方式)';
+
+  @override
+  String get todoTreeEmptyExcluded => '未找到 TODO 注释（已忽略部分文件或目录）。';
+
+  @override
+  String get todoTreeIgnore => '在待办树中忽略';
+
+  @override
+  String get todoTreeInclude => '在待办树中取消忽略';
+
+  @override
+  String todoTreeIgnoreFolder(String folder) {
+    return '在待办树中忽略目录“$folder”';
+  }
+
+  @override
+  String get schedulesFieldModel => '模型';
+
+  @override
+  String get schedulesModelDefault => '默认模型';
+
+  @override
+  String get generalSettingsIsolatePanelVisibility => '按对话独立记忆面板状态';
+
+  @override
+  String get generalSettingsIsolatePanelVisibilityDescription =>
+      '开启后，切换对话时各对话单独保持右侧侧栏和底部终端的展开与收起状态；关闭时所有对话共享展开状态。';
+
+  @override
+  String pluginsUpdatesSidebarBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个插件可更新',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsUpdateAvailableTooltip(String version) {
+    return '可更新至 $version';
+  }
+
+  @override
+  String get pluginsUpdateBannerTitle => '有可用更新';
+
+  @override
+  String pluginsUpdateBannerVersion(String current, String latest) {
+    return '$current → $latest';
+  }
+
+  @override
+  String get pluginsUpdateNow => '更新';
+
+  @override
+  String get pluginsUpdating => '正在更新…';
+
+  @override
+  String get pluginsSectionCommunity => '社区插件';
+
+  @override
+  String get pluginsSubmitPlugin => '提交插件';
+
+  @override
+  String get pluginsCommunityLoading => '正在加载社区插件…';
+
+  @override
+  String get pluginsMetaSource => '源码仓库';
+
+  @override
+  String get pluginsMetaPlatforms => '支持平台';
+
+  @override
+  String get pluginsReadmeHeading => '插件介绍';
+
+  @override
+  String get pluginsReadmeLoading => '正在加载介绍…';
+
+  @override
+  String pluginsCommentsHeading(int count) {
+    return '评论与意见（$count）';
+  }
+
+  @override
+  String get pluginsCommentsHeadingLoading => '评论与意见';
+
+  @override
+  String get pluginsCommentsOpenOnGitHub => '在 GitHub 打开';
+
+  @override
+  String get pluginsCommentsLoading => '正在加载评论…';
+
+  @override
+  String get pluginsCommentsEmpty => '暂无评论。';
+
+  @override
+  String get pluginsCommentsAuthorBadge => '作者';
+
+  @override
+  String get pluginsCommentsReply => '回复';
+
+  @override
+  String get pluginsCommentsPlaceholder => '写下评论或意见…';
+
+  @override
+  String get pluginsCommentsPost => '发表评论';
+
+  @override
+  String get pluginsCommentsPosting => '正在发表…';
+
+  @override
+  String pluginsCommentsPostingAs(String login) {
+    return '以 @$login 身份发表';
+  }
+
+  @override
+  String pluginsCommentsTooLong(int max) {
+    return '评论不能超过 $max 字。';
+  }
+
+  @override
+  String get pluginsCommentsSignInPrompt => '登录 GitHub 后可直接在此发表评论。';
+
+  @override
+  String get pluginsCommentsSignInBrowser => '通过 GitHub 网页登录';
+
+  @override
+  String get pluginsCommentsSignInToken => 'Token 登录';
+
+  @override
+  String get pluginsCommentsSignInTokenToComment => '通过 Token 登录以直接评论';
+
+  @override
+  String get pluginsCommentsCommentOnGitHub => '在 GitHub 网页评论';
+
+  @override
+  String get pluginsCommentsReauthRequired => 'GitHub 登录已过期，请重新登录后再发表评论。';
+
+  @override
+  String get pluginsCommentsRateLimited =>
+      'GitHub API 请求受限，请稍后重试或前往 GitHub 查看。';
+
+  @override
+  String pluginsCommentsLoadFailed(String error) {
+    return '加载评论失败：$error';
+  }
+
+  @override
+  String pluginsCommentsPostFailed(String error) {
+    return '发表评论失败：$error';
+  }
+
+  @override
+  String get orchestratorGraphScopeActive => '活跃';
+
+  @override
+  String get orchestratorGraphScopeAll => '全部';
+
+  @override
+  String get orchestratorGraphOverview => '全景';
+
+  @override
+  String get orchestratorGraphFocus => '聚焦';
+
+  @override
+  String get orchestratorGraphReset => '复位';
+
+  @override
+  String orchestratorGraphArchiveSection(int count) {
+    return '历史归档 · $count';
+  }
 }

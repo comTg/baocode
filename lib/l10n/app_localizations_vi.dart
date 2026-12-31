@@ -16056,8 +16056,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get pluginsCreateWithChat => 'Tạo bằng trò chuyện';
 
   @override
-  String get pluginsCreatePrompt =>
-      'Giúp tôi xây dựng và kết nối một plugin BaoCode mới cho ';
+  String pluginsCreatePrompt(String target) {
+    return 'Hãy xây dựng plugin $target\n\nBạn đang trực tiếp dogfood plugin này ngay trong BaoCode (đọc kỹ năng `baocode-plugins` trước):\n1. Tham khảo mã nguồn máy chủ: https://github.com/baocode-dev/baocode (tra cứu theo nhu cầu trong `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex` và `lib/kernel/plugins` để đối chiếu giao thức và API; chỉ đọc, không sửa mã nguồn BaoCode và không clone toàn bộ kho)\n2. Đạt mức năng lực tương đương plugin Antigravity chính thức (`kernels/plugins/antigravity`): tích hợp đầy đủ mọi khả năng mà agent/CLI đích hỗ trợ thay vì chỉ làm bộ khung tối thiểu — bao gồm Wire Protocol v2, truyền phát trực tiếp và suy nghĩ, gọi công cụ và theo dõi chỉnh sửa tệp, phê duyệt quyền và chế độ, chọn mô hình/mức suy luận/lệnh gạch chéo, đầu vào hình ảnh, cầu nối MCP, chi tiết ngữ cảnh và thống kê token, chuyển giao không mất dữ liệu giữa các plugin, tiêu đề/tóm tắt phụ trợ, bảng trạng thái (`statusPanel`) và thao tác nhanh (`actions`), xác thực/đa tài khoản/hạn mức, cùng subagent/hàng đợi/chạy từ xa; chỉ bỏ qua những phần nền tảng đích thực sự không có và tuyệt đối không khai báo capability rỗng\n3. Biểu tượng sản phẩm: chọn biểu tượng SVG có màu phù hợp từ https://icon-sets.iconify.design (ưu tiên `thesvg-color` / `logos` / `selfhst`, tải qua `api.iconify.design`, đảm bảo có `viewBox` rõ ràng, ≤ 64 KB, tương thích `flutter_svg` và bổ sung `icon-dark.svg` nếu khó nhìn trên nền tối)\n4. Đa nền tảng: mặc định hỗ trợ macOS / Windows / Linux (dò đường dẫn, `.exe`, `windowsHide: true` cho tiến trình con), chỉ giới hạn `platforms` với các hệ điều hành mà công cụ đích không hỗ trợ\n5. Vòng lặp kiểm thử trực tiếp: sau khi viết xong phải chạy đủ `plugin_validate` → `plugin_install(link: true)` → `plugin_check(refresh_models: true)`, xem `plugin_logs` khi có lỗi và sửa cho đến khi dùng được ngay trong phiên BaoCode đang chạy';
+  }
 
   @override
   String get pluginsSearchPlaceholder => 'Tìm plugin…';
@@ -17139,7 +17140,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String orchestratorRunningCount(int count) {
-    return '$count đang chạy';
+    return 'Đang chạy $count';
   }
 
   @override
@@ -17671,4 +17672,199 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get generalSettingsLoginItem =>
       'Khởi động vào khay hệ thống khi đăng nhập';
+
+  @override
+  String get composerModeAgentDetail => 'Lập kế hoạch, sửa và chạy mã';
+
+  @override
+  String get composerModeAskDetail => 'Trao đổi và đề xuất thay đổi';
+
+  @override
+  String get composerModePlanDetail =>
+      'Nghiên cứu, lập kế hoạch rồi triển khai';
+
+  @override
+  String get composerModeSwarmDetail =>
+      'Điều phối nhiều tác nhân làm việc song song';
+
+  @override
+  String get pluginsCreatePromptPlaceholder =>
+      '(thay bằng tên cụ thể của plugin cần làm, nên kèm đường dẫn cục bộ hoặc cách chạy trên máy)';
+
+  @override
+  String get todoTreeEmptyExcluded =>
+      'Không tìm thấy chú thích TODO nào (một số tệp hoặc thư mục đang bị bỏ qua).';
+
+  @override
+  String get todoTreeIgnore => 'Bỏ qua trong Cây Todo';
+
+  @override
+  String get todoTreeInclude => 'Hiển thị lại trong Cây Todo';
+
+  @override
+  String todoTreeIgnoreFolder(String folder) {
+    return 'Bỏ qua thư mục \'$folder\' trong Cây Todo';
+  }
+
+  @override
+  String get schedulesFieldModel => 'Mô hình';
+
+  @override
+  String get schedulesModelDefault => 'Mặc định không gian làm việc';
+
+  @override
+  String get generalSettingsIsolatePanelVisibility =>
+      'Ghi nhớ trạng thái bảng theo từng cuộc trò chuyện';
+
+  @override
+  String get generalSettingsIsolatePanelVisibilityDescription =>
+      'Khi bật, mỗi cuộc trò chuyện sẽ giữ riêng trạng thái mở hoặc đóng của bảng bên phải và terminal phía dưới khi chuyển đổi. Khi tắt, mọi cuộc trò chuyện dùng chung trạng thái hiển thị.';
+
+  @override
+  String pluginsUpdatesSidebarBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Có $count bản cập nhật plugin',
+      one: 'Có 1 bản cập nhật plugin',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsUpdateAvailableTooltip(String version) {
+    return 'Có bản cập nhật ($version)';
+  }
+
+  @override
+  String get pluginsUpdateBannerTitle => 'Có bản cập nhật mới';
+
+  @override
+  String pluginsUpdateBannerVersion(String current, String latest) {
+    return '$current → $latest';
+  }
+
+  @override
+  String get pluginsUpdateNow => 'Cập nhật';
+
+  @override
+  String get pluginsUpdating => 'Đang cập nhật…';
+
+  @override
+  String get pluginsSectionCommunity => 'Cộng đồng';
+
+  @override
+  String get pluginsSubmitPlugin => 'Gửi plugin';
+
+  @override
+  String get pluginsCommunityLoading => 'Đang tải plugin cộng đồng…';
+
+  @override
+  String get pluginsMetaSource => 'Mã nguồn';
+
+  @override
+  String get pluginsMetaPlatforms => 'Nền tảng';
+
+  @override
+  String get pluginsReadmeHeading => 'Giới thiệu';
+
+  @override
+  String get pluginsReadmeLoading => 'Đang tải giới thiệu…';
+
+  @override
+  String pluginsCommentsHeading(int count) {
+    return 'Bình luận & góp ý ($count)';
+  }
+
+  @override
+  String get pluginsCommentsHeadingLoading => 'Bình luận & góp ý';
+
+  @override
+  String get pluginsCommentsOpenOnGitHub => 'Mở trên GitHub';
+
+  @override
+  String get pluginsCommentsLoading => 'Đang tải bình luận…';
+
+  @override
+  String get pluginsCommentsEmpty => 'Chưa có bình luận.';
+
+  @override
+  String get pluginsCommentsAuthorBadge => 'Tác giả';
+
+  @override
+  String get pluginsCommentsReply => 'Trả lời';
+
+  @override
+  String get pluginsCommentsPlaceholder => 'Viết bình luận hoặc góp ý…';
+
+  @override
+  String get pluginsCommentsPost => 'Gửi bình luận';
+
+  @override
+  String get pluginsCommentsPosting => 'Đang gửi…';
+
+  @override
+  String pluginsCommentsPostingAs(String login) {
+    return 'Bình luận với tên @$login';
+  }
+
+  @override
+  String pluginsCommentsTooLong(int max) {
+    return 'Bình luận vượt quá $max ký tự.';
+  }
+
+  @override
+  String get pluginsCommentsSignInPrompt =>
+      'Đăng nhập GitHub để bình luận trực tiếp tại đây.';
+
+  @override
+  String get pluginsCommentsSignInBrowser => 'Đăng nhập bằng GitHub';
+
+  @override
+  String get pluginsCommentsSignInToken => 'Đăng nhập bằng Token';
+
+  @override
+  String get pluginsCommentsSignInTokenToComment =>
+      'Đăng nhập bằng Token để bình luận';
+
+  @override
+  String get pluginsCommentsCommentOnGitHub => 'Bình luận trên GitHub';
+
+  @override
+  String get pluginsCommentsReauthRequired =>
+      'Phiên đăng nhập GitHub đã hết hạn. Vui lòng đăng nhập lại.';
+
+  @override
+  String get pluginsCommentsRateLimited =>
+      'Đã đạt giới hạn GitHub API. Hãy thử lại sau hoặc mở trên GitHub.';
+
+  @override
+  String pluginsCommentsLoadFailed(String error) {
+    return 'Không thể tải bình luận: $error';
+  }
+
+  @override
+  String pluginsCommentsPostFailed(String error) {
+    return 'Không thể gửi bình luận: $error';
+  }
+
+  @override
+  String get orchestratorGraphScopeActive => 'Đang hoạt động';
+
+  @override
+  String get orchestratorGraphScopeAll => 'Tất cả';
+
+  @override
+  String get orchestratorGraphOverview => 'Tổng quan';
+
+  @override
+  String get orchestratorGraphFocus => 'Tập trung';
+
+  @override
+  String get orchestratorGraphReset => 'Đặt lại';
+
+  @override
+  String orchestratorGraphArchiveSection(int count) {
+    return 'Đã lưu trữ · $count';
+  }
 }

@@ -133,6 +133,10 @@ void main() {
       expect(rt.isEnabled, isTrue);
       final reminder = rt.buildCoordinatorReminder()!;
       expect(reminder, contains('no plan/confirm gate'));
+      expect(reminder, contains('Do simple or sequential tasks yourself'));
+      expect(reminder, contains('worktree'));
+      expect(reminder, contains('existing worker via `board_post`'));
+      expect(reminder, contains('or when the user asks'));
       expect(reminder, contains('session_new'));
       expect(reminder, contains('board_post'));
       expect(reminder, contains('board_read'));

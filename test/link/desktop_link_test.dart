@@ -637,7 +637,8 @@ void main() {
       beforePairing: () => kernel.setCommands(const []),
     );
     final controller =
-        tester.widget<MarkdownEditor>(composer).controller as ComposerController;
+        tester.widget<MarkdownEditor>(composer).controller
+            as ComposerController;
 
     Future<void> publish(List<KernelCommand> commands) async {
       final session = client.desktops.session!;
@@ -1732,7 +1733,10 @@ void main() {
     await waitForAsync(tester, () => link.session?.ready == true);
     await tester.pumpAndSettle();
     expect(link.draftFor(id, session).text, 'unfinished');
-    expect(tester.widget<MarkdownEditor>(composer).controller.text, 'unfinished');
+    expect(
+      tester.widget<MarkdownEditor>(composer).controller.text,
+      'unfinished',
+    );
     await link.forget(id);
     await tester.pumpAndSettle();
     expect(clientWorkspace.favoriteHosts, isEmpty);
@@ -2320,7 +2324,10 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
     final view = tester.widget<LinkedSidePanelView>(panel);
-    expect(view.panel.tabsOf(view.conversation).shown, SidePanelSection.terminal);
+    expect(
+      view.panel.tabsOf(view.conversation).shown,
+      SidePanelSection.terminal,
+    );
 
     await tester.pumpWidget(const SizedBox.shrink());
     client.desktops.selectHost(null);
@@ -2786,7 +2793,6 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-
   test('a linked desktop can use its own reply suggestion setting', () async {
     await setUpLinks();
     final previous = PromptSuggestions.current;
@@ -3072,14 +3078,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
       expect(row('All'), findsOneWidget);
-      expect(
-        top('BaoCode · Office'),
-        lessThan(top('Local project')),
-      );
-      expect(
-        top('Local project'),
-        lessThan(top('BaoCode · Studio')),
-      );
+      expect(top('BaoCode · Office'), lessThan(top('Local project')));
+      expect(top('Local project'), lessThan(top('BaoCode · Studio')));
       expect(row('Studio chat'), findsOneWidget);
       expect(row('Office chat'), findsOneWidget);
 
@@ -3387,9 +3387,9 @@ void main() {
       await settle();
     }
 
-    await pick('Agent', 'Orchestrator');
+    await pick('Agent', 'Swarm');
     expect(hosted.isOrchestratorMode, isTrue);
-    expect(find.text('Orchestrator').hitTestable(), findsOneWidget);
+    expect(find.text('Swarm').hitTestable(), findsOneWidget);
     final composer = _linkedComposer(
       'Describe your goal; specify any model, effort, or agent directly in '
       'chat…',
@@ -3430,7 +3430,7 @@ void main() {
     expect(remote.orchestratorMembers, 0);
     expect(buttons(), [false]);
 
-    await pick('Orchestrator', 'Agent');
+    await pick('Swarm', 'Agent');
     expect(hosted.isOrchestratorMode, isFalse);
     expect(_linkedComposer(), findsOneWidget);
     await closeLinkedDesktop(tester);
@@ -3802,10 +3802,7 @@ class _FixtureQuota extends LinkQuota {
       : null;
 
   @override
-  Future<void> refresh(
-    ChatSession session, {
-    bool force = true,
-  }) async {
+  Future<void> refresh(ChatSession session, {bool force = true}) async {
     requests.add((
       model: session.selected(KernelChoiceKind.model),
       forced: force,
@@ -3845,11 +3842,7 @@ class _ApprovalKernel
       Icons.auto_awesome_outlined,
       argumentHint: '[task]',
     ),
-    KernelCommand(
-      'review',
-      'Review the changes',
-      Icons.rate_review_outlined,
-    ),
+    KernelCommand('review', 'Review the changes', Icons.rate_review_outlined),
   ];
 
   @override
@@ -3873,7 +3866,6 @@ class _ApprovalKernel
     const KernelOption('lite', 'Fixture Lite', Icons.bolt, ''),
     const KernelOption('pro', 'Fixture Pro', Icons.bolt, ''),
   ], onChanged: (_) => _infoChanged());
-
 
   @override
   late final effort = _FixtureEffort(this);

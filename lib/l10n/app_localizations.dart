@@ -25929,8 +25929,8 @@ abstract class AppLocalizations {
   /// No description provided for @pluginsCreatePrompt.
   ///
   /// In en, this message translates to:
-  /// **'Help me build and connect a new BaoCode plugin for '**
-  String get pluginsCreatePrompt;
+  /// **'Build the {target} plugin\n\nYou are dogfooding this plugin right inside BaoCode (read the `baocode-plugins` skill first):\n1. Host source reference: https://github.com/baocode-dev/baocode (inspect `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex`, and `lib/kernel/plugins` on demand for protocol and API details; read-only, do not clone the whole repo or modify BaoCode itself)\n2. Capability parity with the official Antigravity plugin (`kernels/plugins/antigravity`): implement every capability the target agent/CLI supports instead of stopping at a minimal skeleton — including Wire Protocol v2, streaming output & thinking, tool calls & edit watching, permission & mode approvals, models/effort/slash commands, image inputs, MCP bridging, context usage breakdown & token accounting, lossless cross-plugin handoff, auxiliary titles/summaries, `statusPanel` & `actions`, auth/multi-account/quota, and subagents/queue/remote support; omit only what the underlying backend genuinely lacks, and never declare stub capabilities\n3. Product icon: pick a fitting colorful SVG from https://icon-sets.iconify.design (prefer `thesvg-color` / `logos` / `selfhst`, fetch via `api.iconify.design`, keep an explicit `viewBox`, <= 64 KB, `flutter_svg`-compatible, and add `icon-dark.svg` when dark-theme contrast is low)\n4. Cross-platform: support macOS, Windows, and Linux by default (path detection, `.exe`, `windowsHide: true` on child processes), restricting `platforms` only when the target tool itself is OS-specific\n5. Live dogfooding loop: finish with `plugin_validate` -> `plugin_install(link: true)` -> `plugin_check(refresh_models: true)`, inspect `plugin_logs` on any error, and fix until it works in this running BaoCode'**
+  String pluginsCreatePrompt(String target);
 
   /// No description provided for @pluginsSearchPlaceholder.
   ///
@@ -27783,7 +27783,7 @@ abstract class AppLocalizations {
   /// Compact running worker count shown in the orchestrator bar above the composer
   ///
   /// In en, this message translates to:
-  /// **'{count} running'**
+  /// **'Running {count}'**
   String orchestratorRunningCount(int count);
 
   /// Tooltip and accessibility label for the orchestrator running bar above the composer
@@ -28655,6 +28655,324 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Start in the tray at login'**
   String get generalSettingsLoginItem;
+
+  /// No description provided for @composerModeAgentDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan, edit and run code'**
+  String get composerModeAgentDetail;
+
+  /// No description provided for @composerModeAskDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Talk it through, suggest changes'**
+  String get composerModeAskDetail;
+
+  /// No description provided for @composerModePlanDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Research and plan, then build'**
+  String get composerModePlanDetail;
+
+  /// No description provided for @composerModeSwarmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinate multiple agents in parallel'**
+  String get composerModeSwarmDetail;
+
+  /// No description provided for @pluginsCreatePromptPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'(replace with the plugin name, ideally including its local path or how to run it)'**
+  String get pluginsCreatePromptPlaceholder;
+
+  /// No description provided for @todoTreeEmptyExcluded.
+  ///
+  /// In en, this message translates to:
+  /// **'No TODO comments found (some items are ignored).'**
+  String get todoTreeEmptyExcluded;
+
+  /// No description provided for @todoTreeIgnore.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore in Todo Tree'**
+  String get todoTreeIgnore;
+
+  /// No description provided for @todoTreeInclude.
+  ///
+  /// In en, this message translates to:
+  /// **'Include in Todo Tree'**
+  String get todoTreeInclude;
+
+  /// No description provided for @todoTreeIgnoreFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore Folder \'{folder}\' in Todo Tree'**
+  String todoTreeIgnoreFolder(String folder);
+
+  /// No description provided for @schedulesFieldModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get schedulesFieldModel;
+
+  /// No description provided for @schedulesModelDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace default'**
+  String get schedulesModelDefault;
+
+  /// No description provided for @generalSettingsIsolatePanelVisibility.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember Panel Visibility per Chat'**
+  String get generalSettingsIsolatePanelVisibility;
+
+  /// No description provided for @generalSettingsIsolatePanelVisibilityDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.'**
+  String get generalSettingsIsolatePanelVisibilityDescription;
+
+  /// No description provided for @pluginsUpdatesSidebarBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 plugin update available} other{{count} plugin updates available}}'**
+  String pluginsUpdatesSidebarBadge(int count);
+
+  /// No description provided for @pluginsUpdateAvailableTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available ({version})'**
+  String pluginsUpdateAvailableTooltip(String version);
+
+  /// No description provided for @pluginsUpdateBannerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available'**
+  String get pluginsUpdateBannerTitle;
+
+  /// No description provided for @pluginsUpdateBannerVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'{current} → {latest}'**
+  String pluginsUpdateBannerVersion(String current, String latest);
+
+  /// No description provided for @pluginsUpdateNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get pluginsUpdateNow;
+
+  /// No description provided for @pluginsUpdating.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating…'**
+  String get pluginsUpdating;
+
+  /// No description provided for @pluginsSectionCommunity.
+  ///
+  /// In en, this message translates to:
+  /// **'Community'**
+  String get pluginsSectionCommunity;
+
+  /// No description provided for @pluginsSubmitPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'Submit plugin'**
+  String get pluginsSubmitPlugin;
+
+  /// No description provided for @pluginsCommunityLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading community plugins…'**
+  String get pluginsCommunityLoading;
+
+  /// No description provided for @pluginsMetaSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source'**
+  String get pluginsMetaSource;
+
+  /// No description provided for @pluginsMetaPlatforms.
+  ///
+  /// In en, this message translates to:
+  /// **'Platforms'**
+  String get pluginsMetaPlatforms;
+
+  /// No description provided for @pluginsReadmeHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'About'**
+  String get pluginsReadmeHeading;
+
+  /// No description provided for @pluginsReadmeLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading README…'**
+  String get pluginsReadmeLoading;
+
+  /// No description provided for @pluginsCommentsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Comments & Feedback ({count})'**
+  String pluginsCommentsHeading(int count);
+
+  /// No description provided for @pluginsCommentsHeadingLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Comments & Feedback'**
+  String get pluginsCommentsHeadingLoading;
+
+  /// No description provided for @pluginsCommentsOpenOnGitHub.
+  ///
+  /// In en, this message translates to:
+  /// **'Open on GitHub'**
+  String get pluginsCommentsOpenOnGitHub;
+
+  /// No description provided for @pluginsCommentsLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading comments…'**
+  String get pluginsCommentsLoading;
+
+  /// No description provided for @pluginsCommentsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No comments yet.'**
+  String get pluginsCommentsEmpty;
+
+  /// No description provided for @pluginsCommentsAuthorBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Author'**
+  String get pluginsCommentsAuthorBadge;
+
+  /// No description provided for @pluginsCommentsReply.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply'**
+  String get pluginsCommentsReply;
+
+  /// No description provided for @pluginsCommentsPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Write a comment or feedback…'**
+  String get pluginsCommentsPlaceholder;
+
+  /// No description provided for @pluginsCommentsPost.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment'**
+  String get pluginsCommentsPost;
+
+  /// No description provided for @pluginsCommentsPosting.
+  ///
+  /// In en, this message translates to:
+  /// **'Posting…'**
+  String get pluginsCommentsPosting;
+
+  /// No description provided for @pluginsCommentsPostingAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Commenting as @{login}'**
+  String pluginsCommentsPostingAs(String login);
+
+  /// No description provided for @pluginsCommentsTooLong.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment exceeds {max} characters.'**
+  String pluginsCommentsTooLong(int max);
+
+  /// No description provided for @pluginsCommentsSignInPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with GitHub to comment directly here.'**
+  String get pluginsCommentsSignInPrompt;
+
+  /// No description provided for @pluginsCommentsSignInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with GitHub'**
+  String get pluginsCommentsSignInBrowser;
+
+  /// No description provided for @pluginsCommentsSignInToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Token'**
+  String get pluginsCommentsSignInToken;
+
+  /// No description provided for @pluginsCommentsSignInTokenToComment.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Token to comment'**
+  String get pluginsCommentsSignInTokenToComment;
+
+  /// No description provided for @pluginsCommentsCommentOnGitHub.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment on GitHub'**
+  String get pluginsCommentsCommentOnGitHub;
+
+  /// No description provided for @pluginsCommentsReauthRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub sign-in expired. Please sign in again to comment.'**
+  String get pluginsCommentsReauthRequired;
+
+  /// No description provided for @pluginsCommentsRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub API rate limit reached. Try again later or open on GitHub.'**
+  String get pluginsCommentsRateLimited;
+
+  /// No description provided for @pluginsCommentsLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to load comments: {error}'**
+  String pluginsCommentsLoadFailed(String error);
+
+  /// No description provided for @pluginsCommentsPostFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to post comment: {error}'**
+  String pluginsCommentsPostFailed(String error);
+
+  /// No description provided for @orchestratorGraphScopeActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get orchestratorGraphScopeActive;
+
+  /// No description provided for @orchestratorGraphScopeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get orchestratorGraphScopeAll;
+
+  /// No description provided for @orchestratorGraphOverview.
+  ///
+  /// In en, this message translates to:
+  /// **'Overview'**
+  String get orchestratorGraphOverview;
+
+  /// No description provided for @orchestratorGraphFocus.
+  ///
+  /// In en, this message translates to:
+  /// **'Focus'**
+  String get orchestratorGraphFocus;
+
+  /// No description provided for @orchestratorGraphReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get orchestratorGraphReset;
+
+  /// No description provided for @orchestratorGraphArchiveSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Archived · {count}'**
+  String orchestratorGraphArchiveSection(int count);
 }
 
 class _AppLocalizationsDelegate

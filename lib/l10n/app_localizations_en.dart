@@ -16001,8 +16001,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pluginsCreateWithChat => 'Build with Chat';
 
   @override
-  String get pluginsCreatePrompt =>
-      'Help me build and connect a new BaoCode plugin for ';
+  String pluginsCreatePrompt(String target) {
+    return 'Build the $target plugin\n\nYou are dogfooding this plugin right inside BaoCode (read the `baocode-plugins` skill first):\n1. Host source reference: https://github.com/baocode-dev/baocode (inspect `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex`, and `lib/kernel/plugins` on demand for protocol and API details; read-only, do not clone the whole repo or modify BaoCode itself)\n2. Capability parity with the official Antigravity plugin (`kernels/plugins/antigravity`): implement every capability the target agent/CLI supports instead of stopping at a minimal skeleton — including Wire Protocol v2, streaming output & thinking, tool calls & edit watching, permission & mode approvals, models/effort/slash commands, image inputs, MCP bridging, context usage breakdown & token accounting, lossless cross-plugin handoff, auxiliary titles/summaries, `statusPanel` & `actions`, auth/multi-account/quota, and subagents/queue/remote support; omit only what the underlying backend genuinely lacks, and never declare stub capabilities\n3. Product icon: pick a fitting colorful SVG from https://icon-sets.iconify.design (prefer `thesvg-color` / `logos` / `selfhst`, fetch via `api.iconify.design`, keep an explicit `viewBox`, <= 64 KB, `flutter_svg`-compatible, and add `icon-dark.svg` when dark-theme contrast is low)\n4. Cross-platform: support macOS, Windows, and Linux by default (path detection, `.exe`, `windowsHide: true` on child processes), restricting `platforms` only when the target tool itself is OS-specific\n5. Live dogfooding loop: finish with `plugin_validate` -> `plugin_install(link: true)` -> `plugin_check(refresh_models: true)`, inspect `plugin_logs` on any error, and fix until it works in this running BaoCode';
+  }
 
   @override
   String get pluginsSearchPlaceholder => 'Search plugins…';
@@ -17144,7 +17145,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String orchestratorRunningCount(int count) {
-    return '$count running';
+    return 'Running $count';
   }
 
   @override
@@ -17682,4 +17683,198 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get generalSettingsLoginItem => 'Start in the tray at login';
+
+  @override
+  String get composerModeAgentDetail => 'Plan, edit and run code';
+
+  @override
+  String get composerModeAskDetail => 'Talk it through, suggest changes';
+
+  @override
+  String get composerModePlanDetail => 'Research and plan, then build';
+
+  @override
+  String get composerModeSwarmDetail =>
+      'Coordinate multiple agents in parallel';
+
+  @override
+  String get pluginsCreatePromptPlaceholder =>
+      '(replace with the plugin name, ideally including its local path or how to run it)';
+
+  @override
+  String get todoTreeEmptyExcluded =>
+      'No TODO comments found (some items are ignored).';
+
+  @override
+  String get todoTreeIgnore => 'Ignore in Todo Tree';
+
+  @override
+  String get todoTreeInclude => 'Include in Todo Tree';
+
+  @override
+  String todoTreeIgnoreFolder(String folder) {
+    return 'Ignore Folder \'$folder\' in Todo Tree';
+  }
+
+  @override
+  String get schedulesFieldModel => 'Model';
+
+  @override
+  String get schedulesModelDefault => 'Workspace default';
+
+  @override
+  String get generalSettingsIsolatePanelVisibility =>
+      'Remember Panel Visibility per Chat';
+
+  @override
+  String get generalSettingsIsolatePanelVisibilityDescription =>
+      'Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.';
+
+  @override
+  String pluginsUpdatesSidebarBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count plugin updates available',
+      one: '1 plugin update available',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsUpdateAvailableTooltip(String version) {
+    return 'Update available ($version)';
+  }
+
+  @override
+  String get pluginsUpdateBannerTitle => 'Update available';
+
+  @override
+  String pluginsUpdateBannerVersion(String current, String latest) {
+    return '$current → $latest';
+  }
+
+  @override
+  String get pluginsUpdateNow => 'Update';
+
+  @override
+  String get pluginsUpdating => 'Updating…';
+
+  @override
+  String get pluginsSectionCommunity => 'Community';
+
+  @override
+  String get pluginsSubmitPlugin => 'Submit plugin';
+
+  @override
+  String get pluginsCommunityLoading => 'Loading community plugins…';
+
+  @override
+  String get pluginsMetaSource => 'Source';
+
+  @override
+  String get pluginsMetaPlatforms => 'Platforms';
+
+  @override
+  String get pluginsReadmeHeading => 'About';
+
+  @override
+  String get pluginsReadmeLoading => 'Loading README…';
+
+  @override
+  String pluginsCommentsHeading(int count) {
+    return 'Comments & Feedback ($count)';
+  }
+
+  @override
+  String get pluginsCommentsHeadingLoading => 'Comments & Feedback';
+
+  @override
+  String get pluginsCommentsOpenOnGitHub => 'Open on GitHub';
+
+  @override
+  String get pluginsCommentsLoading => 'Loading comments…';
+
+  @override
+  String get pluginsCommentsEmpty => 'No comments yet.';
+
+  @override
+  String get pluginsCommentsAuthorBadge => 'Author';
+
+  @override
+  String get pluginsCommentsReply => 'Reply';
+
+  @override
+  String get pluginsCommentsPlaceholder => 'Write a comment or feedback…';
+
+  @override
+  String get pluginsCommentsPost => 'Comment';
+
+  @override
+  String get pluginsCommentsPosting => 'Posting…';
+
+  @override
+  String pluginsCommentsPostingAs(String login) {
+    return 'Commenting as @$login';
+  }
+
+  @override
+  String pluginsCommentsTooLong(int max) {
+    return 'Comment exceeds $max characters.';
+  }
+
+  @override
+  String get pluginsCommentsSignInPrompt =>
+      'Sign in with GitHub to comment directly here.';
+
+  @override
+  String get pluginsCommentsSignInBrowser => 'Sign in with GitHub';
+
+  @override
+  String get pluginsCommentsSignInToken => 'Sign in with Token';
+
+  @override
+  String get pluginsCommentsSignInTokenToComment =>
+      'Sign in with Token to comment';
+
+  @override
+  String get pluginsCommentsCommentOnGitHub => 'Comment on GitHub';
+
+  @override
+  String get pluginsCommentsReauthRequired =>
+      'GitHub sign-in expired. Please sign in again to comment.';
+
+  @override
+  String get pluginsCommentsRateLimited =>
+      'GitHub API rate limit reached. Try again later or open on GitHub.';
+
+  @override
+  String pluginsCommentsLoadFailed(String error) {
+    return 'Failed to load comments: $error';
+  }
+
+  @override
+  String pluginsCommentsPostFailed(String error) {
+    return 'Failed to post comment: $error';
+  }
+
+  @override
+  String get orchestratorGraphScopeActive => 'Active';
+
+  @override
+  String get orchestratorGraphScopeAll => 'All';
+
+  @override
+  String get orchestratorGraphOverview => 'Overview';
+
+  @override
+  String get orchestratorGraphFocus => 'Focus';
+
+  @override
+  String get orchestratorGraphReset => 'Reset';
+
+  @override
+  String orchestratorGraphArchiveSection(int count) {
+    return 'Archived · $count';
+  }
 }

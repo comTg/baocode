@@ -289,15 +289,36 @@ void main() {
       desktop.call(LinkMethods.open, {'session': 'stranger'}),
       notFound,
     );
+    // The phone's way to the boards is not another computer's.
+    for (final method in [
+      WorkspaceBridge.orchestratorSnapshotMethod,
+      WorkspaceBridge.orchestratorStopMemberMethod,
+      WorkspaceBridge.orchestratorRetryCoordinatorMethod,
+    ]) {
+      await expectLater(
+        desktop.call(method, {'session': coordinator}),
+        refused('unknown'),
+        reason: method,
+      );
+    }
     workspace.setArchived(thread, true);
     await expectLater(
       desktop.call(LinkMethods.send, {'session': 'worker-1', 'text': 'On'}),
       notFound,
     );
+    // Nor by any other id it goes by.
+    for (final id in {coordinator, ?thread.id, ?thread.record?.id}) {
+      await expectLater(
+        desktop.call(LinkMethods.open, {'session': id}),
+        notFound,
+        reason: id,
+      );
+    }
   });
 
-  testWidgets('shows the linked board, pauses a member, and opens it and '
-      'back', (tester) async {
+  testWidgets('shows the linked board, and opens a member and back', (
+    tester,
+  ) async {
     tester.view
       ..physicalSize = const Size(1600, 1000)
       ..devicePixelRatio = 1;
@@ -337,19 +358,10 @@ void main() {
       find.byKey(const ValueKey('orchestrator-side-panel')),
       findsOneWidget,
     );
+    await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+    await settle();
     final row = find.byKey(const ValueKey('orchestrator-member-worker-1'));
     expect(row, findsOneWidget);
-
-    await tester.tap(
-      find.byKey(const ValueKey('orchestrator-member-pause-worker-1')),
-    );
-    await settle();
-    expect(members.pauses, ['worker-1']);
-    await tester.tap(
-      find.byKey(const ValueKey('orchestrator-member-resume-worker-1')),
-    );
-    await settle();
-    expect(members.resumes, ['worker-1']);
 
     await tester.tap(row);
     await settle();

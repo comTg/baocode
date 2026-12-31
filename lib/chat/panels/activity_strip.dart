@@ -21,6 +21,7 @@ import '../widgets/agent_step.dart' show AgentStep;
 import '../widgets/flip_switcher.dart';
 import '../widgets/hover_builder.dart';
 import '../widgets/pixel_loader.dart';
+import '../widgets/shimmer_text.dart';
 import 'change_tree.dart';
 import 'interaction_panel.dart';
 import 'panel_card.dart' show DockBar, DockRadius;
@@ -716,20 +717,11 @@ class _TaskRow extends StatelessWidget {
             builder: (context, constraints) => Row(
               children: [
                 Flexible(
-                  child: Text(
+                  child: ShimmerText(
                     task.description,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: AppColors.text,
-                      fontFamily: task.kind == KernelTaskKind.command
-                          ? AppFonts.mono
-                          : null,
-                      fontFamilyFallback: task.kind == KernelTaskKind.command
-                          ? AppFonts.monoFallbacks
-                          : null,
-                      fontSize: DockBar.fontSize,
-                    ),
+                    ellipsis: false,
+                    padding: EdgeInsets.zero,
+                    style: const TextStyle(fontSize: DockBar.fontSize),
                   ),
                 ),
                 // At most half of it, the description having the rest.
@@ -901,16 +893,23 @@ class _HandedHeader extends StatelessWidget {
             builder: (context, constraints) => Row(
               children: [
                 Expanded(
-                  child: Text(
-                    l10n.stripHandedCount(handed.length),
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: AppColors.text,
-                      fontSize: DockBar.fontSize,
-                    ),
-                  ),
+                  child: running > 0 && waiting == 0
+                      ? ShimmerText(
+                          l10n.stripHandedCount(handed.length),
+                          ellipsis: false,
+                          padding: EdgeInsets.zero,
+                          style: const TextStyle(fontSize: DockBar.fontSize),
+                        )
+                      : Text(
+                          l10n.stripHandedCount(handed.length),
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppColors.text,
+                            fontSize: DockBar.fontSize,
+                          ),
+                        ),
                 ),
                 if (summary.isNotEmpty && constraints.maxWidth > 8) ...[
                   const SizedBox(width: 8),
@@ -1093,15 +1092,24 @@ class _HandedRow extends StatelessWidget {
                         return Row(
                           children: [
                             Flexible(
-                              child: Text(
-                                conversation.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: AppColors.text,
-                                  fontSize: DockBar.fontSize,
-                                ),
-                              ),
+                              child: status == HandedStatus.running
+                                  ? ShimmerText(
+                                      conversation.title,
+                                      ellipsis: false,
+                                      padding: EdgeInsets.zero,
+                                      style: const TextStyle(
+                                        fontSize: DockBar.fontSize,
+                                      ),
+                                    )
+                                  : Text(
+                                      conversation.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: AppColors.text,
+                                        fontSize: DockBar.fontSize,
+                                      ),
+                                    ),
                             ),
                             // At most half of it, the title having the rest —
                             // matching [_TaskRow].
@@ -1277,14 +1285,13 @@ class _TasksHeader extends StatelessWidget {
           const SizedBox(width: 6),
         ],
         Expanded(
-          child: Text(
+          child: ShimmerText(
             agents
                 ? l10n.stripAgentsRunning(tasks.length)
                 : l10n.stripTasksRunning(tasks.length),
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: AppColors.text, fontSize: DockBar.fontSize),
+            ellipsis: false,
+            padding: EdgeInsets.zero,
+            style: const TextStyle(fontSize: DockBar.fontSize),
           ),
         ),
       ],

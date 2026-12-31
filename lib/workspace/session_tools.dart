@@ -134,8 +134,12 @@ abstract final class SessionTools {
       'picks them.';
 
   static const _orchestratorInstructions =
-      'BaoCode Orchestrator Mode is active for this workspace: use '
-      'session_new (coordinator-only) to spawn parallel workers, '
+      'BaoCode Orchestrator Mode (Swarm) is active for this workspace: hand '
+      'work that gains from running in parallel to workers — spawning new '
+      'ones via session_new (coordinator-only; use worktree when branch '
+      'isolation helps, optional, and clean up temporary worktrees after '
+      'merging) or waking existing ones via board_post — and do simple or '
+      'sequential tasks yourself. Use '
       'session_models to inspect available agents/models/efforts, '
       'session_merge (coordinator-only) to merge finished worktree branches, '
       'and session_read/session_changes to inspect workers passively. '
@@ -964,6 +968,8 @@ abstract final class SessionTools {
               sessionId: desc.sessionId,
               title: desc.title,
               kernel: targetKernel,
+              model: desc.model,
+              effort: desc.effort,
               cwd: desc.cwd,
               parentSessionId: desc.parentSessionId,
               hideFromSidebar: !desc.adopted,
