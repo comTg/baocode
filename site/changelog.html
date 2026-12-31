@@ -36,6 +36,37 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v3.1.0">
+    <h2 class="plain"><a href="#v3.1.0">3.1.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Conversations on another computer now work much as this computer's do. Both computers need this version.</li>
+    <li>When a conversation on another computer finishes or waits for you, this computer notifies you with a sound. Click the notification to open it. With the sidebar on All, every computer that can be reached notifies you.</li>
+    <li>Orchestrator mode works in another computer's conversations: see each member's progress and messages in the side panel, pause and resume them, and answer their approvals.</li>
+    <li>Another computer's conversations take <code>/btw</code>, <code>/fork</code>, <code>/mcp</code> and fast mode, with the to-do list above the message box.</li>
+    <li>In another computer's conversations you can retry a turn, go back to a message or fork from a turn, and find searches back to the start.</li>
+    <li>Another computer's conversations can be tagged, given a new title or copied from the right-click menu, several at a time where it applies.</li>
+    <li>The computer no longer goes to sleep by itself while a scheduled task is running, for up to 6 hours. The screen still turns off.</li>
+    <li>Right-click a link in a message to copy its address.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Queued messages say when they are taken up: after this turn, or as part of the current task.</li>
+    <li>Show More in the sidebar stays where you clicked it.</li>
+    <li>The built-in agent uses the cache when it compacts a conversation, which costs less.</li>
+    <li>Large screenshots and past usage records take less memory.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>An Antigravity reply that is cut off is reported as an error, not taken for a whole answer.</li>
+    <li>BaoCode no longer waits on and on for a model service that only sends empty data.</li>
+    <li>MCP tools over HTTP no longer time out after a minute.</li>
+    <li>Pictures you edit with Codex are sent to it properly.</li>
+    <li>An extra <code>SKILL.md</code> in your skills folder no longer hides your other skills.</li>
+    <li>What Claude Code uses to compact a conversation is counted under the model it used, so its cost is no longer too low.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v3.0.1">
     <h2 class="plain"><a href="#v3.0.1">3.0.1</a></h2>
     <p>Fixed</p>
