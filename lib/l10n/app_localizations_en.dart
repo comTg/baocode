@@ -2909,6 +2909,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatOpenLink => 'Open';
 
   @override
+  String get chatCopyLink => 'Copy Link';
+
+  @override
   String get chatCopyAsImageFailed => 'Could not copy selection as an image.';
 
   @override

@@ -2833,6 +2833,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatOpenLink => '打开';
 
   @override
+  String get chatCopyLink => '复制链接';
+
+  @override
   String get chatCopyAsImageFailed => '无法将所选内容复制为图片。';
 
   @override

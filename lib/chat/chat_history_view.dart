@@ -3237,6 +3237,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     String? keys(LogicalKeyboardKey key) =>
         IdeKeybinding(key, primary: true).label();
     final extras = chatMenuActionsAt(context, at);
+    final link = webLinkAt(context, at);
     _menuAt = at;
     unawaited(
       showIdeMenu(
@@ -3250,6 +3251,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
               enabled: selected,
               onSelected: _copySelection,
             ),
+            if (link != null)
+              IdeMenuAction(
+                l10n.chatCopyLink,
+                onSelected: () => unawaited(
+                  Clipboard.setData(ClipboardData(text: link.toString())),
+                ),
+              ),
             if (selected)
               IdeMenuAction(
                 l10n.turnCopyAsImage,

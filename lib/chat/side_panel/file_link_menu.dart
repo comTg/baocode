@@ -158,6 +158,25 @@ class FileLinkRecognizer extends TapGestureRecognizer {
   final FileLinkMenu menu;
 }
 
+/// A tap on a web or mail link to [uri], which a right click offers to copy
+/// (found by [webLinkAt]).
+class WebLinkRecognizer extends TapGestureRecognizer {
+  WebLinkRecognizer(this.uri);
+
+  final Uri uri;
+}
+
+/// [child], which a click opens [uri] from (see [webLinkAt]).
+class WebLinkRegion extends StatelessWidget {
+  const WebLinkRegion({super.key, required this.uri, required this.child});
+
+  final Uri uri;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MetaData(metaData: uri, child: child);
+}
+
 /// [child], whose right click offers [menu] (see [fileLinkMenuAt]).
 class FileLinkMenuRegion extends StatelessWidget {
   const FileLinkMenuRegion({
@@ -230,6 +249,22 @@ ChatItemMenu? fileLinkMenuAt(BuildContext context, Offset position) {
     }
   }
   return null;
+}
+
+/// The web or mail link at [position] (global) in [context]'s view; null
+/// where there is none. The outermost: an image in a link goes where the
+/// link does.
+Uri? webLinkAt(BuildContext context, Offset position) {
+  Uri? found;
+  for (final entry in _hitTestAt(context, position).path) {
+    switch (entry.target) {
+      case TextSpan(recognizer: WebLinkRecognizer(:final uri)):
+        found = uri;
+      case RenderMetaData(metaData: final Uri uri):
+        found = uri;
+    }
+  }
+  return found;
 }
 
 /// Extra menu action groups at [position] (global) in [context]'s view,

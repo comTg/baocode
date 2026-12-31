@@ -742,9 +742,11 @@ Widget _imageLink(
 ) {
   final link = FileLink.parseHref(src);
   VoidCallback? onTap;
+  Uri? uri;
   if (link == null) {
     final recognizer = _linkRecognizer(src);
-    if (recognizer is TapGestureRecognizer) onTap = recognizer.onTap;
+    onTap = recognizer?.onTap;
+    uri = recognizer?.uri;
     recognizer?.dispose();
   } else if (!files.allowLocal) {
     // Another computer's conversation names no file of this one: only its
@@ -761,13 +763,14 @@ Widget _imageLink(
   if (onTap == null) {
     return Text(label, style: TextStyle(color: AppColors.textMuted));
   }
-  return PreviewClick(
+  final click = PreviewClick(
     onOpen: onTap,
     child: IdeHover(
       message: src,
       child: Text(label, style: TextStyle(color: AppColors.accent)),
     ),
   );
+  return uri == null ? click : WebLinkRegion(uri: uri, child: click);
 }
 
 /// How [MarkdownBlocks] draws and what its links, images and task boxes
@@ -1499,12 +1502,12 @@ InlineSpan _scriptSpan(
 /// Opens [href] in the default browser (or mail app). Only web and mail
 /// links: the text is the agent's, and `open` would as well run a local
 /// file or app.
-GestureRecognizer? _linkRecognizer(String? href) {
+WebLinkRecognizer? _linkRecognizer(String? href) {
   final uri = href == null ? null : Uri.tryParse(href.trim());
   if (uri == null || !const {'http', 'https', 'mailto'}.contains(uri.scheme)) {
     return null;
   }
-  return TapGestureRecognizer()..onTap = () => openExternal(uri.toString());
+  return WebLinkRecognizer(uri)..onTap = () => openExternal(uri.toString());
 }
 
 /// Whether [text] is HTML comments alone (`<!-- note -->`), which do not
@@ -1621,7 +1624,11 @@ InlineSpan _linked(InlineSpan span, GestureRecognizer recognizer) =>
             cursor: SystemMouseCursors.click,
             child: GestureDetector(
               onTap: recognizer.onTap,
-              child: LinkedContent(child: child),
+              child: LinkedContent(
+                child: recognizer is WebLinkRecognizer
+                    ? WebLinkRegion(uri: recognizer.uri, child: child)
+                    : child,
+              ),
             ),
           ),
         ),

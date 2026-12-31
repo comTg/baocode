@@ -5230,6 +5230,12 @@ abstract class AppLocalizations {
   /// **'Open'**
   String get chatOpenLink;
 
+  /// Right click on a web or mail link in the conversation: copies its address.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Link'**
+  String get chatCopyLink;
+
   /// Shown when copying the selected conversation blocks as an image fails (e.g. empty or exceeds maximum image size).
   ///
   /// In en, this message translates to:

@@ -10,6 +10,8 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/chat_word_wrap.dart';
 import 'package:baocode/chat/selection/chat_selection.dart';
+import 'package:baocode/chat/side_panel/file_open.dart'
+    show FileExistence, FileOpenScope;
 import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/widgets/code_citation.dart';
 import 'package:baocode/chat/widgets/step_header.dart';
@@ -894,6 +896,79 @@ void main() {
         )
         .controller;
     expect(controller.selectedText(), 'first\n\n\nlast');
+  });
+
+  testWidgets('a right click on a web link offers to copy its address', (
+    tester,
+  ) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final feed = _Feed([
+      const UserMessageItem(text: 'Show'),
+      AssistantTextItem(
+        '[words](https://a.dev/w?x=1&y=2)\n\n'
+        '[`code`](https://a.dev/code)\n\n'
+        '[![inner](https://a.dev/i.png)](https://a.dev/outer)\n\n'
+        'plain',
+      ),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+    final existence = FileExistence((_) async => false);
+    addTearDown(existence.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: FileOpenScope(
+            root: '/p',
+            onOpen: (_) {},
+            existence: existence,
+            child: ChatHistoryView(feed: feed),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> rightClick(String text) async {
+      await tester.tapAt(
+        tester.getTopLeft(find.textContaining(text, findRichText: true).last) +
+            const Offset(12, 10),
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Select All'), findsOneWidget);
+    }
+
+    for (final (text, link) in [
+      ('words', 'https://a.dev/w?x=1&y=2'),
+      ('code', 'https://a.dev/code'),
+      // An image in a link goes where the link does.
+      ('[inner]', 'https://a.dev/outer'),
+    ]) {
+      await rightClick(text);
+      await tester.tap(find.text('Copy Link'));
+      await tester.pumpAndSettle();
+      expect(copied, link);
+    }
+
+    await rightClick('plain');
+    expect(find.text('Copy Link'), findsNothing);
   });
 
   testWidgets('right-clicking overflowing code blocks and tables in chat '

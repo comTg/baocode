@@ -1636,6 +1636,10 @@
   "@chatOpenLink": {
     "description": "Over a link selected in the conversation: opens it in the default browser or mail app."
   },
+  "chatCopyLink": "Copy Link",
+  "@chatCopyLink": {
+    "description": "Right click on a web or mail link in the conversation: copies its address."
+  },
   "chatCopyAsImageFailed": "Could not copy selection as an image.",
   "@chatCopyAsImageFailed": {
     "description": "Shown when copying the selected conversation blocks as an image fails (e.g. empty or exceeds maximum image size)."
