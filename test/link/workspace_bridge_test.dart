@@ -2030,6 +2030,197 @@ void main() {
     expect(WorkspaceBridge.base64EncodeCount, 1);
   });
 
+  group('a conversation of many screenshots', () {
+    // Each 400 KB in base64, all apart.
+    var drawn = 0;
+    Map<String, Object?> picture([int size = 300 * 1024]) => {
+      'type': 'image',
+      'source': {
+        'type': 'base64',
+        'media_type': 'image/png',
+        'data': base64Encode(
+          Uint8List(size)
+            ..fillRange(0, size, 7)
+            ..buffer.asByteData().setUint32(0, ++drawn),
+        ),
+      },
+    };
+
+    /// A tool's call, and its answer; [agent]'s step, if any.
+    void step(
+      String call,
+      String name,
+      Map<String, Object?> input,
+      Object? answer, {
+      String? agent,
+    }) {
+      cli.push({
+        'type': 'assistant',
+        'uuid': 'a-$call',
+        'parent_tool_use_id': agent,
+        'message': {
+          'id': 'm-$call',
+          'role': 'assistant',
+          'content': [
+            {'type': 'tool_use', 'id': call, 'name': name, 'input': input},
+          ],
+        },
+      });
+      if (answer == null) return;
+      cli.push({
+        'type': 'user',
+        'uuid': 'r-$call',
+        'parent_tool_use_id': agent,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': call, 'content': answer},
+          ],
+        },
+      });
+    }
+
+    void shot(String call, {String? agent, int size = 300 * 1024}) => step(
+      call,
+      'Read',
+      {'file_path': '/p/$call.png'},
+      [picture(size)],
+      agent: agent,
+    );
+
+    Future<Map<String, Object?>> opened({List<String>? have}) async =>
+        (await bridge.handle(LinkMethods.open, {
+              'session': id,
+              'window': 100,
+              'have': ?have,
+            }))!
+            as Map<String, Object?>;
+
+    List<String> shown(Iterable<Object?> items) => [
+      for (final json in items)
+        if (ChatCodec.decode(json) case ToolCallItem(
+          :final path?,
+          images: [_, ...],
+        ))
+          p.posix.basenameWithoutExtension(path),
+    ];
+
+    test('opens with the last of it, the rest had by paging back', () async {
+      final session = workspace.threads.first.session;
+      session.send(const ComposerMessage(text: 'look'));
+      await settle();
+      for (var i = 0; i < 20; i++) {
+        shot('s$i');
+      }
+      await settle();
+
+      final wire = await opened();
+      expect(jsonEncode(wire).length, lessThan(3 * 1024 * 1024));
+      expect(wire['earlier'], isTrue);
+      var items = wire['items']! as List<Object?>;
+      expect(shown(items).last, 's19');
+      expect(shown(items).length, inInclusiveRange(2, 10));
+
+      // Opened again, what it has does not come again.
+      final again = await opened(
+        have: [for (final item in items) linkDigest(item)],
+      );
+      expect(again['start'], items.length);
+      expect(again['items'], isEmpty);
+
+      for (var i = 0; i < 20 && shown(items).length < 20; i++) {
+        final page =
+            (await bridge.handle(LinkMethods.earlier, {'session': id}))!
+                as Map<String, Object?>;
+        expect(jsonEncode(page).length, lessThan(3 * 1024 * 1024));
+        expect(page['items'], isNotEmpty);
+        items = [...page['items']! as List<Object?>, ...items];
+      }
+      expect(shown(items), [for (var i = 0; i < 20; i++) 's$i']);
+    });
+
+    test('reopened after more than a message takes: the latest', () async {
+      final session = workspace.threads.first.session;
+      session.send(const ComposerMessage(text: 'look'));
+      await settle();
+      final first = await opened();
+      for (var i = 0; i < 20; i++) {
+        shot('s$i');
+      }
+      await settle();
+      final again = await opened(
+        have: [
+          for (final item in first['items']! as List<Object?>) linkDigest(item),
+        ],
+      );
+      expect(jsonEncode(again).length, lessThan(3 * 1024 * 1024));
+      expect(again['start'], 0);
+      expect(again['earlier'], isTrue);
+      expect(shown(again['items']! as List<Object?>).last, 's19');
+    });
+
+    test('a subagent goes with its steps, and the last few pictures', () async {
+      final session = workspace.threads.first.session;
+      session.send(const ComposerMessage(text: 'look'));
+      await settle();
+      final workspaceSession = id;
+      final drawnBefore = drawn;
+      step('ag', 'Agent', {'description': 'checks', 'prompt': 'go'}, null);
+      // 40 MB: more than a message takes at all.
+      for (var i = 0; i < 100; i++) {
+        shot('big$i', agent: 'ag');
+      }
+      shot('small1', agent: 'ag', size: 60 * 1024);
+      shot('small2', agent: 'ag', size: 60 * 1024);
+      await settle();
+
+      final wire = await opened();
+      expect(jsonEncode(wire).length, lessThan(1024 * 1024));
+      final agent =
+          [
+                for (final json in wire['items']! as List<Object?>)
+                  if (json case {'t': 'agent'}) json,
+              ].single
+              as Map<String, Object?>;
+      final steps = agent['children']! as List<Object?>;
+      expect(steps.length, greaterThanOrEqualTo(102));
+      expect(shown(steps), ['small1', 'small2']);
+
+      // The others by an id, each had when asked for.
+      final left = [
+        for (final json in steps)
+          if (json case {'path': '/p/big7.png', 'pictures': [final Map one]})
+            one,
+      ].single;
+      expect(left['size'], 300 * 1024);
+      expect(left['at'], 0);
+      Future<Object?> picture(Object? id, {String? session}) => bridge.handle(
+        LinkMethods.picture,
+        {'session': session ?? workspaceSession, 'picture': id},
+      );
+      final got = await picture(left['id']) as Map<String, Object?>;
+      expect(got['type'], 'image/png');
+      final bytes = base64Decode(got['data']! as String);
+      expect(bytes, hasLength(300 * 1024));
+      expect(
+        bytes.buffer.asByteData(bytes.offsetInBytes).getUint32(0),
+        drawnBefore + 8,
+      );
+      final refused = throwsA(
+        isA<LinkRemoteException>().having(
+          (e) => e.code,
+          'code',
+          LinkErrors.notFound,
+        ),
+      );
+      await expectLater(picture('elsewhere'), refused);
+      // Only of a session followed.
+      await expectLater(picture(left['id'], session: 'other'), refused);
+      await bridge.handle(LinkMethods.close, {'session': id});
+      await expectLater(picture(left['id']), refused);
+    });
+  });
+
   test('a picture moved to a file is not encoded again for a phone', () async {
     final folder = Directory.systemTemp.createTempSync('bridge-pictures-');
     final store = PictureFolder(folder.path);

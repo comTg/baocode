@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
+import 'dart:ui' show Size;
 
 import 'package:bao_link/bao_link.dart';
 import 'package:flutter/foundation.dart';
@@ -10,6 +12,7 @@ import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
 import '../chat/review/change_review.dart' show RewindFile, RewindOutcome;
+import '../images/picture_bytes.dart';
 import '../kernel/kernel_types.dart';
 import 'chat_codec.dart';
 import 'interaction_codec.dart';
@@ -1050,6 +1053,36 @@ class DesktopLink extends ChangeNotifier {
             },
           ),
     );
+  }
+
+  /// How many pictures are fetched at a time: each is hundreds of KB, and all
+  /// asked for at once would each take as long as all.
+  static const _picturesAtOnce = 3;
+  int _picturesFetched = 0;
+  final Queue<Completer<void>> _picturesWaiting = Queue();
+
+  /// A picture an item of [current] came without ([LinkMethods.picture]).
+  Future<Uint8List> picture(DesktopSession current, String id) async {
+    if (_picturesFetched >= _picturesAtOnce) {
+      final turn = Completer<void>();
+      _picturesWaiting.add(turn);
+      await turn.future;
+    } else {
+      _picturesFetched++;
+    }
+    try {
+      final reply = await _sessionPeer(current)
+          .call(LinkMethods.picture, {'session': current.id, 'picture': id});
+      if (reply case {'data': final String data}) return base64Decode(data);
+      throw const LinkRemoteException('failed', 'Bad picture');
+    } finally {
+      // Its place goes to the next.
+      if (_picturesWaiting.isEmpty) {
+        _picturesFetched--;
+      } else {
+        _picturesWaiting.removeFirst().complete();
+      }
+    }
   }
 
   Future<void> earlier() {
@@ -2105,13 +2138,35 @@ class DesktopSession extends ChangeNotifier
     super.dispose();
   }
 
+  /// The pictures its items came without, by their ids: the same one each
+  /// time an item comes again, not fetched again.
+  final Map<String, PictureBytes> _pictures = {};
+
+  ChatItem? _decode(Object? json) =>
+      ChatCodec.decode(json, picture: _pictureLeft);
+
+  PictureBytes? _pictureLeft(Map<String, Object?> left) {
+    if (left case {'id': final String id, 'size': final int size}) {
+      return _pictures[id] ??= PictureBytes.fetched(
+        () => switch (_link) {
+          final link? => link.picture(this, id),
+          null => throw const LinkClosedException('No link'),
+        },
+        length: size,
+        pixelSize: switch (left) {
+          {'w': final int width, 'h': final int height}
+              when width > 0 && height > 0 =>
+            Size(width.toDouble(), height.toDouble()),
+          _ => null,
+        },
+      );
+    }
+    return null;
+  }
+
   void apply(LinkSessionUpdate update) {
     if (update.start < 0 || update.start > _items.length) return;
-    _items.replaceRange(
-      update.start,
-      _items.length,
-      update.items.map(ChatCodec.decode),
-    );
+    _items.replaceRange(update.start, _items.length, update.items.map(_decode));
     _index();
     interaction = update.interaction;
     _choices = update.choices;
@@ -2304,7 +2359,7 @@ class DesktopSession extends ChangeNotifier
 
   void prepend(List<Object?> items, bool earlier) {
     final before = _visible.length;
-    _items.insertAll(0, items.map(ChatCodec.decode));
+    _items.insertAll(0, items.map(_decode));
     _index();
     prependedCount += _visible.length - before;
     hasEarlier = earlier;

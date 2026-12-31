@@ -399,6 +399,17 @@ void main() {
       kernel.end();
       turn('second', 'two');
     });
+    // Too large to come at first: had by paging back.
+    expect(linkedSaid(session), ['second']);
+    expect(session.hasEarlier, isTrue);
+    unawaited(client.desktops.earlier());
+    for (var i = 0; i < 500 && linkedSaid(session).length < 2; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(linkedSaid(session), ['big', 'second']);
     Future<void> refused(Future<Object?> asked, String code) => expectLater(
       asked,
       throwsA(isA<LinkRemoteException>().having((e) => e.code, 'code', code)),
@@ -422,6 +433,69 @@ void main() {
     );
     expect(kernel.rewinds, 0);
     expect(hostSaid(), ['big', 'second']);
+    await close(tester);
+  });
+
+  testWidgets('a subagent’s large pictures are fetched as they are shown', (
+    tester,
+  ) async {
+    final bytes = [
+      for (var i = 0; i < 6; i++)
+        Uint8List(300 * 1024)..buffer.asByteData().setUint32(0, i),
+    ];
+    final session = await openLinked(tester, () {
+      thread.session.send(const ComposerMessage(text: 'check'));
+      kernel.emit(
+        ItemUpserted(
+          kernel.nextSeq,
+          'agent',
+          AgentItem(
+            description: 'checks',
+            id: 'agent',
+            children: [
+              for (final (i, shot) in bytes.indexed)
+                ToolCallItem(
+                  kind: ToolKind.other,
+                  target: 'shot $i',
+                  images: [
+                    ImageAttachment(bytes: shot, mediaType: 'image/png'),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      );
+      kernel.end();
+    });
+    List<ImageAttachment> shots() => [
+      for (var i = 0; i < session.itemCount; i++)
+        if (session.itemAt(i) case AgentItem(:final children))
+          for (final child in children) ...(child as ToolCallItem).images,
+    ];
+    final came = shots();
+    expect(came, hasLength(6));
+    expect(came.map((image) => image.picture.length), everyElement(300 * 1024));
+    // None came with the conversation.
+    expect(came.map((image) => image.picture.inMemory), everyElement(isNull));
+
+    final loads = Future.wait([for (final image in came) image.picture.load()]);
+    var loaded = false;
+    unawaited(loads.whenComplete(() => loaded = true));
+    for (var i = 0; i < 500 && !loaded; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(await loads, bytes);
+
+    // The conversation going on, they are the same, not fetched again.
+    turn('more', 'done');
+    await tester.pumpAndSettle();
+    final after = shots();
+    for (final (i, image) in after.indexed) {
+      expect(image.picture, same(came[i].picture));
+    }
     await close(tester);
   });
 

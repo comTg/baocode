@@ -63,6 +63,24 @@ void main() {
     return (phone, desktop, counting);
   }
 
+  test('an answer that cannot be sent fails, not waited for', () async {
+    final (phoneEnd, desktopEnd) = MemoryLinkConnection.pair();
+    final accepting = LinkPeer.accept(
+      _Limited(desktopEnd, 1000),
+      onRequest: (method, params) => method == 'big' ? 'x' * 2000 : 'ok',
+    );
+    final phone = await LinkPeer.connect(phoneEnd);
+    final big = phone.call('big', const {}, const Duration(seconds: 5));
+    await accepting;
+    await expectLater(
+      big,
+      throwsA(
+        isA<LinkRemoteException>().having((e) => e.code, 'code', 'failed'),
+      ),
+    );
+    expect(await phone.call('small'), 'ok');
+  });
+
   test('requests are answered, errors and events carried', () async {
     final (phone, desktop, _) = await pair(
       onRequest: (method, params) => switch (method) {
@@ -1071,6 +1089,64 @@ class _RecordingStream implements LinkStream {
     _onRaw();
     return _inner.sendRaw(message);
   }
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  void reset() => _inner.reset();
+}
+
+/// Its streams take no message over [most] bytes, as iroh's.
+class _Limited implements LinkConnection {
+  _Limited(this._inner, this.most);
+
+  final LinkConnection _inner;
+  final int most;
+
+  @override
+  String get remote => _inner.remote;
+
+  @override
+  Future<LinkStream> open() async => _LimitedStream(await _inner.open(), most);
+
+  @override
+  Stream<LinkStream> get incoming =>
+      _inner.incoming.map((stream) => _LimitedStream(stream, most));
+
+  @override
+  Future<String> get closed => _inner.closed;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<LinkPath> path() => _inner.path();
+
+  @override
+  Stream<LinkPath> get paths => _inner.paths;
+
+  @override
+  void close([int code = 0]) => _inner.close(code);
+}
+
+class _LimitedStream implements LinkStream {
+  _LimitedStream(this._inner, this.most);
+
+  final LinkStream _inner;
+  final int most;
+
+  @override
+  Stream<Uint8List> get messages => _inner.messages;
+
+  @override
+  Future<void> send(Uint8List message) async {
+    if (message.length > most) throw const LinkClosedException('over');
+    await _inner.send(message);
+  }
+
+  @override
+  Future<void> sendRaw(Uint8List message) => send(message);
 
   @override
   Future<void> finish() => _inner.finish();

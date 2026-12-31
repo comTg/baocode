@@ -11,7 +11,22 @@ import 'pixel_size.dart';
 /// hundreds of screenshots of hundreds of KB, and stays open as long as the
 /// app runs: held, they were most of its memory.
 class PictureBytes {
-  PictureBytes(Uint8List bytes) : _held = bytes, length = bytes.length;
+  PictureBytes(Uint8List bytes)
+    : _held = bytes,
+      length = bytes.length,
+      _fetch = null;
+
+  /// Those of a picture another computer has: got with [fetch] once
+  /// something shows it ([load]), not in memory till then.
+  PictureBytes.fetched(
+    Future<Uint8List> Function() fetch, {
+    required this.length,
+    Size? pixelSize,
+  }) : _fetch = fetch,
+       _pixelSize = (pixelSize,);
+
+  final Future<Uint8List> Function()? _fetch;
+  Future<Uint8List>? _fetching;
 
   /// How many there are.
   final int length;
@@ -30,12 +45,25 @@ class PictureBytes {
   Uint8List? get inMemory => _held ?? _used?.target;
 
   /// Them, read at once where they are not in memory; empty when their file
-  /// is gone or cannot be read. [load] reads off the UI thread.
-  Uint8List get now => inMemory ?? _use(_file!.readNow());
+  /// is gone or cannot be read, or they are not fetched yet. [load] reads off
+  /// the UI thread.
+  Uint8List get now => inMemory ?? _use(_file?.readNow());
 
-  /// [now], read off the UI thread.
+  /// [now], read off the UI thread, or fetched: an error where that fails, to
+  /// be asked for again.
   Future<Uint8List> load() async {
     if (inMemory case final bytes?) return bytes;
+    if ((_file, _fetch) case (null, final fetch?)) {
+      return _fetching ??= () async {
+        try {
+          final fetched = _held = await fetch();
+          PictureStore.current?.keep(this);
+          return fetched;
+        } finally {
+          _fetching = null;
+        }
+      }();
+    }
     final read = await _file!.read();
     // Read by another meanwhile: the same for both.
     return inMemory ?? _use(read);

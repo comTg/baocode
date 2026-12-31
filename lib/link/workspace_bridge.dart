@@ -1538,6 +1538,19 @@ class WorkspaceBridge {
           );
         }
         return result;
+      case LinkMethods.picture:
+        final image = _follows[params['session']]?.left[params['picture']];
+        final bytes = await image?.picture.load();
+        if (image == null || bytes == null || bytes.isEmpty) {
+          throw LinkRemoteException(
+            LinkErrors.notFound,
+            'No picture ${params['picture']}',
+          );
+        }
+        return {
+          'type': image.mediaType,
+          'data': await _encodeBytesAsync(bytes),
+        };
       case LinkMethods.quota:
         final thread = _thread(params['session'], member: true);
         await quota?.refresh(thread.session);
@@ -3589,6 +3602,10 @@ class _Follow {
   final LinkedHashMap<ChatItem, String> _itemDigests =
       LinkedHashMap<ChatItem, String>.identity();
 
+  /// The pictures its items went without, by the id they went with
+  /// ([LinkMethods.picture]).
+  final Map<String, ImageAttachment> left = {};
+
   Map<String, Object?> _encode(ChatItem item) => _encodeWithMeta(item).json;
 
   ({Map<String, Object?> json, bool cacheable}) _encodeWithMeta(ChatItem item) {
@@ -3602,7 +3619,11 @@ class _Follow {
       return sessionOf(id);
     }
 
-    final encoded = _encodeItemWithCachedImages(item, resolveSession);
+    final encoded = _encodeItemWithCachedImages(
+      item,
+      resolveSession,
+      left: left,
+    );
     if (!dependsOnSession) {
       _encodedItems[item] = encoded;
       if (_encodedItems.length > _itemCacheLimit) {
@@ -3699,9 +3720,7 @@ class _Follow {
     _pendingFull = true;
     _dirty = true;
     _prependedSeen = session.prependedCount;
-    if (window case final window?) {
-      _from = math.max(0, session.itemCount - window);
-    }
+    if (window != null) _from = _windowStart();
     _listen();
   }
 
@@ -3880,15 +3899,34 @@ class _Follow {
     peer.emit(WorkspaceBridge.orchestratorEvent, next);
   }
 
+  /// The first of the last [window] items that go in one message.
+  int _windowStart() {
+    final total = session.itemCount;
+    return _startWithin(math.max(0, total - window!), total);
+  }
+
+  /// The first item from [lowest] on such that it and those up to [end] are
+  /// within [_messageBudget]: the last at least, however large. A
+  /// conversation's screenshots come to tens of MB, more than one message
+  /// takes; the phone asks for those left out ([earlier]).
+  int _startWithin(int lowest, int end) {
+    var from = end;
+    var weight = 0;
+    while (from > lowest) {
+      weight += _wireWeight(session.itemAt(from - 1));
+      if (weight > _messageBudget && from < end) break;
+      from--;
+    }
+    return from;
+  }
+
   /// Follows [session]: all of it at first, or the last of it with a
   /// [window]. What the phone [have]s of it from before ([linkDigest]s of
   /// its items, its first to its last), where it is found: from there,
   /// those that are still as it has them left out.
   Map<String, Object?> start({List<String> have = const []}) {
     _prependedSeen = session.prependedCount;
-    if (window case final window?) {
-      _from = math.max(0, session.itemCount - window);
-    }
+    if (window != null) _from = _windowStart();
     _listen();
     if (_had(have) case (:final from, :final same)) {
       _from = from;
@@ -3919,15 +3957,9 @@ class _Follow {
       await _waitForHistory();
       if (_disposed) return const {};
       final total = session.itemCount;
-      final cap = window;
       final lowest = have.isNotEmpty
-          ? math.max(
-              0,
-              cap != null
-                  ? total - have.length - cap
-                  : total - have.length - 200,
-            )
-          : (cap != null ? math.max(0, total - cap) : 0);
+          ? _lowestHad(have.length)
+          : (window != null ? _windowStart() : 0);
       await _warmImagesInRange(lowest, total, includeQueued: true);
       if (_disposed) return const {};
 
@@ -3935,16 +3967,18 @@ class _Follow {
       if (_disposed) return const {};
 
       _prependedSeen = session.prependedCount;
-      if (window case final window?) {
-        _from = math.max(0, session.itemCount - window);
-      }
+      if (window != null) _from = _windowStart();
       // Attached while `_sending == true`: notifications arriving during an
       // offloaded `_slimEncode` set `_dirty = true` and flush only afterward.
       _listen();
 
       LinkSessionUpdate? update;
       if (matched case (:final from, :final same)
-          when from + same <= session.itemCount) {
+          when from + same <= session.itemCount &&
+              // More than a window's weight since: the latest window instead.
+              (window == null ||
+                  _startWithin(from + same, session.itemCount) ==
+                      from + same)) {
         _from = from;
         _sent = [for (var i = from; i < from + same; i++) session.itemAt(i)];
         _sentEncoded = [for (final item in _sent) _encode(item)];
@@ -3973,6 +4007,15 @@ class _Follow {
     }
   }
 
+  /// The first item that may be the phone's first, of the [had] it has. With
+  /// a window, what it has is only reused when the new items since fit within
+  /// one; a bigger gap snaps to the latest window instead of sending hundreds
+  /// of stale items at once.
+  int _lowestHad(int had) => math.max(
+    0,
+    (window != null ? _windowStart() : session.itemCount - 200) - had,
+  );
+
   /// Where the phone's first item ([have]'s) is in the session, and how
   /// many from there are as it has them: the most; null where none is
   /// (or the phone has nothing).
@@ -3980,13 +4023,7 @@ class _Follow {
     if (have.isEmpty) return null;
     final total = session.itemCount;
     final cap = window;
-    // With a window, only reuse `have` when the new items since what the
-    // phone had fit within one window; a bigger gap snaps to the latest
-    // window instead of sending hundreds of stale items at once.
-    final lowest = math.max(
-      0,
-      cap != null ? total - have.length - cap : total - have.length - 200,
-    );
+    final lowest = _lowestHad(have.length);
     final digests = <int, String>{};
     String digestAt(int i) => digests[i] ??= _digestItem(session.itemAt(i));
     return _matchHad(have, total, lowest, cap, digestAt);
@@ -3996,12 +4033,7 @@ class _Follow {
     if (have.isEmpty) return null;
     final initialTotal = session.itemCount;
     final cap = window;
-    final initialLowest = math.max(
-      0,
-      cap != null
-          ? initialTotal - have.length - cap
-          : initialTotal - have.length - 200,
-    );
+    final initialLowest = _lowestHad(have.length);
     final uncachedItems = <(ChatItem item, bool cacheable)>[];
     final uncachedJson = <Map<String, Object?>>[];
     var estimated = 0;
@@ -4034,10 +4066,7 @@ class _Follow {
       }
     }
     final total = session.itemCount;
-    final lowest = math.max(
-      0,
-      cap != null ? total - have.length - cap : total - have.length - 200,
-    );
+    final lowest = _lowestHad(have.length);
     final digests = <int, String>{};
     String digestAt(int i) => digests[i] ??= () {
       final item = session.itemAt(i);
@@ -4205,9 +4234,7 @@ class _Follow {
         _restSent = null;
         _slimmer = LinkSessionSlimmer();
         _prependedSeen = session.prependedCount;
-        if (window case final window?) {
-          _from = math.max(0, session.itemCount - window);
-        }
+        if (window != null) _from = _windowStart();
       }
       final uncached = _uncachedPendingImages();
       if (uncached.isNotEmpty) {
@@ -4436,8 +4463,9 @@ class _Follow {
     if (window != null) _from += moved;
   }
 
-  /// Up to [count] items before the phone's first, oldest first, read from
-  /// the history first if the session has no more in memory.
+  /// Up to [count] items before the phone's first, as many as go in one
+  /// message, oldest first, read from the history first if the session has
+  /// no more in memory.
   Future<Map<String, Object?>> earlier(int count) async {
     if (window == null) {
       throw const LinkRemoteException('bad', 'Not opened with a window');
@@ -4450,8 +4478,8 @@ class _Follow {
     if (_from == 0 && session.hasEarlierHistory) await session.loadEarlier();
     if (_disposed) return {'items': const [], 'earlier': false};
     _syncFrom();
-    final previewCount = math.min(math.max(count, 0), _from);
-    await _warmImagesInRange(_from - previewCount, _from);
+    int first() => _startWithin(math.max(0, _from - math.max(count, 0)), _from);
+    await _warmImagesInRange(first(), _from);
     while (_preparing != null) {
       await _preparing;
     }
@@ -4459,7 +4487,7 @@ class _Follow {
     // No await from here on: no update comes between taking the items and
     // telling of them.
     _syncFrom();
-    final n = math.min(math.max(count, 0), _from);
+    final n = _from - first();
     final items = [for (var i = _from - n; i < _from; i++) session.itemAt(i)];
     final json = [for (final item in items) _encode(item)];
     _sent = [...items, ..._sent];
@@ -4613,10 +4641,22 @@ class _Follow {
     }
     _encodedItems.clear();
     _itemDigests.clear();
+    left.clear();
   }
 }
 
 // --- Serialization caches & isolate offload --------------------------------
+
+/// What the items of one message ([LinkMethods.open]'s answer,
+/// [LinkMethods.earlier]'s) weigh at most, in characters: read within the
+/// other end's timeout through a relay too, and far below the 32 MiB past
+/// which a message is not sent at all.
+const _messageBudget = 2 * 1024 * 1024;
+
+/// What the pictures of a subagent's steps weigh at most, in characters. The
+/// agent's item goes whole each time one of its steps changes, and one that
+/// looks at its work has tens of MB of screenshots.
+const _agentPicturesBudget = 256 * 1024;
 
 const _isolateBytesThreshold = 64 * 1024;
 const _isolateJsonThreshold = 64 * 1024;
@@ -4778,37 +4818,106 @@ void _collectUncachedImages(
   Set<PictureBytes> seen,
   List<PictureBytes> out,
 ) {
-  void addAll(List<ImageAttachment> images) {
-    for (final image in images) {
-      final picture = image.picture;
-      if (_base64Cache.lookup(picture) == null && seen.add(picture)) {
-        out.add(picture);
-      }
+  for (final picture in _picturesSent(item)) {
+    if (_base64Cache.lookup(picture) == null && seen.add(picture)) {
+      out.add(picture);
     }
   }
+}
 
+/// The pictures that go with [item]: all of its own; of a subagent's steps,
+/// the latest within [_agentPicturesBudget]. Told by [item] alone, so that it
+/// is encoded the same each time ([linkDigest]).
+Iterable<PictureBytes> _picturesSent(ChatItem item) sync* {
   switch (item) {
     case UserMessageItem(:final images):
-      addAll(images);
+      for (final image in images) {
+        yield image.picture;
+      }
     case ToolCallItem(:final images, :final status)
         when status != ToolStatus.failed:
-      addAll(images);
-    case AgentItem(:final children):
-      for (final child in children) {
-        _collectUncachedImages(child, seen, out);
+      for (final image in images) {
+        yield image.picture;
       }
+    case AgentItem(:final children):
+      yield* _agentPictures(children);
     default:
       break;
   }
 }
 
+Set<PictureBytes> _agentPictures(List<ChatItem> children) {
+  final kept = Set<PictureBytes>.identity();
+  var left = _agentPicturesBudget;
+  // The latest first; false once one does not fit.
+  bool take(List<ChatItem> items) {
+    for (final item in items.reversed) {
+      switch (item) {
+        case AgentItem(:final children):
+          if (!take(children)) return false;
+        case UserMessageItem(:final images) ||
+            ToolCallItem(:final images, status: != ToolStatus.failed):
+          for (final image in images.reversed) {
+            if (kept.contains(image.picture)) continue;
+            left -= _base64Length(image.picture);
+            if (left < 0) return false;
+            kept.add(image.picture);
+          }
+        default:
+          break;
+      }
+    }
+    return true;
+  }
+
+  take(children);
+  return kept;
+}
+
+int _base64Length(PictureBytes picture) => (picture.length + 2) ~/ 3 * 4;
+
+/// About how many characters [item] is as sent, its pictures not read for it.
+int _wireWeight(ChatItem item) {
+  var weight = _estimateJsonSize(
+    _encodeItemWithCachedImages(item, (id) => id, kept: const {}),
+    limit: _messageBudget,
+  );
+  for (final picture in _picturesSent(item)) {
+    weight += _base64Length(picture);
+  }
+  return weight;
+}
+
 /// Encodes [item] identically to [ChatCodec.encode] (including map key order),
 /// substituting cached base64 strings for any [ImageAttachment]s so unchanged
-/// image bytes are never re-encoded.
+/// image bytes are never re-encoded. With [kept], only those pictures go; a
+/// subagent's steps have those of [_agentPictures]. The others are said by an
+/// id, which [left] is told of, to be asked for ([LinkMethods.picture]).
 Map<String, Object?> _encodeItemWithCachedImages(
   ChatItem item,
-  String Function(String id) session,
-) {
+  String Function(String id) session, {
+  Set<PictureBytes>? kept,
+  Map<String, ImageAttachment>? left,
+}) {
+  void putImages(Map<String, Object?> encoded, List<ImageAttachment> images) {
+    final sent = kept == null
+        ? images
+        : [
+            for (final image in images)
+              if (kept.contains(image.picture)) image,
+          ];
+    if (sent.isEmpty) {
+      encoded.remove('images');
+    } else {
+      encoded['images'] = _encodeImagesCached(sent);
+    }
+    if (left == null || sent.length == images.length) return;
+    encoded['pictures'] = [
+      for (final (at, image) in images.indexed)
+        if (!kept!.contains(image.picture)) _pictureLeft(image, at, left),
+    ];
+  }
+
   switch (item) {
     case UserMessageItem(:final images) when images.isNotEmpty:
       final encoded = ChatCodec.encode(
@@ -4826,7 +4935,7 @@ Map<String, Object?> _encodeItemWithCachedImages(
         ),
         session: session,
       );
-      encoded['images'] = _encodeImagesCached(images);
+      putImages(encoded, images);
       return encoded;
     case ToolCallItem(:final images, :final status)
         when images.isNotEmpty && status != ToolStatus.failed:
@@ -4848,7 +4957,7 @@ Map<String, Object?> _encodeItemWithCachedImages(
         ),
         session: session,
       );
-      encoded['images'] = _encodeImagesCached(images);
+      putImages(encoded, images);
       return encoded;
     case AgentItem(:final children) when _hasImages(children):
       final encoded = ChatCodec.encode(
@@ -4872,14 +4981,47 @@ Map<String, Object?> _encodeItemWithCachedImages(
         ),
         session: session,
       );
+      final pictures = kept ?? _agentPictures(children);
       encoded['children'] = [
         for (final child in children)
-          _encodeItemWithCachedImages(child, session),
+          _encodeItemWithCachedImages(
+            child,
+            session,
+            kept: pictures,
+            left: left,
+          ),
       ];
       return encoded;
     default:
       return ChatCodec.encode(item, session: session);
   }
+}
+
+/// What a picture is asked for by: the same as long as it is there, and no
+/// other's, in another run of the app neither.
+final _pictureIds = Expando<String>('link picture');
+final _pictureIdsOfRun = encodeKey(randomBytes(9));
+int _nextPictureId = 0;
+
+/// What an item says of its [at]th picture, [image], which it goes without.
+Map<String, Object?> _pictureLeft(
+  ImageAttachment image,
+  int at,
+  Map<String, ImageAttachment> left,
+) {
+  final picture = image.picture;
+  final id = _pictureIds[picture] ??= '$_pictureIdsOfRun-${_nextPictureId++}';
+  left[id] = image;
+  final size = picture.pixelSize;
+  return {
+    'id': id,
+    'at': at,
+    'type': image.mediaType,
+    'size': picture.length,
+    if (size != null) ...{'w': size.width.round(), 'h': size.height.round()},
+    'name': ?image.name,
+    'n': ?image.number,
+  };
 }
 
 /// Structural equality for JSON-shaped trees ([Map], [List], primitives),

@@ -195,7 +195,7 @@ class ImageAttachment {
     this.number,
   }) : picture = PictureBytes(bytes);
 
-  const ImageAttachment._(
+  const ImageAttachment.of(
     this.picture, {
     required this.mediaType,
     this.name,
@@ -222,7 +222,7 @@ class ImageAttachment {
   /// one sent before images were numbered.
   final int? number;
 
-  ImageAttachment withNumber(int number) => ImageAttachment._(
+  ImageAttachment withNumber(int number) => ImageAttachment.of(
     picture,
     mediaType: mediaType,
     name: name,

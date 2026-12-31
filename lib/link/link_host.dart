@@ -2188,6 +2188,7 @@ class LinkHost extends ChangeNotifier {
       case LinkMethods.draft:
       case LinkMethods.open:
       case LinkMethods.earlier:
+      case LinkMethods.picture:
       case LinkMethods.close:
       case LinkMethods.markSeen:
       case LinkMethods.quota:

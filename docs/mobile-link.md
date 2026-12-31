@@ -139,6 +139,7 @@ ALPN 是 `baocode/link/2`。iroh 自带 TLS 1.3（双方以各自的 Ed25519 密
 手机的做法：
 - 可选。判断桌面端支不支持：带 `window` 打开，应答里有 `earlier` 字段才是支持；旧版桌面端会忽略 `window`，应答没有 `earlier`，这时按老办法处理（拿到整个会话，不要发 `earlier` 请求）。
 - 手机本地的列表是「第一条 … 最后一条」。`earlier` 请求返回的 `items` 整个放到本地列表最前面，之后的 `start`、`count` 就从新的第一条算起（比如本来有 40 条，翻回 50 条，本地变成 90 条，后面增量的 `start` 对应这 90 条）。
+- `open` 和 `earlier` 给的条数可能少于要的：一次应答的条目最多约 2 MiB（截图多的会话几十条就有几十 MB，超过单条消息 32MB 的上限会发不出去），至少给一条，剩下的 `earlier` 为 true，接着翻页就能拿到。子代理步骤（`children`）里的图片只带最近的、合计不超过 256 KiB 的那些，其余的在这一步的 `pictures` 里各留一条 `{"id", "at", "type", "size", "w"?, "h"?, "name"?, "n"?}`（`at` 是它在这一步的图片里排第几），显示到时用 `picture` 请求取：`{"session", "picture": id}` → `{"type", "data"}`（base64）。会话要正被 `open` 着；`id` 只在电脑这次运行里有效，取不到返回 `notFound`。不认识 `pictures` 的旧手机照常显示步骤，只是没有这些图。
 - 列表顶部在 `earlier` 为 true 时显示「加载更早的消息」，点击或滚到顶时发 `earlier` 请求，请求没回来之前不要重复发；`earlier` 变成 false 就不再显示。每次增量和 `earlier` 应答里的 `earlier` 都以最近一次为准。
 - `earlier` 应答的 `items` 为空但 `earlier` 仍是 true（桌面端读历史失败）时，不要自动重试，等用户再点。
 - 桌面端自己加载更早的消息，不会改变手机拿到的条目，只可能让 `earlier` 变化。

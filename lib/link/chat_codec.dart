@@ -6,6 +6,7 @@ import 'package:bao_link/blob.dart';
 import '../chat/chat_models.dart';
 import '../chat/reply_suggestions.dart';
 import '../chat/session_links.dart' show isSessionTool, sessionIdsOf;
+import '../images/picture_bytes.dart';
 
 /// The history's items as JSON, for the phones paired with the desktop
 /// (see `package:bao_link`). The phone has this file as it is (its
@@ -467,8 +468,13 @@ abstract final class ChatCodec {
   };
 
   /// The item [json] is; null for one of a kind this side does not know
-  /// (a newer desktop's).
-  static ChatItem? decode(Object? json) {
+  /// (a newer desktop's). [picture] gives a picture the desktop left out
+  /// ([LinkMethods.picture]) from what it says of it; without, those are not
+  /// there.
+  static ChatItem? decode(
+    Object? json, {
+    PictureBytes? Function(Map<String, Object?> left)? picture,
+  }) {
     if (json is! Map<String, Object?>) return null;
     String text(String key) => json[key] as String? ?? '';
     String? optional(String key) => json[key] as String?;
@@ -487,7 +493,7 @@ abstract final class ChatCodec {
       'user' => UserMessageItem(
         text: text('text'),
         queued: json['queued'] == true,
-        images: _decodeImages(json['images']),
+        images: _decodeImages(json['images'], json['pictures'], picture),
         worked: duration('worked'),
         stopped: json['stopped'] == true,
         sentAt: time('at'),
@@ -522,7 +528,7 @@ abstract final class ChatCodec {
         status: named(ToolStatus.values, 'status', ToolStatus.succeeded),
         output: optional('output'),
         tool: optional('tool'),
-        images: _decodeImages(json['images']),
+        images: _decodeImages(json['images'], json['pictures'], picture),
         input: switch ((json['making'], json['browse'])) {
           _ when json['todos'] is List => {
             'todos': [
@@ -591,7 +597,7 @@ abstract final class ChatCodec {
         model: optional('model'),
         children: [
           for (final child in (json['children'] as List?) ?? const [])
-            ?decode(child),
+            ?decode(child, picture: picture),
         ],
         result: optional('result'),
         background: json['background'] == true,
@@ -676,16 +682,41 @@ abstract final class ChatCodec {
       },
   ];
 
-  static List<ImageAttachment> _decodeImages(Object? json) => [
-    for (final image in (json as List?) ?? const [])
-      if (image case {'data': final String data, 'type': final String type})
-        ImageAttachment(
-          bytes: base64.decode(data),
-          mediaType: type,
-          name: image['name'] as String?,
-          number: (image['n'] as num?)?.toInt(),
-        ),
-  ];
+  static List<ImageAttachment> _decodeImages(
+    Object? json, [
+    Object? left,
+    PictureBytes? Function(Map<String, Object?> left)? picture,
+  ]) {
+    final images = [
+      for (final image in (json as List?) ?? const [])
+        if (image case {'data': final String data, 'type': final String type})
+          ImageAttachment(
+            bytes: base64.decode(data),
+            mediaType: type,
+            name: image['name'] as String?,
+            number: (image['n'] as num?)?.toInt(),
+          ),
+    ];
+    if (picture == null || left is! List) return images;
+    // Each back where it was, first to last.
+    for (final image in left) {
+      if (image case {'at': final int at, 'type': final String type}
+          when at >= 0 && image is Map<String, Object?>) {
+        final bytes = picture(image);
+        if (bytes == null) continue;
+        images.insert(
+          at < images.length ? at : images.length,
+          ImageAttachment.of(
+            bytes,
+            mediaType: type,
+            name: image['name'] as String?,
+            number: (image['n'] as num?)?.toInt(),
+          ),
+        );
+      }
+    }
+    return images;
+  }
 
   static Map<String, Object?> _encodeUsage(TurnUsage usage) => {
     'in': ?usage.inputTokens,

@@ -47,6 +47,43 @@ void main() {
       if (entry is File && p.basename(entry.path) != 'lock') entry,
   ];
 
+  test('a picture of another computer is fetched once, as it is shown, and '
+      'again after a failure', () async {
+    final store = folder();
+    PictureStore.current = store;
+    addTearDown(() => PictureStore.current = null);
+    var asked = 0;
+    var fails = true;
+    final picture = PictureBytes.fetched(
+      () async {
+        asked++;
+        if (fails) throw StateError('offline');
+        return _bytes(3);
+      },
+      length: 64 * 1024,
+      pixelSize: const Size(40, 30),
+    );
+    expect(picture.pixelSize, const Size(40, 30));
+    expect(picture.now, isEmpty);
+    expect(asked, 0);
+
+    await expectLater(picture.load(), throwsStateError);
+    fails = false;
+    expect(await Future.wait([picture.load(), picture.load()]), [
+      _bytes(3),
+      _bytes(3),
+    ]);
+    expect(asked, 2);
+
+    // Kept in a file here: not fetched again.
+    await store.settled;
+    expect(picture.file, isNotNull);
+    expect(await _collectUntil(() => picture.inMemory == null), isTrue);
+    expect(await picture.load(), _bytes(3));
+    expect(picture.now, _bytes(3));
+    expect(asked, 2);
+  });
+
   test('a picture goes to a file, out of memory once unused, and reads the '
       'same', () async {
     final store = folder();

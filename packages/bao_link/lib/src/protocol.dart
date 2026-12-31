@@ -67,6 +67,12 @@ abstract final class LinkMethods {
   /// there are yet more. Only for a session [open]ed with `window`.
   static const earlier = 'earlier';
 
+  /// `{"session", "picture"}`: one of the pictures an item of a followed
+  /// session came without (its `pictures`, by `id`): `{"type", "data"}`
+  /// (base64). `notFound` once it is gone, or from another follow. A desktop
+  /// before it leaves none out by id.
+  static const picture = 'picture';
+
   /// `{"session"}`: no longer followed.
   static const close = 'close';
 
@@ -507,6 +513,7 @@ abstract final class LinkMethods {
     gitDiff,
     sessionUsage,
     desktopTaskOutput,
+    picture,
     image,
     download,
     upload,

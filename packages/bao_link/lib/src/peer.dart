@@ -735,9 +735,11 @@ class LinkPeer {
   Future<void> emit(String name, [Object? data]) =>
       isClosed ? Future.value() : _write(_control, {'ev': name, 'p': data});
 
-  Future<void> _write(LinkStream stream, Map<String, Object?> message) => stream
-      .send(Uint8List.fromList(utf8.encode(jsonEncode(message))))
-      .catchError((Object _) {});
+  Future<void> _write(LinkStream stream, Map<String, Object?> message) =>
+      _send(stream, message).catchError((Object _) {});
+
+  static Future<void> _send(LinkStream stream, Map<String, Object?> message) =>
+      stream.send(Uint8List.fromList(utf8.encode(jsonEncode(message))));
 
   static Object? _decode(Uint8List bytes) {
     try {
@@ -756,15 +758,28 @@ class LinkPeer {
         unawaited(
           _answer(method, message['p']).then((answer) {
             if (isClosed) return;
-            _write(_control, {
-              'id': id,
-              // Pieces go on a stream of their own, not this one.
-              ...answer['r'] is LinkPieces
-                  ? const {
-                      'e': {'c': 'failed', 'm': 'Pieces on the control stream'},
-                    }
-                  : answer,
-            });
+            unawaited(
+              _send(_control, {
+                'id': id,
+                // Pieces go on a stream of their own, not this one.
+                ...answer['r'] is LinkPieces
+                    ? const {
+                        'e': {
+                          'c': 'failed',
+                          'm': 'Pieces on the control stream',
+                        },
+                      }
+                    : answer,
+              }).catchError((Object error) {
+                // Not sent (over a message's most): said so, for the other
+                // end not to wait for it.
+                if (isClosed) return null;
+                return _write(_control, {
+                  'id': id,
+                  'e': {'c': 'failed', 'm': 'The answer was not sent: $error'},
+                });
+              }),
+            );
           }),
         );
       case {

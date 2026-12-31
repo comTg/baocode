@@ -27,7 +27,11 @@ class PictureImage extends ImageProvider<PictureImage> {
     PictureImage key,
     ImageDecoderCallback decode,
   ) => MultiFrameImageStreamCompleter(
-    codec: _load(decode),
+    codec: _load(decode).onError<Object>((error, stack) {
+      // Not kept as failed: the next to show it asks again.
+      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+      Error.throwWithStackTrace(error, stack);
+    }),
     scale: 1,
     debugLabel: 'PictureImage(${describeIdentity(picture)})',
   );

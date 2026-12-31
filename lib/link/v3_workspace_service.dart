@@ -1698,6 +1698,7 @@ class V3WorkspaceService {
   static const Set<String> sessionScopedLegacyMethods = {
     LinkMethods.open,
     LinkMethods.earlier,
+    LinkMethods.picture,
     LinkMethods.close,
     LinkMethods.send,
     LinkMethods.edit,
@@ -1738,6 +1739,7 @@ class V3WorkspaceService {
     LinkMethods.state ||
     LinkMethods.open ||
     LinkMethods.earlier ||
+    LinkMethods.picture ||
     LinkMethods.quota ||
     LinkMethods.close ||
     LinkMethods.rewindPlan ||
