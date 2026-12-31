@@ -2135,6 +2135,7 @@ class _ChatScreenState extends State<ChatScreen>
             final queued when queued.isNotEmpty => QueuePanel(
               stateKey: _session,
               messages: queued,
+              takenUp: _session.queuedMessages,
               isStreaming: _session.isStreaming,
               onMove: _session.moveQueued,
               onEdit: (id) => unawaited(_session.editQueued(id)),

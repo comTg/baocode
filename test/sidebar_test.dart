@@ -2498,6 +2498,81 @@ void main() {
     );
   });
 
+  testWidgets('show less stays where show more was in a long project', (
+    tester,
+  ) async {
+    await pumpKept(
+      tester,
+      KeptCatalog([for (var i = 1; i <= 40; i++) kept('a$i', '/tmp/a', i)]),
+    );
+    final more = inSidebar(find.text('Show more (36)')).hitTestable();
+    final less = inSidebar(find.text('Show less')).hitTestable();
+    final last = inSidebar(find.text('Chat a40')).hitTestable();
+    final original = tester.getTopLeft(more);
+    final click = tester.getCenter(more);
+
+    await tester.tapAt(click);
+    await tester.pumpAndSettle();
+    expect(last, findsNothing); // The end is still well below the viewport.
+    expect(tester.getTopLeft(less), original);
+    expect(
+      tester.getTopLeft(inSidebar(find.text('Chat a5'))).dy,
+      greaterThan(original.dy),
+    );
+
+    await tester.tapAt(click);
+    await tester.pumpAndSettle();
+    expect(inSidebar(find.text('Chat a5')), findsNothing);
+    expect(tester.getTopLeft(more), original);
+  });
+
+  testWidgets('show less stays where show more was, the rest scrolling under '
+      'it, with other projects beside it', (tester) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([
+        for (var i = 1; i <= 40; i++) kept('a$i', '/tmp/a', i),
+        for (var p = 1; p <= 6; p++) kept('o$p', '/tmp/p$p', 100 + p),
+      ]),
+    );
+    final section = inSidebar(
+      find.byKey(
+        ValueKey('sidebar.sectionList.${Workspace.projectGroup('/tmp/a')}'),
+      ),
+    );
+    expect(section, findsNothing);
+    final at = tester.getCenter(inSidebar(find.text('Show more (36)')));
+
+    await tester.tapAt(at);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(inSidebar(find.text('Show less'))).dy, at.dy);
+    expect(tester.getTopLeft(section).dy, greaterThan(at.dy));
+    // Scrolled to the end, the toggle and the most recent are still there.
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(of: section, matching: find.byType(Scrollable)),
+        )
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(inSidebar(find.text('Chat a40')).hitTestable(), findsOneWidget);
+    expect(inSidebar(find.text('Chat a4')).hitTestable(), findsOneWidget);
+
+    await tester.tapAt(at);
+    await tester.pumpAndSettle();
+    expect(section, findsNothing);
+    expect(tester.getCenter(inSidebar(find.text('Show more (36)'))).dy, at.dy);
+
+    // One older that is open is listed under it.
+    workspace.select(keptThread(workspace, 'a30'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(inSidebar(find.textContaining('Show more'))).dy,
+      at.dy,
+    );
+    expect(top(tester, 'Chat a30'), greaterThan(at.dy));
+  });
+
   testWidgets('an agent at work shows past the five most recent', (
     tester,
   ) async {

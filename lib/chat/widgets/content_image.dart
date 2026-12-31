@@ -793,7 +793,10 @@ class _StepFileThumbnailsState extends State<StepFileThumbnails> {
     final paths = scope == null
         ? const <String>[]
         : toolImageFilePaths(widget.files, scope);
-    final visible = paths.take(widget.max).toList(growable: false);
+    // Not read until shown (see [StepThumbnails]).
+    final visible = widget.shown
+        ? paths.take(widget.max).toList(growable: false)
+        : const <String>[];
     final sameScope =
         scope?.readBytes == _scope?.readBytes &&
         scope?.fileStamp == _scope?.fileStamp;
@@ -948,6 +951,24 @@ abstract final class ChatFileImageCache {
   /// so prewarming a large selection does not evict its own leading entries.
   static const _maxCacheEntries = 36;
 
+  /// And how much they may come to: large screenshots are let go of sooner.
+  /// One shown keeps its own.
+  static const _maxCachedBytes = 32 << 20;
+
+  /// Lets go of the least recently used past [_maxCachedBytes].
+  static void _trim() {
+    var bytes = _read.values.fold<int>(
+      0,
+      (sum, read) => sum + (read.image?.picture.length ?? 0),
+    );
+    if (bytes <= _maxCachedBytes) return;
+    _read.removeWhere((_, read) {
+      if (!read.done || bytes <= _maxCachedBytes) return false;
+      bytes -= read.image?.picture.length ?? 0;
+      return true;
+    });
+  }
+
   /// In-flight read future for [path] on [files], or null if already done or
   /// not started.
   static Future<void>? pendingReadOf(FileOpenScope files, String path) {
@@ -977,7 +998,14 @@ abstract final class ChatFileImageCache {
       _read.remove(key);
     }
     if (_read.length >= _maxCacheEntries) _read.remove(_read.keys.first);
-    return _read[key] = ChatFileImageRead(files, path, maxBytes: maxBytes);
+    final read = _read[key] = ChatFileImageRead(
+      files,
+      path,
+      maxBytes: maxBytes,
+    );
+    // Its size is known once it is read; a failure is for who awaits it.
+    unawaited(read.future.then((_) => _trim(), onError: (_) {}));
+    return read;
   }
 
   /// Checks whether a cached image changed on disk (e.g. a screenshot
@@ -1098,6 +1126,7 @@ abstract final class ChatFileImageCache {
     _read.remove(key);
     if (_read.length >= _maxCacheEntries) _read.remove(_read.keys.first);
     _read[key] = ChatFileImageRead.loaded(image, stamp: stamp);
+    _trim();
     _notify(key);
   }
 

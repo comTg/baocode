@@ -9,22 +9,28 @@ class GiveWay {
   /// [child] as it is, until the row has no room for it: then [compact] in
   /// its place where there is one, else nothing. [priority] is the order
   /// they give way in, the lowest first (the rightmost of equals); null,
-  /// it never does.
-  const GiveWay(this.child, {this.priority, this.compact})
+  /// it never does. With [goes], its [compact] goes too, in the same order,
+  /// once every other has given way.
+  const GiveWay(this.child, {this.priority, this.compact, this.goes = false})
     : fill = false,
+      whole = false,
       minWidth = 0;
 
   /// The child that takes what the others leave, as [Expanded] does; they
-  /// give way before it is narrower than [minWidth].
-  const GiveWay.fill(this.child, {this.minWidth = 0})
+  /// give way before it is narrower than [minWidth], or, [whole], than it
+  /// would be by itself.
+  const GiveWay.fill(this.child, {this.minWidth = 0, this.whole = false})
     : fill = true,
       priority = null,
-      compact = null;
+      compact = null,
+      goes = false;
 
   final Widget child;
   final Widget? compact;
   final int? priority;
+  final bool goes;
   final bool fill;
+  final bool whole;
   final double minWidth;
 }
 
@@ -82,7 +88,9 @@ class _Slot extends ParentDataWidget<_GiveWayData> {
     if (data.slot == slot &&
         data.compact == compact &&
         data.item?.priority == item.priority &&
+        data.item?.goes == item.goes &&
         data.item?.fill == item.fill &&
+        data.item?.whole == item.whole &&
         data.item?.minWidth == item.minWidth) {
       data.item = item;
       return;
@@ -161,7 +169,12 @@ class _RenderGiveWayRow extends RenderBox
       final item = data.item!;
       if (item.fill) {
         shown[data.slot] = null;
-        used += item.minWidth;
+        used += item.whole && maxWidth.isFinite
+            ? math.max(
+                item.minWidth,
+                child.getMaxIntrinsicWidth(double.infinity),
+              )
+            : item.minWidth;
       } else if (data.compact) {
         compact[data.slot] = child;
       } else {
@@ -188,6 +201,13 @@ class _RenderGiveWayRow extends RenderBox
       } else {
         shown.remove(slot);
       }
+    }
+    for (final slot in order) {
+      if (used <= maxWidth + precisionErrorTolerance) break;
+      final child = shown[slot];
+      if (child == null || !_data(child).item!.goes) continue;
+      used -= width(child);
+      shown.remove(slot);
     }
     return shown;
   }
@@ -278,7 +298,9 @@ class _RenderGiveWayRow extends RenderBox
       // they may be.
       if (item.fill) {
         width += item.minWidth;
-      } else if (item.priority == null ? !data.compact : data.compact) {
+      } else if (item.priority == null
+          ? !data.compact
+          : data.compact && !item.goes) {
         width += child.getMaxIntrinsicWidth(height);
       }
     }

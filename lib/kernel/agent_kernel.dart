@@ -370,6 +370,12 @@ abstract interface class ReportsWork {
   bool get atWork;
 }
 
+/// Knows when the messages queued now are taken up.
+abstract interface class TimesQueuedMessages {
+  /// After the turn running, or within it; null where that is not known.
+  QueuedMessages? get queuedMessages;
+}
+
 /// Takes messages while busy, and runs them in turn.
 abstract interface class QueuesMessages {
   /// Whether this kernel itself transitions queued prompts into composer hold

@@ -446,7 +446,17 @@ class AnthropicClient implements ModelClient {
     }
 
     bool isMeaningfulProgress(Object? type, Map<String, Object?> json) {
-      if (type == 'message_start') return false;
+      if (type == 'content_block_start') {
+        // One that begins empty (thinking kept hidden, say) is no first
+        // word yet: the long wait for that goes on.
+        final block = json['content_block'];
+        if (block is! Map) return false;
+        if (block['type'] == 'text' || block['type'] == 'thinking') {
+          final value = block['text'] ?? block['thinking'];
+          return value is String && value.isNotEmpty;
+        }
+        return block['type'] is String;
+      }
       if (type == 'content_block_delta') {
         final delta = json['delta'];
         if (delta is Map) {
@@ -459,7 +469,18 @@ class AnthropicClient implements ModelClient {
         }
         return false;
       }
-      return true;
+      if (type == 'message_delta') {
+        // Some gateways send empty ones to keep the connection up.
+        if (json['delta'] case {'stop_reason': final String reason}) {
+          return reason.isNotEmpty;
+        }
+        return false;
+      }
+      return const {
+        'content_block_stop',
+        'message_stop',
+        'error',
+      }.contains(type);
     }
 
     controller = StreamController<Map<String, Object?>>(
@@ -484,7 +505,11 @@ class AnthropicClient implements ModelClient {
           },
           onError: (Object error, StackTrace stack) {
             stopTimer();
-            if (!controller.isClosed) controller.addError(error, stack);
+            if (!controller.isClosed) {
+              controller
+                ..addError(error, stack)
+                ..close();
+            }
           },
           onDone: () {
             stopTimer();

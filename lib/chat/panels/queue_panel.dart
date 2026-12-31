@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../ide/ide_hover.dart';
+import '../../kernel/queued_messages.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
@@ -30,6 +31,7 @@ class QueuePanel extends StatefulWidget {
     required this.onEdit,
     required this.onSendNow,
     required this.onRemove,
+    this.takenUp,
     this.onSetHeld,
     this.isStreaming = true,
     this.stateKey,
@@ -38,6 +40,10 @@ class QueuePanel extends StatefulWidget {
 
   /// With their ids, the next first.
   final List<(String, UserMessageItem)> messages;
+
+  /// When they are taken up, as the header says; null where that is not
+  /// known (a linked computer's queue goes by its own setting).
+  final QueuedMessages? takenUp;
 
   /// Puts the message [id] at [index] among those queued. Null, as the
   /// others are, where that cannot be done: it is not offered (a linked
@@ -124,7 +130,15 @@ class _QueuePanelState extends State<QueuePanel> {
     final activeCount = messages.length - heldCount;
     final allHeld = activeCount == 0 && heldCount > 0;
     final headerText = heldCount == 0
-        ? l10n.queuedMessages(messages.length)
+        ? switch (widget.takenUp) {
+            QueuedMessages.afterTurn => l10n.queuedMessagesAfterTurn(
+              messages.length,
+            ),
+            QueuedMessages.duringTurn => l10n.queuedMessagesDuringTurn(
+              messages.length,
+            ),
+            null => l10n.queuedMessages(messages.length),
+          }
         : allHeld
         ? l10n.queuedAllHeld(heldCount)
         : l10n.queuedMixed(activeCount, heldCount);

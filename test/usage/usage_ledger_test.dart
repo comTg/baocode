@@ -632,6 +632,71 @@ void main() {
     expect(await ledger.ofSession('s1'), isEmpty);
   });
 
+  group('what stays decoded', () {
+    final now = DateTime(2026, 11, 21, 10);
+    final yesterday = now.subtract(const Duration(days: 1));
+
+    test('many days only while a page shows them', () async {
+      var reads = 0;
+      final storage = _CountingStorage(() => reads++);
+      final before = UsageLedger(storage, clock: () => yesterday);
+      for (var i = 0; i < 6000; i++) {
+        before.record(_call(yesterday));
+      }
+      before.dispose();
+
+      final ledger = UsageLedger(storage, clock: () => now);
+      addTearDown(ledger.dispose);
+      final page = Object();
+      ledger.holdDays(page);
+      expect(await ledger.range(), hasLength(6000));
+      expect(await ledger.range(), hasLength(6000));
+      expect(reads, 1);
+      expect(ledger.keptDecoded.days, 6000);
+      ledger.releaseDays(page);
+      expect(ledger.keptDecoded.days, 0);
+      expect(await ledger.range(), hasLength(6000));
+      expect(ledger.keptDecoded.days, 0);
+    });
+
+    test('a day let go of while others are read is not left out', () async {
+      final storage = _CountingStorage(() {});
+      final before = UsageLedger(storage, clock: () => yesterday);
+      final earlier = yesterday.subtract(const Duration(days: 1));
+      for (var i = 0; i < 3000; i++) {
+        before
+          ..record(_call(earlier))
+          ..record(_call(yesterday));
+      }
+      before.dispose();
+
+      final ledger = UsageLedger(storage, clock: () => now);
+      addTearDown(ledger.dispose);
+      final until = DateTime(yesterday.year, yesterday.month, yesterday.day);
+      expect(await ledger.range(until: until), hasLength(3000));
+      expect(
+        await Future.wait([
+          for (var i = 0; i < 3; i++)
+            ledger.range().then((calls) => calls.length),
+        ]),
+        [6000, 6000, 6000],
+      );
+    });
+
+    test("a day's own calls go once it is over", () async {
+      var at = yesterday;
+      final ledger = UsageLedger(MemoryUsageStorage(), clock: () => at);
+      addTearDown(ledger.dispose);
+      ledger.record(_call(yesterday));
+      expect(await ledger.ofSession('s1'), hasLength(1));
+      expect(ledger.keptDecoded.live, 1);
+      at = now;
+      ledger.record(_call(now));
+      expect(ledger.keptDecoded.live, 1);
+      expect(await ledger.ofSession('s1'), hasLength(2));
+    });
+  });
+
   group('cache hit rate excludes upstreams/models that never report cache', () {
     test(
       'all-unknown calls report null hit rate and omit it in reportOf',

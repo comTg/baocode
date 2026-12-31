@@ -203,6 +203,42 @@ void main() {
     );
 
     test(
+      'empty thinking start does not shorten the first-token budget',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((request) async {
+          await request.drain<void>();
+          final response = request.response
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream')
+            ..write(
+              'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+            );
+          await response.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          response.write(
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Real reasoning"}}\n\n'
+            'data: {"type":"content_block_stop","index":0}\n\n'
+            'data: {"type":"message_stop"}\n\n',
+          );
+          await response.close();
+        });
+        final client = AnthropicClient(
+          ApiConfig(
+            baseUrl: 'http://127.0.0.1:${server.port}',
+            maxRetries: 0,
+            headerTimeout: const Duration(seconds: 2),
+            idleTimeout: const Duration(milliseconds: 100),
+          ),
+        );
+        final events = await client.stream(sampleRequest).toList();
+        expect(events.last['type'], 'message_stop');
+        expect(jsonEncode(events), contains('Real reasoning'));
+      },
+    );
+
+    test(
       'header stall is immediately aborted when CancelToken cancels',
       () async {
         final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
@@ -280,77 +316,75 @@ void main() {
       },
     );
 
-    test(
-      'empty text_delta keep-alive frames cannot defeat AnthropicClient idleTimeout',
-      () async {
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        final timers = <Timer>[];
-        final open = <HttpResponse>[];
-        var attempts = 0;
-        server.listen((request) async {
-          await request.drain<void>();
-          attempts++;
-          final res = request.response
-            ..statusCode = 200
-            ..bufferOutput = false
-            ..headers.contentType = ContentType('text', 'event-stream');
-          if (attempts == 1) {
-            open.add(res);
-            res.write(
-              'event: message_start\n'
-              'data: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}\n\n'
-              'event: content_block_start\n'
-              'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
-            );
-            await res.flush();
-            timers.add(
-              Timer.periodic(const Duration(milliseconds: 40), (timer) {
-                try {
-                  res.write(
-                    'event: content_block_delta\n'
-                    'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}\n\n',
-                  );
-                  unawaited(res.flush().catchError((_) {}));
-                } on Object {
-                  timer.cancel();
-                }
-              }),
-            );
-            return;
+    test('empty text_delta keep-alive frames cannot defeat AnthropicClient idleTimeout', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final timers = <Timer>[];
+      final open = <HttpResponse>[];
+      var attempts = 0;
+      server.listen((request) async {
+        await request.drain<void>();
+        attempts++;
+        final res = request.response
+          ..statusCode = 200
+          ..bufferOutput = false
+          ..headers.contentType = ContentType('text', 'event-stream');
+        if (attempts == 1) {
+          open.add(res);
+          res.write(
+            'event: message_start\n'
+            'data: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":5,"output_tokens":0}}}\n\n'
+            'event: content_block_start\n'
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+          );
+          await res.flush();
+          timers.add(
+            Timer.periodic(const Duration(milliseconds: 40), (timer) {
+              try {
+                res.write(
+                  'event: content_block_delta\n'
+                  'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}\n\n'
+                  'event: message_delta\ndata: {"type":"message_delta","delta":{}}\n\n',
+                );
+                unawaited(res.flush().catchError((_) {}));
+              } on Object {
+                timer.cancel();
+              }
+            }),
+          );
+          return;
+        }
+        for (final line in okSse('survived empty delta')) {
+          res.write('$line\n');
+        }
+        await res.close();
+      });
+      addTearDown(() async {
+        for (final t in timers) {
+          t.cancel();
+        }
+        for (final r in open) {
+          try {
+            await r.close();
+          } on Object {
+            // Already closed or bound by in-flight flush.
           }
-          for (final line in okSse('survived empty delta')) {
-            res.write('$line\n');
-          }
-          await res.close();
-        });
-        addTearDown(() async {
-          for (final t in timers) {
-            t.cancel();
-          }
-          for (final r in open) {
-            try {
-              await r.close();
-            } on Object {
-              // Already closed or bound by in-flight flush.
-            }
-          }
-          await server.close(force: true);
-        });
+        }
+        await server.close(force: true);
+      });
 
-        final client = AnthropicClient(
-          ApiConfig(
-            baseUrl: 'http://127.0.0.1:${server.port}',
-            apiKey: 'sk-test',
-            maxRetries: 2,
-            maxTimeoutRetries: 2,
-            idleTimeout: const Duration(milliseconds: 220),
-          ),
-        );
-        final events = await client.stream(sampleRequest).toList();
-        expect(attempts, 2);
-        expect(events.last['type'], 'message_stop');
-      },
-    );
+      final client = AnthropicClient(
+        ApiConfig(
+          baseUrl: 'http://127.0.0.1:${server.port}',
+          apiKey: 'sk-test',
+          maxRetries: 2,
+          maxTimeoutRetries: 2,
+          idleTimeout: const Duration(milliseconds: 220),
+        ),
+      );
+      final events = await client.stream(sampleRequest).toList();
+      expect(attempts, 2);
+      expect(events.last['type'], 'message_stop');
+    });
 
     test(
       'AgentEngine stream_restart and final failure tombstone aborted tool_use without writing orphan JSONL branches',
@@ -564,107 +598,143 @@ void main() {
   });
 
   group('MCP HTTP and SSE transport stall E2E', () {
-    test(
-      'StreamableHttpTransport fails pending JsonRpcPeer call when SSE stalls or closes early',
-      () async {
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-        final open = <HttpResponse>[];
-        server.listen((request) async {
-          final raw = await utf8.decodeStream(request);
-          final message = jsonDecode(raw) as Map;
-          final method = message['method'];
-          final response = request.response;
-          if (method == 'stall_header') {
-            open.add(response);
-            return;
-          }
-          if (method == 'stall_sse') {
-            response
-              ..statusCode = 200
-              ..bufferOutput = false
-              ..headers.contentType = ContentType('text', 'event-stream');
-            open.add(response);
-            response.write(': keepalive\n\n');
-            await response.flush();
-            return;
-          }
-          if (method == 'eof_sse') {
-            response
-              ..statusCode = 200
-              ..bufferOutput = false
-              ..headers.contentType = ContentType('text', 'event-stream');
-            response.write(': nothing\n\n');
-            await response.flush();
-            await response.close();
-            return;
-          }
+    test('StreamableHttpTransport fails pending JsonRpcPeer call when SSE stalls or closes early', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final open = <HttpResponse>[];
+      server.listen((request) async {
+        final raw = await utf8.decodeStream(request);
+        final message = jsonDecode(raw) as Map;
+        final method = message['method'];
+        final response = request.response;
+        if (method == 'stall_header') {
+          open.add(response);
+          return;
+        }
+        if (method == 'stall_sse') {
           response
             ..statusCode = 200
-            ..headers.contentType = ContentType.json
-            ..write(jsonEncode({'jsonrpc': '2.0', 'id': message['id'], 'result': {'ok': true}}));
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          open.add(response);
+          response.write(': keepalive\n\n');
+          await response.flush();
+          return;
+        }
+        if (method == 'tools/call') {
+          // Some servers wait for a tool to finish before writing any headers.
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+        }
+        if (method == 'eof_sse') {
+          response
+            ..statusCode = 200
+            ..bufferOutput = false
+            ..headers.contentType = ContentType('text', 'event-stream');
+          response.write(': nothing\n\n');
+          await response.flush();
           await response.close();
-        });
-        addTearDown(() async {
-          for (final r in open) {
-            try {
-              await r.close();
-            } on Object {
-              // Already closed or bound by in-flight flush.
-            }
+          return;
+        }
+        response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode({
+              'jsonrpc': '2.0',
+              'id': message['id'],
+              'result': {'ok': true},
+            }),
+          );
+        await response.close();
+      });
+      addTearDown(() async {
+        for (final r in open) {
+          try {
+            await r.close();
+          } on Object {
+            // Already closed or bound by in-flight flush.
           }
-          await server.close(force: true);
-        });
+        }
+        await server.close(force: true);
+      });
 
-        final transport = StreamableHttpTransport(
-          Uri.parse('http://127.0.0.1:${server.port}/mcp'),
-          requestTimeout: const Duration(milliseconds: 200),
-          streamIdleTimeout: const Duration(milliseconds: 200),
-        );
-        final peer = JsonRpcPeer(transport.send);
-        final sub = transport.messages.listen(peer.receive);
-        addTearDown(() async {
-          await sub.cancel();
-          await transport.close();
-        });
+      final transport = StreamableHttpTransport(
+        Uri.parse('http://127.0.0.1:${server.port}/mcp'),
+        requestTimeout: const Duration(milliseconds: 200),
+        streamIdleTimeout: const Duration(milliseconds: 200),
+      );
+      final peer = JsonRpcPeer(transport.send);
+      final sub = transport.messages.listen(peer.receive);
+      addTearDown(() async {
+        await sub.cancel();
+        await transport.close();
+      });
 
-        // 1. Header stall times out within requestTimeout.
-        await expectLater(
-          peer.request('stall_header', const {}, const Duration(seconds: 30)),
-          throwsA(isA<JsonRpcError>()),
-        );
+      // 1. Header stall times out within requestTimeout.
+      await expectLater(
+        peer.request('stall_header', const {}, const Duration(seconds: 30)),
+        throwsA(isA<JsonRpcError>()),
+      );
 
-        // 2. SSE stall unlocks peer immediately via synthetic JSON-RPC error.
-        final watch = Stopwatch()..start();
-        await expectLater(
-          peer.request('stall_sse', const {}, const Duration(seconds: 30)),
-          throwsA(
-            isA<JsonRpcError>().having(
-              (e) => e.message,
-              'message',
-              contains('stalled'),
-            ),
+      // 2. SSE stall unlocks peer immediately via synthetic JSON-RPC error.
+      final watch = Stopwatch()..start();
+      await expectLater(
+        peer.request('stall_sse', const {}, const Duration(seconds: 30)),
+        throwsA(
+          isA<JsonRpcError>().having(
+            (e) => e.message,
+            'message',
+            contains('stalled'),
           ),
-        );
-        watch.stop();
-        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+        ),
+      );
+      watch.stop();
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
 
-        // 3. Premature SSE EOF without response unlocks peer immediately.
-        await expectLater(
-          peer.request('eof_sse', const {}, const Duration(seconds: 30)),
-          throwsA(
-            isA<JsonRpcError>().having(
-              (e) => e.message,
-              'message',
-              contains('closed before response'),
-            ),
+      // 3. Premature SSE EOF without response unlocks peer immediately.
+      await expectLater(
+        peer.request('eof_sse', const {}, const Duration(seconds: 30)),
+        throwsA(
+          isA<JsonRpcError>().having(
+            (e) => e.message,
+            'message',
+            contains('closed before response'),
           ),
-        );
+        ),
+      );
 
-        // 4. Subsequent normal call still succeeds.
-        final ok = await peer.request('ping', const {}, const Duration(seconds: 5));
-        expect(ok['ok'], isTrue);
-      },
-    );
+      // A tool taking longer than the normal HTTP timeout still succeeds.
+      final tool = await peer.request(
+        'tools/call',
+        const {},
+        const Duration(seconds: 2),
+      );
+      expect(tool['ok'], isTrue);
+
+      // Cancellation is prompt even before the server writes its headers.
+      final cancel = CancelToken();
+      final pending = peer.request(
+        'tools/call',
+        const {},
+        const Duration(seconds: 2),
+        cancel,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      cancel.cancel('user cancelled');
+      await expectLater(
+        pending.timeout(const Duration(milliseconds: 200)),
+        throwsA(
+          isA<Cancelled>().having((e) => e.reason, 'reason', 'user cancelled'),
+        ),
+      );
+
+      // 4. Subsequent normal call still succeeds.
+      final ok = await peer.request(
+        'ping',
+        const {},
+        const Duration(seconds: 5),
+      );
+      expect(ok['ok'], isTrue);
+    });
 
     test(
       'SseTransport fails start on header stall and unlocks pending calls on stream drop',

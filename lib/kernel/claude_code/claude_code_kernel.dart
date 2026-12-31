@@ -149,6 +149,7 @@ class ClaudeCodeKernel
         RunsBackgroundTasks,
         ReportsWork,
         QueuesMessages,
+        TimesQueuedMessages,
         RevertsChanges,
         RewindsConversation,
         ForksUnderWay,
@@ -1014,6 +1015,14 @@ class ClaudeCodeKernel
   /// would have them, else as the user set.
   QueuedMessages get _queuedMessages =>
       _workspace?.queuedMessages ?? QueuedMessages.current();
+
+  /// A plugin's agent may not take them into the turn running, whatever it
+  /// is asked.
+  @override
+  QueuedMessages? get queuedMessages => switch (_queuedMessages) {
+    QueuedMessages.duringTurn when _onPlugin => null,
+    final mode => mode,
+  };
 
   /// Monotonic generation incremented in [_teardown] so an in-flight [_launch]
   /// cancelled by `release(force: true)` or [dispose] closes its late transport

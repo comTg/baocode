@@ -46,6 +46,11 @@ class AntigravityResponseTranslator {
   final Set<String> _seenSearchUrls = {};
   int _webSearchRequests = 0;
 
+  /// Whether the reply came to its end: a reason to stop, a prompt turned
+  /// down, a `[DONE]` or an error. One cut off has none of them.
+  bool get hasTerminalEvent => _stopped || _failed || _done;
+  bool _done = false;
+
   /// The events so far, for a reply not streamed ([message]).
   final List<Map<String, Object?>> events = [];
 
@@ -53,7 +58,8 @@ class AntigravityResponseTranslator {
   String convert(String line) {
     if (_failed || !line.startsWith('data:')) return '';
     final data = line.substring(5).trim();
-    if (data.isEmpty || data == '[DONE]') return '';
+    if (data == '[DONE]') _done = true;
+    if (data.isEmpty || _done) return '';
     Object? json;
     try {
       json = jsonDecode(data);
@@ -76,8 +82,8 @@ class AntigravityResponseTranslator {
     }
     final out = <Map<String, Object?>>[];
     if (json case {'error': final Map error}) {
+      // Not ended first: what came so far is no whole reply.
       _failed = true;
-      out.addAll(_end());
       out.add({
         'type': 'error',
         'error': {
@@ -92,6 +98,10 @@ class AntigravityResponseTranslator {
       final Map chunk => chunk,
       _ => const {},
     };
+    if (chunk['promptFeedback'] case {'blockReason': final String reason}
+        when reason.isNotEmpty && reason != 'BLOCK_REASON_UNSPECIFIED') {
+      _done = true;
+    }
     if (chunk['usageMetadata'] case final Map usage) {
       int count(String key) => switch (usage[key]) {
         final num n => n.toInt(),
@@ -190,7 +200,9 @@ class AntigravityResponseTranslator {
         _collectGrounding(grounding);
       }
       if (candidate['finishReason'] case final String reason
-          when reason.isNotEmpty && !_stopped) {
+          when reason.isNotEmpty &&
+              reason != 'FINISH_REASON_UNSPECIFIED' &&
+              !_stopped) {
         out.addAll(_flush());
         if (!_tools &&
             (reason == 'MALFORMED_FUNCTION_CALL' ||

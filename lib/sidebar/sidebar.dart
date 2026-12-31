@@ -2021,6 +2021,8 @@ class _SidebarState extends State<Sidebar>
         children: [
           GiveWay.fill(
             minWidth: shortcuts ? 158 : 44,
+            // The starred hosts' names before the grouping's.
+            whole: shortcuts && !_renamingHost,
             _workspace.sshHosts.isEmpty && !_hasDevices
                 ? Text(
                     context.l10n.sidebarAgents,
@@ -3039,6 +3041,13 @@ class _SidebarState extends State<Sidebar>
         }
       }
 
+      // The rows of the most recent conversations.
+      var listed = 0;
+      int? recentRows;
+      void finishConversation() {
+        if (++listed == _recent) recentRows = groupRows.length;
+      }
+
       var linkedIndex = 0;
       void addLinked() {
         final row = shown.linked[linkedIndex++];
@@ -3064,6 +3073,7 @@ class _SidebarState extends State<Sidebar>
             asideLine: line,
           ),
         );
+        finishConversation();
       }
 
       // By date or status, every computer's by when they were last active;
@@ -3100,40 +3110,59 @@ class _SidebarState extends State<Sidebar>
             asideLine: line,
           ),
         );
+        finishConversation();
       }
       while (linkedIndex < shown.linked.length) {
         addLinked();
       }
-      final contentHeight = groupRows.length * _rowHeight;
-      if (group.isProject &&
-          maxSectionHeight != null &&
-          contentHeight > maxSectionHeight) {
+      final most = group.isProject ? maxSectionHeight : null;
+      void addRows(List<_ListRow> added, double? most) {
+        if (most == null || added.length * _rowHeight <= most) {
+          rows.addAll(added);
+          return;
+        }
         activeSections.add(group.id);
         rows.add(
           _ListRow(
             _ListRowKind.scrollSection,
             group,
             ValueKey('${group.id}.section'),
-            maxSectionHeight,
-            sectionRows: groupRows,
+            most,
+            sectionRows: added,
           ),
         );
-      } else {
-        rows.addAll(groupRows);
       }
-      if (shown.more > 0 || shown.less) {
-        rows.add(
-          _ListRow(
-            _ListRowKind.more,
-            group,
-            ValueKey('${group.id}.more'),
-            _moreHeight,
-            more: (
-              group: group.id,
-              count: shown.less ? 0 : shown.more,
-              aside: false,
-            ),
-          ),
+
+      if (shown.more == 0 && !shown.less) {
+        addRows(groupRows, most);
+        continue;
+      }
+      final toggle = _ListRow(
+        _ListRowKind.more,
+        group,
+        ValueKey('${group.id}.more'),
+        _moreHeight,
+        more: (
+          group: group.id,
+          count: shown.less ? 0 : shown.more,
+          aside: false,
+        ),
+      );
+      // After the most recent, as the asides' is, whether the others show
+      // or not: it stays where it was clicked, they come after it.
+      final recent = recentRows ?? groupRows.length;
+      final recentHeight = recent * _rowHeight;
+      if (most != null && recentHeight > most) {
+        // With their asides, too many by themselves.
+        addRows(groupRows, most);
+        rows.add(toggle);
+      } else {
+        rows
+          ..addAll(groupRows.take(recent))
+          ..add(toggle);
+        addRows(
+          groupRows.sublist(recent),
+          most == null ? null : math.max(most - recentHeight, 3 * _rowHeight),
         );
       }
     }

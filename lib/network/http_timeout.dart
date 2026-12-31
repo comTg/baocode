@@ -66,6 +66,9 @@ Future<HttpClientResponse> sendHttpRequest(
       if (!result.isCompleted) {
         result.complete(value);
       } else if (value is HttpClientRequest) {
+        // A connection come after it was given up on: no one will close
+        // this request, nor hear of its end.
+        value.done.ignore();
         value.abort(makeCancelError());
       } else if (value is HttpClientResponse) {
         unawaited(drainHttpResponse(value));
@@ -77,15 +80,24 @@ Future<HttpClientResponse> sendHttpRequest(
   final request = await race(client.openUrl(method, url));
   activeRequest = request;
   if (cancelled) {
+    request.done.ignore();
     request.abort(makeCancelError());
     throw makeCancelError();
   }
-  onRequest?.call(request);
-  prepare?.call(request);
-  if (body != null) {
-    request.add(body);
-    // Drop strong reference before awaiting upstream TTFB headers.
-    body = null;
+  try {
+    onRequest?.call(request);
+    prepare?.call(request);
+    if (body != null) {
+      request.add(body);
+      // Drop strong reference before awaiting upstream TTFB headers.
+      body = null;
+    }
+  } on Object {
+    // A header or body turned down: it is never closed, and would keep its
+    // connection from the others of the pool.
+    request.done.ignore();
+    request.abort();
+    rethrow;
   }
   return race(
     request.close(),
@@ -181,7 +193,11 @@ Stream<List<int>> watchHttpResponseStream(
         },
         onError: (Object error, StackTrace stack) {
           stopTimers();
-          if (!controller.isClosed) controller.addError(error, stack);
+          if (!controller.isClosed) {
+            controller
+              ..addError(error, stack)
+              ..close();
+          }
         },
         onDone: () {
           stopTimers();
@@ -310,7 +326,11 @@ Stream<T> watchProgressStream<T>(
         },
         onError: (Object error, StackTrace stack) {
           stopTimers();
-          if (!controller.isClosed) controller.addError(error, stack);
+          if (!controller.isClosed) {
+            controller
+              ..addError(error, stack)
+              ..close();
+          }
         },
         onDone: () {
           stopTimers();

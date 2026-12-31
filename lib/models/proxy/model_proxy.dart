@@ -503,11 +503,7 @@ class ModelProxy {
         type == 'response.queued') {
       return false;
     }
-    if (type == 'response.output_text.delta') {
-      final delta = decoded['delta'];
-      return delta is String && delta.isNotEmpty;
-    }
-    if (type == 'response.reasoning_summary_text.delta') {
+    if (type.endsWith('.delta')) {
       final delta = decoded['delta'];
       return delta is String && delta.isNotEmpty;
     }
@@ -529,7 +525,8 @@ class ModelProxy {
     }
     if (decoded is! Map) return false;
     if (decoded['error'] != null) return true;
-    if (decoded['usage'] != null) return true;
+    // Some gateways repeat the token counts with empty heartbeats: only a
+    // choice with output or a reason to finish moves the reply on.
     final choices = decoded['choices'];
     if (choices is! List || choices.isEmpty) return false;
     final first = choices.first;
@@ -566,8 +563,58 @@ class ModelProxy {
     } on FormatException {
       return false;
     }
-    if (decoded is Map && decoded['type'] == 'ping') return false;
-    return decoded is Map || decoded is List;
+    return _isGeminiProgress(decoded);
+  }
+
+  /// Whether a decoded Gemini chunk tells anything: a part of the reply, its
+  /// end or an error; not an empty one sent to keep the connection up.
+  static bool _isGeminiProgress(Object? decoded) {
+    if (decoded is List) return decoded.any(_isGeminiProgress);
+    if (decoded is! Map) return false;
+    if (decoded['error'] is Map) return true;
+    final chunk = decoded['response'] is Map
+        ? decoded['response'] as Map
+        : decoded;
+    // A safety block can end a reply without giving it any candidates.
+    if (chunk['promptFeedback'] case {'blockReason': final String reason}
+        when reason.isNotEmpty && reason != 'BLOCK_REASON_UNSPECIFIED') {
+      return true;
+    }
+    if (chunk['candidates'] case final List candidates) {
+      for (final candidate in candidates.whereType<Map>()) {
+        if (candidate['finishReason'] case final String reason
+            when reason.isNotEmpty && reason != 'FINISH_REASON_UNSPECIFIED') {
+          return true;
+        }
+        if (candidate['groundingMetadata'] case final Map grounding
+            when grounding.isNotEmpty) {
+          return true;
+        }
+        if (candidate['content'] case {'parts': final List parts}) {
+          for (final part in parts.whereType<Map>()) {
+            for (final key in const [
+              'text',
+              'thoughtSignature',
+              'thought_signature',
+            ]) {
+              if (part[key] case final String text when text.isNotEmpty) {
+                return true;
+              }
+            }
+            for (final key in const [
+              'functionCall',
+              'executableCode',
+              'codeExecutionResult',
+            ]) {
+              if (part[key] case final Map value when value.isNotEmpty) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+    }
+    return false;
   }
 
   /// Reads an upstream error response body (>= 400) within [errorBodyTimeout],
@@ -2407,9 +2454,14 @@ class ModelProxy {
             final decoded = jsonDecode(raw);
             return '${translator.convertJson(decoded)}${translator.finish()}';
           } on FormatException {
-            // Fall through to translator.finish().
+            // Cut off, as below.
           }
         }
+      }
+      if (!translator.hasTerminalEvent) {
+        throw HttpException(
+          '${provider.name} stream ended before finishReason or [DONE]',
+        );
       }
       return translator.finish();
     }
@@ -3049,6 +3101,16 @@ class _AnthropicSseTracker {
         progress = true;
       } else if (type == 'ping' || type == 'message_start') {
         // Keep-alive or pre-content envelope: wait for actual content/stop.
+      } else if (type == 'content_block_start') {
+        final block = decoded['content_block'];
+        if (block is Map) {
+          if (block['type'] == 'text' || block['type'] == 'thinking') {
+            final value = block['text'] ?? block['thinking'];
+            if (value is String && value.isNotEmpty) progress = true;
+          } else if (block['type'] is String) {
+            progress = true;
+          }
+        }
       } else if (type == 'content_block_delta') {
         final delta = decoded['delta'];
         if (delta is Map) {
@@ -3059,8 +3121,13 @@ class _AnthropicSseTracker {
               delta['signature'];
           if (text is String && text.isNotEmpty) progress = true;
         }
-      } else if (type is String && type.isNotEmpty) {
+      } else if (type == 'content_block_stop') {
         progress = true;
+      } else if (type == 'message_delta') {
+        if (decoded['delta'] case {'stop_reason': final String reason}
+            when reason.isNotEmpty) {
+          progress = true;
+        }
       }
     }
     return progress;

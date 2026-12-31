@@ -3741,7 +3741,29 @@ class AppLocalizationsVi extends AppLocalizations {
       other: '$count tin nhắn chờ',
       one: '1 tin nhắn chờ',
     );
+    return '$_temp0';
+  }
+
+  @override
+  String queuedMessagesAfterTurn(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count tin nhắn chờ',
+      one: '1 tin nhắn chờ',
+    );
     return '$_temp0 · sẽ gửi khi agent hoàn tất';
+  }
+
+  @override
+  String queuedMessagesDuringTurn(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count tin nhắn chờ',
+      one: '1 tin nhắn chờ',
+    );
+    return '$_temp0 · sẽ đưa vào tác vụ hiện tại';
   }
 
   @override

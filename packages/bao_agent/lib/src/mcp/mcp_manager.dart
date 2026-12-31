@@ -131,6 +131,14 @@ class McpManager {
     int fallbackMs,
   ) => Duration(milliseconds: asInt(env[name]) ?? fallbackMs);
 
+  /// How long a server's answer to a tool's call is waited for: a little
+  /// longer than the tool is.
+  static Duration _toolRequestTimeout(Map<String, String> env) =>
+      switch (asInt(env['MCP_TOOL_TIMEOUT'])) {
+        final ms? => Duration(milliseconds: ms) + const Duration(seconds: 30),
+        null => defaultToolRequestTimeout,
+      };
+
   static final RegExp _hubUrlPattern = RegExp(
     r'''https?://(?:127\.0\.0\.1|localhost|\[::1\]):\d+/mcp/[^\s'"`,;)\]}>]+''',
     caseSensitive: false,
@@ -400,6 +408,9 @@ class McpManager {
             ? _timeout(environment, 'MCP_TOOL_TIMEOUT', 300000) +
                   const Duration(seconds: 30)
             : const Duration(seconds: 60);
+        final toolTimeout = isHub
+            ? requestTimeout
+            : _toolRequestTimeout(environment);
         final oneShotHeaders = <String, String>{
           if (isHub && forceHubReconnect) hubMcpReconnectHeader: '1',
           if (isHub && syncHubProjectEnabled)
@@ -410,6 +421,7 @@ class McpManager {
           headers: strings(config['headers']),
           environment: environment,
           requestTimeout: requestTimeout,
+          toolRequestTimeout: toolTimeout,
           oneShotInitHeaders: oneShotHeaders,
           auth: isHub || oauth == null
               ? null
@@ -421,6 +433,7 @@ class McpManager {
           url,
           headers: strings(config['headers']),
           environment: environment,
+          toolRequestTimeout: _toolRequestTimeout(environment),
           auth: oauth == null
               ? null
               : () => oauth.headers(McpOAuth.keyOf(server.name, url)),

@@ -3701,7 +3701,29 @@ class AppLocalizationsEn extends AppLocalizations {
       other: '$count queued',
       one: '1 queued',
     );
+    return '$_temp0';
+  }
+
+  @override
+  String queuedMessagesAfterTurn(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count queued',
+      one: '1 queued',
+    );
     return '$_temp0 · sent when the agent is done';
+  }
+
+  @override
+  String queuedMessagesDuringTurn(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count queued',
+      one: '1 queued',
+    );
+    return '$_temp0 · joins the current task';
   }
 
   @override

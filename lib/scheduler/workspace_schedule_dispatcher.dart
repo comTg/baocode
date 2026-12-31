@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart' show VoidCallback, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../chat/chat_session.dart';
+import '../platform/stay_awake.dart';
 import '../remote/remote_location.dart';
 import '../workspace/workspace.dart';
+import 'awake_for_tasks.dart';
 import 'schedule_control_server.dart';
 import 'scheduled_task.dart';
 import 'task_scheduler_service.dart';
@@ -21,13 +23,17 @@ class WorkspaceScheduleDispatcher {
     required this.workspace,
     required this._onSessionIdle,
     this.historyWaitTimeout = const Duration(seconds: 15),
-  }) {
+    StayAwake? stayAwake,
+  }) : _awake = stayAwake == null ? null : AwakeForTasks(workspace, stayAwake) {
     workspace.addListener(_pruneIdleWatchers);
   }
 
   final Workspace workspace;
   final VoidCallback _onSessionIdle;
   final Duration historyWaitTimeout;
+
+  /// Keeps the computer awake while what is dispatched is at work.
+  final AwakeForTasks? _awake;
 
   final Map<ChatSession, VoidCallback> _idleWatchers = {};
   Timer? _idleWakeTimer;
@@ -105,12 +111,7 @@ class WorkspaceScheduleDispatcher {
       _watchUntilIdle(session);
       return (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
     }
-    final turnId = session.send(ComposerMessage(text: formattedPrompt));
-    if (turnId == null) {
-      _watchUntilIdle(session);
-      return (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
-    }
-    return (outcome: ScheduleDispatchOutcome.delivered, error: null);
+    return _send(thread, formattedPrompt);
   }
 
   Future<ScheduleDispatchResult> _dispatchExistingSession(
@@ -154,12 +155,18 @@ class WorkspaceScheduleDispatcher {
       _watchUntilIdle(session);
       return (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
     }
+    return _send(thread, formattedPrompt);
+  }
 
+  ScheduleDispatchResult _send(AgentThread thread, String formattedPrompt) {
+    final session = thread.session;
+    final from = session.lastTurnEndSeq;
     final turnId = session.send(ComposerMessage(text: formattedPrompt));
     if (turnId == null) {
       _watchUntilIdle(session);
       return (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
     }
+    _awake?.follow(thread, from: from);
     return (outcome: ScheduleDispatchOutcome.delivered, error: null);
   }
 
@@ -352,6 +359,7 @@ class WorkspaceScheduleDispatcher {
     _disposed = true;
     _idleWakeTimer?.cancel();
     _idleWakeTimer = null;
+    _awake?.dispose();
     workspace.removeListener(_pruneIdleWatchers);
     for (final MapEntry(key: session, value: listener) in List.of(
       _idleWatchers.entries,

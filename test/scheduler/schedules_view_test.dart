@@ -546,7 +546,7 @@ void main() {
 
   group('Workbench & Sidebar integration', () {
     testWidgets(
-      'Sidebar orders Schedules directly below Plugins and above Search',
+      'Sidebar orders Schedules directly below Plugins and above Skills',
       (tester) async {
         tester.view.physicalSize = const Size(320, 720);
         tester.view.devicePixelRatio = 1;
@@ -563,7 +563,6 @@ void main() {
               onPlugins: () {},
               onSchedules: () {},
               schedulesOpen: true,
-              onSearch: () {},
               onCustomize: () {},
             ),
           ),
@@ -572,11 +571,9 @@ void main() {
 
         final pluginsY = tester.getTopLeft(find.text('Plugins')).dy;
         final schedulesY = tester.getTopLeft(find.text('Schedules')).dy;
-        final searchY = tester.getTopLeft(find.text('Search')).dy;
         final skillsY = tester.getTopLeft(find.text('Skills')).dy;
         expect(schedulesY, greaterThan(pluginsY));
-        expect(schedulesY, lessThan(searchY));
-        expect(searchY, lessThan(skillsY));
+        expect(schedulesY, lessThan(skillsY));
       },
     );
 

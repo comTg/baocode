@@ -85,6 +85,50 @@ void main() {
     expect(tester.getTopRight(find.byKey(const ValueKey('close'))).dx, end);
   });
 
+  testWidgets('one that goes is compact first, and gone once the others '
+      'have given way', (tester) async {
+    List<GiveWay> tabs() => [
+      GiveWay(priority: 0, compact: box('all', 10), box('All', 40)),
+      GiveWay.fill(minWidth: 30, box('first', 0)),
+      GiveWay(priority: 1, compact: box('b', 10), goes: true, box('two', 40)),
+      GiveWay(priority: 1, compact: box('c', 10), goes: true, box('three', 40)),
+    ];
+    List<String> shown() => [
+      for (final name in ['All', 'all', 'two', 'b', 'three', 'c'])
+        if (find.byKey(ValueKey(name)).evaluate().isNotEmpty) name,
+    ];
+    for (final (width, names) in [
+      (150.0, ['All', 'two', 'three']),
+      (120.0, ['all', 'two', 'three']),
+      (119.0, ['all', 'two', 'c']),
+      (60.0, ['all', 'b', 'c']),
+      (59.0, ['all', 'b']),
+      (40.0, ['all']),
+    ]) {
+      await pump(tester, width, tabs());
+      expect(shown(), names, reason: '$width');
+    }
+  });
+
+  testWidgets('the others give way before the fill is narrower than it is '
+      'by itself', (tester) async {
+    List<GiveWay> bar({required bool whole}) => [
+      GiveWay.fill(
+        minWidth: 20,
+        whole: whole,
+        Align(alignment: Alignment.centerLeft, child: box('tabs', 60)),
+      ),
+      GiveWay(priority: 0, compact: box('icon', 10), box('label', 50)),
+    ];
+    await pump(tester, 100, bar(whole: false));
+    expect(find.byKey(const ValueKey('label')), findsOneWidget);
+    await pump(tester, 100, bar(whole: true));
+    expect(find.byKey(const ValueKey('icon')), findsOneWidget);
+    expect(width(tester, 'tabs'), 60);
+    await pump(tester, 110, bar(whole: true));
+    expect(find.byKey(const ValueKey('label')), findsOneWidget);
+  });
+
   testWidgets('what gave way is not hit', (tester) async {
     var taps = 0;
     await pump(tester, 80, [

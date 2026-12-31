@@ -734,8 +734,8 @@ class FileOpenScope extends InheritedWidget {
     return true;
   }
 
-  /// The image at [path], read; null when it cannot be, or (where its
-  /// size can be known) takes more than [maxBytes].
+  /// The image at [path], read; null when it cannot be, or takes more than
+  /// [maxBytes].
   Future<ImageAttachment?> image(String path, {int? maxBytes}) async {
     final read = readBytes;
     if (read == null) return null;
@@ -744,8 +744,11 @@ class FileOpenScope extends InheritedWidget {
           when await sizeOf(path) > most) {
         return null;
       }
+      final bytes = await read(path);
+      // Its size may not be known before (an SSH host's), or have changed.
+      if (maxBytes != null && bytes.length > maxBytes) return null;
       return ImageAttachment(
-        bytes: await read(path),
+        bytes: bytes,
         mediaType:
             _imageTypes[(paths ?? p.context).extension(path).toLowerCase()] ??
             'image/png',

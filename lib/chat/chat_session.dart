@@ -10,6 +10,7 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/plugins/plugin_model_ref.dart';
 import '../kernel/prompt_suggestions.dart';
+import '../kernel/queued_messages.dart';
 import '../kernel/transcript.dart';
 import '../models/model_provider.dart' show parseModelRef;
 import '../orchestrator/orchestrator_runtime.dart';
@@ -1375,6 +1376,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Whether the composer may send now.
   bool get canSend => !isStreaming || canQueue;
+
+  /// When the messages [queued] now are taken up; null where not known.
+  QueuedMessages? get queuedMessages => switch (_kernel) {
+    final TimesQueuedMessages kernel => kernel.queuedMessages,
+    _ => null,
+  };
 
   InteractionRequest? get pendingInteraction => _transcript.pendingInteraction;
 

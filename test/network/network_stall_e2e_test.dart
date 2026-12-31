@@ -20,6 +20,7 @@ import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:baocode/models/secret_store.dart';
+import 'package:baocode/network/http_timeout.dart';
 import 'package:baocode/network/network_proxy_io.dart';
 import 'package:baocode/network/proxy_settings.dart';
 import 'package:flutter/foundation.dart';
@@ -165,6 +166,89 @@ class _StuckTransport implements ClaudeCodeTransport {
 }
 
 void main() {
+  test(
+    'a failed request setup releases the only connection in the pool',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) => request.response.close());
+      final client = HttpClient()..maxConnectionsPerHost = 1;
+      addTearDown(() => client.close(force: true));
+      final url = Uri.parse('http://127.0.0.1:${server.port}/');
+      await expectLater(
+        sendHttpRequest(
+          client,
+          'POST',
+          url,
+          timeout: const Duration(seconds: 2),
+          prepare: (_) => throw const FormatException('bad header'),
+        ),
+        throwsFormatException,
+      );
+      final result = await fetchHttpText(
+        client,
+        'GET',
+        url,
+        timeout: const Duration(seconds: 2),
+      );
+      expect(result.statusCode, 200);
+    },
+  );
+
+  test(
+    'cancelling while waiting for a connection does not leak a late request',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var received = 0;
+      server.listen((request) {
+        received++;
+        request.response.close();
+      });
+      final client = HttpClient()..maxConnectionsPerHost = 1;
+      addTearDown(() => client.close(force: true));
+      final url = Uri.parse('http://127.0.0.1:${server.port}/');
+      final occupied = await client.getUrl(url);
+      final cancel = Completer<void>();
+      const timeout = Duration(seconds: 2);
+      final pending = sendHttpRequest(
+        client,
+        'GET',
+        url,
+        timeout: timeout,
+        cancel: cancel.future,
+      );
+      cancel.complete();
+      await expectLater(pending, throwsA(isA<HttpException>()));
+      await (await occupied.close()).drain<void>();
+      expect(
+        (await fetchHttpText(client, 'GET', url, timeout: timeout)).statusCode,
+        200,
+      );
+      expect(received, 2);
+    },
+  );
+
+  test('a failed upstream ends both stream wrappers even for non-cancelling listeners', () async {
+    for (final stream in [
+      watchHttpResponseStream(
+        Stream<List<int>>.error(StateError('lost')),
+        idleTimeout: const Duration(seconds: 2),
+      ),
+      watchProgressStream(
+        Stream<List<int>>.error(StateError('lost')),
+        idleTimeout: const Duration(seconds: 2),
+        isProgress: (_) => true,
+      ),
+    ]) {
+      final done = Completer<void>();
+      final errors = <Object>[];
+      stream.listen((_) {}, onError: errors.add, onDone: done.complete);
+      await done.future.timeout(const Duration(seconds: 1));
+      expect(errors.single, isStateError);
+    }
+  });
+
   setUp(() {
     HttpOverrides.global = null;
   });
@@ -1331,14 +1415,21 @@ void main() {
           );
         } else {
           res.write(
-            'event: message_start\n'
-            'data: {"type":"message_start","message":{"id":"msg_ka","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
+            request.uri.path.contains('chat/completions')
+                ? 'data: {"id":"chat_ka","choices":[{"delta":{"content":"hello"}}]}\n\n'
+                : 'event: message_start\n'
+                      'data: {"type":"message_start","message":{"id":"msg_ka","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n',
           );
           await res.flush();
           timers.add(
             Timer.periodic(const Duration(milliseconds: 40), (timer) {
               try {
-                res.write('event: ping\ndata: {"type":"ping"}\n\n');
+                res.write(
+                  request.uri.path.contains('chat/completions')
+                      ? 'data: {"choices":[{"delta":{}}],"usage":{"output_tokens":0}}\n\n'
+                      : 'event: ping\ndata: {"type":"ping"}\n\n'
+                            'event: message_delta\ndata: {"type":"message_delta","delta":{}}\n\n',
+                );
                 unawaited(res.flush().catchError((_) {}));
               } on Object {
                 timer.cancel();
@@ -1369,6 +1460,13 @@ void main() {
           protocol: ProviderProtocol.openaiResponses,
           baseUrl: base,
           models: const [ProviderModel(id: 'gpt-6.3-astra')],
+        ),
+        'chat': ModelProvider(
+          id: 'chat',
+          name: 'ChatKA',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'chat')],
         ),
         'anth': ModelProvider(
           id: 'anth',
@@ -1409,6 +1507,62 @@ void main() {
         expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
       }
     });
+
+    test(
+      'Gemini partial EOF and upstream error do not finish successfully',
+      () async {
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => upstream.close(force: true));
+        var sendsError = false;
+        upstream.listen((request) async {
+          await request.drain<void>();
+          final response = request.response
+            ..headers.contentType = ContentType('text', 'event-stream')
+            ..write(
+              'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\n',
+            );
+          if (sendsError) {
+            response.write('data: {"error":{"message":"upstream failed"}}\n\n');
+          }
+          await response.close();
+        });
+        final provider = ModelProvider(
+          id: 'gemini',
+          name: 'Gemini',
+          protocol: ProviderProtocol.gemini,
+          baseUrl: 'http://127.0.0.1:${upstream.port}/v1beta',
+          models: const [ProviderModel(id: 'gemini-test')],
+        );
+        final proxy = ModelProxy(
+          provider: (_) => provider,
+          key: (_) async => 'test-key',
+          token: 'tok',
+        );
+        addTearDown(proxy.close);
+        final endpoint = await proxy.endpoint(provider.id);
+        for (final shouldError in [false, true]) {
+          sendsError = shouldError;
+          final result = await _postRaw(
+            Uri.parse('${endpoint.baseUrl}/v1/messages'),
+            {
+              'model': 'gemini-test',
+              'stream': true,
+              'messages': [
+                {'role': 'user', 'content': 'hello'},
+              ],
+            },
+            headers: {'x-api-key': endpoint.token},
+          );
+          expect(result.status, 200);
+          expect(result.body, contains('event: error'));
+          expect(result.body, isNot(contains('event: message_stop')));
+          expect(
+            result.body,
+            contains(shouldError ? 'upstream failed' : 'before finishReason'),
+          );
+        }
+      },
+    );
 
     test('firstTokenTimeout allows slow reasoning TTFT while streamIdleTimeout still catches post-content stalls', () async {
       final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

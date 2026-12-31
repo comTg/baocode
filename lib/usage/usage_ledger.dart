@@ -543,11 +543,51 @@ class UsageLedger extends ChangeNotifier {
   Map<String, Set<String>>? _index;
   bool _indexChanged = false;
 
-  /// Decoded days, those before today: they no longer change.
+  /// Decoded days, those before today: they no longer change. Several times
+  /// their files' size: only some stay ([_keptCalls]), but while someone
+  /// asks for them again and again ([holdDays]).
   final Map<String, List<UsageCall>> _decoded = {};
+
+  /// How many calls [_decoded] keeps with no one holding them.
+  static const _keptCalls = 5000;
+
+  final Set<Object> _holders = Set.identity();
+
+  /// [by] shows many days' calls ([range]), read again as calls come: the
+  /// days stay decoded until it is done with them ([releaseDays]).
+  void holdDays(Object by) => _holders.add(by);
+
+  void releaseDays(Object by) {
+    if (_holders.remove(by)) _trimDecoded();
+  }
+
+  void _trimDecoded() {
+    if (_holders.isNotEmpty) return;
+    var calls = _decoded.values.fold(0, (sum, day) => sum + day.length);
+    // The latest days, most asked for, go last.
+    for (final day in _decoded.keys.toList()..sort()) {
+      if (calls <= _keptCalls) return;
+      calls -= _decoded.remove(day)!.length;
+    }
+  }
+
+  /// How many decoded calls are kept.
+  @visibleForTesting
+  ({int days, int live}) get keptDecoded => (
+    days: _decoded.values.fold(0, (sum, day) => sum + day.length),
+    live: _live.values.fold(0, (sum, day) => sum + day.length),
+  );
 
   /// Today's, as kept this run (and read).
   final Map<String, List<UsageCall>> _live = {};
+
+  /// Lets go of the days that are over: read from their files from now on.
+  String _forgetPastLive() {
+    final today = dayOf(_clock());
+    _live.removeWhere((day, _) => day != today);
+    _liveLoaded.removeWhere((day) => day != today);
+    return today;
+  }
 
   /// Today's days already read whole from [storage] into [_live].
   final Set<String> _liveLoaded = {};
@@ -621,7 +661,7 @@ class UsageLedger extends ChangeNotifier {
     }
     final encodedCall = kept.encode();
     lines.add(encodedCall);
-    (_live[day] ??= []).add(kept);
+    if (day == _forgetPastLive()) (_live[day] ??= []).add(kept);
     _decoded.remove(day);
     final targets = <String>[
       ?session,
@@ -974,13 +1014,18 @@ class UsageLedger extends ChangeNotifier {
   }
 
   Future<List<UsageCall>> _readDays(List<String> days) async {
-    final today = dayOf(_clock());
-    _liveLoaded.removeWhere((day) => day != today);
+    final today = _forgetPastLive();
+    // Held here: others may let go of them while the rest is read.
+    final found = {
+      for (final day in days)
+        if (day == today && _liveLoaded.contains(day))
+          day: ?_live[day]
+        else
+          day: ?_decoded[day],
+    };
     final missing = [
       for (final day in days)
-        if (!_decoded.containsKey(day) &&
-            !(day == today && _liveLoaded.contains(day)))
-          day,
+        if (!found.containsKey(day)) day,
     ];
     if (missing.isNotEmpty) {
       await flushAsync();
@@ -994,7 +1039,7 @@ class UsageLedger extends ChangeNotifier {
         (byDay[dayOf(call.at)] ??= []).add(call);
       }
       for (final day in missing) {
-        final calls = byDay[day] ?? <UsageCall>[];
+        final calls = found[day] = byDay[day] ?? <UsageCall>[];
         // Today's grows: read whole once, then kept up to date by record().
         if (day == today) {
           final before = liveBefore[day] ?? 0;
@@ -1012,7 +1057,8 @@ class UsageLedger extends ChangeNotifier {
         _decoded.remove(_decoded.keys.first);
       }
     }
-    return [for (final day in days) ...?(_decoded[day] ?? _live[day])];
+    _trimDecoded();
+    return [for (final day in days) ...?found[day]];
   }
 
   /// The calls from [from] till [until] (all kept, without them).

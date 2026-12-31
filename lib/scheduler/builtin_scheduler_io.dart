@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../kernel/plugins/bun_runtime.dart';
 import '../platform/data_dir.dart';
+import '../platform/stay_awake.dart';
 import '../workspace/workspace.dart';
 import 'builtin_scheduler.dart';
 import 'schedule_cli_installer.dart';
@@ -181,6 +182,7 @@ class IoBuiltinScheduler extends BuiltinScheduler {
     final dispatcher = WorkspaceScheduleDispatcher(
       workspace: workspace,
       onSessionIdle: service.wakeSoon,
+      stayAwake: StayAwake.platform(),
     );
     _workspaceDispatcher = dispatcher;
     service.dispatcher = dispatcher.dispatch;

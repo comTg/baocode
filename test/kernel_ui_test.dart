@@ -350,6 +350,35 @@ void main() {
     expect(find.textContaining('and lint', findRichText: true), findsOneWidget);
   });
 
+  testWidgets('the queue says when its messages are taken up, where known', (
+    tester,
+  ) async {
+    const messages = [('q', UserMessageItem(text: 'next'))];
+    Future<void> show(QueuedMessages? takenUp) => tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: QueuePanel(
+            messages: messages,
+            takenUp: takenUp,
+            onMove: null,
+            onEdit: null,
+            onSendNow: null,
+            onRemove: null,
+          ),
+        ),
+      ),
+    );
+
+    await show(QueuedMessages.afterTurn);
+    expect(find.text('1 queued · sent when the agent is done'), findsOneWidget);
+    await show(QueuedMessages.duringTurn);
+    expect(find.text('1 queued · joins the current task'), findsOneWidget);
+    // A linked computer's: taken up as its own setting has it.
+    await show(null);
+    expect(find.text('1 queued'), findsOneWidget);
+  });
+
   for (final (zoom, touch) in [
     (0.8, false),
     (1.0, false),

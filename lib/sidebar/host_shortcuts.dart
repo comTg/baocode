@@ -125,8 +125,9 @@ extension _HostShortcuts on _SidebarState {
     final here = local && !all && _workspace.sidebarHost == null;
     final selected = favorites.where((button) => button.selected).firstOrNull;
     final other = !all && !here && selected == null;
-    // Keep the active favorite (otherwise the first) reachable even at the
-    // minimum width. Other favorites yield right to left, then labels to icons.
+    // With too little room All and this computer are icons first, then the
+    // starred ones their initials, right to left, and gone last: each was
+    // starred to be here. The active one (otherwise the first) keeps its name.
     GiveWay base(
       String label,
       bool active,
@@ -140,7 +141,7 @@ extension _HostShortcuts on _SidebarState {
 
       return GiveWay(
         _HostButton(label: label, selected: active, onTap: select),
-        priority: layers ? 1 : 2,
+        priority: layers ? 0 : 1,
         compact: _HostButton(
           label: label,
           selected: active,
@@ -172,7 +173,7 @@ extension _HostShortcuts on _SidebarState {
                   minWidth: 58,
                 )
               else
-                GiveWay(button, priority: 0),
+                GiveWay(button, priority: 2, compact: button.brief, goes: true),
             GiveWay(
               _HostButton(
                 key: _hostIconKey,
@@ -201,7 +202,18 @@ class _HostButton extends StatelessWidget {
     this.leading,
     this.icon,
     this.attention,
+    this.initial = false,
   });
+
+  /// It by its initial alone.
+  _HostButton get brief => _HostButton(
+    label: label,
+    hint: hint,
+    leading: leading,
+    selected: selected,
+    onTap: onTap,
+    initial: true,
+  );
 
   final String label;
   final String? hint;
@@ -210,6 +222,7 @@ class _HostButton extends StatelessWidget {
   final Widget? leading;
   final IconData? icon;
   final ThreadStatus? attention;
+  final bool initial;
 
   @override
   Widget build(BuildContext context) {
@@ -296,7 +309,7 @@ class _HostButton extends StatelessWidget {
       else
         Flexible(
           child: Text(
-            label,
+            initial ? label.characters.first : label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(

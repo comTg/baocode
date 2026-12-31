@@ -208,6 +208,53 @@ void main() {
     expect(inSidebar(find.text('one')), findsOneWidget);
   });
 
+  testWidgets('a starred host keeps its tab as the sidebar narrows: All and '
+      'this computer are icons first, then it is its initial', (tester) async {
+    final workspace = Workspace(kernels: [claude]);
+    addTearDown(workspace.dispose);
+    for (final name in ['white', 'black']) {
+      workspace.addSshHost(name);
+      workspace.setFavoriteHost('ssh:$name', true);
+    }
+    Future<void> pump(double width) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: width,
+            child: Sidebar(workspace: workspace, onCollapse: () {}),
+          ),
+        ),
+      ),
+    );
+    Finder text(String label) => inSidebar(find.text(label));
+
+    await pump(520);
+    for (final label in ['All', 'This Computer', 'white', 'black']) {
+      expect(text(label), findsOneWidget, reason: label);
+    }
+    // Each narrower, never the tab gone while another has its name.
+    for (var width = 510.0; width >= 250; width -= 10) {
+      await pump(width);
+      expect(tester.takeException(), isNull);
+      expect(
+        inSidebar(find.bySemanticsLabel('black')),
+        findsOneWidget,
+        reason: '$width',
+      );
+      if (text('black').evaluate().isEmpty) {
+        expect(text('b'), findsOneWidget, reason: '$width');
+        expect(text('All'), findsNothing, reason: '$width');
+        expect(text('This Computer'), findsNothing, reason: '$width');
+      }
+    }
+    expect(text('b'), findsOneWidget);
+    await tester.tap(text('b'));
+    await tester.pumpAndSettle();
+    expect(workspace.sidebarHost, 'black');
+    expect(text('black'), findsOneWidget);
+    expect(text('w'), findsOneWidget);
+  });
+
   testWidgets('more hosts than the window is tall scroll in the menu', (
     tester,
   ) async {

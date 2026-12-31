@@ -430,8 +430,11 @@ PromptCommand? _readSkillDir(
 List<PromptCommand> _skills(String folder, String source, Plugin? plugin) {
   final dir = Directory(folder);
   if (!dir.existsSync()) return const [];
-  if (_readSkillDir(dir, source, plugin) case final direct?) {
-    return [direct];
+  // A plugin may name a skill's own folder rather than one of skills. Not
+  // so the user's and the project's: a stray `SKILL.md` in theirs must not
+  // hide the skills beside it.
+  if (source == 'plugin') {
+    if (_readSkillDir(dir, source, plugin) case final direct?) return [direct];
   }
   final out = <PromptCommand>[];
   for (final skillDir in _childDirs(dir)) {

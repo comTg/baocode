@@ -2962,49 +2962,20 @@ void main() {
     expect(row('Hosted session 7'), findsNothing);
     final more = row('Show more (36)').hitTestable();
     final less = row('Show less').hitTestable();
+    final togglePosition = tester.getTopLeft(more);
     await tester.tap(more);
     await tester.pumpAndSettle();
     expect(row('Hosted session 40').hitTestable(), findsNothing);
-    await tester.scrollUntilVisible(
-      less,
-      300,
-      scrollable: find
-          .descendant(
-            of: find.byType(Sidebar),
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-    final list = find
-        .descendant(
-          of: find.byType(Sidebar),
-          matching: find.byType(Scrollable),
-        )
-        .first;
-    await tester.scrollUntilVisible(
-      row('Hosted session 7'),
-      -300,
-      scrollable: list,
-    );
+    expect(tester.getTopLeft(less), togglePosition);
     await tester.tap(row('Hosted session 7'));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      less,
-      300,
-      scrollable: find
-          .descendant(
-            of: find.byType(Sidebar),
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
     await tester.tap(less);
     await tester.pumpAndSettle();
     expect(row('Hosted session 7'), findsOneWidget);
     expect(row('Hosted session 5'), findsNothing);
     expect(row('Show more (35)'), findsOneWidget);
 
-    await tester.tap(row('Search'));
+    await tester.tap(find.bySemanticsLabel('Search'));
     await tester.pump();
     await tester.enterText(find.byType(TextField).first, 'session 5');
     await tester.pumpAndSettle();
