@@ -236,6 +236,9 @@ class _FakeHost {
   final Map<String, String> titles;
   final requests = <(String, Map<String, Object?>)>[];
 
+  /// Whether it answers nothing, as when the connection died.
+  bool silent = false;
+
   Map<String, Object?> get _device =>
       DeviceInfo(name: name, kind: 'mac', system: 'macOS').toJson();
 
@@ -243,6 +246,7 @@ class _FakeHost {
 
   Future<Object?> _answer(String method, Map<String, Object?> params) async {
     requests.add((method, params));
+    if (silent) return Completer<Object?>().future;
     switch (method) {
       case LinkMethods.hello:
         return {
@@ -538,6 +542,105 @@ void main() {
     );
     expect(link.session?.id, 'copy');
     expect(_row('The copy'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
+  testWidgets('a computer that was left stays connected for a while, and its '
+      'list shows at once', (tester) async {
+    _view(tester);
+    final network = MemoryLinkNetwork();
+    final host = _FakeHost(network, 'Studio', {'a': 'Chat a'});
+    final link = await _fakeLink(tester, network, [host]);
+    final workspace = Workspace(kernels: [_claude(const [])]);
+    addTearDown(workspace.dispose);
+    await tester.pumpWidget(_sidebar(workspace, link));
+    final id = host.identity.id;
+    int dials() =>
+        host.requests.where((asked) => asked.$1 == LinkMethods.hello).length;
+
+    link.selectHost(id);
+    await _settle(tester);
+    expect(_row('Chat a'), findsOneWidget);
+    expect(dials(), 1);
+
+    // Left: not listed or followed, but connected.
+    link.selectHost(null);
+    await _settle(tester);
+    expect(_row('Chat a'), findsNothing);
+    expect(link.isConnected(id), isTrue);
+    expect(link.stateOf(id), isNull);
+    await tester.pump(DesktopLink.lingerFor - const Duration(minutes: 1));
+    link.selectHost(id);
+    await tester.pump();
+    expect(_row('Chat a'), findsOneWidget);
+    expect(link.stateOf(id), isNotNull);
+
+    // Shown again, it is not let go.
+    await tester.pump(DesktopLink.lingerFor);
+    expect(link.isConnected(id), isTrue);
+    expect(dials(), 1);
+
+    // Let go in the end; its last list shows until it is connected again.
+    link.selectHost(null);
+    await tester.pump(DesktopLink.lingerFor);
+    await _settle(tester);
+    expect(link.isConnected(id), isFalse);
+    expect(dials(), 1);
+    host
+      ..titles['b'] = 'Chat b'
+      ..silent = true;
+    link.selectHost(id);
+    await _settle(tester);
+    expect(link.isConnected(id), isFalse);
+    expect(_row('Chat a'), findsOneWidget);
+    host.silent = false;
+    // The dial it did not answer gives up, and the next one is.
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pump(const Duration(seconds: 2));
+    await _settle(tester);
+    expect(link.isConnected(id), isTrue);
+    expect(_row('Chat b'), findsOneWidget);
+
+    await link.forget(id);
+    expect(link.lastStateOf(id), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
+  testWidgets('a kept connection that died is made again on going back', (
+    tester,
+  ) async {
+    _view(tester);
+    final network = MemoryLinkNetwork();
+    final host = _FakeHost(network, 'Studio', {'a': 'Chat a'});
+    final link = await _fakeLink(tester, network, [host]);
+    final workspace = Workspace(kernels: [_claude(const [])]);
+    addTearDown(workspace.dispose);
+    await tester.pumpWidget(_sidebar(workspace, link));
+    final id = host.identity.id;
+    int dials() =>
+        host.requests.where((asked) => asked.$1 == LinkMethods.hello).length;
+    link.selectHost(id);
+    await _settle(tester);
+    link.selectHost(null);
+    await _settle(tester);
+
+    host.silent = true;
+    link.selectHost(id);
+    await tester.pump();
+    expect(_row('Chat a'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    expect(link.isConnected(id), isFalse);
+    expect(_row('Chat a'), findsOneWidget);
+    host.silent = false;
+    await tester.pump(const Duration(seconds: 2));
+    await _settle(tester);
+    expect(link.isConnected(id), isTrue);
+    expect(dials(), 2);
+
+    await link.forget(id);
     await tester.pumpWidget(const SizedBox.shrink());
     await _settle(tester);
   });

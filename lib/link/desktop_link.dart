@@ -122,6 +122,14 @@ class DesktopLink extends ChangeNotifier {
   final Map<(String, String), LinkedDraft> _drafts = {};
   // Only the identity, never a live subscription to a background conversation.
   final _lastSessions = <String, ({String id, String? draftProject})>{};
+
+  /// What each host last told, for the list switched to it to show while it
+  /// is connected to again. Never written to disk.
+  final _lastStates = <String, LinkState>{};
+
+  /// How long a host that was left stays connected, so that going back to it
+  /// is at once.
+  static const lingerFor = Duration(minutes: 30);
   static const _maxDrafts = 50;
   static const _maxDraftBytes = 32 * 1024 * 1024;
 
@@ -148,8 +156,15 @@ class DesktopLink extends ChangeNotifier {
   bool readingEarlier = false;
   int _selection = 0;
 
-  /// A snapshot from this host's current, authenticated connection only.
-  LinkState? stateOf(String id) => _connections[id]?.liveState;
+  /// A snapshot from this host's current, authenticated connection only; none
+  /// of one that was left ([lingerFor]), which is not followed.
+  LinkState? stateOf(String id) => switch (_connections[id]) {
+    final link? when link.linger == null => link.liveState,
+    _ => null,
+  };
+
+  /// What this host last told, connected or not.
+  LinkState? lastStateOf(String id) => _lastStates[id];
 
   /// Keep recent inactive drafts within an attachment budget. The open
   /// draft is always kept, even when its content alone exceeds the budget.
@@ -541,13 +556,23 @@ class DesktopLink extends ChangeNotifier {
     final wanted = {?_activeId, ?_filteredId, if (_watchingAll) ..._hosts.keys};
     for (final link in _connections.values.toList()) {
       // Let an in-flight unpair finish even if focus or the filter changes.
-      if (!wanted.contains(link.id) && !link.forgetting) {
-        _connections.remove(link.id);
-        link.detach();
+      if (wanted.contains(link.id) || link.forgetting) continue;
+      if (link.connected) {
+        link.linger ??= Timer(lingerFor, () {
+          if (link.forgetting) return;
+          _drop(link);
+          notifyListeners();
+        });
+      } else {
+        _drop(link);
       }
     }
     for (final id in wanted) {
       final link = _connections.putIfAbsent(id, () => _DesktopConnection(id));
+      if (link.linger != null) {
+        link.cancelLinger();
+        unawaited(_probe(link));
+      }
       if (link.unpaired && !_watchingAll) link.cancelRetry();
       if (link.retry != null) continue;
       if (link.unpaired) {
@@ -556,6 +581,25 @@ class DesktopLink extends ChangeNotifier {
       } else {
         _startDial(link);
       }
+    }
+  }
+
+  void _drop(_DesktopConnection link) {
+    if (_connections[link.id] == link) _connections.remove(link.id);
+    link.detach();
+  }
+
+  /// Gone back to: its connection may have died unnoticed since (this
+  /// computer slept, the network changed), and is then made again.
+  Future<void> _probe(_DesktopConnection link) async {
+    final peer = link.peer;
+    if (peer == null) return;
+    try {
+      await peer.ping(timeout: const Duration(seconds: 5));
+    } on TimeoutException {
+      if (link.peer == peer) unawaited(peer.close());
+    } on Object {
+      // Answered, if not well, or closed already.
     }
   }
 
@@ -589,6 +633,7 @@ class DesktopLink extends ChangeNotifier {
     if (_hosts.remove(id) == null) return;
     _drafts.removeWhere((key, _) => key.$1 == id);
     _lastSessions.remove(id);
+    _lastStates.remove(id);
     if (_activeId == id) _activate(null);
     if (_filteredId == id) _filteredId = null;
     _connections.remove(id)?.detach();
@@ -720,6 +765,12 @@ class DesktopLink extends ChangeNotifier {
     unawaited(
       peer.done.then((_) {
         if (link.peer != peer) return;
+        if (link.linger != null && !link.forgetting) {
+          // Left: made again once it is gone back to.
+          _drop(link);
+          notifyListeners();
+          return;
+        }
         link.detach();
         if (_active == link) {
           if (session case final current?) {
@@ -758,7 +809,9 @@ class DesktopLink extends ChangeNotifier {
   }
 
   void _applyState(_DesktopConnection link, Map<String, Object?> data) {
-    final snapshot = link.state = LinkState.fromJson(data);
+    final snapshot = link.state = _lastStates[link.id] = LinkState.fromJson(
+      data,
+    );
     link.hasLiveState = true;
     link.stateRevision++;
     if (_active == link && session != null) {
@@ -1653,6 +1706,7 @@ class DesktopLink extends ChangeNotifier {
       link.detach();
     }
     _connections.clear();
+    _lastStates.clear();
     _drafts.clear();
     _clearSession();
     super.dispose();
@@ -1709,6 +1763,14 @@ class _DesktopConnection {
   Timer? retry;
   int attempt = 0;
 
+  /// Until it is let go, once left (see [DesktopLink.lingerFor]).
+  Timer? linger;
+
+  void cancelLinger() {
+    linger?.cancel();
+    linger = null;
+  }
+
   void cancelRetry() {
     retry?.cancel();
     retry = null;
@@ -1716,6 +1778,7 @@ class _DesktopConnection {
 
   void detach() {
     cancelRetry();
+    cancelLinger();
     final old = peer;
     peer = null;
     pending?.close();

@@ -135,10 +135,7 @@ extension _LinkedList on _SidebarState {
     final link = widget.linkedDesktop;
     if (link == null) return const [];
     if (link.filteredHost case final host?) {
-      // Its last list stays while it is reconnected to.
-      final state = link.host?.id == host.id
-          ? link.state
-          : link.stateOf(host.id);
+      final state = _linkedStateOf(host);
       return state == null ? const [] : [(host, state)];
     }
     if (!_workspace.sidebarAllSelected) return const [];
@@ -296,10 +293,13 @@ extension _LinkedList on _SidebarState {
     };
   }
 
-  /// The state [host] last told, as its conversations are listed by.
+  /// The state [host] last told, as its conversations are listed by: its
+  /// last list stays while it is reconnected to.
   LinkState? _linkedStateOf(LinkedDesktop host) {
     final link = widget.linkedDesktop;
-    return link?.host?.id == host.id ? link?.state : link?.stateOf(host.id);
+    if (link == null) return null;
+    final live = link.host?.id == host.id ? link.state : link.stateOf(host.id);
+    return live ?? link.lastStateOf(host.id);
   }
 
   /// A plain click opens [row]'s conversation; a modifier one only picks it,

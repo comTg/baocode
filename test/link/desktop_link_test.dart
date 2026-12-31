@@ -1725,7 +1725,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(link.host, isNull);
     expect(clientWorkspace.sidebarAllSelected, isFalse);
-    expect(link.isConnected(id), isFalse);
+    // Still connected, for going back at once.
+    expect(link.isConnected(id), isTrue);
     await tester.tap(sidebar(find.text('Studio')).first);
     await tester.pumpAndSettle();
     expect(link.filteredHost?.id, id);
