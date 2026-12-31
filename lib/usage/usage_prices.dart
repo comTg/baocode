@@ -1090,7 +1090,7 @@ class UsagePrices extends ChangeNotifier {
 /// What Anthropic's API asks for Claude's models, a million tokens: Claude
 /// Code's own calls priced at it where the user set no price of theirs
 /// (what a Claude plan's use would have cost on the API). As listed on
-/// [source] in October 2026; the cache written five minutes at 1.25 times
+/// [source] in December 2026; the cache written five minutes at 1.25 times
 /// the input, an hour at twice; US-only inference (`inference_geo: us`)
 /// at 1.1 times, a priority tier at none other; a web search $10 a
 /// thousand.
@@ -1127,12 +1127,14 @@ abstract final class ClaudePrices {
     'claude-mythos-5-1': _price(10, 50, 0.25),
     'claude-fable-5': _price(10, 50, 1),
     'claude-mythos-5': _price(10, 50, 1),
+    'claude-opus-5-6': _price(4, 20, 0.2, fast: 2),
     'claude-opus-5-5': _price(4, 20, 0.2, fast: 2),
     'claude-opus-5': _price(5, 25, 0.5, fast: 2),
     'claude-opus-4-8': _price(5, 25, 0.5, fast: 2),
     'claude-opus-4-7': _price(5, 25, 0.5),
     'claude-opus-4-6': _price(5, 25, 0.5),
-    'claude-sonnet-5-5': _price(2, 10, 0.2),
+    'claude-sonnet-5-6': _price(2, 10, 0.1),
+    'claude-sonnet-5-5': _price(2, 10, 0.1),
     'claude-sonnet-5': _price(2, 10, 0.2),
     'claude-sonnet-4-6': _price(3, 15, 0.3),
     // A prompt of more than 100K tokens (its cache's too) at five times.

@@ -227,6 +227,15 @@ void main() {
       opus.parts(_call(serverTools: {'web_search': 2})).fees,
       closeTo(0.02, 1e-9),
     );
+    expect(ClaudePrices.of('claude-opus-5-6'), opus);
+    for (final model in ['claude-sonnet-5-6', 'claude-sonnet-5-5']) {
+      final sonnet = ClaudePrices.of(model)!;
+      expect(
+        (sonnet.input, sonnet.cacheRead, sonnet.cacheWriteLong, sonnet.output),
+        (2, 0.1, 4, 10),
+        reason: model,
+      );
+    }
     final haiku = ClaudePrices.of('claude-haiku-5-5')!;
     expect(
       haiku.cost(_call(input: 50000, cacheRead: 60000, output: 0)),
