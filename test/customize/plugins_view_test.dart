@@ -615,7 +615,7 @@ void main() {
   );
 
   testWidgets(
-    'Sidebar places Plugins first among nav rows above Search, Skills, and Stash',
+    'Sidebar places Plugins first among nav rows above Skills and Stash',
     (tester) async {
       tester.view.physicalSize = const Size(320, 800);
       tester.view.devicePixelRatio = 1;
@@ -630,7 +630,6 @@ void main() {
               onCollapse: () {},
               onPlugins: () => tapped++,
               pluginsOpen: true,
-              onSearch: () {},
               onCustomize: () {},
               onStash: () {},
             ),
@@ -640,11 +639,9 @@ void main() {
       await tester.pumpAndSettle();
 
       final pluginsY = tester.getTopLeft(find.text('Plugins')).dy;
-      final searchY = tester.getTopLeft(find.text('Search')).dy;
       final skillsY = tester.getTopLeft(find.text('Skills')).dy;
       final stashY = tester.getTopLeft(find.text('Stash')).dy;
-      expect(pluginsY, lessThan(searchY));
-      expect(searchY, lessThan(skillsY));
+      expect(pluginsY, lessThan(skillsY));
       expect(skillsY, lessThan(stashY));
       expect(find.byIcon(Codicons.extensions), findsOneWidget);
 

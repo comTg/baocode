@@ -3,6 +3,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:baocode/chat/chat_session.dart';
@@ -176,6 +177,8 @@ List<FlutterErrorDetails> _captureFlutterErrors() {
   final errors = <FlutterErrorDetails>[];
   final previous = FlutterError.onError;
   FlutterError.onError = (details) {
+    // A failed expect comes this way too, for the binding to report.
+    if (details.exception is TestFailure) return previous?.call(details);
     errors.add(details);
   };
   addTearDown(() => FlutterError.onError = previous);
@@ -618,25 +621,43 @@ Future<void> _shootPluginsView(
   // and redundant sandbox/approval settings are no longer exposed.
   await tester.tap(find.byKey(const ValueKey('installed-row:codex')));
   await tester.pumpAndSettle();
-  expect(find.text('CLI 路径'), findsOneWidget);
-  expect(find.text('默认上下文窗口'), findsOneWidget);
-  expect(find.text('额外参数'), findsOneWidget);
-  expect(find.text('沙箱模式'), findsNothing);
-  expect(find.text('审批策略'), findsNothing);
-  for (final rawEnglish in const [
-    'CLI path',
-    'Default context window',
-    'Sandbox mode',
-    'Approval policy',
-    'Extra arguments',
-  ]) {
-    expect(
-      find.text(rawEnglish),
-      findsNothing,
-      reason: 'Untranslated Codex config label/value in zh view: $rawEnglish',
+  // Longer than the window: read down to its end.
+  final page = tester
+      .state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(AgentPluginsPane),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      )
+      .position;
+  final seen = <String>{};
+  while (true) {
+    seen.addAll([
+      for (final text in tester.widgetList<Text>(find.byType(Text))) ?text.data,
+    ]);
+    _expectNoForbiddenTerms(tester);
+    if (page.pixels >= page.maxScrollExtent) break;
+    page.jumpTo(
+      math.min(page.pixels + page.viewportDimension / 2, page.maxScrollExtent),
     );
+    await tester.pumpAndSettle();
   }
-  _expectNoForbiddenTerms(tester);
+  expect(seen, containsAll(['CLI 路径', '默认上下文窗口', '额外参数']));
+  expect(
+    seen.intersection(const {
+      '沙箱模式',
+      '审批策略',
+      'CLI path',
+      'Default context window',
+      'Sandbox mode',
+      'Approval policy',
+      'Extra arguments',
+    }),
+    isEmpty,
+    reason: 'Dropped or untranslated Codex settings in the zh view',
+  );
   _expectNoErrors(tester, errors);
 }
 
@@ -832,45 +853,41 @@ void main() {
     if (iconTemp.existsSync()) iconTemp.deleteSync(recursive: true);
   });
 
-  testWidgets(
-    '01 sidebar dark: Plugins is first above Search, Customize, Stash',
-    (tester) async {
-      final errors = _captureFlutterErrors();
-      await _setTheme(tester, 'Bao Dark');
-      final workspace = Workspace.mock();
+  testWidgets('01 sidebar dark: Plugins is first above Customize, Stash', (
+    tester,
+  ) async {
+    final errors = _captureFlutterErrors();
+    await _setTheme(tester, 'Bao Dark');
+    final workspace = Workspace.mock();
 
-      final key = await _pumpApp(
-        tester,
-        size: const Size(320, 720),
-        home: Scaffold(
-          backgroundColor: AppColors.sidebarSurface,
-          body: Sidebar(
-            workspace: workspace,
-            onCollapse: () {},
-            onPlugins: () {},
-            pluginsOpen: true,
-            onSearch: () {},
-            onCustomize: () {},
-            onStash: () {},
-            onOpenSettings: () {},
-            onOpenFolder: () {},
-          ),
+    final key = await _pumpApp(
+      tester,
+      size: const Size(320, 720),
+      home: Scaffold(
+        backgroundColor: AppColors.sidebarSurface,
+        body: Sidebar(
+          workspace: workspace,
+          onCollapse: () {},
+          onPlugins: () {},
+          pluginsOpen: true,
+          onCustomize: () {},
+          onStash: () {},
+          onOpenSettings: () {},
+          onOpenFolder: () {},
         ),
-      );
-      await tester.pumpAndSettle();
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      final l10n = lookupAppLocalizations(const Locale('zh'));
-      final pluginsY = tester.getCenter(find.text(l10n.sidebarPlugins)).dy;
-      final searchY = tester.getCenter(find.text(l10n.sidebarSearch)).dy;
-      final customizeY = tester.getCenter(find.text(l10n.sidebarCustomize)).dy;
-      final stashY = tester.getCenter(find.text(l10n.stashTitle)).dy;
-      expect(pluginsY, lessThan(searchY));
-      expect(searchY, lessThan(customizeY));
-      expect(customizeY, lessThan(stashY));
-      _expectNoErrors(tester, errors);
-      await _capture(tester, key, '01_sidebar_plugins_dark.png');
-    },
-  );
+    final l10n = lookupAppLocalizations(const Locale('zh'));
+    final pluginsY = tester.getCenter(find.text(l10n.sidebarPlugins)).dy;
+    final customizeY = tester.getCenter(find.text(l10n.sidebarCustomize)).dy;
+    final stashY = tester.getCenter(find.text(l10n.stashTitle)).dy;
+    expect(pluginsY, lessThan(customizeY));
+    expect(customizeY, lessThan(stashY));
+    _expectNoErrors(tester, errors);
+    await _capture(tester, key, '01_sidebar_plugins_dark.png');
+  });
 
   testWidgets('02 plugins view dark (zh) with real colorful SVGs', (
     tester,
@@ -1097,7 +1114,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(catalog, hasLength(2));
+    expect(
+      catalog.map((entry) => entry.id),
+      unorderedEquals(['codex', 'antigravity', 'qoder', 'grok']),
+    );
     // Verify every icon label (including row 7) sits cleanly inside the 780px viewport.
     for (final entry in catalog) {
       final hasDark =
