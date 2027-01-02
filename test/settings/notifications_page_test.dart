@@ -244,6 +244,29 @@ void main() {
     await settle(tester, () => settings[AttentionSettings.trayKey] == false);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
+  testWidgets('Linux exposes the system tray setting', (tester) async {
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationsSettingsPage(settings: settings, host: host),
+        ),
+      ),
+    );
+
+    final tray = find.text('Show the icon in the system tray');
+    expect(tray, findsOneWidget);
+    await tester.tap(tray);
+    await settle(tester, () => settings[AttentionSettings.trayKey] == false);
+    await tester.tap(tray);
+    await settle(
+      tester,
+      () => !settings.values.containsKey(AttentionSettings.trayKey),
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
   testWidgets('webhook section collapses when off, stores credentials in '
       'SecretStore only, validates URLs, and sends test notifications', (
     tester,

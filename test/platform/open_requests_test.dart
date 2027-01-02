@@ -148,6 +148,34 @@ void main() {
     ]);
   });
 
+  test('the Linux window\'s requests, each a list with its flag first, go '
+      'as the others do', () async {
+    const link = 'baocode://provider/import?v=1';
+    pending = [
+      [CodeArgs.windowsLinkFlag, link],
+      '/home/me/a.txt',
+    ];
+    final opened = <List<String>>[];
+    OpenRequests.listen(opened.add);
+    await pumpEventQueue();
+    expect(opened, [
+      ['/home/me/a.txt'],
+      [CodeArgs.importRequestMarker, link],
+    ]);
+
+    opened.clear();
+    await send([
+      [CodeArgs.windowsRequestFlag, '/work', '-n', '.'],
+      [CodeArgs.windowsAgentFlag, '/work/a.dart'],
+      ['--other', '/work'],
+      <String>[],
+    ]);
+    expect(opened, [
+      [CodeArgs.requestMarker, '/work', '-n', '.'],
+      [CodeArgs.agentRequestMarker, '/work/a.dart'],
+    ]);
+  });
+
   test('stopped, it delivers nothing and tells the window', () async {
     final opened = <List<String>>[];
     OpenRequests.listen(opened.add);

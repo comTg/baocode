@@ -603,6 +603,23 @@ jobs:
           done
           BAOCODE_UPDATE_SIGNING_KEY="$key" dart --packages=.dart_tool/package_config.json \
             tool/release_manifest.dart "${files[@]}" "${notes[@]}" --manifest dist/latest.json
+      - name: Package the Nix flake
+        if: needs.check.outputs.prerelease != 'true'
+        run: |
+          stage=$(mktemp -d "$RUNNER_TEMP/baocode-nix-XXXXXXXX")
+          trap 'rm -rf "$stage"' EXIT
+          flake="$stage/baocode-nix"
+          mkdir -p "$flake/nix"
+          cp flake.nix flake.lock "$flake/"
+          cp nix/package.nix "$flake/nix/"
+          jq -e '{
+            version: (.version | split("+")[0]),
+            platforms: (.platforms | {"linux-x64", "linux-arm64"} | map_values(
+              {url, sha256} | select((.url | type == "string") and
+                                    (.sha256 | strings | test("^[a-f0-9]{64}$")))
+            ))
+          } | select(.platforms | length == 2)' dist/latest.json > "$flake/nix/release.json"
+          tar -C "$stage" -czf dist/baocode-nix.tar.gz baocode-nix
       - uses: ./.github/actions/publish-github-release
         with:
           title: BaoCode ${{ needs.check.outputs.prerelease == 'true' && github.ref_name || needs.check.outputs.marketing }}

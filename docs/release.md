@@ -19,6 +19,8 @@
 
 正式发布需要 GitHub Actions 的 `release` 环境提供 `UPDATE_SIGNING_KEY`。CI 使用它为标准版的更新包生成签名，打包后的客户端使用 `lib/update/update_signature.dart` 内的 fork 公钥校验。正式更新清单不含渠道版，已安装的渠道版不会通过这份清单自动更新到标准版。测试版和组件发布各自使用独立标签。测试清单可通过 `BAOCODE_UPDATE_URL` 环境变量指定。
 
+正式桌面 Release 同时发布 `baocode-nix.tar.gz`。工作流从同一份 `latest.json` 提取版本和两种 Linux 架构的 `.deb` 哈希，写入压缩包里的 flake。通过 GitHub `latest` 附件地址安装的 Nix profile 会在升级时读取新 Release 的 flake。仓库中的 `nix/release.json` 提供从源码仓库构建 flake 时的固定版本。
+
 Release 复用在 `main` 上生成的 `bao_iroh` 预编译缓存。GitHub 默认禁用 fork 中的这条工作流，首次使用时可在 Actions 启用它，再从 `main` 运行一次。`Linux release build images` 工作流在镜像配置变更时更新预装依赖的 GHCR 镜像，也可以手动运行。Release 按镜像配方、应用版型和架构查找镜像，找到后按摘要拉取，缺少镜像时使用相同 Ubuntu 基础镜像并安装依赖。
 
 桌面发布首轮在 `macos-15` 的 Apple Silicon runner 上构建应用和 macOS 服务端。GitHub 因容量取消 macOS 作业，或 macOS 作业运行失败导致 Release 失败时，CI 会用 `macos-26` 重跑一次未完成的作业，复用已构建的产物。也可以在仓库的 Actions 变量中设置 `BAOCODE_MACOS_RUNNER`，指定受信任的专用 Apple Silicon runner 标签。

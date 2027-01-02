@@ -765,14 +765,14 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
           ],
         ),
         _webhookSection(context, webhook),
-        if (AppPlatform.isMacOS || AppPlatform.isWindows)
+        if (AppPlatform.isDesktop)
           SettingsGroup(
             title: l10n.traySettings,
             children: [
               SettingsSwitchRow(
-                label: AppPlatform.isWindows
-                    ? l10n.trayEnabledWindows
-                    : l10n.trayEnabledMacOS,
+                label: AppPlatform.isMacOS
+                    ? l10n.trayEnabledMacOS
+                    : l10n.trayEnabledWindows,
                 description: l10n.trayEnabledDescription,
                 value: current.tray,
                 onChanged: (value) =>

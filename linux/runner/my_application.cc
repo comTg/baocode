@@ -4,12 +4,16 @@
 
 #include "clipboard.h"
 #include "login_window.h"
+#include "open_requests.h"
+#include "tray.h"
 #include "flutter/generated_plugin_registrant.h"
 
 #include <fontconfig/fontconfig.h>
 #include <gdk/gdkkeysyms.h>
 #include <initializer_list>
 #include <string.h>
+#include <string>
+#include <vector>
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -17,6 +21,9 @@ struct _MyApplication {
   GtkWindow* window;
   GtkWidget* view;
   FlMethodChannel* window_channel;
+  OpenRequests* open_requests;
+  // Whether the window has been shown, its first frame drawn.
+  gboolean shown;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -29,6 +36,7 @@ static const int kMinHeight = 540;
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
+  self->shown = TRUE;
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
@@ -744,9 +752,56 @@ static void register_window_channel(MyApplication* self, FlView* view) {
   login_window_register(fl_engine_get_binary_messenger(engine), self->window);
 }
 
+// Brings the window to the front, from the tray or minimized as well. Before
+// its first frame it is left alone: it is about to be shown.
+static void present_window(MyApplication* self) {
+  if (self->window != nullptr && self->shown) gtk_window_present(self->window);
+}
+
+// One copy of the app runs for the user, as on Windows
+// (windows/runner/main.cpp): a second one, started from the launcher or with
+// something to open, has the first do this action and goes. Two would share
+// the data folder, and the device's identity on the network, where each
+// takes the other's place.
+static const char kOpenRequestsAction[] = "open-requests";
+
+static void open_requests_cb(GSimpleAction* action, GVariant* parameter,
+                             gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  std::vector<std::string> paths;
+  GVariantIter iter;
+  const char* path = nullptr;
+  g_variant_iter_init(&iter, parameter);
+  while (g_variant_iter_next(&iter, "&s", &path)) paths.push_back(path);
+  if (self->open_requests != nullptr) self->open_requests->deliver(paths);
+  present_window(self);
+}
+
+// Hands |paths| to the copy of the app already running (none: its window
+// only comes to the front).
+static void forward_open_requests(GApplication* application,
+                                  const std::vector<std::string>& paths) {
+  GVariantBuilder builder;
+  g_variant_builder_init(&builder, G_VARIANT_TYPE("as"));
+  for (const std::string& path : paths) {
+    g_variant_builder_add(&builder, "s", path.c_str());
+  }
+  g_action_group_activate_action(G_ACTION_GROUP(application),
+                                 kOpenRequestsAction,
+                                 g_variant_builder_end(&builder));
+  // Sent before this copy goes.
+  g_dbus_connection_flush_sync(g_application_get_dbus_connection(application),
+                               nullptr, nullptr);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+  // Activated again, over D-Bus.
+  if (self->window != nullptr) {
+    present_window(self);
+    return;
+  }
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
   self->window = window;
@@ -776,6 +831,9 @@ static void my_application_activate(GApplication* application) {
       project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
+  linux_tray_register(window,
+                      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+                      fl_dart_project_get_assets_path(project));
   self->view = GTK_WIDGET(view);
   g_object_add_weak_pointer(G_OBJECT(view), (gpointer*)&self->view);
   g_signal_connect(view, "key-press-event", G_CALLBACK(on_key_press), self);
@@ -794,6 +852,8 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
   register_window_channel(self, view);
+  self->open_requests->attach(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -804,7 +864,16 @@ static gboolean my_application_local_command_line(GApplication* application,
                                                   int* exit_status) {
   MyApplication* self = MY_APPLICATION(application);
   // Strip out the first argument as it is the binary name.
-  self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
+  const std::vector<std::string> paths =
+      open_requests_from_arguments(*arguments + 1);
+  if (paths.size() == 2 && paths.front() == kLinkRequestFlag) {
+    // The desktop entry gives a link alone; Flutter knows it by its flag
+    // (see LaunchRequest in lib/window/code_args.dart).
+    const char* link[] = {kLinkRequestFlag, paths.back().c_str(), nullptr};
+    self->dart_entrypoint_arguments = g_strdupv(const_cast<char**>(link));
+  } else {
+    self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
+  }
 
   g_autoptr(GError) error = nullptr;
   if (!g_application_register(application, nullptr, &error)) {
@@ -812,7 +881,13 @@ static gboolean my_application_local_command_line(GApplication* application,
     *exit_status = 1;
     return TRUE;
   }
+  if (g_application_get_is_remote(application)) {
+    forward_open_requests(application, paths);
+    *exit_status = 0;
+    return TRUE;
+  }
 
+  self->open_requests = new OpenRequests(paths);
   g_application_activate(application);
   *exit_status = 0;
 
@@ -821,6 +896,11 @@ static gboolean my_application_local_command_line(GApplication* application,
 
 // Implements GApplication::startup.
 static void my_application_startup(GApplication* application) {
+  g_autoptr(GSimpleAction) action =
+      g_simple_action_new(kOpenRequestsAction, G_VARIANT_TYPE("as"));
+  g_signal_connect(action, "activate", G_CALLBACK(open_requests_cb),
+                   application);
+  g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(action));
   G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
 }
 
@@ -834,6 +914,8 @@ static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   g_clear_object(&self->window_channel);
+  delete self->open_requests;
+  self->open_requests = nullptr;
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 
@@ -848,6 +930,19 @@ static void my_application_class_init(MyApplicationClass* klass) {
 
 static void my_application_init(MyApplication* self) {}
 
+// Whether this copy of the app is the one that runs for the user. Not a
+// debug build (`flutter run`'s, which waits for the app it just started),
+// nor the perf suite's app (tool/perf/run.dart), which runs beside the
+// user's own on a data folder of its own; as on Windows.
+static GApplicationFlags application_flags() {
+#ifdef NDEBUG
+  if (g_getenv("BAOCODE_PERF_SCENARIOS") == nullptr) {
+    return static_cast<GApplicationFlags>(0);
+  }
+#endif
+  return G_APPLICATION_NON_UNIQUE;
+}
+
 MyApplication* my_application_new() {
   // Set the program name to the application ID, which helps various systems
   // like GTK and desktop environments map this running application to its
@@ -857,5 +952,5 @@ MyApplication* my_application_new() {
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_NON_UNIQUE, nullptr));
+                                     application_flags(), nullptr));
 }

@@ -127,6 +127,15 @@ class CodeArgs {
   /// hands over.
   static bool isMarker(String argument) => argument.startsWith('\u0000');
 
+  /// The marker of the request that [flag] starts the app with; null for
+  /// what is none. The Linux runner hands requests over by their flags.
+  static String? markerOf(String flag) => switch (flag) {
+    windowsRequestFlag => requestMarker,
+    windowsAgentFlag => agentRequestMarker,
+    windowsLinkFlag => importRequestMarker,
+    _ => null,
+  };
+
   /// Whether [paths], as the system hands them over, are a request of the
   /// `code` command rather than paths.
   static bool isRequest(List<String> paths) =>
