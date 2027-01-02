@@ -483,14 +483,19 @@ class ClaudeCodeKernel
   /// that never does gives no idle to wait for.
   bool _saysState = false;
 
-  /// Idle auto-release timeout for a running CLI process with no active turn,
+  /// How long a CLI process no view shows is kept with no active turn,
   /// pending permission, background task, or scheduled job (#1608).
   @visibleForTesting
   static Duration idleReleaseTimeout = const Duration(minutes: 5);
 
   /// Fires [release] once a running CLI process stays idle for
-  /// [idleReleaseTimeout] even if no view called `detach()`.
+  /// [idleReleaseTimeout]: one started for a conversation never shown, which
+  /// no view leaves.
   Timer? _idleReleaseTimer;
+
+  /// Whether a view shows the conversation ([prepare], until [release]): its
+  /// process stays, for the next message not to wait on another's start.
+  bool _inView = false;
 
   /// What the session scheduled itself, which only a running process keeps.
   final _scheduled = ScheduledJobs();
@@ -1737,8 +1742,13 @@ class ClaudeCodeKernel
 
   @override
   void prepare() {
+    _inView = true;
+    _prepare();
+  }
+
+  void _prepare() {
     _releaseWanted = false;
-    if (!_running) _cancelIdleReleaseTimer();
+    _cancelIdleReleaseTimer();
     if (_health.status == KernelHealthStatus.failed) return;
     unawaited(_ensureStarted().catchError((_) {}));
   }
@@ -1748,7 +1758,7 @@ class ClaudeCodeKernel
     _teardown(cancelLaunch: true);
     _translator.endTasks();
     _setHealth(KernelHealth.idle);
-    prepare();
+    _prepare();
   }
 
   /// Whether stopping the process would cut work short: [_working], or a
@@ -1827,6 +1837,7 @@ class ClaudeCodeKernel
       }
       return;
     }
+    _inView = false;
     // Never retain deferred release flags when no process is alive and no
     // work is on its way to one: stale background/scheduled markers must not
     // trap the session. A message just sent has no process starting yet.
@@ -1854,7 +1865,7 @@ class ClaudeCodeKernel
   }
 
   void _syncIdleReleaseTimer() {
-    if (_disposed || !_running || _busy || _scheduled.pending) {
+    if (_disposed || _inView || !_running || _busy || _scheduled.pending) {
       _cancelIdleReleaseTimer();
       return;
     }

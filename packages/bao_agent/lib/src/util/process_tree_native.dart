@@ -555,7 +555,7 @@ bool trackManagedChildProcess(int childPid) {
 /// programs the agent starts apart are to go on as its conversation closes
 /// and as the app quits, so closing or terminating it only lets go of what is
 /// in it, and what is still the process's own is ended by its parent links
-/// (`taskkill /T` and the snapshot's survivors).
+/// (the snapshot's, each told by its creation time).
 class WindowsChildJob {
   WindowsChildJob._(
     this.rootPid,

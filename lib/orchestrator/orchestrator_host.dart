@@ -2312,6 +2312,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         health == KernelHealthStatus.starting ||
         session.pendingInteraction != null ||
         session.queued.any((entry) => !entry.$2.held) ||
+        // What it runs in the background, for a task still at work, ends with
+        // the process.
+        (resolved?.taskDone != true && (session.tasks?.isNotEmpty ?? false)) ||
         _revivingWorkers.contains(memberName) ||
         _deferredWorkerResumes.containsKey(memberName) ||
         (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false);
@@ -2366,6 +2369,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             currentSession.loadingHistory ||
             currentSession.pendingInteraction != null ||
             currentSession.queued.any((entry) => !entry.$2.held) ||
+            (!latest.taskDone && (currentSession.tasks?.isNotEmpty ?? false)) ||
             _revivingWorkers.contains(memberName) ||
             _deferredWorkerResumes.containsKey(memberName) ||
             (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false)) {

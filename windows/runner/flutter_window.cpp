@@ -59,7 +59,10 @@ bool FlutterWindow::OnCreate() {
 
   // The data folder's logs\, which Flutter names (see log_folder.h).
   logs_ = log_folder::Listen(messenger);
-  gpu_sentinel::Start(GetHandle(), logs_.get());
+  // The GPU sentinel (gpu_sentinel.h) is left off: a Remote Desktop session
+  // coming or going may take its device with it, and it then asks for a
+  // restart (in English) of an app that still draws. Without Start, its probes
+  // tell nothing and a present stall is met by the resync alone.
 
   // Paths the app is asked to open (see open_requests.dart): those it was
   // started with first, then those a second copy of it hands this window

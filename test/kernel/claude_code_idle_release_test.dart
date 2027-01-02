@@ -103,8 +103,9 @@ void main() {
       ) as ClaudeCodeKernel;
       addTearDown(kernel.dispose);
 
-      // 1. Starts and stays idle -> auto-releases after idleReleaseTimeout.
-      kernel.prepare();
+      // 1. Starts with no view and stays idle -> auto-releases after
+      //    idleReleaseTimeout.
+      kernel.restart();
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(transports, hasLength(1));
       expect(kernel.health.status, KernelHealthStatus.ready);
@@ -115,7 +116,7 @@ void main() {
       expect(kernel.health.status, KernelHealthStatus.idle);
 
       // 2. Scheduled CronCreate job prevents automatic idle release (#994).
-      kernel.prepare();
+      kernel.restart();
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(transports, hasLength(2));
       final second = transports.last;
@@ -194,8 +195,8 @@ void main() {
     },
   );
 
-  test('ClaudeCodeKernel.prepare while already running keeps the idle timer '
-      'armed and skips release while permission approval is pending', () async {
+  test('ClaudeCodeKernel keeps its process idle while in view, and out of '
+      'view while permission approval is pending', () async {
     final prevTimeout = ClaudeCodeKernel.idleReleaseTimeout;
     ClaudeCodeKernel.idleReleaseTimeout = const Duration(milliseconds: 120);
     addTearDown(() => ClaudeCodeKernel.idleReleaseTimeout = prevTimeout);
@@ -223,20 +224,24 @@ void main() {
     ) as ClaudeCodeKernel;
     addTearDown(kernel.dispose);
 
-    kernel.prepare();
+    // Started out of view, then shown before it is let go of.
+    kernel.restart();
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(kernel.health.status, KernelHealthStatus.ready);
     final t1 = transports.single;
-
-    // Repeated prepare() while already running must NOT kill the idle timer.
     await Future<void>.delayed(const Duration(milliseconds: 60));
     kernel.prepare();
-    await Future<void>.delayed(const Duration(milliseconds: 150));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(t1.closed, isFalse);
+    expect(kernel.health.status, KernelHealthStatus.ready);
+
+    // No view left: let go of at once, being idle.
+    kernel.release();
     expect(t1.closed, isTrue);
     expect(kernel.health.status, KernelHealthStatus.idle);
 
     // Pending permission approval prevents idle release until resolved.
-    kernel.prepare();
+    kernel.restart();
     await Future<void>.delayed(const Duration(milliseconds: 30));
     final t2 = transports.last;
     t2.emit({

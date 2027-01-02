@@ -3555,6 +3555,38 @@ void main() {
       expect(idleKernel.sessionId, isNotNull);
     });
 
+    test('a worker not done keeps its process while it runs something in the '
+        'background', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 60),
+        doneIdleReleaseDelay: const Duration(milliseconds: 20),
+        idleReleaseDelay: const Duration(milliseconds: 40),
+      );
+      final thread = workspace.startAgent(
+        workspace.projectAt('/repo'),
+        hideFromSidebar: true,
+      );
+      thread.session;
+      final kernel = spawnedKernels.last;
+      await runtime.recordSpawn(
+        name: 'tests-w',
+        sessionId: kernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'run the tests',
+      );
+      host.attachWorkerThread('tests-w', thread);
+
+      kernel.emitBackgroundTask();
+      await runtime.postMessage(from: 'tests-w', text: 'the tests are running');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(kernel.releaseCalls, isEmpty);
+
+      kernel.emitBackgroundTask(ended: true);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(kernel.releaseCalls, [false]);
+    });
+
     test('OrchestratorHost skips idle release while loadingHistory or already '
         'idle and cancels timers on replace or kill', () async {
       setupWorkspace(

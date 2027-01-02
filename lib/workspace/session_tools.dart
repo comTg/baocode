@@ -169,7 +169,8 @@ abstract final class SessionTools {
   /// system reports memory/commit pressure via [MemoryPressure.read].
   ///
   /// Never evicts sessions that have an attached UI view (`hasView`), are
-  /// actively streaming, wait on user interaction, or have unheld queued turns.
+  /// actively streaming, wait on user interaction, have unheld queued turns,
+  /// or have something running in the background, which ends with the runtime.
   static int evictIdleRuntimes(
     Workspace workspace, {
     AgentThread? exclude,
@@ -201,6 +202,7 @@ abstract final class SessionTools {
           session.isStreaming ||
           session.pendingInteraction != null ||
           session.queued.any((entry) => !entry.$2.held) ||
+          (session.tasks?.isNotEmpty ?? false) ||
           state == _State.running ||
           state == _State.sent ||
           state == _State.waiting;
@@ -217,12 +219,7 @@ abstract final class SessionTools {
         ? idleCandidates.length
         : math.min(excess, idleCandidates.length);
     if (toEvictCount <= 0) return 0;
-    final reports = _reports;
-    idleCandidates.sort((a, b) {
-      final ta = reports?.lastActiveAtOf(a) ?? _epoch;
-      final tb = reports?.lastActiveAtOf(b) ?? _epoch;
-      return ta.compareTo(tb);
-    });
+    idleCandidates.sort((a, b) => a.updatedAt.compareTo(b.updatedAt));
     var evicted = 0;
     var skipped = 0;
     for (var i = 0; i < toEvictCount; i++) {
@@ -255,8 +252,6 @@ abstract final class SessionTools {
     }
     return evicted;
   }
-
-  static final DateTime _epoch = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// Worktrees created via `session_new`, by thread, for `session_merge`.
   static final Map<AgentThread, ({String path, String branch})> _worktrees =
@@ -3690,22 +3685,6 @@ class _Reports {
   /// should release their idle kernel runtime once out of view.
   final Set<AgentThread> _backgroundOwned = Set.identity();
   final Map<AgentThread, Timer> _idleReleaseTimers = Map.identity();
-  final Map<AgentThread, DateTime> _lastActiveAt = Map.identity();
-  final Map<AgentThread, _State> _observedState = Map.identity();
-
-  DateTime? lastActiveAtOf(AgentThread thread) => _lastActiveAt[thread];
-
-  void _touchActivity(AgentThread thread, _State now) {
-    final prev = _observedState[thread];
-    _observedState[thread] = now;
-    if (now == _State.running ||
-        now == _State.sent ||
-        now == _State.waiting ||
-        prev != now ||
-        !_lastActiveAt.containsKey(thread)) {
-      _lastActiveAt[thread] = DateTime.now();
-    }
-  }
 
   /// Last observed state for plain-mode `files_owned` locked threads so locks
   /// release on `done`/`failed` transitions (without dropping prematurely
@@ -3797,6 +3776,7 @@ class _Reports {
         session.loadingHistory ||
         session.isStreaming ||
         session.pendingInteraction != null ||
+        (session.tasks?.isNotEmpty ?? false) ||
         session.hasView;
     if (busyOrViewed) {
       _cancelBackgroundRelease(thread);
@@ -3823,6 +3803,7 @@ class _Reports {
             currentSession.isStreaming ||
             currentSession.loadingHistory ||
             currentSession.pendingInteraction != null ||
+            (currentSession.tasks?.isNotEmpty ?? false) ||
             currentHealth == KernelHealthStatus.idle ||
             currentHealth == KernelHealthStatus.failed ||
             currentHealth == KernelHealthStatus.starting ||
@@ -3869,8 +3850,6 @@ class _Reports {
     suppressReports(thread);
     _cancelBackgroundRelease(thread);
     _backgroundOwned.remove(thread);
-    _lastActiveAt.remove(thread);
-    _observedState.remove(thread);
     _lockWas.remove(thread);
     SessionTools._fileLocks.release(thread);
     SessionTools._pausedHeldIds.remove(thread);
@@ -3913,14 +3892,6 @@ class _Reports {
         if (entry.value.isEmpty) mine.remove(entry.key);
       }
     }
-    final liveThreads = workspace.threads.toSet();
-    for (final thread in liveThreads) {
-      if (thread.isOpen && !thread.session.isDisposed) {
-        _touchActivity(thread, SessionTools._stateOf(thread));
-      }
-    }
-    _lastActiveAt.removeWhere((thread, _) => !liveThreads.contains(thread));
-    _observedState.removeWhere((thread, _) => !liveThreads.contains(thread));
     if (_told.isNotEmpty) _look();
     if (!SessionTools._fileLocks.isEmpty ||
         _lockWas.isNotEmpty ||
@@ -3928,6 +3899,7 @@ class _Reports {
       _syncLocksAndPaused();
     }
     if (_backgroundOwned.isNotEmpty) {
+      final liveThreads = workspace.threads.toSet();
       for (final thread in List.of(_backgroundOwned)) {
         _syncBackgroundIdleRelease(thread, liveThreads);
       }
@@ -4093,8 +4065,6 @@ class _Reports {
     }
     _idleReleaseTimers.clear();
     _backgroundOwned.clear();
-    _lastActiveAt.clear();
-    _observedState.clear();
     _lockWas.clear();
     workspace.removeListener(_changed);
   }
