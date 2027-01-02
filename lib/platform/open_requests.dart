@@ -6,12 +6,13 @@ import '../window/code_args.dart';
 /// Files and folders the system asks the app to open, from outside it: the
 /// `code` command (see shell_command.dart), Finder's Open With, an item of
 /// the macOS File menu's Open Recent, the context menu's Open with BaoCode
-/// and Open with Fast Ide (see context_menu.dart), or the Windows app
-/// started again with paths (it hands them to the one already running).
+/// and Open with Fast Ide (see context_menu.dart), or the Windows or Linux
+/// app started again with paths (it hands them to the one already running).
 ///
 /// The window keeps what comes before the app is ready for it — the paths
 /// it was started with among them — until [listen] takes them (see
-/// AppDelegate.swift and windows/runner/open_requests.cpp).
+/// AppDelegate.swift, windows/runner/open_requests.cpp and
+/// linux/runner/open_requests.cc).
 abstract final class OpenRequests {
   static const _channel = MethodChannel('baocode/open');
 
@@ -88,6 +89,14 @@ abstract final class OpenRequests {
     final all = [
       for (final argument in arguments)
         if (argument is String) argument,
+      // The Linux window's requests: each a list of its own, its flag first
+      // (its codec cuts a string at a marker's null).
+      for (final argument in arguments)
+        if (argument case [final String flag, ...final rest])
+          if (CodeArgs.markerOf(flag) case final marker?) ...[
+            marker,
+            ...rest.whereType<String>(),
+          ],
     ];
     final first = all.indexWhere(CodeArgs.isMarker);
     final paths = [
