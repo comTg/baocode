@@ -82,6 +82,16 @@ DeepSeek、Kimi、ChatGPT、Gemini 等主流模型与 OpenRouter、Ollama 等平
 
 全部安装包见[下载页](https://baocode.dev/zh/download)。
 
+### 通过 Nix 安装
+
+在 x86_64 或 ARM64 Linux 上，启用 `nix-command` 和 `flakes` 后，从带有 `baocode-nix.tar.gz` 的正式 Release 安装。GitHub 发布新版后，用 `nix profile upgrade --refresh baocode` 升级，重启 BaoCode 即可使用新版。
+
+```sh
+nix profile install 'tarball+https://github.com/comTg/baocode/releases/latest/download/baocode-nix.tar.gz#baocode'
+```
+
+在仓库里运行 `nix build .#baocode` 可以构建版本已固定的 Nix 包。
+
 ## 从源码构建
 
 BaoCode 是 Flutter 应用（Dart SDK `^3.13.4`）。

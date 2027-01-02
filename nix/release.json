@@ -1,0 +1,13 @@
+{
+  "version": "3.3.1",
+  "platforms": {
+    "linux-x64": {
+      "url": "https://github.com/comTg/baocode/releases/download/v3.3.1/BaoCode-3.3.1-linux-amd64.deb",
+      "sha256": "6e39c6a1491a2715c5b27d0d8da09fd5bb8af5477932a1ab235e3619e7ce1339"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/comTg/baocode/releases/download/v3.3.1/BaoCode-3.3.1-linux-arm64.deb",
+      "sha256": "446377675d37438f160290ac3ab856d01e4b5907dc06e623a643087dad7da144"
+    }
+  }
+}

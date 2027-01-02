@@ -82,6 +82,16 @@ An editor (Monaco, ported to Flutter), a terminal and Source Control with a comm
 
 All of it is on the [download page](https://baocode.dev/download).
 
+### Installing with Nix
+
+On x86_64 or ARM64 Linux, enable `nix-command` and `flakes`, then install from a stable release that includes `baocode-nix.tar.gz`. When a new release is published, run `nix profile upgrade --refresh baocode` and restart BaoCode.
+
+```sh
+nix profile install 'tarball+https://github.com/comTg/baocode/releases/latest/download/baocode-nix.tar.gz#baocode'
+```
+
+From the checkout, `nix build .#baocode` builds the Nix package for the pinned release.
+
 ## Building from source
 
 BaoCode is a Flutter app (Dart SDK `^3.13.4`).
