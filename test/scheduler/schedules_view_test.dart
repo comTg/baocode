@@ -525,6 +525,8 @@ void main() {
         expect(updated.newChat, isTrue);
         expect(updated.cwd, '/tmp/baocode-app');
         expect(updated.model, alternateModel.id);
+        // No view holds it: not left to its idle release.
+        liveSession.release();
       },
     );
 

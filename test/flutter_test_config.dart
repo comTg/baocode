@@ -16,6 +16,7 @@ import 'package:baocode/chat/user_message_style.dart';
 import 'package:baocode/customize/customize_view.dart';
 import 'package:baocode/ide/ide_diff_options.dart';
 import 'package:baocode/ide/lsp/packs/language_packs.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/models/codex/codex_api.dart';
@@ -44,7 +45,8 @@ import 'semantics_tree.dart';
 /// version is got from baocode.dev.
 /// Sessions are the CLI's, with Claude Code as set up on the machine to
 /// pick, which the kernel's tests were written for: those of BaoCode's
-/// own core say so. Diffs show as they do by default. The projects in
+/// own core say so. None is let go of for being idle, unless its test says
+/// after how long. Diffs show as they do by default. The projects in
 /// `/tmp` are listed like any other.
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   checkDesktopSemantics();
@@ -56,6 +58,7 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
     IdeDiffOptions.instance.reset();
     rootBundle.clear();
     ClaudeCore.current = () => ClaudeCore.cli;
+    ClaudeCodeKernel.idleReleaseTimeout = null;
     UserMessageStyle.current.value = UserMessageStyle.sticky;
     EditDetail.current.value = EditDetail.card;
     ChatWidth.current.value = ChatWidth.narrowest;

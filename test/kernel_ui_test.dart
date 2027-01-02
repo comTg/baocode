@@ -1666,6 +1666,8 @@ void main() {
     expect(find.text('Disabled'), findsOneWidget);
     expect(find.byType(Switch), findsNothing);
     expect(session.mcpServers!.first.status, McpServerStatus.disabled);
+    // No view holds it: not left to its idle release.
+    session.release();
   });
 
   testWidgets('the MCP servers panel opens with /mcp', (tester) async {

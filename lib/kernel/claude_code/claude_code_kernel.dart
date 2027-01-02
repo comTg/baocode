@@ -484,9 +484,10 @@ class ClaudeCodeKernel
   bool _saysState = false;
 
   /// How long a CLI process no view shows is kept with no active turn,
-  /// pending permission, background task, or scheduled job (#1608).
+  /// pending permission, background task, or scheduled job (#1608); null for
+  /// as long as the app runs (the tests, whose clock the wait would outlast).
   @visibleForTesting
-  static Duration idleReleaseTimeout = const Duration(minutes: 5);
+  static Duration? idleReleaseTimeout = const Duration(minutes: 5);
 
   /// Fires [release] once a running CLI process stays idle for
   /// [idleReleaseTimeout]: one started for a conversation never shown, which
@@ -1869,14 +1870,15 @@ class ClaudeCodeKernel
       _cancelIdleReleaseTimer();
       return;
     }
-    if (_idleReleaseTimer != null) return;
-    _idleReleaseTimer = Timer(idleReleaseTimeout, () {
+    final timeout = idleReleaseTimeout;
+    if (_idleReleaseTimer != null || timeout == null) return;
+    _idleReleaseTimer = Timer(timeout, () {
       _idleReleaseTimer = null;
       if (_disposed || !_running || _busy || _scheduled.pending) return;
       EventLog.current?.record(
         'claude',
         'idle_release session=${_sessionId ?? '-'} '
-            'after=${idleReleaseTimeout.inSeconds}s',
+            'after=${timeout.inSeconds}s',
       );
       release();
     });
