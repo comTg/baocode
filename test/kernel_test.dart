@@ -6607,6 +6607,16 @@ void main() {
       expect(cli.closed, isTrue);
       kernel.dispose();
 
+      // BaoCode's own core, idle already, does not say so again.
+      final core = FakeCli();
+      final (kernel: onCore, transcript: _, events: _) = claude(core);
+      await releaseInBackground(onCore, core);
+      await pushAll(core, [
+        system('task_notification', {'task_id': 'b1', 'status': 'killed'}),
+      ]);
+      expect(core.closed, isTrue);
+      onCore.dispose();
+
       // A plugin only tells of the task: nothing comes after.
       final previousPlugins = KernelPluginManager.current;
       KernelPluginManager.current = FakeAntigravityPluginManager();

@@ -1109,6 +1109,11 @@ void main() {
       expect(createdKernels['busy-sid']!.disposed, isFalse);
 
       // Shadow finishes turn -> deferred convergence fires automatically!
+      // It is disposed once it has told so, not while it does.
+      final errors = <FlutterErrorDetails>[];
+      final onError = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      addTearDown(() => FlutterError.onError = onError);
       final shadowKernel = createdKernels['busy-sid']!;
       shadowKernel.emit(
         (seq) => TurnEnded(seq, shadowKernel.lastTurnId!, interrupted: false),
@@ -1117,6 +1122,7 @@ void main() {
       expect(workspace.threads, hasLength(1));
       expect(identical(workspace.threads.single, live), isTrue);
       expect(createdKernels['busy-sid']!.disposed, isTrue);
+      expect(errors, isEmpty);
 
       // 2. Shadow with pending draft text must NOT be absorbed while dirty.
       catalog.records = [

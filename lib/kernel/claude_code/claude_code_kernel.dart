@@ -719,7 +719,7 @@ class ClaudeCodeKernel
         kernel._catalog = kernel._catalog.copyWith(models: const []);
         kernel._fallback = null;
         if (kernel._transport != null && kernel._launchedProvider.isEmpty) {
-          kernel.release();
+          kernel._free();
         }
         kernel.emitInfoChanged();
       }
@@ -1097,7 +1097,7 @@ class ClaudeCodeKernel
       // Out of view while it started: freed now, unless a message sent
       // meanwhile has it at work.
       if (_releaseWanted) {
-        release();
+        _free();
       } else {
         _syncIdleReleaseTimer();
       }
@@ -1788,6 +1788,12 @@ class ClaudeCodeKernel
   /// background worker is killed, paused, replaced, or its board closes).
   @override
   void release({bool force = false}) {
+    if (!force) _inView = false;
+    _free(force: force);
+  }
+
+  /// [release], for the app's own reasons: the conversation may be in view.
+  void _free({bool force = false}) {
     if (_disposed) return;
     if (force) {
       _releaseWanted = false;
@@ -1838,7 +1844,6 @@ class ClaudeCodeKernel
       }
       return;
     }
-    _inView = false;
     // Never retain deferred release flags when no process is alive and no
     // work is on its way to one: stale background/scheduled markers must not
     // trap the session. A message just sent has no process starting yet.
@@ -1880,7 +1885,7 @@ class ClaudeCodeKernel
         'idle_release session=${_sessionId ?? '-'} '
             'after=${timeout.inSeconds}s',
       );
-      release();
+      _free();
     });
   }
 
@@ -2468,7 +2473,7 @@ class ClaudeCodeKernel
     if (_releaseWanted && !_busy && !_scheduled.pending) {
       scheduleMicrotask(() {
         if (!_disposed && _releaseWanted && !_busy && !_scheduled.pending) {
-          release();
+          _free();
         }
       });
     } else {
@@ -3554,7 +3559,7 @@ class ClaudeCodeKernel
         // Said after a notice is taken up, or where there is none to take up
         // (a task stopped).
         if (!_cliWorking) _noticeDue = false;
-        if (!_cliWorking && _releaseWanted) release();
+        if (!_cliWorking && _releaseWanted) _free();
         _syncIdleReleaseTimer();
       // Its name as it stands, at start and on each change. The host's own
       // come back too, in the order sent: not told. Nor the old name, told
@@ -3670,18 +3675,31 @@ class ClaudeCodeKernel
         _translator.translate(message);
     }
     // A task just ended, and the CLI will say it is idle after its notice.
-    // Not a plugin's: it only tells of it, with nothing to follow.
+    // Not a plugin's: it only tells of it, with nothing to follow. Nor one
+    // stopped: the agent is not told, and BaoCode's own core, idle already,
+    // does not say so again.
     if (inBackground &&
         !_translator.workingInBackground &&
         _saysState &&
+        !_tellsOfStop(message) &&
         _launched?.pluginId == null) {
       _noticeDue = true;
     }
     if (_releaseWanted && _running && !_busy && !_scheduled.pending) {
-      release();
+      _free();
     } else {
       _syncIdleReleaseTimer();
     }
+  }
+
+  /// Whether [message] tells of a task in the background being stopped.
+  static bool _tellsOfStop(Map<String, Object?> message) {
+    final status = switch (message) {
+      {'subtype': 'task_notification', 'status': final status} => status,
+      {'subtype': 'task_updated', 'patch': {'status': final status}} => status,
+      _ => null,
+    };
+    return status == 'killed' || status == 'stopped';
   }
 
   static bool _isUserTrigger(
@@ -4062,7 +4080,7 @@ class ClaudeCodeKernel
     if (pluginSignInNeeded) {
       // Drop the unauthenticated transport so the next turn after signing in
       // starts a fresh process that picks up the new credentials.
-      release();
+      _free();
     } else {
       unawaited(_refreshContext(completed: _custom == null || _onPlugin));
     }
@@ -5623,7 +5641,7 @@ class ClaudeCodeKernel
       final pid = _launched!.pluginId!;
       final record = KernelPluginManager.current?.installedById(pid);
       if (record == null || !record.enabled || !_pluginOffered(record)) {
-        release();
+        _free();
       }
     }
   }
@@ -5820,7 +5838,7 @@ class ClaudeCodeKernel
         _launchedModel != null &&
         _resolveCustom(_launchedModel) == null) {
       _launchedModel = null;
-      release();
+      _free();
     } else if (_transport != null &&
         _launchedProvider.isEmpty &&
         !_builtinOffered &&
@@ -5828,7 +5846,7 @@ class ClaudeCodeKernel
       // Started on Claude Code's own setup, now hidden while an upstream or
       // plugin takes over: let go (once idle) so the next message launches on
       // the fallback model without interrupting an active turn.
-      release();
+      _free();
     }
   }
 

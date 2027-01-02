@@ -4952,10 +4952,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     if (becameArchived) _leave(thread);
     if (tagsChanged) _save();
-    for (final session in toDispose) {
-      session
-        ..stop()
-        ..dispose();
+    // Later: this may be one of theirs telling of a change, which must not be
+    // disposed meanwhile. Not stopped: they are idle, and a coordinator's
+    // would stop the workers of the one kept.
+    if (toDispose.isNotEmpty) {
+      scheduleMicrotask(() {
+        for (final session in toDispose) {
+          session.dispose();
+        }
+      });
     }
     return true;
   }

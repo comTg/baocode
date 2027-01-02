@@ -371,6 +371,31 @@ void main() {
     );
   });
 
+  test('not idle between a turn and the one that tells of a task ended '
+      'meanwhile', () async {
+    h = await Harness.start(
+      script: [
+        Reply.tool('Bash', {
+          'command': 'sleep 0.2',
+          'description': 'Tests',
+          'run_in_background': true,
+        }),
+        Reply.tool('Bash', {'command': 'sleep 1', 'description': 'Long'}),
+        Reply.text('done'),
+        Reply.text('the tests ended'),
+      ],
+    );
+    await h.request('initialize');
+    final idle = h.nextIdle();
+    h.send('go');
+    await idle.timeout(const Duration(seconds: 20));
+    expect(h.lastResult['result'], 'the tests ended');
+    expect(
+      [for (final m in h.of('system', 'session_state_changed')) m['state']],
+      ['running', 'running', 'idle'],
+    );
+  });
+
   test('a message of priority now stops the turn running', () async {
     h = await Harness.start(
       script: [

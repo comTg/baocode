@@ -956,7 +956,9 @@ class AgentEngine {
       );
     } finally {
       _turn = null;
-      _state('idle');
+      // Not idle with a turn of the engine's own to come (a task's end to
+      // tell the model): the host frees an idle process, and that with it.
+      if (_closed || !_queue.any((queued) => queued.own)) _state('idle');
       _pump();
     }
   }
