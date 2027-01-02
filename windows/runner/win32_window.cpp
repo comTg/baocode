@@ -763,7 +763,16 @@ void Win32Window::RequestResync(const char* reason, bool from_stall) {
   }
   if (resync_pending_ && from_stall) {
     // Do not disturb an already-pending resync (especially a genuine resize or
-    // display-change request) or reset its generation / retry counter.
+    // display-change request) or reset its generation / retry counter. But one
+    // out of tries has no timer left to come back by, and the window still
+    // does not draw: it is begun again.
+    if (!resync_from_stall_ && resync_attempts_ >= kMaxResyncAttempts) {
+      ++resync_gen_;
+      resync_attempts_ = 0;
+      if (!sizing_) {
+        ScheduleResync(kResyncDelayMilliseconds);
+      }
+    }
     return;
   }
   ++resync_gen_;
