@@ -4,6 +4,7 @@
 
 #include "clipboard.h"
 #include "login_window.h"
+#include "tray.h"
 #include "flutter/generated_plugin_registrant.h"
 
 #include <fontconfig/fontconfig.h>
@@ -776,6 +777,9 @@ static void my_application_activate(GApplication* application) {
       project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
+  linux_tray_register(window,
+                      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+                      fl_dart_project_get_assets_path(project));
   self->view = GTK_WIDGET(view);
   g_object_add_weak_pointer(G_OBJECT(view), (gpointer*)&self->view);
   g_signal_connect(view, "key-press-event", G_CALLBACK(on_key_press), self);

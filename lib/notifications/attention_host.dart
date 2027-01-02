@@ -52,9 +52,8 @@ class TrayState {
       Object.hash(dot, Object.hashAll(waiting), tooltip, labels.length);
 }
 
-/// The system's side of notifying: what the native window does over
-/// `baocode/attention` (macos/Runner/Attention.swift,
-/// windows/runner/attention.cpp).
+/// The system's side of notifying and handling the tray. The desktop runner
+/// handles native requests over `baocode/attention`.
 abstract interface class AttentionHost {
   /// A notification of the system's, without a sound; [id] is the agent's,
   /// handed back to [onOpen] when it is clicked.
@@ -78,7 +77,7 @@ abstract interface class AttentionHost {
   /// Returns whether the host received the update.
   Future<bool> setTray(TrayState? state);
 
-  /// Tries to put the tray icon up if missing (Windows); whether it is up.
+  /// Whether the tray icon is available. Windows tries to restore it if missing.
   Future<bool> ensureTray();
 
   /// A sound file the user picks; null if they cancel.
@@ -94,20 +93,17 @@ abstract interface class AttentionHost {
   set onOpen(void Function(String? id)? handler);
 }
 
-/// [AttentionHost] over the desktop app's channel; on Linux, the system's
-/// sound players and `notify-send` (see system_sounds_io.dart); nothing
-/// elsewhere (the web, tests).
+/// [AttentionHost] over the desktop app's channel. Linux also uses system
+/// sound players and `notify-send` (see system_sounds_io.dart).
 class ChannelAttentionHost implements AttentionHost {
   ChannelAttentionHost._() {
-    if (_available) _channel.setMethodCallHandler(_handle);
+    if (AppPlatform.isDesktop) _channel.setMethodCallHandler(_handle);
   }
 
   /// The one host: the channel has one handler.
   static final instance = ChannelAttentionHost._();
 
   static const _channel = MethodChannel('baocode/attention');
-
-  static bool get _available => AppPlatform.isMacOS || AppPlatform.isWindows;
 
   void Function(String? id)? _onOpen;
   void Function()? _onWillSleep;
@@ -140,7 +136,7 @@ class ChannelAttentionHost implements AttentionHost {
   }
 
   Future<T?> _invoke<T>(String method, [Object? arguments]) async {
-    if (!_available) return null;
+    if (!AppPlatform.isMacOS && !AppPlatform.isWindows) return null;
     try {
       return await _channel.invokeMethod<T>(method, arguments);
     } on MissingPluginException {
@@ -175,7 +171,7 @@ class ChannelAttentionHost implements AttentionHost {
 
   @override
   Future<bool> setTray(TrayState? state) async {
-    if (!_available) return true;
+    if (!AppPlatform.isDesktop) return true;
     try {
       await _channel.invokeMethod<void>('setTray', state?.encoded);
       return true;
@@ -191,7 +187,7 @@ class ChannelAttentionHost implements AttentionHost {
 
   @override
   Future<bool> ensureTray() async {
-    if (!_available) return true;
+    if (!AppPlatform.isDesktop) return true;
     try {
       return await _channel.invokeMethod<bool>('ensureTray') ?? false;
     } on MissingPluginException {
