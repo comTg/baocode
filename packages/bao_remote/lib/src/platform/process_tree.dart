@@ -34,6 +34,8 @@ export 'package:bao_agent/bao_agent.dart'
         WindowsChildJob,
         WindowsProcessIdentity,
         collectProcessTree,
+        evaluateWindowsTerminateGuard,
+        isProtectedWindowsProcessName,
         parsePosixEtimeSeconds,
         parseProcessTable,
         parseProcessTableWithCommands,
@@ -60,6 +62,7 @@ List<int> parseDescendantPids(int rootPid, String psOutput, {int? ownPid}) =>
       rootPid,
       parseProcessTable(psOutput),
       ownPid: ownPid,
+      windows: false,
     ).descendants;
 
 /// Synchronously finds all descendant PIDs of [rootPid] on POSIX or Windows.
@@ -122,7 +125,7 @@ Future<List<int>> descendantPids(int rootPid, {bool useIsolate = true}) async {
     ).descendants;
   }
   final read = await _readPosixTable(useIsolate: useIsolate);
-  return collectProcessTree(rootPid, read.table).descendants;
+  return collectProcessTree(rootPid, read.table, windows: false).descendants;
 }
 
 /// Asynchronously captures a [ProcessTreeSnapshot] for [targetPid] before
@@ -131,13 +134,17 @@ Future<List<int>> descendantPids(int rootPid, {bool useIsolate = true}) async {
 Future<ProcessTreeSnapshot> snapshotProcessTree(
   int targetPid, {
   int? knownPgid,
+  int? expectedCreationTime,
   bool useIsolate = true,
 }) async {
   if (targetPid <= 1 || targetPid == pid) {
     return ProcessTreeSnapshot(rootPid: targetPid);
   }
   if (Platform.isWindows) {
-    return snapshotProcessTreeSync(targetPid);
+    return snapshotProcessTreeSync(
+      targetPid,
+      expectedCreationTime: expectedCreationTime,
+    );
   }
   final read = await _readPosixTable(useIsolate: useIsolate);
   final ownPgid = posixOwnPgid();
@@ -147,6 +154,7 @@ Future<ProcessTreeSnapshot> snapshotProcessTree(
     read.table,
     ownPgid: ownPgid,
     knownPgid: livePgid,
+    windows: false,
   );
   final posixCommands = <int, String>{
     targetPid: ?read.commands[targetPid],
@@ -215,8 +223,11 @@ Future<String?> processCommandLine(
 }
 
 /// Ends process [targetPid] and every process it started:
-/// - Windows: snapshots descendants + `creationTime` via Win32 Toolhelp,
-///   runs `taskkill /T /F`, then terminates any verified snapshot survivors.
+/// - Windows: captures a creationTime-monotonic snapshot via Win32 Toolhelp,
+///   then terminates verified descendants bottom-up and the verified root via
+///   same-handle Win32 checks (`creationTime`, `IsProcessCritical`, protected
+///   system process names). Never runs `taskkill /T /F` (sync UI block and
+///   PID-reuse BSOD risk).
 /// - macOS/Linux: snapshots descendants and safe isolated process groups
 ///   (`pgid == leaderPid && pgid != ownPgid`), then signals bottom-up
 ///   (descendants and child groups first, then root and its isolated group) so
@@ -225,18 +236,18 @@ void killProcessTree(
   int targetPid, [
   ProcessSignal signal = ProcessSignal.sigterm,
   int? pgid,
+  int? creationTime,
 ]) {
   if (targetPid <= 1 || targetPid == pid) return;
   if (Platform.isWindows) {
-    final snapshot = snapshotProcessTreeSync(targetPid);
-    try {
-      Process.runSync('taskkill', ['/T', '/F', '/PID', '$targetPid']);
-    } on ProcessException {
-      if (!windowsTerminatePid(targetPid)) {
-        Process.killPid(targetPid);
-      }
-    }
+    final snapshot = snapshotProcessTreeSync(
+      targetPid,
+      expectedCreationTime: creationTime,
+    );
+    final expectedRootTime = creationTime ?? snapshot.rootWindowsCreationTime;
+    if (expectedRootTime == null || expectedRootTime <= 0) return;
     reapWindowsSnapshotSurvivors(snapshot);
+    windowsTerminatePid(targetPid, expectedCreationTime: expectedRootTime);
     return;
   }
 
@@ -275,11 +286,17 @@ Future<void> stopProcessTree(
   bool useIsolate = true,
   void Function()? onSignaled,
   int? pgid,
+  int? creationTime,
+  bool? windows,
   ProcessTreeSnapshot? initialSnapshot,
   WindowsChildJob? childJob,
   Future<bool> Function()? terminateJob,
   Future<void> Function()? gracefulClose,
   Duration? gracefulTimeout,
+  ProcessTreeSnapshot Function(int pid, {int? expectedCreationTime})?
+  windowsSnapshot,
+  void Function(ProcessTreeSnapshot snapshot)? windowsReapSurvivors,
+  bool Function(int pid, {int? expectedCreationTime})? windowsTerminate,
 }) async {
   if (targetPid <= 1 || targetPid == pid) {
     childJob?.terminateAndClose();
@@ -287,26 +304,45 @@ Future<void> stopProcessTree(
     return;
   }
 
+  final isWindows = windows ?? Platform.isWindows;
   var preSnapshot = initialSnapshot;
   var alreadyExited = false;
+  var exitedUnsupported = false;
   if (exited != null) {
     unawaited(
       exited.then<void>(
         (_) => alreadyExited = true,
-        onError: (Object _) => alreadyExited = true,
+        onError: (Object error) {
+          // `IsolateProcess.exitCode` fails with UnsupportedError for
+          // `ProcessStartMode.detachedWithStdio`; never treat that as exited.
+          if (error is UnsupportedError) {
+            exitedUnsupported = true;
+          } else {
+            alreadyExited = true;
+          }
+        },
       ),
     );
     // Drain pending microtasks so an already-completed [exited] immediately
     // skips live PID snapshotting and prevents signaling a reused PID.
     await Future<void>.delayed(Duration.zero);
   }
+  final effectiveExited = exitedUnsupported ? null : exited;
   if (gracefulClose != null && !force) {
     if (!alreadyExited) {
-      preSnapshot ??= await snapshotProcessTree(
-        targetPid,
-        knownPgid: pgid,
-        useIsolate: useIsolate,
-      );
+      preSnapshot ??= isWindows
+          ? (windowsSnapshot != null
+                ? windowsSnapshot(targetPid, expectedCreationTime: creationTime)
+                : snapshotProcessTreeSync(
+                    targetPid,
+                    expectedCreationTime: creationTime,
+                    windows: true,
+                  ))
+          : await snapshotProcessTree(
+              targetPid,
+              knownPgid: pgid,
+              useIsolate: useIsolate,
+            );
     }
     try {
       await gracefulClose();
@@ -316,7 +352,7 @@ Future<void> stopProcessTree(
     if (!alreadyExited) {
       alreadyExited = await _waitForExit(
         targetPid,
-        exited: exited,
+        exited: effectiveExited,
         timeout: gracefulTimeout ?? timeout,
         useIsolate: useIsolate,
       );
@@ -329,44 +365,105 @@ Future<void> stopProcessTree(
     }
   }
 
-  if (Platform.isWindows) {
-    final liveSnapshot = alreadyExited
-        ? ProcessTreeSnapshot(rootPid: targetPid)
-        : snapshotProcessTreeSync(targetPid);
-    final merged = _mergeSnapshots(targetPid, preSnapshot, liveSnapshot);
+  if (isWindows) {
+    void reapSnapshot(ProcessTreeSnapshot snap) {
+      if (windowsReapSurvivors != null) {
+        windowsReapSurvivors(snap);
+      } else if (windowsTerminate != null) {
+        reapWindowsSnapshotSurvivors(snap, terminate: windowsTerminate);
+      } else {
+        reapWindowsSnapshotSurvivors(snap);
+      }
+    }
+
+    // Reuse preSnapshot if present; otherwise capture at most one monotonic
+    // snapshot BEFORE terminating the job so any grandchild spawned during the
+    // Process.start -> Job.attach window can still be reaped precisely by
+    // (pid, expectedCreationTime) after TerminateJobObject without ever
+    // re-scanning or invoking taskkill.
+    final hasJobControl = childJob != null || terminateJob != null;
+    final expectedForLive =
+        creationTime ?? preSnapshot?.rootWindowsCreationTime;
+    final ProcessTreeSnapshot? preJobSnapshot;
+    if (preSnapshot != null) {
+      preJobSnapshot = preSnapshot;
+    } else if (hasJobControl && !alreadyExited) {
+      preJobSnapshot = windowsSnapshot != null
+          ? windowsSnapshot(targetPid, expectedCreationTime: expectedForLive)
+          : snapshotProcessTreeSync(
+              targetPid,
+              expectedCreationTime: expectedForLive,
+              windows: true,
+            );
+    } else {
+      preJobSnapshot = null;
+    }
+
     final jobTerminated =
         (childJob?.terminateAndClose() ?? false) ||
         (terminateJob != null && await terminateJob());
-    if (!alreadyExited && jobTerminated && exited != null) {
-      alreadyExited = await _waitForExit(
-        targetPid,
-        exited: exited,
-        timeout: const Duration(milliseconds: 150),
-        useIsolate: useIsolate,
+    if (jobTerminated) {
+      if (!alreadyExited && effectiveExited != null) {
+        alreadyExited = await _waitForExit(
+          targetPid,
+          exited: effectiveExited,
+          timeout: const Duration(milliseconds: 150),
+          useIsolate: useIsolate,
+        );
+      }
+      if (preJobSnapshot != null && preJobSnapshot.descendants.isNotEmpty) {
+        reapSnapshot(preJobSnapshot);
+      }
+      onSignaled?.call();
+      if (!alreadyExited && effectiveExited != null) {
+        await effectiveExited.timeout(timeout, onTimeout: () {});
+      }
+      return;
+    }
+
+    // Inherit preSnapshot's rootWindowsCreationTime and fail closed when a
+    // preSnapshot exists without any verified root creationTime so a recycled
+    // PID can never be snapshotted or killed.
+    final ProcessTreeSnapshot liveSnapshot;
+    if (alreadyExited ||
+        (preSnapshot != null &&
+            (expectedForLive == null || expectedForLive <= 0))) {
+      liveSnapshot = ProcessTreeSnapshot(
+        rootPid: targetPid,
+        rootWindowsCreationTime: expectedForLive,
       );
+    } else if (preJobSnapshot != null && preSnapshot == null) {
+      liveSnapshot = preJobSnapshot;
+    } else {
+      liveSnapshot = windowsSnapshot != null
+          ? windowsSnapshot(targetPid, expectedCreationTime: expectedForLive)
+          : snapshotProcessTreeSync(
+              targetPid,
+              expectedCreationTime: expectedForLive,
+              windows: true,
+            );
     }
-    if (!alreadyExited &&
-        (!jobTerminated || windowsIsProcessAlive(targetPid))) {
-      await _runWindowsTaskkill(targetPid, useIsolate: useIsolate);
-    }
-    // Reap any verified survivors (e.g. `node.exe` MCP server left behind when
-    // `cmd.exe` or the CLI root exited before `taskkill` ran).
-    for (var i = merged.descendants.length - 1; i >= 0; i--) {
-      final descPid = merged.descendants[i];
-      if (descPid <= 1 || descPid == pid) continue;
-      final expectedTime = merged.windowsCreationTimes[descPid];
-      if (expectedTime == null) continue;
-      final live = windowsProcessIdentity(descPid);
-      if (live == null || live.creationTime != expectedTime) continue;
-      await _runWindowsTaskkill(descPid, useIsolate: useIsolate);
-      final stillLive = windowsProcessIdentity(descPid);
-      if (stillLive != null && stillLive.creationTime == expectedTime) {
-        windowsTerminatePid(descPid);
+    final merged = _mergeSnapshots(targetPid, preSnapshot, liveSnapshot);
+    reapSnapshot(merged);
+    if (!alreadyExited) {
+      final expectedRootTime =
+          creationTime ??
+          merged.rootWindowsCreationTime ??
+          liveSnapshot.rootWindowsCreationTime;
+      if (expectedRootTime != null && expectedRootTime > 0) {
+        if (windowsTerminate != null) {
+          windowsTerminate(targetPid, expectedCreationTime: expectedRootTime);
+        } else {
+          windowsTerminatePid(
+            targetPid,
+            expectedCreationTime: expectedRootTime,
+          );
+        }
       }
     }
     onSignaled?.call();
-    if (!alreadyExited && exited != null) {
-      await exited.timeout(timeout, onTimeout: () {});
+    if (!alreadyExited && effectiveExited != null) {
+      await effectiveExited.timeout(timeout, onTimeout: () {});
     }
     return;
   }
@@ -459,8 +556,8 @@ Future<void> stopProcessTree(
   }
 
   if (force) {
-    if (!alreadyExited && exited != null) {
-      await exited.timeout(timeout, onTimeout: () {});
+    if (!alreadyExited && effectiveExited != null) {
+      await effectiveExited.timeout(timeout, onTimeout: () {});
     }
     return;
   }
@@ -469,7 +566,7 @@ Future<void> stopProcessTree(
       ? true
       : await _waitForExit(
           targetPid,
-          exited: exited,
+          exited: effectiveExited,
           timeout: timeout,
           useIsolate: useIsolate,
         );
@@ -518,8 +615,8 @@ Future<void> stopProcessTree(
   if (escalation.killRoot) {
     posixKillPid(targetPid, ProcessSignal.sigkill);
   }
-  if (!rootExited && exited != null) {
-    await exited.timeout(timeout, onTimeout: () {});
+  if (!rootExited && effectiveExited != null) {
+    await effectiveExited.timeout(timeout, onTimeout: () {});
   }
 }
 
@@ -550,6 +647,8 @@ ProcessTreeSnapshot _mergeSnapshots(
       ...first.windowsCreationTimes,
       ...second.windowsCreationTimes,
     },
+    rootWindowsCreationTime:
+        first.rootWindowsCreationTime ?? second.rootWindowsCreationTime,
   );
 }
 
@@ -578,6 +677,8 @@ Future<bool> _waitForExit(
       return true;
     } on TimeoutException {
       return false;
+    } on UnsupportedError {
+      // Fall through to live process probing for detachedWithStdio processes.
     }
   }
   final deadline = DateTime.now().add(timeout);
@@ -588,27 +689,4 @@ Future<bool> _waitForExit(
     await Future<void>.delayed(const Duration(milliseconds: 50));
   }
   return !await isProcessAlive(targetPid, useIsolate: useIsolate);
-}
-
-Future<void> _runWindowsTaskkill(
-  int targetPid, {
-  required bool useIsolate,
-}) async {
-  try {
-    final result = useIsolate
-        ? await runCommandOnProcessIsolate('taskkill', [
-            '/T',
-            '/F',
-            '/PID',
-            '$targetPid',
-          ], timeout: const Duration(seconds: 5))
-        : await Process.run('taskkill', ['/T', '/F', '/PID', '$targetPid']);
-    if (result.exitCode != 0 && windowsIsProcessAlive(targetPid)) {
-      windowsTerminatePid(targetPid);
-    }
-  } on Object {
-    if (!windowsTerminatePid(targetPid)) {
-      Process.killPid(targetPid);
-    }
-  }
 }

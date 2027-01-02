@@ -3,7 +3,11 @@ import 'dart:io';
 
 import 'package:bao_remote/files.dart' show windowsAppExecutionAliasExists;
 import 'package:bao_remote/local.dart'
-    show posixKillProcessGroup, posixPgidOf, runCommandOnProcessIsolate;
+    show
+        posixKillProcessGroup,
+        posixPgidOf,
+        runCommandOnProcessIsolate,
+        windowsTerminatePid;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -24,12 +28,19 @@ abstract final class PtyProcesses {
   static ChildProcessRegistry registry = ChildProcessRegistry(
     file: File(DataDirectory.current.processRegistryFile('pty')),
     signal: _reapTerminal,
+    signalWindows: _reapWindowsTerminal,
     holdsInAppJob: false,
   );
 
+  /// Windows has no hanging up: the shell is ended, unless its pid is another
+  /// process's by now.
+  static bool _reapWindowsTerminal(
+    int childPid, {
+    int? creationTime,
+    Future<void>? exited,
+  }) => windowsTerminatePid(childPid, expectedCreationTime: creationTime);
+
   static bool _reapTerminal(int childPid) {
-    // Windows has no hanging up: the shell is ended.
-    if (Platform.isWindows) return Process.killPid(childPid);
     // Shells spawned by bao_pty call setsid() so pgid == pid; verify before
     // signaling the process group so a non-leader PID never targets another
     // group.

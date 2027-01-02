@@ -43,6 +43,14 @@ constexpr UINT_PTR kResyncTimer = 0x4243;
 constexpr UINT kResyncDelayMilliseconds = 300;
 constexpr UINT kMaxResyncDelayMilliseconds = 8000;
 constexpr int kMaxResyncAttempts = 8;
+// Present-stall resyncs are heuristic: cap retries tightly so a recovering or
+// dead GPU never thrashes the SwapChain with repeated MoveWindow cycles.
+constexpr int kMaxStallResyncAttempts = 2;
+
+struct ResyncAllParams {
+  const char* reason;
+  bool from_stall;
+};
 
 // The most lines a run writes to window.log, and the size past which the
 // next run starts it anew (the old one kept as window.1.log).
@@ -465,6 +473,10 @@ Win32Window::MessageHandler(HWND hwnd,
         wts_registered_ = false;
       }
       ::KillTimer(hwnd, kResyncTimer);
+      resync_pending_ = false;
+      resync_from_stall_ = false;
+      resync_attempts_ = 0;
+      ++resync_gen_;
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -698,6 +710,7 @@ void Win32Window::SizeContent() {
                window_handle_, WidthOf(client), HeightOf(client),
                moved.waited_ms);
     resync_pending_ = true;
+    resync_from_stall_ = false;
   } else if ((moved.reentered || size_changed) && !resync_pending_) {
     // Re-entering MoveContent while the engine is blocked in
     // OnWindowSizeChanged (PollOnce) can let a frame for the superseded size
@@ -708,10 +721,12 @@ void Win32Window::SizeContent() {
                window_handle_, WidthOf(client), HeightOf(client),
                moved.waited_ms, WidthOf(after), HeightOf(after));
     resync_pending_ = true;
+    resync_from_stall_ = false;
   }
   // Pending, a quick move clears nothing: back to the size of the engine's
   // surface, the engine does not wait at all.
   if (resync_pending_) {
+    resync_from_stall_ = false;
     ++resync_gen_;
     resync_attempts_ = 0;
     ScheduleResync(kResyncDelayMilliseconds);
@@ -734,8 +749,21 @@ Win32Window::MoveResult Win32Window::MoveContent(const RECT& rect) {
   return {waited, reentered};
 }
 
-void Win32Window::RequestResync(const char* reason) {
+void Win32Window::RequestResync(const char* reason, bool from_stall) {
   if (child_content_ == nullptr || window_handle_ == nullptr) {
+    return;
+  }
+  if (!::IsWindowVisible(window_handle_) || ::IsIconic(window_handle_)) {
+    // Do not schedule or churn a hidden/minimized window for a heuristic
+    // present stall. Genuine resize/display events still stay pending until
+    // the window returns.
+    if (from_stall) {
+      return;
+    }
+  }
+  if (resync_pending_ && from_stall) {
+    // Do not disturb an already-pending resync (especially a genuine resize or
+    // display-change request) or reset its generation / retry counter.
     return;
   }
   ++resync_gen_;
@@ -745,6 +773,11 @@ void Win32Window::RequestResync(const char* reason) {
                WidthOf(client), HeightOf(client),
                reason != nullptr ? reason : "unknown");
     resync_pending_ = true;
+    resync_from_stall_ = from_stall;
+  } else {
+    // Upgrade a pending stall resync so a later cancelResync cannot drop a
+    // genuine resize/display-change request.
+    resync_from_stall_ = false;
   }
   resync_attempts_ = 0;
   if (!sizing_ && ::IsWindowVisible(window_handle_) &&
@@ -753,7 +786,8 @@ void Win32Window::RequestResync(const char* reason) {
   }
 }
 
-void Win32Window::RequestResyncAllVisible(const char* reason) {
+void Win32Window::RequestResyncAllVisible(const char* reason, bool from_stall) {
+  ResyncAllParams params = {reason, from_stall};
   ::EnumThreadWindows(
       ::GetCurrentThreadId(),
       [](HWND hwnd, LPARAM lparam) -> BOOL {
@@ -766,7 +800,54 @@ void Win32Window::RequestResyncAllVisible(const char* reason) {
           return TRUE;
         }
         if (Win32Window* window = GetThisFromHandle(hwnd)) {
-          window->RequestResync(reinterpret_cast<const char*>(lparam));
+          const auto* args = reinterpret_cast<const ResyncAllParams*>(lparam);
+          window->RequestResync(args->reason, args->from_stall);
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&params));
+}
+
+void Win32Window::CancelResync(const char* reason) {
+  if (!resync_pending_ || !resync_from_stall_) {
+    return;
+  }
+  resync_pending_ = false;
+  resync_from_stall_ = false;
+  resync_attempts_ = 0;
+  ++resync_gen_;
+  if (window_handle_ != nullptr) {
+    ::KillTimer(window_handle_, kResyncTimer);
+  }
+  // If cancelled during the retry gap while a prior timed-out attempt left
+  // child_content_ 1-2 px short, restore it immediately. Re-entrant calls
+  // inside MoveContent() are handled once MoveContent() returns.
+  if (content_move_depth_ == 0 && child_content_ != nullptr &&
+      window_handle_ != nullptr && ::IsWindow(child_content_)) {
+    const RECT client = GetClientArea();
+    RECT content = {};
+    if (WidthOf(client) > 0 && HeightOf(client) > 0 &&
+        ::GetClientRect(child_content_, &content) &&
+        (WidthOf(content) != WidthOf(client) ||
+         HeightOf(content) != HeightOf(client))) {
+      MoveContent(client);
+    }
+  }
+  LogContent("%p: resync cancelled (%s)", window_handle_,
+             reason != nullptr ? reason : "unknown");
+}
+
+void Win32Window::CancelResyncAll(const char* reason) {
+  ::EnumThreadWindows(
+      ::GetCurrentThreadId(),
+      [](HWND hwnd, LPARAM lparam) -> BOOL {
+        wchar_t class_name[64] = {};
+        if (::GetClassNameW(hwnd, class_name, ARRAYSIZE(class_name)) == 0 ||
+            std::wcscmp(class_name, kWindowClassName) != 0) {
+          return TRUE;
+        }
+        if (Win32Window* window = GetThisFromHandle(hwnd)) {
+          window->CancelResync(reinterpret_cast<const char*>(lparam));
         }
         return TRUE;
       },
@@ -791,9 +872,13 @@ void Win32Window::ResyncContent() {
     return;
   }
   const uint64_t gen = resync_gen_;
+  const bool from_stall = resync_from_stall_;
+  const int max_attempts =
+      from_stall ? kMaxStallResyncAttempts : kMaxResyncAttempts;
   const RECT client = GetClientArea();
-  if (HeightOf(client) <= 2) {
+  if (WidthOf(client) <= 2 || HeightOf(client) <= 2) {
     resync_pending_ = false;
+    resync_from_stall_ = false;
     return;
   }
   // A pixel shorter, or two when the content is a pixel short already (a
@@ -806,6 +891,22 @@ void Win32Window::ResyncContent() {
   const MoveResult first = MoveContent(shorter);
   if (child_content_ == nullptr || window_handle_ == nullptr ||
       !::IsWindow(child_content_)) {
+    return;
+  }
+  // PollOnce inside MoveContent can deliver a cancelResync (FrameTiming
+  // recovered) or supersede this request. Restore the content back to |client|
+  // silently when cancelled instead of re-arming resync_pending_.
+  if (!resync_pending_) {
+    const RECT current = GetClientArea();
+    if (WidthOf(current) > 0 && HeightOf(current) > 0) {
+      MoveContent(current);
+    }
+    return;
+  }
+  if (resync_gen_ != gen) {
+    ScheduleResync(kResyncDelayMilliseconds);
+    LogContent("%p: resync superseded at %ldx%ld: retrying", window_handle_,
+               WidthOf(shorter), HeightOf(shorter));
     return;
   }
   const RECT after_first = GetClientArea();
@@ -823,7 +924,19 @@ void Win32Window::ResyncContent() {
     // No frame of it presented in time: the content stays short (a size the
     // engine still waits for, and presents once it can) until a later try.
     resync_attempts_++;
-    const bool again = resync_attempts_ < kMaxResyncAttempts;
+    const bool again = resync_attempts_ < max_attempts;
+    if (!again && from_stall) {
+      // Avoid leaving the child content 1px short forever or thrashing on
+      // every activate when a heuristic stall resync could not complete.
+      MoveContent(client);
+      if (resync_pending_ && resync_gen_ == gen) {
+        resync_pending_ = false;
+        resync_from_stall_ = false;
+      }
+      LogContent("%p: stall resync %d timed out (%lldms): stopping retries",
+                 window_handle_, resync_attempts_, first.waited_ms);
+      return;
+    }
     LogContent("%p: resync %d: content %ldx%ld waited %lldms for a frame: %s",
                window_handle_, resync_attempts_, WidthOf(shorter),
                HeightOf(shorter), first.waited_ms,
@@ -842,6 +955,15 @@ void Win32Window::ResyncContent() {
       !::IsWindow(child_content_)) {
     return;
   }
+  if (!resync_pending_) {
+    return;
+  }
+  if (resync_gen_ != gen) {
+    ScheduleResync(kResyncDelayMilliseconds);
+    LogContent("%p: resync superseded while completing %ldx%ld: retrying",
+               window_handle_, WidthOf(client), HeightOf(client));
+    return;
+  }
   const RECT after_back = GetClientArea();
   if (back.reentered || WidthOf(after_back) != WidthOf(client) ||
       HeightOf(after_back) != HeightOf(client)) {
@@ -858,7 +980,15 @@ void Win32Window::ResyncContent() {
     // Returning to the client size timed out: keep resync pending so a later
     // try brings the surface back to the client size.
     resync_attempts_++;
-    const bool again = resync_attempts_ < kMaxResyncAttempts;
+    const bool again = resync_attempts_ < max_attempts;
+    if (!again && from_stall) {
+      resync_pending_ = false;
+      resync_from_stall_ = false;
+      LogContent("%p: stall resync %d return timed out (%lldms): stopping "
+                 "retries",
+                 window_handle_, resync_attempts_, back.waited_ms);
+      return;
+    }
     LogContent("%p: resync %d: return to %ldx%ld waited %lldms for a frame: %s",
                window_handle_, resync_attempts_, WidthOf(client),
                HeightOf(client), back.waited_ms,
@@ -870,15 +1000,8 @@ void Win32Window::ResyncContent() {
     }
     return;
   }
-  if (resync_gen_ != gen) {
-    resync_pending_ = true;
-    resync_attempts_ = 0;
-    ScheduleResync(kResyncDelayMilliseconds);
-    LogContent("%p: resync superseded while completing %ldx%ld: retrying",
-               window_handle_, WidthOf(client), HeightOf(client));
-    return;
-  }
   resync_pending_ = false;
+  resync_from_stall_ = false;
   LogContent("%p: resynced: content %ldx%ld in %lldms, back to %ldx%ld in "
              "%lldms",
              window_handle_, WidthOf(shorter), HeightOf(shorter),

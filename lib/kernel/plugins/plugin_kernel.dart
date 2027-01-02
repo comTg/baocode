@@ -134,6 +134,9 @@ class PluginKernel
   String? _sessionId;
   bool _created = false;
   bool _disposed = false;
+  bool _releaseWanted = false;
+  bool _suppressReplayHistory = false;
+  bool _replayingSuppressedHistory = false;
   int _createGeneration = 0;
   Future<bool>? _creating;
   Future<void>? _releasing;
@@ -208,16 +211,23 @@ class PluginKernel
   @override
   void prepare() {
     if (_disposed) return;
+    _releaseWanted = false;
     unawaited(_prepareAsync());
   }
 
   Future<void> _prepareAsync() async {
-    if (!await _ensureCreated() || _disposed) return;
     final gen = _createGeneration;
-    final activeInstanceId = instanceId;
+    final targetInstanceId = instanceId;
+    if (!await _ensureCreated() || _disposed) return;
+    if (!_created ||
+        _releaseWanted ||
+        _createGeneration != gen ||
+        instanceId != targetInstanceId) {
+      return;
+    }
     try {
       final result = await process.request('session/prepare', {
-        'instanceId': activeInstanceId,
+        'instanceId': targetInstanceId,
       });
       if (_disposed || _createGeneration != gen) return;
       if (result is Map) _applyStateRaw(result['state'] ?? result);
@@ -230,6 +240,7 @@ class PluginKernel
   @override
   void send(KernelTurn turn) {
     if (_disposed || !_sentTurnIds.add(turn.id)) return;
+    _releaseWanted = false;
     _activeTurnIds.add(turn.id);
     unawaited(_sendAsync(turn));
   }
@@ -239,15 +250,20 @@ class PluginKernel
       if (_activeTurnIds.remove(turn.id) && !_disposed) {
         emit(TurnEnded(nextSeq, turn.id, interrupted: true));
       }
+      _maybeRunDeferredRelease();
       return;
     }
     final gen = _createGeneration;
     final activeInstanceId = instanceId;
     await flushPendingSelects();
-    if (_disposed || !_created || _createGeneration != gen) {
+    if (_disposed ||
+        !_created ||
+        _createGeneration != gen ||
+        !_activeTurnIds.contains(turn.id)) {
       if (_activeTurnIds.remove(turn.id) && !_disposed) {
         emit(TurnEnded(nextSeq, turn.id, interrupted: true));
       }
+      _maybeRunDeferredRelease();
       return;
     }
     try {
@@ -266,6 +282,7 @@ class PluginKernel
           ),
         );
         emit(TurnEnded(nextSeq, turn.id, interrupted: true));
+        _maybeRunDeferredRelease();
       }
     }
   }
@@ -323,12 +340,18 @@ class PluginKernel
   @override
   void release({bool force = false}) {
     if (_disposed) return;
-    if (!force && _releasing != null) return;
+    if (!force && _releasing != null) {
+      if (_created || _creating != null) _releaseWanted = true;
+      return;
+    }
     if (force) {
       final oldInstanceId = instanceId;
-      final hadHostSession =
-          _created || _gracefulReleasingInstanceId == oldInstanceId;
+      final targetId = _created ? oldInstanceId : _gracefulReleasingInstanceId;
+      final hadHostSession = targetId != null;
       _created = false;
+      _releaseWanted = false;
+      _suppressReplayHistory = false;
+      _replayingSuppressedHistory = false;
       _createGeneration++;
       _creating = null;
       _releasing = null;
@@ -356,35 +379,69 @@ class PluginKernel
         unawaited(
           _fireAndIgnore(
             process.request('session/dispose', {
-              'instanceId': oldInstanceId,
+              'instanceId': targetId,
             }, const Duration(seconds: 3)),
           ),
         );
       }
       return;
     }
+    // Defer graceful release while a turn is active, session/create is in
+    // flight, or suppressed ACP history replay is still draining so tab
+    // switches or background eviction never kill active work or detach hooks
+    // prematurely.
+    if (_activeTurnIds.isNotEmpty ||
+        _creating != null ||
+        _replayingSuppressedHistory) {
+      _releaseWanted = true;
+      return;
+    }
+    _releaseWanted = false;
     final activeInstanceId = instanceId;
     final wasCreated = _created;
     _created = false;
+    _suppressReplayHistory = false;
+    _replayingSuppressedHistory = false;
+    // Advance generation and detach synchronously BEFORE issuing host
+    // teardown so late events during the release window can never flip health
+    // back to `ready` or bleed into a recreated session.
+    _createGeneration++;
+    process.detachSession(activeInstanceId);
+    if (_health.status != KernelHealthStatus.idle &&
+        _health.status != KernelHealthStatus.failed) {
+      _health = KernelHealth.idle;
+      emitInfoChanged();
+    }
     if (wasCreated && process.isRunning) {
-      // Re-creating the same instance before detach would remove its new hooks.
       _gracefulReleasingInstanceId = activeInstanceId;
       late final Future<void> pending;
       pending =
           _fireAndIgnore(
-            process.request('session/release', {
-              'instanceId': activeInstanceId,
-            }, const Duration(seconds: 5)),
-          ).whenComplete(() {
-            process.detachSession(activeInstanceId);
-            if (identical(_releasing, pending)) _releasing = null;
-            if (_gracefulReleasingInstanceId == activeInstanceId) {
-              _gracefulReleasingInstanceId = null;
-            }
-          });
+                process.request('session/release', {
+                  'instanceId': activeInstanceId,
+                }, const Duration(seconds: 5)),
+              )
+              .then(
+                (_) => _fireAndIgnore(
+                  // Dispose the host entry unconditionally after `release` so
+                  // plugins lacking a `release()` hook (e.g. Antigravity)
+                  // actually reclaim their subprocesses and plugins with one
+                  // (e.g. Codex/ACP) do not leak host map entries or config
+                  // listeners. Dart retains `_sessionId` and re-creates on the
+                  // next send/prepare.
+                  process.request('session/dispose', {
+                    'instanceId': activeInstanceId,
+                  }, const Duration(seconds: 3)),
+                ),
+              )
+              .whenComplete(() {
+                if (identical(_releasing, pending)) _releasing = null;
+                if (_gracefulReleasingInstanceId == activeInstanceId) {
+                  _gracefulReleasingInstanceId = null;
+                }
+                _maybeRunDeferredRelease();
+              });
       _releasing = pending;
-    } else {
-      process.detachSession(activeInstanceId);
     }
   }
 
@@ -392,8 +449,8 @@ class PluginKernel
   void dispose() {
     if (_disposed) return;
     final activeInstanceId = instanceId;
-    final hadHostSession =
-        _created || _gracefulReleasingInstanceId == activeInstanceId;
+    final targetId = _created ? activeInstanceId : _gracefulReleasingInstanceId;
+    final hadHostSession = targetId != null;
     _disposed = true;
     _created = false;
     _createGeneration++;
@@ -412,7 +469,7 @@ class PluginKernel
       unawaited(
         _fireAndIgnore(
           process.request('session/dispose', {
-            'instanceId': activeInstanceId,
+            'instanceId': targetId,
           }, const Duration(seconds: 3)),
         ).whenComplete(() {
           if (!_stopped.isCompleted) _stopped.complete();
@@ -925,6 +982,16 @@ class PluginKernel
     late final Future<bool> run;
     run = _create(gen).whenComplete(() {
       if (identical(_creating, run)) _creating = null;
+      if (!_disposed && _releaseWanted && _activeTurnIds.isEmpty) {
+        scheduleMicrotask(() {
+          if (!_disposed &&
+              _releaseWanted &&
+              _activeTurnIds.isEmpty &&
+              _creating == null) {
+            release();
+          }
+        });
+      }
     });
     return _creating = run;
   }
@@ -1014,8 +1081,11 @@ class PluginKernel
                     title: '',
                     updatedAt: DateTime.now(),
                     cwd: context.cwd ?? context.resume?.cwd ?? '',
+                    path: context.resume?.path,
                   )
           : context.resume;
+      _suppressReplayHistory = restore && resume != null;
+      _replayingSuppressedHistory = false;
       final result = await process.request('session/create', {
         'instanceId': activeInstanceId,
         'cwd': ?context.cwd,
@@ -1035,6 +1105,8 @@ class PluginKernel
         ...?resolvedLaunchOptions,
       });
       if (stale()) {
+        _suppressReplayHistory = false;
+        _replayingSuppressedHistory = false;
         process.detachSession(activeInstanceId);
         if (process.isRunning) {
           unawaited(
@@ -1088,6 +1160,8 @@ class PluginKernel
       process.detachSession(activeInstanceId);
       if (!stale()) {
         _created = false;
+        _suppressReplayHistory = false;
+        _replayingSuppressedHistory = false;
         _setFailed('$error', detail: process.stderrTail());
       }
       return false;
@@ -1107,14 +1181,61 @@ class PluginKernel
     }
     final event = PluginEventCodec.decodeEvent(raw, nextSeq);
     if (event == null) return;
-    if (event is ItemRemoved) {
-      _activeTurnIds.remove(event.id);
-    } else if (event is TurnEnded) {
-      _activeTurnIds.remove(event.turnId);
-    } else if (event is TurnStarted) {
+    if (event is TurnStarted) {
+      // Do NOT clear `_suppressReplayHistory` here: ACP emits `TurnStarted`
+      // and the new `UserMessage` BEFORE `ensureStarted() -> session/load`
+      // replays historical items. Suppression clears on `loadingHistory: false`
+      // or `TurnEnded`.
       _activeTurnIds.add(event.turnId);
+    } else if (_suppressReplayHistory &&
+        (_replayingSuppressedHistory || _isReplayHistoryEvent(event)) &&
+        (event is ItemUpserted ||
+            event is TextDelta ||
+            event is ItemCompleted ||
+            event is ItemRemoved)) {
+      // ACP ignores `historyAlreadyShown` and replays `session/load` history
+      // after an idle dispose/re-create. Drop duplicate replay items here so
+      // the UI transcript does not double.
+      return;
+    } else if (event is ItemRemoved) {
+      _activeTurnIds.remove(event.id);
+      _maybeRunDeferredRelease();
+    } else if (event is TurnEnded) {
+      _suppressReplayHistory = false;
+      _replayingSuppressedHistory = false;
+      _activeTurnIds.remove(event.turnId);
+      _maybeRunDeferredRelease();
     }
     emit(event);
+  }
+
+  static bool _isReplayHistoryEvent(KernelEvent event) => switch (event) {
+    ItemUpserted(:final id) ||
+    TextDelta(:final id) ||
+    ItemCompleted(:final id) ||
+    ItemRemoved(:final id) => id.startsWith('replay:'),
+    _ => false,
+  };
+
+  void _maybeRunDeferredRelease() {
+    if (_disposed ||
+        !_releaseWanted ||
+        _activeTurnIds.isNotEmpty ||
+        _creating != null ||
+        _releasing != null ||
+        _replayingSuppressedHistory) {
+      return;
+    }
+    scheduleMicrotask(() {
+      if (!_disposed &&
+          _releaseWanted &&
+          _activeTurnIds.isEmpty &&
+          _creating == null &&
+          _releasing == null &&
+          !_replayingSuppressedHistory) {
+        release();
+      }
+    });
   }
 
   void _applyStateRaw(Object? raw) {
@@ -1174,10 +1295,17 @@ class PluginKernel
       _canFork = canFork;
       changed = true;
     }
-    if (patch.loadingHistory case final loading?
-        when loading != _loadingHistory) {
-      _loadingHistory = loading;
-      changed = true;
+    if (patch.loadingHistory case final loading?) {
+      if (_suppressReplayHistory && loading) {
+        _replayingSuppressedHistory = true;
+      } else if (_replayingSuppressedHistory && !loading) {
+        _replayingSuppressedHistory = false;
+        _suppressReplayHistory = false;
+        _maybeRunDeferredRelease();
+      } else if (loading != _loadingHistory) {
+        _loadingHistory = loading;
+        changed = true;
+      }
     }
     if (patch.hasEarlierHistory case final hasEarlier?
         when hasEarlier != _hasEarlierHistory) {

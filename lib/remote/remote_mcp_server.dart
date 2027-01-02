@@ -1187,9 +1187,10 @@ class RemoteMcpServer {
 
       final editPath = _resolveRemotePath(rawPath);
       final callbacks = _callbacks;
+      String? hookDenial;
       if (callbacks != null) {
         try {
-          await callbacks.beforeEdit(editPath);
+          hookDenial = await callbacks.beforeEdit(editPath);
         } on Object catch (error) {
           debugPrint(
             'Remote beforeEdit hook failed for $editPath: '
@@ -1202,6 +1203,14 @@ class RemoteMcpServer {
           callId: callId,
           toolName: toolName,
           input: input,
+        );
+      }
+      if (hookDenial != null && hookDenial.trim().isNotEmpty) {
+        return _errorResult(
+          callId: callId,
+          toolName: toolName,
+          input: input,
+          message: hookDenial.trim(),
         );
       }
 

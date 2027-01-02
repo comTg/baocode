@@ -404,5 +404,109 @@ void main() {
         },
       ]);
     });
+
+    test(
+      'refuses legacy Windows entries missing creationTime even when path '
+      'or recognizes matches, and forwards creationTime to signalWindows',
+      () async {
+        file.writeAsStringSync(
+          jsonEncode([
+            // Missing creationTime completely.
+            {
+              'pid': 201,
+              'parent': 800,
+              'command': r'C:\Program Files\nodejs\node.exe',
+            },
+            // Explicit null creationTime.
+            {
+              'pid': 202,
+              'parent': 800,
+              'command': r'C:\Program Files\nodejs\node.exe',
+              'creationTime': null,
+            },
+            // Zero creationTime.
+            {
+              'pid': 203,
+              'parent': 800,
+              'command': r'C:\Program Files\nodejs\node.exe',
+              'creationTime': 0,
+            },
+            // Valid entry -> reaped via signalWindows with exact creationTime.
+            {
+              'pid': 204,
+              'parent': 800,
+              'command': r'C:\Program Files\nodejs\node.exe',
+              'creationTime': 133000000000000204,
+            },
+          ]),
+        );
+
+        final lookedUp = <int>[];
+        final signaledWithTime = <(int, int?)>[];
+        final legacySignaled = <int>[];
+        final winRegistry = ChildProcessRegistry(
+          file: file,
+          ownPid: 900,
+          isWindows: true,
+          recognizes: (_) => true,
+          windowsLookup: (targetPid) async {
+            lookedUp.add(targetPid);
+            return (
+              pid: targetPid,
+              creationTime: 133000000000000204,
+              executable: r'C:\Program Files\nodejs\node.exe',
+            );
+          },
+          signal: (targetPid) {
+            legacySignaled.add(targetPid);
+            return true;
+          },
+          signalWindows: (targetPid, {creationTime, exited}) {
+            signaledWithTime.add((targetPid, creationTime));
+            return true;
+          },
+        );
+
+        await winRegistry.reaped;
+        expect(lookedUp, [204]);
+        expect(legacySignaled, isEmpty);
+        expect(signaledWithTime, [(204, 133000000000000204)]);
+      },
+    );
+
+    test(
+      'default _signal branch runs cleanly for verified Windows entry',
+      () async {
+        file.writeAsStringSync(
+          jsonEncode([
+            {
+              'pid': 99999999,
+              'parent': 800,
+              'command': r'C:\Program Files\nodejs\node.exe',
+              'creationTime': 133000000000000999,
+            },
+          ]),
+        );
+        var lookedUp = false;
+        final winRegistry = ChildProcessRegistry(
+          file: file,
+          ownPid: 900,
+          isWindows: true,
+          windowsLookup: (targetPid) async {
+            lookedUp = true;
+            return (
+              pid: targetPid,
+              creationTime: 133000000000000999,
+              executable: r'C:\Program Files\nodejs\node.exe',
+            );
+          },
+        );
+        await winRegistry.reaped;
+        // Let the unawaited default stopProcessTree finish cleanly on POSIX.
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(lookedUp, isTrue);
+        expect(jsonDecode(file.readAsStringSync()), isEmpty);
+      },
+    );
   });
 }

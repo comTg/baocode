@@ -349,7 +349,7 @@ RemoteWorkspaceHostCallbacks _callbacks({
     bool alwaysAllow,
   })?
   ask,
-  Future<void> Function(String path)? beforeEdit,
+  Future<String?> Function(String path)? beforeEdit,
   Future<void> Function(String path)? afterEdit,
   void Function(RemoteMcpCallStart call)? onStart,
   void Function(RemoteMcpCallResult result)? onFinish,
@@ -360,7 +360,7 @@ RemoteWorkspaceHostCallbacks _callbacks({
       ask ??
       (_, _, {callId, alwaysAllow = true}) async =>
           (allowed: false, allowAlways: false, message: null),
-  beforeEdit: beforeEdit ?? (_) async {},
+  beforeEdit: beforeEdit ?? (_) async => null,
   afterEdit: afterEdit ?? (_) async {},
   onCallStarted: onStart ?? (_) {},
   onCallFinished: onFinish ?? (_) {},
@@ -674,7 +674,10 @@ void main() {
           prompts.add((tool: tool, input: input));
           return (allowed: true, allowAlways: false, message: null);
         },
-        beforeEdit: (p) async => events.add('before:$p'),
+        beforeEdit: (p) async {
+          events.add('before:$p');
+          return null;
+        },
         afterEdit: (p) async => events.add('after:$p'),
         onFinish: finishes.add,
       ),
@@ -1476,7 +1479,10 @@ void main() {
       client: client,
       callbacks: _callbacks(
         mode: () => 'acceptEdits',
-        beforeEdit: (path) async => events.add('before:$path'),
+        beforeEdit: (path) async {
+          events.add('before:$path');
+          return null;
+        },
         afterEdit: (path) async => events.add('after:$path'),
         onFinish: (r) => lastFinish = r,
       ),
@@ -1959,7 +1965,10 @@ void main() {
       portForwards: _RecordingPortForwards(),
       callbacks: _callbacks(
         approvesAll: true,
-        beforeEdit: (path) async => edits.add('before:$path'),
+        beforeEdit: (path) async {
+          edits.add('before:$path');
+          return null;
+        },
         afterEdit: (path) async => edits.add('after:$path'),
         onStart: starts.add,
         onFinish: finishes.add,
@@ -2076,7 +2085,10 @@ void main() {
       client: winClient,
       callbacks: _callbacks(
         approvesAll: true,
-        beforeEdit: (path) async => winEdits.add('before:$path'),
+        beforeEdit: (path) async {
+          winEdits.add('before:$path');
+          return null;
+        },
         afterEdit: (path) async => winEdits.add('after:$path'),
       ),
     );
@@ -2504,5 +2516,158 @@ void main() {
     });
     expect(finishes.last.output, contains('bg-9'));
     expect(finishes.last.output, contains(r'C:\Temp\bao-task-bg-9.log'));
+  });
+
+  test('beforeEdit denial blocks remote Edit and Write without calling remote server or afterEdit', () async {
+    final client = _FakeToolClient();
+    var editCalls = 0;
+    var writeCalls = 0;
+    client.onEdit = ({
+      required sessionId,
+      required filePath,
+      required oldString,
+      required newString,
+      cwd,
+      replaceAll = false,
+      cancel,
+    }) async {
+      editCalls++;
+      return (
+        content: const [
+          {'type': 'text', 'text': 'edited'},
+        ],
+        path: filePath,
+        isError: false,
+        created: false,
+        originalFile: oldString,
+        structuredPatch: const <Map<String, Object?>>[],
+      );
+    };
+    client.onWrite = ({
+      required sessionId,
+      required filePath,
+      required content,
+      cwd,
+      cancel,
+    }) async {
+      writeCalls++;
+      return (
+        content: const [
+          {'type': 'text', 'text': 'written'},
+        ],
+        path: filePath,
+        isError: false,
+        created: true,
+        originalFile: null,
+        structuredPatch: const <Map<String, Object?>>[],
+      );
+    };
+
+    final events = <String>[];
+    final finishes = <RemoteMcpCallResult>[];
+    final server = RemoteMcpServer(
+      host: 'devbox',
+      remoteCwd: '/srv/repo',
+      sessionId: 's-deny',
+      client: client,
+      callbacks: _callbacks(
+        approvesAll: true,
+        beforeEdit: (path) async {
+          events.add('before:$path');
+          return 'Blocked edit to "$path": locked by worker "backend".';
+        },
+        afterEdit: (path) async => events.add('after:$path'),
+        onFinish: finishes.add,
+      ),
+    );
+    addTearDown(server.close);
+
+    final editResp = await server.handle({
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'tools/call',
+      'params': {
+        'name': 'Edit',
+        'arguments': {
+          'file_path': 'lib/locked.dart',
+          'old_string': 'a',
+          'new_string': 'b',
+        },
+      },
+    });
+    final editResult = editResp!['result']! as Map;
+    expect(editResult['isError'], isTrue);
+    expect(
+      ((editResult['content'] as List).first as Map)['text'],
+      contains('locked by worker "backend"'),
+    );
+    expect(editCalls, 0);
+    expect(finishes.last.isError, isTrue);
+
+    final writeResp = await server.handle({
+      'jsonrpc': '2.0',
+      'id': 2,
+      'method': 'tools/call',
+      'params': {
+        'name': 'Write',
+        'arguments': {
+          'file_path': 'lib/locked.dart',
+          'content': 'new',
+        },
+      },
+    });
+    final writeResult = writeResp!['result']! as Map;
+    expect(writeResult['isError'], isTrue);
+    expect(
+      ((writeResult['content'] as List).first as Map)['text'],
+      contains('locked by worker "backend"'),
+    );
+    expect(writeCalls, 0);
+    expect(events, [
+      'before:/srv/repo/lib/locked.dart',
+      'before:/srv/repo/lib/locked.dart',
+    ]);
+  });
+
+  test('cancel during beforeEdit returns cancelled result instead of denial', () async {
+    final client = _FakeToolClient();
+    final gate = Completer<String?>();
+    final finishes = <RemoteMcpCallResult>[];
+    final server = RemoteMcpServer(
+      host: 'devbox',
+      remoteCwd: '/srv/repo',
+      sessionId: 's-cancel-hook',
+      client: client,
+      callbacks: _callbacks(
+        approvesAll: true,
+        beforeEdit: (_) => gate.future,
+        onFinish: finishes.add,
+      ),
+    );
+    addTearDown(server.close);
+
+    final pending = server.handle({
+      'jsonrpc': '2.0',
+      'id': 9,
+      'method': 'tools/call',
+      'params': {
+        'name': 'Write',
+        'arguments': {
+          'file_path': 'lib/x.dart',
+          'content': 'new',
+        },
+      },
+    });
+    await pumpEventQueue();
+    server.cancelActive();
+    gate.complete('Blocked edit: should be superseded by cancel.');
+    final resp = await pending;
+    final result = resp!['result']! as Map;
+    expect(result['isError'], isTrue);
+    expect(
+      ((result['content'] as List).first as Map)['text'],
+      'Tool call cancelled.',
+    );
+    expect(finishes.last.interrupted, isTrue);
   });
 }

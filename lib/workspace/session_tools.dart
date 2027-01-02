@@ -11,9 +11,6 @@ import '../chat/composer/composer_embeds.dart'
 import '../ide/git/git_checkout.dart' show ideSanitizeBranchName;
 import '../ide/git/git_model.dart' show ideWorktreeOf;
 import '../ide/git/git_service.dart';
-import '../ide/git/git_service_stub.dart'
-    if (dart.library.io) '../ide/git/git_service_io.dart'
-    as git_platform;
 import '../kernel/agent_kernel.dart'
     show KernelChoiceKind, KernelDescriptor, SessionRecord;
 import '../kernel/claude_code/claude_sdk_tools.dart';
@@ -28,6 +25,8 @@ import '../orchestrator/orchestrator_board.dart'
         formatOrchestratorShortModel,
         orchestratorRateLimitPattern,
         unattendedWorkerDisallowedTools;
+import '../platform/event_log.dart';
+import '../platform/memory_pressure.dart';
 import '../remote/project_host.dart';
 import '../remote/remote_location.dart';
 import '../remote/remote_services.dart' show remoteGitService;
@@ -158,6 +157,106 @@ abstract final class SessionTools {
   /// runtime to reclaim memory and MCP child processes (overridable in tests).
   @visibleForTesting
   static Duration backgroundIdleReleaseDelay = const Duration(seconds: 60);
+
+  /// Soft cap on live (non-idle, non-failed) background kernel runtimes
+  /// before spawning/waking another session triggers LRU eviction of the
+  /// oldest idle background runtimes.
+  @visibleForTesting
+  static int maxLiveBackgroundSessions = 12;
+
+  /// Releases the least-recently-used idle background runtimes when the live
+  /// background runtime count would exceed [maxLiveBackgroundSessions] or the
+  /// system reports memory/commit pressure via [MemoryPressure.read].
+  ///
+  /// Never evicts sessions that have an attached UI view (`hasView`), are
+  /// actively streaming, wait on user interaction, or have unheld queued turns.
+  static int evictIdleRuntimes(
+    Workspace workspace, {
+    AgentThread? exclude,
+    int reserveSlots = 1,
+  }) {
+    final pressure = MemoryPressure.read();
+    final underPressure = pressure?.isUnderPressure() ?? false;
+    final liveBackground = <AgentThread>[];
+    final idleCandidates = <AgentThread>[];
+    for (final thread in workspace.threads) {
+      if (identical(thread, exclude) ||
+          thread.archived ||
+          !thread.isOpen ||
+          thread.session.isDisposed) {
+        continue;
+      }
+      final session = thread.session;
+      if (session.hasView) continue;
+      final health = session.health.status;
+      if (health == KernelHealthStatus.idle ||
+          health == KernelHealthStatus.failed) {
+        continue;
+      }
+      liveBackground.add(thread);
+      final state = _stateOf(thread);
+      final busyOrBlocked =
+          health == KernelHealthStatus.starting ||
+          session.loadingHistory ||
+          session.isStreaming ||
+          session.pendingInteraction != null ||
+          session.queued.any((entry) => !entry.$2.held) ||
+          state == _State.running ||
+          state == _State.sent ||
+          state == _State.waiting;
+      if (!busyOrBlocked) {
+        idleCandidates.add(thread);
+      }
+    }
+    final targetCap = underPressure
+        ? math.max(1, maxLiveBackgroundSessions ~/ 2)
+        : maxLiveBackgroundSessions;
+    final excess = liveBackground.length + reserveSlots - targetCap;
+    if (excess <= 0 && !underPressure) return 0;
+    final toEvictCount = underPressure
+        ? idleCandidates.length
+        : math.min(excess, idleCandidates.length);
+    if (toEvictCount <= 0) return 0;
+    final reports = _reports;
+    idleCandidates.sort((a, b) {
+      final ta = reports?.lastActiveAtOf(a) ?? _epoch;
+      final tb = reports?.lastActiveAtOf(b) ?? _epoch;
+      return ta.compareTo(tb);
+    });
+    var evicted = 0;
+    var skipped = 0;
+    for (var i = 0; i < toEvictCount; i++) {
+      final target = idleCandidates[i];
+      final targetSession = target.session;
+      final targetHealth = targetSession.health.status;
+      if (targetSession.isDisposed ||
+          targetSession.hasView ||
+          targetSession.isStreaming ||
+          targetSession.loadingHistory ||
+          targetSession.pendingInteraction != null ||
+          targetHealth == KernelHealthStatus.idle ||
+          targetHealth == KernelHealthStatus.failed ||
+          targetHealth == KernelHealthStatus.starting) {
+        skipped++;
+        continue;
+      }
+      targetSession.release();
+      evicted++;
+    }
+    if (evicted > 0 || skipped > 0) {
+      EventLog.current?.record(
+        underPressure ? 'mem' : 'session',
+        underPressure
+            ? 'pressure_evict evicted=$evicted skipped=$skipped '
+                  'live=${liveBackground.length} cap=$targetCap $pressure'
+            : 'lru_evict evicted=$evicted skipped=$skipped '
+                  'live=${liveBackground.length} cap=$targetCap',
+      );
+    }
+    return evicted;
+  }
+
+  static final DateTime _epoch = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// Worktrees created via `session_new`, by thread, for `session_merge`.
   static final Map<AgentThread, ({String path, String branch})> _worktrees =
@@ -1055,10 +1154,10 @@ abstract final class SessionTools {
     /// The project [name] names (its name or folder); the asking agent's
     /// own for none, a project's agent's.
     Project projectNamed(Object? name, ClaudeSdkCall call) {
-      final listed = [
+      final listed = _dedupeProjects([
         for (final project in workspace.sidebarProjects)
           if (!workspace.isAppFolder(project.path)) project,
-      ];
+      ]);
       String theirs() =>
           'Theirs: ${listed.map((project) => '${project.name} (${project.path})').join(', ')}';
       if (name is! String || name.trim().isEmpty) {
@@ -1071,9 +1170,17 @@ abstract final class SessionTools {
         return own;
       }
       final named = name.trim();
-      return listed.where((project) => project.path == named).firstOrNull ??
-          listed.where((project) => project.name == named).firstOrNull ??
-          (throw ArgumentError('No project "$named". ${theirs()}'));
+      final resolved = _matchProject(listed, named, callerCwd: call.cwd);
+      if (resolved.match case final project?) return project;
+      if (resolved.ambiguous.isNotEmpty) {
+        final matches = resolved.ambiguous
+            .map((project) => '${project.name} (${project.path})')
+            .join(', ');
+        throw ArgumentError(
+          'Ambiguous project "$named" matches: $matches. ${theirs()}',
+        );
+      }
+      throw ArgumentError('No project "$named". ${theirs()}');
     }
 
     String titled(Map<String, Object?> input, String? _) =>
@@ -1152,17 +1259,47 @@ abstract final class SessionTools {
           final bridge = orchestratorBridge;
           final inOrchestration =
               bridge != null && bridge.isOrchestratorMember(call.sessionId);
-          final project = input['project'] as String?;
+          final project = (input['project'] as String?)?.trim();
           final status = input['status'] as String? ?? 'all';
           final query = (input['query'] as String?)?.toLowerCase();
           final yours = mine(call);
           final onlyMine = input['mine'] == true;
           final limit = ((input['limit'] as num?)?.toInt() ?? 20).clamp(1, 100);
+          final listedChats = chats(call, includeExternal: includeExternal);
+          Project? matchedProject;
+          if (project != null && project.isNotEmpty) {
+            final candidates = _dedupeProjects([
+              for (final p in workspace.sidebarProjects)
+                if (!workspace.isAppFolder(p.path)) p,
+              for (final thread in listedChats) thread.project,
+            ]);
+            final resolved = _matchProject(
+              candidates,
+              project,
+              callerCwd: call.cwd,
+            );
+            if (resolved.ambiguous.isNotEmpty) {
+              final matches = resolved.ambiguous
+                  .map((p) => '${p.name} (${p.path})')
+                  .join(', ');
+              final theirs = candidates
+                  .map((p) => '${p.name} (${p.path})')
+                  .join(', ');
+              throw ArgumentError(
+                'Ambiguous project "$project" matches: $matches. '
+                'Theirs: $theirs',
+              );
+            }
+            matchedProject = resolved.match;
+            if (matchedProject == null) return 'None.';
+          }
           final lines = [
-            for (final thread in chats(call, includeExternal: includeExternal))
-              if ((project == null ||
-                      thread.project.name == project ||
-                      thread.project.path == project) &&
+            for (final thread in listedChats)
+              if ((matchedProject == null ||
+                      _sameNormalizedLocation(
+                        thread.project.path,
+                        matchedProject.path,
+                      )) &&
                   (status == 'all' || BotTools.statusOf(thread) == status) &&
                   (query == null ||
                       thread.title.toLowerCase().contains(query)) &&
@@ -1386,7 +1523,7 @@ abstract final class SessionTools {
                   (plan.worktreeBranch == null ||
                       plan.worktreeBranch!.trim().isEmpty)) {
                 tempPlainReservation = _fileLocks.reserve(
-                  rootPath: project.root,
+                  rootPath: project.path,
                   filesOwned: plan.filesOwned,
                   ownerLabel: plan.assignedName,
                 );
@@ -1416,7 +1553,7 @@ abstract final class SessionTools {
                   }
                 }
                 final effectiveRoot =
-                    worktree?.path ?? forkedRecord?.cwd ?? project.root;
+                    worktree?.path ?? forkedRecord?.cwd ?? project.path;
                 if (plan.filesOwned.isNotEmpty) {
                   if (tempPlainReservation != null &&
                       SessionFileLocks.normalizeRoot(effectiveRoot) !=
@@ -1432,6 +1569,11 @@ abstract final class SessionTools {
                 }
                 AgentThread? createdThread;
                 try {
+                  evictIdleRuntimes(
+                    workspace,
+                    exclude: caller,
+                    reserveSlots: 1,
+                  );
                   final thread = workspace.startAgent(
                     project,
                     kernel:
@@ -1475,9 +1617,9 @@ abstract final class SessionTools {
                   final handAsGoal = _isGoalCommand(text);
                   final worktreeNote = switch (worktree) {
                     (:final path, :final branch) =>
-                      'Work in $path (branch $branch, a worktree made for this '
-                          'task): read and edit the files and run the commands '
-                          'there.',
+                      'Work in ${RemoteLocation.pathOf(path)} (branch $branch, '
+                          'a worktree made for this task): read and edit the '
+                          'files and run the commands there.',
                     null => null,
                   };
                   _hand(
@@ -1497,7 +1639,8 @@ abstract final class SessionTools {
                           null => '',
                         }}.',
                     if (worktree case (:final path, :final branch))
-                      'It works in $path, on the new branch $branch.',
+                      'It works in ${RemoteLocation.pathOf(path)}, on the new '
+                          'branch $branch.',
                     if (forkedRecord != null)
                       'Forked context from caller conversation.',
                     if (handAsGoal)
@@ -1613,7 +1756,7 @@ abstract final class SessionTools {
 
           SessionFileLockReservation? reservation;
           if (filesOwned.isNotEmpty && requestedWorktree == null) {
-            final preCheckRoot = project.root;
+            final preCheckRoot = project.path;
             final orchConflict = bridge?.validateOwnershipClaim(
               cwd: preCheckRoot,
               filesOwned: filesOwned,
@@ -1661,7 +1804,7 @@ abstract final class SessionTools {
                 }
               }
               final effectiveRoot =
-                  worktree?.path ?? forkedRecord?.cwd ?? project.root;
+                  worktree?.path ?? forkedRecord?.cwd ?? project.path;
               if (filesOwned.isNotEmpty &&
                   reservation != null &&
                   SessionFileLocks.normalizeRoot(effectiveRoot) !=
@@ -1685,6 +1828,7 @@ abstract final class SessionTools {
               }
               AgentThread? createdThread;
               try {
+                evictIdleRuntimes(workspace, exclude: caller, reserveSlots: 1);
                 final thread =
                     targetKernel != null ||
                         worktree != null ||
@@ -1757,9 +1901,9 @@ abstract final class SessionTools {
                 final handAsGoal = _isGoalCommand(text);
                 final worktreeNote = switch (worktree) {
                   (:final path, :final branch) =>
-                    'Work in $path (branch $branch, a worktree made for this '
-                        'task): read and edit the files and run the commands '
-                        'there.',
+                    'Work in ${RemoteLocation.pathOf(path)} (branch $branch, '
+                        'a worktree made for this task): read and edit the '
+                        'files and run the commands there.',
                   null => null,
                 };
                 if (lockCommitted) {
@@ -1784,7 +1928,8 @@ abstract final class SessionTools {
                         null => '',
                       }}.',
                   if (worktree case (:final path, :final branch))
-                    'It works in $path, on the new branch $branch.',
+                    'It works in ${RemoteLocation.pathOf(path)}, on the new '
+                        'branch $branch.',
                   if (forkedRecord != null)
                     'Forked context from caller conversation.',
                   if (handAsGoal)
@@ -2429,6 +2574,13 @@ abstract final class SessionTools {
             ...pending.keys,
           };
           final at = agentWorkPathOf(session);
+          final bareAt = at == null ? null : RemoteLocation.pathOf(at);
+          final rootPath = thread.project.root;
+          final projectPaths = RemoteLocation.pathsOf(thread.project.path);
+          final inProjectRoot =
+              bareAt != null &&
+              (projectPaths.equals(bareAt, rootPath) ||
+                  projectPaths.isWithin(rootPath, bareAt));
           return [
             if (edited.isEmpty)
               'It edited no files.'
@@ -2440,8 +2592,7 @@ abstract final class SessionTools {
                   null => path,
                 },
             ],
-            if (at != null && !at.startsWith(thread.project.root))
-              'It last worked at $at.',
+            if (bareAt != null && !inProjectRoot) 'It last worked at $bareAt.',
           ].join('\n');
         },
         required: ['session'],
@@ -2510,7 +2661,11 @@ abstract final class SessionTools {
                     : thread.record?.cwd) ??
                 agentWorkPathOf(await _opened(thread));
             if (candidatePath != null && candidatePath.isNotEmpty) {
-              final wt = ideWorktreeOf(candidatePath, worktrees, host.paths);
+              final wt = ideWorktreeOf(
+                RemoteLocation.pathOf(candidatePath),
+                worktrees,
+                host.paths,
+              );
               if (wt != null && !wt.main) {
                 worktreePath ??= wt.path;
                 branch = wt.branch;
@@ -2524,18 +2679,22 @@ abstract final class SessionTools {
             );
           }
           final trimmedBranch = branch.trim();
+          final bareWorktreePath =
+              (worktreePath != null && worktreePath.isNotEmpty)
+              ? RemoteLocation.pathOf(worktreePath)
+              : null;
           var worktreeClean = true;
-          if (worktreePath != null && worktreePath.isNotEmpty) {
+          if (bareWorktreePath != null && bareWorktreePath.isNotEmpty) {
             final wtGit = switch (host) {
-              final SshHost h => remoteGitService(h, worktreePath),
-              _ => IdeGitService(worktreePath),
+              final SshHost h => remoteGitService(h, bareWorktreePath),
+              _ => IdeGitService(bareWorktreePath),
             };
             final status = await wtGit.status();
             if (status != null && status.resources.isNotEmpty) {
               worktreeClean = false;
               if (!force) {
                 throw StateError(
-                  'Worktree $worktreePath (branch $trimmedBranch) has '
+                  'Worktree $bareWorktreePath (branch $trimmedBranch) has '
                   '${status.resources.length} uncommitted change(s). Commit '
                   'them before merging, or pass force: true to merge '
                   'committed history only.',
@@ -2545,25 +2704,17 @@ abstract final class SessionTools {
           }
           await git.merge(trimmedBranch);
           var removedWorktree = false;
-          if (worktreePath != null &&
-              worktreePath.isNotEmpty &&
-              worktreeClean &&
-              host is! SshHost) {
+          if (bareWorktreePath != null &&
+              bareWorktreePath.isNotEmpty &&
+              worktreeClean) {
             try {
-              final removed = await git_platform.runGit([
-                'worktree',
-                'remove',
-                '--',
-                worktreePath,
-              ], workingDirectory: project.root);
-              if (removed.exitCode == 0) {
-                removedWorktree = true;
-                _worktrees.remove(thread);
-                try {
-                  await git.deleteBranch(trimmedBranch);
-                } on Object {
-                  // Best-effort branch cleanup after successful merge.
-                }
+              await git.removeWorktree(bareWorktreePath);
+              removedWorktree = true;
+              _worktrees.remove(thread);
+              try {
+                await git.deleteBranch(trimmedBranch);
+              } on Object {
+                // Best-effort branch cleanup after successful merge.
               }
             } on Object {
               // Keep the successful merge even if worktree removal fails.
@@ -2578,7 +2729,7 @@ abstract final class SessionTools {
           }
           return [
             'Merged $label (branch $trimmedBranch) into ${project.name}.',
-            if (removedWorktree) 'Removed worktree $worktreePath.',
+            if (removedWorktree) 'Removed worktree $bareWorktreePath.',
           ].join(' ');
         },
         required: ['session'],
@@ -3107,6 +3258,123 @@ abstract final class SessionTools {
     session.selectModelAndEffort(modelId: model, effortId: effort);
   }
 
+  static List<Project> _dedupeProjects(Iterable<Project> projects) {
+    final result = <Project>[];
+    for (final project in projects) {
+      if (!result.any(
+        (existing) => _sameNormalizedLocation(existing.path, project.path),
+      )) {
+        result.add(project);
+      }
+    }
+    return result;
+  }
+
+  static bool _sameNormalizedLocation(String a, String b) {
+    if (a == b) return true;
+    final hostA = RemoteLocation.hostOf(a);
+    final hostB = RemoteLocation.hostOf(b);
+    if (hostA != hostB) return false;
+    final paths = RemoteLocation.pathsOf(a);
+    return paths.equals(RemoteLocation.pathOf(a), RemoteLocation.pathOf(b));
+  }
+
+  static bool _sameProjectRoot(Project project, String rawPath) {
+    if (RemoteLocation.isRemote(rawPath)) return false;
+    final paths = RemoteLocation.pathsOf(project.path);
+    return paths.equals(project.root, rawPath);
+  }
+
+  /// Resolves [rawName] against [candidates]:
+  /// - When [rawName] is a remote location (`ssh://`/`peer://`), matches
+  ///   normalized `project.path`.
+  /// - When [callerCwd] is remote and [rawName] is bare, prioritizes
+  ///   same-host `project.root`, then exact `project.name`, then unique
+  ///   `project.root` across all candidates (never silently falling back to a
+  ///   local project when multiple hosts/roots match).
+  /// - When [callerCwd] is local (or absent), matches normalized
+  ///   `project.path`, then exact `project.name`, then unique bare
+  ///   `project.root` across [candidates].
+  static ({Project? match, List<Project> ambiguous}) _matchProject(
+    List<Project> candidates,
+    String rawName, {
+    String? callerCwd,
+  }) {
+    final named = rawName.trim();
+    if (named.isEmpty) return (match: null, ambiguous: const []);
+
+    if (RemoteLocation.isRemote(named)) {
+      final byPath = [
+        for (final project in candidates)
+          if (_sameNormalizedLocation(project.path, named)) project,
+      ];
+      if (byPath.length == 1) {
+        return (match: byPath.single, ambiguous: const []);
+      }
+      if (byPath.length > 1) return (match: null, ambiguous: byPath);
+      return (match: null, ambiguous: const []);
+    }
+
+    final callerHost = callerCwd != null
+        ? RemoteLocation.hostOf(callerCwd)
+        : null;
+    if (callerHost != null && callerHost.isNotEmpty) {
+      final sameHost = [
+        for (final project in candidates)
+          if (RemoteLocation.hostOf(project.path) == callerHost &&
+              _sameProjectRoot(project, named))
+            project,
+      ];
+      if (sameHost.length == 1) {
+        return (match: sameHost.single, ambiguous: const []);
+      }
+      if (sameHost.length > 1) return (match: null, ambiguous: sameHost);
+
+      final byName = [
+        for (final project in candidates)
+          if (project.name == named) project,
+      ];
+      if (byName.length == 1) {
+        return (match: byName.single, ambiguous: const []);
+      }
+      if (byName.length > 1) return (match: null, ambiguous: byName);
+
+      final byRoot = [
+        for (final project in candidates)
+          if (_sameProjectRoot(project, named)) project,
+      ];
+      if (byRoot.length == 1) {
+        return (match: byRoot.single, ambiguous: const []);
+      }
+      if (byRoot.length > 1) return (match: null, ambiguous: byRoot);
+
+      return (match: null, ambiguous: const []);
+    }
+
+    final byPath = [
+      for (final project in candidates)
+        if (_sameNormalizedLocation(project.path, named)) project,
+    ];
+    if (byPath.length == 1) return (match: byPath.single, ambiguous: const []);
+    if (byPath.length > 1) return (match: null, ambiguous: byPath);
+
+    final byName = [
+      for (final project in candidates)
+        if (project.name == named) project,
+    ];
+    if (byName.length == 1) return (match: byName.single, ambiguous: const []);
+    if (byName.length > 1) return (match: null, ambiguous: byName);
+
+    final byRoot = [
+      for (final project in candidates)
+        if (_sameProjectRoot(project, named)) project,
+    ];
+    if (byRoot.length == 1) return (match: byRoot.single, ambiguous: const []);
+    if (byRoot.length > 1) return (match: null, ambiguous: byRoot);
+
+    return (match: null, ambiguous: const []);
+  }
+
   /// A worktree of [project]'s repository on a new [branch], beside its
   /// folder, as the branch bar's New Worktree… makes them.
   static Future<({String path, String branch})> _newWorktree(
@@ -3138,7 +3406,10 @@ abstract final class SessionTools {
       paths: host.paths,
     );
     await git.addWorktree(path, newBranch: name);
-    return (path: path, branch: name);
+    final location = host is SshHost
+        ? RemoteLocation.of(host.host, path)
+        : path;
+    return (path: location, branch: name);
   }
 
   /// [thread]'s conversation, its history read.
@@ -3419,6 +3690,22 @@ class _Reports {
   /// should release their idle kernel runtime once out of view.
   final Set<AgentThread> _backgroundOwned = Set.identity();
   final Map<AgentThread, Timer> _idleReleaseTimers = Map.identity();
+  final Map<AgentThread, DateTime> _lastActiveAt = Map.identity();
+  final Map<AgentThread, _State> _observedState = Map.identity();
+
+  DateTime? lastActiveAtOf(AgentThread thread) => _lastActiveAt[thread];
+
+  void _touchActivity(AgentThread thread, _State now) {
+    final prev = _observedState[thread];
+    _observedState[thread] = now;
+    if (now == _State.running ||
+        now == _State.sent ||
+        now == _State.waiting ||
+        prev != now ||
+        !_lastActiveAt.containsKey(thread)) {
+      _lastActiveAt[thread] = DateTime.now();
+    }
+  }
 
   /// Last observed state for plain-mode `files_owned` locked threads so locks
   /// release on `done`/`failed` transitions (without dropping prematurely
@@ -3498,11 +3785,17 @@ class _Reports {
       return;
     }
     final session = thread.session;
+    final health = session.health.status;
     final state = SessionTools._stateOf(thread);
     final busyOrViewed =
         state == _State.running ||
         state == _State.sent ||
         state == _State.waiting ||
+        health == KernelHealthStatus.idle ||
+        health == KernelHealthStatus.failed ||
+        health == KernelHealthStatus.starting ||
+        session.loadingHistory ||
+        session.isStreaming ||
         session.pendingInteraction != null ||
         session.hasView;
     if (busyOrViewed) {
@@ -3524,10 +3817,15 @@ class _Reports {
           return;
         }
         final currentSession = thread.session;
+        final currentHealth = currentSession.health.status;
         final currentState = SessionTools._stateOf(thread);
         if (currentSession.hasView ||
             currentSession.isStreaming ||
+            currentSession.loadingHistory ||
             currentSession.pendingInteraction != null ||
+            currentHealth == KernelHealthStatus.idle ||
+            currentHealth == KernelHealthStatus.failed ||
+            currentHealth == KernelHealthStatus.starting ||
             currentState == _State.running ||
             currentState == _State.sent ||
             currentState == _State.waiting) {
@@ -3571,6 +3869,8 @@ class _Reports {
     suppressReports(thread);
     _cancelBackgroundRelease(thread);
     _backgroundOwned.remove(thread);
+    _lastActiveAt.remove(thread);
+    _observedState.remove(thread);
     _lockWas.remove(thread);
     SessionTools._fileLocks.release(thread);
     SessionTools._pausedHeldIds.remove(thread);
@@ -3613,6 +3913,14 @@ class _Reports {
         if (entry.value.isEmpty) mine.remove(entry.key);
       }
     }
+    final liveThreads = workspace.threads.toSet();
+    for (final thread in liveThreads) {
+      if (thread.isOpen && !thread.session.isDisposed) {
+        _touchActivity(thread, SessionTools._stateOf(thread));
+      }
+    }
+    _lastActiveAt.removeWhere((thread, _) => !liveThreads.contains(thread));
+    _observedState.removeWhere((thread, _) => !liveThreads.contains(thread));
     if (_told.isNotEmpty) _look();
     if (!SessionTools._fileLocks.isEmpty ||
         _lockWas.isNotEmpty ||
@@ -3620,7 +3928,6 @@ class _Reports {
       _syncLocksAndPaused();
     }
     if (_backgroundOwned.isNotEmpty) {
-      final liveThreads = workspace.threads.toSet();
       for (final thread in List.of(_backgroundOwned)) {
         _syncBackgroundIdleRelease(thread, liveThreads);
       }
@@ -3786,6 +4093,8 @@ class _Reports {
     }
     _idleReleaseTimers.clear();
     _backgroundOwned.clear();
+    _lastActiveAt.clear();
+    _observedState.clear();
     _lockWas.clear();
     workspace.removeListener(_changed);
   }

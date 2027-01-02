@@ -252,6 +252,52 @@ void main() {
         expect(res.changedEtags, {'models': 'm-v2'});
       },
     );
+
+    test('CatalogBoardSummary serializes optional sessionId with legacy compatibility', () {
+      const legacyBoard = CatalogBoardSummary(
+        boardKey: 'bd-legacy',
+        title: 'Legacy',
+        headSeq: 2,
+        updatedAtMs: 100,
+        active: false,
+      );
+      final legacyJson = legacyBoard.toJson();
+      expect(legacyJson.containsKey('sessionId'), isFalse);
+
+      final decodedLegacy = CatalogBoardSummary.fromJson({
+        'boardKey': 'bd-legacy',
+        'title': 'Legacy',
+      });
+      expect(decodedLegacy.sessionId, '');
+      expect(decodedLegacy.active, isTrue);
+
+      const modernBoard = CatalogBoardSummary(
+        boardKey: 'bd-modern',
+        sessionId: 'sess-coord-1',
+        title: 'Modern',
+        headSeq: 5,
+        updatedAtMs: 250,
+        active: true,
+      );
+      final modernJson = modernBoard.toJson();
+      expect(modernJson['sessionId'], 'sess-coord-1');
+
+      final decodedModern = CatalogBoardSummary.fromJson(modernJson);
+      expect(decodedModern.boardKey, 'bd-modern');
+      expect(decodedModern.sessionId, 'sess-coord-1');
+      expect(decodedModern.title, 'Modern');
+      expect(decodedModern.headSeq, 5);
+      expect(decodedModern.updatedAtMs, 250);
+      expect(decodedModern.active, isTrue);
+
+      final log = CatalogSyncLog(nowMs: () => 500);
+      log.upsertBoard(modernBoard);
+      final restored = CatalogSyncLog.fromSnapshot(
+        jsonDecode(jsonEncode(log.exportSnapshot())) as Map<String, Object?>,
+        nowMs: () => 600,
+      );
+      expect(restored.boards['bd-modern']?.sessionId, 'sess-coord-1');
+    });
   });
 
   group('SessionSyncEngine & AdaptiveDeltaCoalescer', () {
@@ -799,6 +845,54 @@ void main() {
             isTrue,
           );
         }
+      },
+    );
+
+    test(
+      'appendAndPublishBoardEvent preserves existing sessionId in catalog',
+      () {
+        final hub = SyncHub(nowMs: () => 3000);
+        hub.catalog.upsertBoard(
+          const CatalogBoardSummary(
+            boardKey: 'bd-sid',
+            sessionId: 'sess-coord-9',
+            title: 'Initial',
+            headSeq: 1,
+            updatedAtMs: 2900,
+          ),
+        );
+
+        hub.appendAndPublishBoardEvent(
+          boardKey: 'bd-sid',
+          type: OrchestratorEventType.title,
+          payload: {'title': 'Renamed'},
+        );
+        expect(hub.catalog.boards['bd-sid']?.sessionId, 'sess-coord-9');
+        expect(hub.catalog.boards['bd-sid']?.title, 'Renamed');
+        expect(hub.catalog.boards['bd-sid']?.active, isTrue);
+
+        hub.appendAndPublishBoardEvent(
+          boardKey: 'bd-sid',
+          type: OrchestratorEventType.post,
+          payload: {'from': 'worker', 'text': 'hello'},
+        );
+        expect(hub.catalog.boards['bd-sid']?.sessionId, 'sess-coord-9');
+        expect(hub.catalog.boards['bd-sid']?.title, 'Renamed');
+
+        hub.appendAndPublishBoardEvent(
+          boardKey: 'bd-sid',
+          type: OrchestratorEventType.close,
+        );
+        expect(hub.catalog.boards['bd-sid']?.sessionId, 'sess-coord-9');
+        expect(hub.catalog.boards['bd-sid']?.active, isFalse);
+
+        // Unknown board without a prior catalog entry defaults to empty string.
+        hub.appendAndPublishBoardEvent(
+          boardKey: 'bd-new',
+          type: OrchestratorEventType.post,
+          payload: {'text': 'first'},
+        );
+        expect(hub.catalog.boards['bd-new']?.sessionId, '');
       },
     );
 

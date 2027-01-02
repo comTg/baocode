@@ -195,8 +195,9 @@ final class RemoteWorkspaceHostCallbacks {
   })
   askPermission;
 
-  /// Fires the host `PreToolUse` edit hook for [remotePath].
-  final Future<void> Function(String remotePath) beforeEdit;
+  /// Fires the host `PreToolUse` edit hook for [remotePath]. Returns a denial
+  /// reason when blocked, or `null` to proceed.
+  final Future<String?> Function(String remotePath) beforeEdit;
 
   /// Fires the host `PostToolUse` edit hook for [remotePath].
   final Future<void> Function(String remotePath) afterEdit;
@@ -275,7 +276,8 @@ final class RemoteWorkspaceConfig {
 /// - stamps every emitted and persisted `assistant` entry with
 ///   `'kernelId': pluginId` so `ClaudeTranslator.kernelIdOf` renders
 ///   `KernelSwitchItem` pills accurately on live switch and history replay.
-class PluginClaudeTransport implements ClaudeCodeTransport {
+class PluginClaudeTransport
+    implements ClaudeCodeTransport, ReportsPendingSessionId {
   PluginClaudeTransport._({
     required this.launch,
     required this.pluginId,
@@ -386,8 +388,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (store != null) {
       resolvedStore = store;
     } else if (isRemote) {
+      final resumed = launch.resume?.trim();
+      final explicit = launch.sessionId?.trim();
       resolvedStore = SessionStore(
-        sessionId: launch.resume ?? newUuid(),
+        sessionId: (resumed != null && resumed.isNotEmpty)
+            ? resumed
+            : (explicit != null && explicit.isNotEmpty ? explicit : newUuid()),
         cwd: launch.cwd,
       );
     } else {
@@ -444,17 +450,22 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }) async {
     final base = environment ?? await ClaudeEnvironment.of();
     final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
-    final id = launch.resume ?? newUuid();
+    final resumed = launch.resume?.trim();
+    final explicit = launch.sessionId?.trim();
+    final hasResume = resumed != null && resumed.isNotEmpty;
+    final id = hasResume
+        ? resumed
+        : (explicit != null && explicit.isNotEmpty ? explicit : newUuid());
     final paths = AgentPaths.from(merged);
     final file =
-        (launch.resume != null ? paths.findSession(id) : null) ??
+        (hasResume ? paths.findSession(id) : null) ??
         paths.sessionFile(launch.cwd, id);
     final store = SessionStore(
       sessionId: id,
       cwd: launch.cwd,
       file: launch.persist ? file : null,
     );
-    if (launch.resume == null || !File(file).existsSync()) {
+    if (!hasResume || !File(file).existsSync()) {
       return (store: store, pendingFile: null, sync: null);
     }
     final indexDir = ClaudeStorage.indexCacheDir;
@@ -742,6 +753,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   bool _closed = false;
 
   String get sessionId => _store.sessionId;
+
+  @override
+  String? get pendingSessionId {
+    final resumed = launch.resume?.trim();
+    return (resumed != null && resumed.isNotEmpty) ? null : _store.sessionId;
+  }
 
   @override
   Stream<Map<String, Object?>> get messages => _out.stream;
@@ -1816,9 +1833,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
-  Future<void> _notifyEditHook(String eventName, String filePath) async {
+  Future<String?> _notifyEditHook(String eventName, String filePath) async {
     final hooks = _hooks[eventName];
-    if (hooks is! List || hooks.isEmpty || _closed) return;
+    if (hooks is! List || hooks.isEmpty || _closed) return null;
     for (final raw in hooks) {
       if (raw is! Map) continue;
       final ids = raw['hookCallbackIds'];
@@ -1826,7 +1843,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       for (final callbackId in ids) {
         if (callbackId is! String || callbackId.isEmpty) continue;
         try {
-          await _requestHostControl('hook_callback', {
+          final reply = await _requestHostControl('hook_callback', {
             'callback_id': callbackId,
             'input': {
               'hook_event_name': eventName,
@@ -1834,11 +1851,22 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
               'tool_input': {'file_path': filePath},
             },
           }, const Duration(seconds: 5));
+          if (eventName == 'PreToolUse') {
+            final output = reply['hookSpecificOutput'];
+            if (output is Map && output['permissionDecision'] == 'deny') {
+              final rawReason = output['permissionDecisionReason'];
+              final reason = rawReason is String ? rawReason.trim() : '';
+              return reason.isNotEmpty
+                  ? reason
+                  : 'Blocked edit to "$filePath" by PreToolUse hook.';
+            }
+          }
         } on Object {
           // Never block plugin edits on hook errors.
         }
       }
     }
+    return null;
   }
 
   void _onPluginInfoChanged() {
@@ -6175,13 +6203,17 @@ class _PendingInteraction {
 class _EditWatchBridge implements EditWatch {
   const _EditWatchBridge(this._notify);
 
-  final Future<void> Function(String eventName, String path) _notify;
+  final Future<String?> Function(String eventName, String path) _notify;
 
   @override
-  Future<void> beforeEdit(String path) => _notify('PreToolUse', path);
+  Future<void> beforeEdit(String path) async {
+    await _notify('PreToolUse', path);
+  }
 
   @override
-  Future<void> afterEdit(String path) => _notify('PostToolUse', path);
+  Future<void> afterEdit(String path) async {
+    await _notify('PostToolUse', path);
+  }
 }
 
 /// Resolves only the latest plugin sync marker (`kernel-session` or legacy

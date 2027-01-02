@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:bao_remote/server.dart' show ServerClaude;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/panels/activity_strip.dart';
@@ -10,10 +11,14 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
-import 'package:baocode/kernel/kernel_types.dart' show KernelOption;
+import 'package:baocode/kernel/kernel_types.dart'
+    show KernelHealthStatus, KernelOption;
 import 'package:baocode/orchestrator/orchestrator_host.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/orchestrator_tools.dart';
+import 'package:baocode/platform/memory_pressure.dart';
+import 'package:baocode/remote/remote_location.dart';
+import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/workspace/orchestrator_session_bridge.dart';
 import 'package:baocode/workspace/session_links_host.dart';
@@ -22,6 +27,8 @@ import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+
+import '../remote/remote_harness.dart';
 
 void main() {
   final launches = <ClaudeLaunch>[];
@@ -2327,6 +2334,591 @@ void main() {
       expect(workspace.threads.contains(tempThread), isFalse);
     },
   );
+
+  test(
+    'evictIdleRuntimes enforces soft cap and Windows commit pressure via LRU '
+    'while sparing running, starting, waiting, and viewed sessions',
+    () async {
+      final prevCap = SessionTools.maxLiveBackgroundSessions;
+      final prevProbe = MemoryPressure.probeForTesting;
+      SessionTools.maxLiveBackgroundSessions = 2;
+      MemoryPressure.probeForTesting = () => const MemoryPressureSnapshot(
+        totalCommitBytes: 40 << 30,
+        availableCommitBytes: 20 << 30,
+        totalPhysicalBytes: 32 << 30,
+        availablePhysicalBytes: 16 << 30,
+        memoryLoadPercent: 50,
+      );
+      addTearDown(() {
+        SessionTools.maxLiveBackgroundSessions = prevCap;
+        MemoryPressure.probeForTesting = prevProbe;
+      });
+
+      final project = workspace.projectAt(app);
+      final oldestIdle = workspace.startAgent(project);
+      oldestIdle.session.send(const ComposerMessage(text: 'oldest'));
+      await settle(oldestIdle);
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+
+      final newerIdle = workspace.startAgent(project);
+      newerIdle.session.send(const ComposerMessage(text: 'newer'));
+      await settle(newerIdle);
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+
+      final viewedIdle = workspace.startAgent(project);
+      viewedIdle.session.send(const ComposerMessage(text: 'viewed'));
+      await settle(viewedIdle);
+      viewedIdle.session.attach();
+      addTearDown(viewedIdle.session.detach);
+
+      final running = workspace.startAgent(project);
+      running.session.send(const ComposerMessage(text: 'still running'));
+      for (var i = 0; i < 100 && !running.session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(running.session.isStreaming, isTrue);
+
+      final waiting = workspace.startAgent(project);
+      waiting.session.send(const ComposerMessage(text: 'ask (ask)'));
+      for (
+        var i = 0;
+        i < 100 && waiting.session.pendingInteraction == null;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(waiting.session.pendingInteraction, isNotNull);
+
+      final closedBefore = sessions.where((s) => s.closed).length;
+      // 4 live background sessions (oldest, newer, running, waiting) + 1
+      // reserve slot vs cap=2 -> evicts the 2 oldest idle ones only.
+      final evicted = SessionTools.evictIdleRuntimes(
+        workspace,
+        reserveSlots: 1,
+      );
+      expect(evicted, 2);
+      expect(sessions.where((s) => s.closed).length, closedBefore + 2);
+      expect(oldestIdle.session.health.status, KernelHealthStatus.idle);
+      expect(newerIdle.session.health.status, KernelHealthStatus.idle);
+      expect(viewedIdle.session.health.status, KernelHealthStatus.ready);
+      expect(running.session.isStreaming, isTrue);
+      expect(waiting.session.pendingInteraction, isNotNull);
+
+      // Now test commit pressure (>= 85% used) evicts even below soft cap.
+      SessionTools.maxLiveBackgroundSessions = 20;
+      final spare = workspace.startAgent(project);
+      spare.session.send(const ComposerMessage(text: 'spare'));
+      await settle(spare);
+      expect(spare.session.health.status, KernelHealthStatus.ready);
+
+      MemoryPressure.probeForTesting = () => const MemoryPressureSnapshot(
+        totalCommitBytes: 40 << 30,
+        availableCommitBytes: 1 << 30,
+        totalPhysicalBytes: 32 << 30,
+        availablePhysicalBytes: 2 << 30,
+        memoryLoadPercent: 95,
+      );
+      final pressureEvicted = SessionTools.evictIdleRuntimes(
+        workspace,
+        reserveSlots: 1,
+      );
+      expect(pressureEvicted, 1);
+      expect(spare.session.health.status, KernelHealthStatus.idle);
+      expect(viewedIdle.session.health.status, KernelHealthStatus.ready);
+      expect(running.session.isStreaming, isTrue);
+      expect(waiting.session.pendingInteraction, isNotNull);
+
+      await settle(running);
+      waiting.session.stop();
+    },
+  );
+
+  group('remote SSH projects', () {
+    Future<({String text, bool isError})> callAt(
+      String tool,
+      Map<String, Object?> arguments, {
+      String? from,
+      required String cwd,
+    }) async {
+      final answer = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 2,
+        'method': 'tools/call',
+        'params': {'name': tool, 'arguments': arguments},
+      }, ClaudeSdkCall(cwd: cwd, sessionId: from));
+      final result = answer['result'] as Map;
+      final text =
+          ((result['content'] as List).single as Map)['text'] as String;
+      return (text: text, isError: result['isError'] == true);
+    }
+
+    test('projectNamed and session_list normalize remote paths and reject ambiguity', () async {
+      const hostA = Project('app-a', 'ssh://host-a/workspace');
+      const hostB = Project('app-b', 'ssh://host-b/workspace');
+      const hostUnique = Project('unique', 'ssh://host-c/srv/unique');
+      final workspace = Workspace(
+        kernels: [kernel],
+        projects: [hostA, hostB, hostUnique],
+      );
+      addTearDown(workspace.dispose);
+      SessionTools.register(workspace);
+
+      final chatA = workspace.startAgent(hostA);
+      final chatB = workspace.startAgent(hostB);
+      final chatUnique = workspace.startAgent(hostUnique);
+      workspace.rename(chatA, 'on A');
+      workspace.rename(chatB, 'on B');
+      workspace.rename(chatUnique, 'on C');
+      await settle(chatA);
+      await settle(chatB);
+      await settle(chatUnique);
+
+      // Trailing-slash normalization matches project.path directly.
+      final listBySlash = await callAt('session_list', {
+        'project': 'ssh://host-a/workspace/',
+      }, cwd: hostA.path);
+      expect(listBySlash.isError, isFalse);
+      expect(listBySlash.text, contains('on A'));
+      expect(listBySlash.text, isNot(contains('on B')));
+
+      // Remote caller passing bare path matches same-host project.
+      final listSameHost = await callAt('session_list', {
+        'project': '/workspace',
+      }, cwd: 'ssh://host-b/workspace');
+      expect(listSameHost.isError, isFalse);
+      expect(listSameHost.text, contains('on B'));
+      expect(listSameHost.text, isNot(contains('on A')));
+
+      // Unique bare path across hosts resolves cleanly for any caller.
+      final listUnique = await callAt('session_list', {
+        'project': '/srv/unique/',
+      }, cwd: 'ssh://host-a/workspace');
+      expect(listUnique.isError, isFalse);
+      expect(listUnique.text, contains('on C'));
+
+      // Ambiguous bare path when caller is NOT on either host errors explicitly.
+      final listAmbig = await callAt('session_list', {
+        'project': '/workspace',
+      }, cwd: '/local/caller');
+      expect(listAmbig.isError, isTrue);
+      expect(
+        listAmbig.text,
+        allOf(
+          contains('Ambiguous project "/workspace"'),
+          contains('ssh://host-a/workspace'),
+          contains('ssh://host-b/workspace'),
+        ),
+      );
+
+      // session_new / projectNamed shares the same ambiguity rejection.
+      final newAmbig = await callAt('session_new', {
+        'project': '/workspace',
+        'text': 'hello',
+      }, cwd: '/local/caller');
+      expect(newAmbig.isError, isTrue);
+      expect(
+        newAmbig.text,
+        allOf(
+          contains('Ambiguous project "/workspace"'),
+          contains('ssh://host-a/workspace'),
+          contains('ssh://host-b/workspace'),
+        ),
+      );
+
+      // session_new with same-host bare path picks host-a (never host-b).
+      launches.clear();
+      final newSameHost = await callAt('session_new', {
+        'project': '/workspace',
+        'text': 'do A work',
+      }, cwd: 'ssh://host-a/workspace');
+      expect(newSameHost.isError, isFalse, reason: newSameHost.text);
+      await settle(workspace.threads.last);
+      expect(launches.last.cwd, 'ssh://host-a/workspace');
+    });
+
+    test('remote caller bare path is not hijacked by local project and unconnected Windows paths work', () async {
+      const localWs = Project('local-ws', '/workspace');
+      const remoteWs = Project('remote-ws', 'ssh://devbox/workspace');
+      const remoteWsSlash = Project('remote-ws', 'ssh://devbox/workspace/');
+      const winProj = Project('win-app', 'ssh://winbox/C:/Users/me/repo');
+      final workspace = Workspace(
+        kernels: [kernel],
+        projects: [localWs, remoteWs, remoteWsSlash, winProj],
+      );
+      addTearDown(workspace.dispose);
+      SessionTools.register(workspace);
+
+      final localChat = workspace.startAgent(localWs);
+      final remoteChat = workspace.startAgent(remoteWs);
+      final remoteSlashChat = workspace.startAgent(remoteWsSlash);
+      final winChat = workspace.startAgent(winProj);
+      workspace.rename(localChat, 'local ws chat');
+      workspace.rename(remoteChat, 'remote ws chat');
+      workspace.rename(remoteSlashChat, 'remote slash chat');
+      workspace.rename(winChat, 'win repo chat');
+      winChat.session.send(const ComposerMessage(text: 'init win'));
+      await settle(localChat);
+      await settle(remoteChat);
+      await settle(remoteSlashChat);
+      await settle(winChat);
+
+      // Remote caller passing /workspace matches remoteWs (never hijacked by localWs),
+      // and session_list deduplicates remoteWs + remoteWsSlash without false ambiguity.
+      final listRemote = await callAt('session_list', {
+        'project': '/workspace',
+      }, cwd: 'ssh://devbox/workspace');
+      expect(listRemote.isError, isFalse, reason: listRemote.text);
+      expect(listRemote.text, contains('remote ws chat'));
+      expect(listRemote.text, contains('remote slash chat'));
+      expect(listRemote.text, isNot(contains('local ws chat')));
+
+      // Another remote host passing /workspace gets ambiguity (never falls back to localWs).
+      final listOtherRemote = await callAt('session_list', {
+        'project': '/workspace',
+      }, cwd: 'ssh://other/repo');
+      expect(listOtherRemote.isError, isTrue);
+      expect(
+        listOtherRemote.text,
+        allOf(
+          contains('Ambiguous project "/workspace"'),
+          contains('/workspace'),
+          contains('ssh://devbox/workspace'),
+        ),
+      );
+
+      // Local caller passing /workspace still picks localWs directly.
+      final listLocal = await callAt('session_list', {
+        'project': '/workspace',
+      }, cwd: '/local/caller');
+      expect(listLocal.isError, isFalse, reason: listLocal.text);
+      expect(listLocal.text, contains('local ws chat'));
+      expect(listLocal.text, isNot(contains('remote ws chat')));
+
+      // Remote caller spawning with bare /workspace picks remoteWs.
+      final beforeRemote = launches.length;
+      final spawnRemote = await callAt('session_new', {
+        'project': '/workspace',
+        'text': 'work on devbox',
+      }, cwd: 'ssh://devbox/workspace');
+      expect(spawnRemote.isError, isFalse, reason: spawnRemote.text);
+      final remoteWorker = workspace.threads.firstWhere(
+        (t) =>
+            t.project == remoteWs &&
+            !identical(t, remoteChat) &&
+            !identical(t, remoteSlashChat),
+      );
+      await settle(remoteWorker);
+      expect(launches.length, greaterThan(beforeRemote));
+      expect(launches.last.cwd, 'ssh://devbox/workspace');
+
+      // Unconnected Windows remote project matches case-insensitive backslash path
+      // in both session_list and session_new, without lazy SshHosts errors.
+      final listWin = await callAt('session_list', {
+        'project': r'c:\Users\me\repo\',
+      }, cwd: '/local/caller');
+      expect(listWin.isError, isFalse, reason: listWin.text);
+      expect(listWin.text, contains('win repo chat'));
+
+      final beforeWin = launches.length;
+      final spawnWin = await callAt('session_new', {
+        'project': r'c:\Users\me\repo\',
+        'text': 'work on winbox',
+      }, cwd: 'ssh://winbox/C:/Users/me/repo');
+      expect(spawnWin.isError, isFalse, reason: spawnWin.text);
+      final winWorker = workspace.threads.firstWhere(
+        (t) => t.project == winProj && !identical(t, winChat),
+      );
+      await settle(winWorker);
+      expect(launches.length, greaterThan(beforeWin));
+      expect(launches.last.cwd, 'ssh://winbox/C:/Users/me/repo');
+
+      // session_changes treats case/slash-variant path inside Windows remote root as in-root.
+      sessions.last._emit({
+        'type': 'assistant',
+        'message': {
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 't-edit-win',
+              'name': 'Edit',
+              'input': {
+                'file_path': r'c:\Users\me\repo\lib\a.dart',
+                'old_string': 'a',
+                'new_string': 'b',
+              },
+            },
+          ],
+        },
+      });
+      await pumpEventQueue();
+      final winChanges = await callAt(
+        'session_changes',
+        {'session': SessionTools.idOf(winWorker)},
+        from: winChat.id,
+        cwd: winProj.path,
+      );
+      expect(winChanges.isError, isFalse, reason: winChanges.text);
+      expect(winChanges.text, isNot(contains('It last worked at')));
+    });
+
+    test('remote _newWorktree keeps ssh:// prefix, displays bare path, and session_merge removes worktree and branch', () async {
+      final hasGit = () {
+        try {
+          return Process.runSync('git', ['--version']).exitCode == 0;
+        } on ProcessException {
+          return false;
+        }
+      }();
+      if (!hasGit) return;
+
+      final temp = Directory.systemTemp.createTempSync('baocode-remote-wt-');
+      final dataDir = Directory.systemTemp.createTempSync('baocode-remote-d-');
+      final prevHosts = SshHosts.instance;
+      final connector = MemoryConnector(dataDir.path);
+      SshHosts.instance = SshHosts(connect: connector.call);
+      addTearDown(() async {
+        for (final link in connector.links) {
+          await link.server.shutdown();
+        }
+        SshHosts.instance = prevHosts;
+        if (temp.existsSync()) temp.deleteSync(recursive: true);
+        if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
+      });
+
+      final repoDir = p.join(temp.resolveSymbolicLinksSync(), 'repo');
+      Directory(repoDir).createSync(recursive: true);
+      Future<void> runGit(List<String> args, {String? cwd}) async {
+        final r = await Process.run(
+          'git',
+          args,
+          workingDirectory: cwd ?? repoDir,
+        );
+        expect(r.exitCode, 0, reason: '${r.stderr}');
+      }
+
+      await runGit(['init', '-q']);
+      await runGit(['symbolic-ref', 'HEAD', 'refs/heads/main']);
+      await runGit(['config', 'user.name', 'Ada']);
+      await runGit(['config', 'user.email', 'ada@example.com']);
+      await runGit(['config', 'commit.gpgsign', 'false']);
+      File(p.join(repoDir, 'a.txt')).writeAsStringSync('base\n');
+      await runGit(['add', '-A']);
+      await runGit(['commit', '-q', '-m', 'init']);
+
+      final sshPath = RemoteLocation.of('devbox', repoDir);
+      final project = Project('repo', sshPath);
+      final workspace = Workspace(kernels: [kernel], projects: [project]);
+      addTearDown(workspace.dispose);
+      SessionTools.register(workspace);
+      final caller = workspace.startAgent(project);
+      await settle(caller);
+
+      launches.clear();
+      written.clear();
+      final reply = await callAt(
+        'session_new',
+        {
+          'project': sshPath,
+          'text': 'implement remote feature',
+          'worktree': 'feat/remote-wt',
+        },
+        from: caller.id,
+        cwd: sshPath,
+      );
+      expect(reply.isError, isFalse, reason: reply.text);
+      final expectedBareWt = '$repoDir-feat-remote-wt';
+      final expectedSshWt = RemoteLocation.of('devbox', expectedBareWt);
+      addTearDown(() {
+        if (Directory(expectedBareWt).existsSync()) {
+          Directory(expectedBareWt).deleteSync(recursive: true);
+        }
+      });
+
+      // startAgent received full ssh:// location, while model text shows bare path.
+      final worker = workspace.threads.firstWhere((t) => !identical(t, caller));
+      await settle(worker);
+      expect(launches.last.cwd, expectedSshWt);
+      expect(RemoteLocation.hostOf(launches.last.cwd), 'devbox');
+      expect(reply.text, contains('It works in $expectedBareWt,'));
+      expect(reply.text, isNot(contains('ssh://devbox')));
+
+      expect(SessionTools.worktreeOf(worker)?.path, expectedSshWt);
+      final userMsg = written.lastWhere(
+        (m) => m['type'] == 'user' && m['session_id'] == worker.id,
+      );
+      final sentBlocks = ((userMsg['message']! as Map)['content']! as List);
+      final sentText = sentBlocks
+          .map((b) => '${(b as Map)['text']}')
+          .join('\n');
+      expect(sentText, contains('Work in $expectedBareWt '));
+      expect(sentText, isNot(contains('ssh://devbox')));
+
+      // Commit a change inside the remote worktree, then merge & verify cleanup.
+      File(p.join(expectedBareWt, 'feature.txt')).writeAsStringSync('done\n');
+      await runGit(['add', '-A'], cwd: expectedBareWt);
+      await runGit(['commit', '-q', '-m', 'feat'], cwd: expectedBareWt);
+
+      final mergeReply = await callAt(
+        'session_merge',
+        {'session': SessionTools.idOf(worker)},
+        from: caller.id,
+        cwd: sshPath,
+      );
+      expect(mergeReply.isError, isFalse, reason: mergeReply.text);
+      expect(mergeReply.text, contains('Merged'));
+      expect(mergeReply.text, contains('Removed worktree $expectedBareWt.'));
+      expect(Directory(expectedBareWt).existsSync(), isFalse);
+      expect(File(p.join(repoDir, 'feature.txt')).existsSync(), isTrue);
+      expect(SessionTools.worktreeOf(worker), isNull);
+    });
+
+    test('SSH files_owned write lock blocks edits with ssh:// cwd and session_changes handles remote paths', () async {
+      const sshProj = Project('repo', 'ssh://devbox/srv/repo');
+      final workspace = Workspace(kernels: [kernel], projects: [sshProj]);
+      addTearDown(workspace.dispose);
+      SessionTools.register(workspace);
+      final caller = workspace.startAgent(sshProj);
+      caller.session.send(const ComposerMessage(text: 'coordinator start'));
+      await settle(caller);
+
+      final created = await callAt(
+        'session_new',
+        {
+          'project': sshProj.path,
+          'text': 'edit locked file',
+          'files_owned': ['lib/locked.dart'],
+        },
+        from: caller.id,
+        cwd: sshProj.path,
+      );
+      expect(created.isError, isFalse, reason: created.text);
+      final lockedThread = workspace.threads.firstWhere(
+        (t) => !identical(t, caller),
+      );
+      for (var i = 0; i < 500 && lockedThread.session.sessionId == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+
+      // Lock was stored with full ssh:// root so validateFileEdit blocks matching host.
+      final lock = SessionTools.fileLocksForTesting.lockOf(lockedThread);
+      expect(lock?.rootPath, 'ssh://devbox/srv/repo');
+      expect(
+        SessionTools.validateFileEdit(
+          sessionId: 'other-session',
+          filePath: 'lib/locked.dart',
+          cwd: 'ssh://devbox/srv/repo',
+        ),
+        allOf(contains('Blocked edit'), contains('lib/locked.dart')),
+      );
+      // Different SSH host is unaffected.
+      expect(
+        SessionTools.validateFileEdit(
+          sessionId: 'other-session',
+          filePath: 'lib/locked.dart',
+          cwd: 'ssh://other-host/srv/repo',
+        ),
+        isNull,
+      );
+      await settle(lockedThread);
+
+      // Verify session_changes reports worktree path even when it shares project.root prefix.
+      final wtPath = '/srv/repo-wt-feat/lib/a.dart';
+      sessions.last._emit({
+        'type': 'assistant',
+        'message': {
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 't-edit-wt',
+              'name': 'Edit',
+              'input': {
+                'file_path': wtPath,
+                'old_string': 'a',
+                'new_string': 'b',
+              },
+            },
+          ],
+        },
+      });
+      await pumpEventQueue();
+      final changes = await callAt(
+        'session_changes',
+        {'session': SessionTools.idOf(lockedThread)},
+        from: caller.id,
+        cwd: sshProj.path,
+      );
+      expect(changes.isError, isFalse, reason: changes.text);
+      expect(
+        changes.text,
+        contains('It last worked at /srv/repo-wt-feat/lib/a.dart.'),
+      );
+    });
+
+    test('root@host orchestrator worker uses acceptEdits, passes ServerClaude root guard, and auto-allows can_use_tool', () async {
+      const rootProj = Project('repo', 'ssh://root@host/srv/repo');
+      final workspace = Workspace(kernels: [kernel], projects: [rootProj]);
+      addTearDown(workspace.dispose);
+
+      // Start an orchestrator worker directly as session_new / revive / replace do.
+      final worker = workspace.startAgent(
+        rootProj,
+        approvesAll: true,
+        noQuestions: true,
+        disallowedTools: const [
+          'AskUserQuestion',
+          'EnterPlanMode',
+          'ExitPlanMode',
+        ],
+        hideFromSidebar: true,
+        workerName: 'root-worker',
+      );
+      launches.clear();
+      worker.session.send(const ComposerMessage(text: 'run command'));
+      await settle(worker);
+
+      final launch = launches.last;
+      expect(launch.cwd, 'ssh://root@host/srv/repo');
+      expect(launch.permissionMode, 'acceptEdits');
+      expect(launch.approvesAll, isTrue);
+
+      // Passing the launched CLI arguments through ServerClaude root guard succeeds.
+      final guarded = ServerClaude.argumentsFor(
+        launch.argumentsWithoutSettings,
+        root: true,
+        environment: const {},
+      );
+      expect(guarded, isNot(contains('--allow-dangerously-skip-permissions')));
+      final modeIdx = guarded.indexOf('--permission-mode');
+      expect(modeIdx, greaterThanOrEqualTo(0));
+      expect(guarded[modeIdx + 1], 'acceptEdits');
+
+      // can_use_tool under approvesAll: true auto-allows without prompting user.
+      final transport = sessions.last;
+      written.clear();
+      transport._emit({
+        'type': 'control_request',
+        'request_id': 'perm-root-1',
+        'request': {
+          'subtype': 'can_use_tool',
+          'tool_name': 'Bash',
+          'input': {'command': 'uname -a'},
+          'matched_ask_rule': 'Bash',
+        },
+      });
+      await pumpEventQueue();
+      expect(worker.session.pendingInteraction, isNull);
+      final reply = written.where((msg) {
+        return msg['type'] == 'control_response' &&
+            (msg['response'] as Map?)?['request_id'] == 'perm-root-1';
+      }).lastOrNull;
+      expect(
+        ((reply?['response'] as Map?)?['response'] as Map?)?['behavior'],
+        'allow',
+      );
+    });
+  });
 }
 
 class _CatalogHost extends NoopOrchestratorHostDelegate {

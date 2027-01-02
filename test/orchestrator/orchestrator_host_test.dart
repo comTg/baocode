@@ -468,6 +468,7 @@ void main() {
       Duration backgroundStallDelay = const Duration(minutes: 30),
       Duration liveThrottleDuration = const Duration(milliseconds: 120),
       Duration doneIdleReleaseDelay = const Duration(seconds: 15),
+      Duration idleReleaseDelay = const Duration(seconds: 60),
       String? coordInitialModel,
       String coordInitialEffort = 'high',
       Set<String> restartingModels = const {},
@@ -538,6 +539,7 @@ void main() {
         backgroundStallDelay: backgroundStallDelay,
         liveThrottleDuration: liveThrottleDuration,
         doneIdleReleaseDelay: doneIdleReleaseDelay,
+        idleReleaseDelay: idleReleaseDelay,
       );
       runtime = OrchestratorRuntime(
         host: host,
@@ -3489,6 +3491,132 @@ void main() {
       expect(wWokenKernel.releaseCalls, isEmpty);
     });
 
+    test('non-[done] idle worker releases after idleReleaseDelay, upgrades to '
+        'fast release on [done], and resumes seamlessly when @mentioned', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 60),
+        doneIdleReleaseDelay: const Duration(milliseconds: 25),
+        idleReleaseDelay: const Duration(milliseconds: 80),
+      );
+      final project = workspace.projectAt('/repo');
+      final idleThread = workspace.startAgent(project, hideFromSidebar: true);
+      idleThread.session;
+      final idleKernel = spawnedKernels.last;
+      final doneThread = workspace.startAgent(project, hideFromSidebar: true);
+      doneThread.session;
+      final doneKernel = spawnedKernels.last;
+      final viewedThread = workspace.startAgent(project, hideFromSidebar: true);
+      viewedThread.session;
+      final viewedKernel = spawnedKernels.last;
+
+      for (final entry in [
+        ('idle-w', idleThread, idleKernel),
+        ('done-w', doneThread, doneKernel),
+        ('viewed-w', viewedThread, viewedKernel),
+      ]) {
+        await runtime.recordSpawn(
+          name: entry.$1,
+          sessionId: entry.$3.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: entry.$1,
+        );
+        host.attachWorkerThread(entry.$1, entry.$2);
+      }
+
+      viewedThread.session.attach();
+      addTearDown(viewedThread.session.detach);
+
+      // `idle-w` posts a plain update (NO `[done]`).
+      await runtime.postMessage(from: 'idle-w', text: 'waiting for review');
+      // `done-w` also starts with a plain update, then upgrades to `[done]`.
+      await runtime.postMessage(from: 'done-w', text: 'still working');
+      await runtime.postMessage(from: 'done-w', text: '[done] finished');
+
+      // After 50ms: `done-w` released via fast timer, `idle-w` still alive.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(doneKernel.releaseCalls, [false]);
+      expect(idleKernel.releaseCalls, isEmpty);
+      expect(viewedKernel.releaseCalls, isEmpty);
+
+      // After another 60ms (110ms total): `idle-w` released via 60s-equivalent
+      // generic idle timer; `viewed-w` remains protected by its attached view.
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(idleKernel.releaseCalls, [false]);
+      expect(idleKernel.forceReleaseCalls, 0);
+      expect(viewedKernel.releaseCalls, isEmpty);
+
+      // Waking `idle-w` by @mention reuses the same resumable thread/session.
+      await runtime.postMessage(from: '指挥官', text: '@idle-w continue please');
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(host.threadForMember('idle-w'), same(idleThread));
+      expect(idleKernel.receivedTurns, isNotEmpty);
+      expect(idleKernel.receivedTurns.last.text, contains('continue please'));
+      expect(idleKernel.sessionId, isNotNull);
+    });
+
+    test('OrchestratorHost skips idle release while loadingHistory or already '
+        'idle and cancels timers on replace or kill', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 60),
+        doneIdleReleaseDelay: const Duration(milliseconds: 60),
+        idleReleaseDelay: const Duration(milliseconds: 100),
+      );
+      final project = workspace.projectAt('/repo');
+      final loadingThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+      );
+      loadingThread.session;
+      final loadingKernel = spawnedKernels.last;
+      loadingKernel.setLoadingHistory(true);
+
+      final alreadyIdleThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+      );
+      alreadyIdleThread.session;
+      final alreadyIdleKernel = spawnedKernels.last;
+      alreadyIdleKernel.setHealth(const KernelHealth(KernelHealthStatus.idle));
+
+      final replacedThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+      );
+      replacedThread.session;
+      final replacedKernel = spawnedKernels.last;
+
+      for (final entry in [
+        ('loading-w', loadingThread, loadingKernel),
+        ('idle-already', alreadyIdleThread, alreadyIdleKernel),
+        ('replaced-w', replacedThread, replacedKernel),
+      ]) {
+        await runtime.recordSpawn(
+          name: entry.$1,
+          sessionId: entry.$3.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: entry.$1,
+        );
+        host.attachWorkerThread(entry.$1, entry.$2);
+      }
+
+      await runtime.postMessage(from: 'loading-w', text: '[done] replay');
+      await runtime.postMessage(from: 'idle-already', text: '[done] done');
+      await runtime.postMessage(from: 'replaced-w', text: '[done] done');
+
+      // Replace `replaced-w` before its fast timer fires.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final freshThread = workspace.startAgent(project, hideFromSidebar: true);
+      freshThread.session;
+      host.attachWorkerThread('replaced-w', freshThread);
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(loadingKernel.releaseCalls, isEmpty);
+      expect(alreadyIdleKernel.releaseCalls, isEmpty);
+      expect(replacedKernel.releaseCalls, isEmpty);
+    });
+
     test('rate-limit handover from synchronous kernel event defers stop and '
         'force-release without re-entering stream', () async {
       setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
@@ -4832,7 +4960,164 @@ void main() {
         );
       },
     );
+
+    test(
+      'replacement handover displays bare remote path while keeping ssh:// cwd',
+      () async {
+        final sentTexts = <String>[];
+        final replacementContexts = <(String, KernelContext)>[];
+
+        final claudeDesc = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.auto_awesome,
+          description: '',
+          create: (ctx) => _RecordingSendKernel(
+            descriptor: claudeDescForTest(),
+            ctx: ctx,
+            onCreated: (c) => replacementContexts.add(('claude-code', c)),
+            onSendText: sentTexts.add,
+          ),
+        );
+        final codexDesc = KernelDescriptor(
+          id: 'codex',
+          label: 'Codex',
+          icon: Icons.code,
+          description: '',
+          create: (ctx) => _RecordingSendKernel(
+            descriptor: codexDescForTest(),
+            ctx: ctx,
+            onCreated: (c) => replacementContexts.add(('codex', c)),
+            onSendText: sentTexts.add,
+          ),
+        );
+
+        const sshProj = Project('repo', 'ssh://user@remote/srv/repo');
+        final ws = Workspace(
+          kernels: [claudeDesc, codexDesc],
+          projects: [sshProj],
+        );
+        addTearDown(ws.dispose);
+        final coordThread = ws.startAgent(sshProj);
+        ws.select(coordThread);
+
+        final host = WorkspaceOrchestratorHost(
+          workspace: ws,
+          coordinatorSessionId: 'coord-handover',
+          cwd: 'ssh://user@remote/srv/repo',
+          stallDelay: const Duration(seconds: 60),
+        );
+        final runtime = OrchestratorRuntime(
+          host: host,
+          boardStore: OrchestratorBoardStore(
+            storage: MemoryOrchestratorBoardStorage(),
+          ),
+          sessionId: 'coord-handover',
+          cwd: 'ssh://user@remote/srv/repo',
+        );
+        addTearDown(runtime.dispose);
+        runtime.enter();
+
+        await runtime.recordSpawn(
+          name: 'ssh-wt',
+          sessionId: 'uuid-handover-1',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          projectPath: 'ssh://user@remote/srv/repo',
+          worktreeBranch: 'feat/handover',
+          worktreePath: 'ssh://user@remote/srv/repo-wt-handover',
+          brief: 'Continue remote feature',
+        );
+
+        await runtime.switchMemberModel(
+          nameOrSession: 'ssh-wt',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          reason: 'rate limit',
+        );
+
+        expect(
+          replacementContexts.last.$2.cwd,
+          'ssh://user@remote/srv/repo-wt-handover',
+        );
+        expect(sentTexts, isNotEmpty);
+        expect(sentTexts.last, contains('in /srv/repo-wt-handover '));
+        expect(sentTexts.last, isNot(contains('ssh://user@remote')));
+      },
+    );
   });
+}
+
+KernelDescriptor claudeDescForTest() => const KernelDescriptor(
+  id: 'claude-code',
+  label: 'Claude Code',
+  icon: Icons.auto_awesome,
+  description: '',
+  create: _throwUnused,
+);
+
+KernelDescriptor codexDescForTest() => const KernelDescriptor(
+  id: 'codex',
+  label: 'Codex',
+  icon: Icons.code,
+  description: '',
+  create: _throwUnused,
+);
+
+AgentKernel _throwUnused(KernelContext _) => throw UnimplementedError();
+
+class _RecordingSendKernel implements AgentKernel {
+  _RecordingSendKernel({
+    required this.descriptor,
+    required KernelContext ctx,
+    required this.onCreated,
+    required this.onSendText,
+  }) {
+    onCreated(ctx);
+  }
+
+  @override
+  final KernelDescriptor descriptor;
+  final void Function(KernelContext) onCreated;
+  final void Function(String) onSendText;
+  final _events = StreamController<KernelEvent>.broadcast();
+
+  @override
+  String? get sessionId => 'rec-sid';
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {
+    onSendText(turn.text);
+  }
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release({bool force = false}) {}
+
+  @override
+  Future<void> get stopped => Future<void>.value();
+
+  @override
+  void dispose() {
+    unawaited(_events.close());
+  }
 }
 
 class _BlockingBoardStorage extends MemoryOrchestratorBoardStorage {

@@ -76,9 +76,20 @@ Future<IdeGitOutput> _runGit(
       environment: _gitEnvironment,
     );
     final childJob = WindowsChildJob.attach(process.pid);
+    int? creationTime;
     if (childJob == null) {
+      creationTime = Platform.isWindows
+          ? windowsProcessIdentity(process.pid)?.creationTime
+          : null;
       trackManagedChildProcess(process.pid);
     }
+    var exited = false;
+    unawaited(
+      process.exitCode.then<void>(
+        (_) => exited = true,
+        onError: (Object _) => exited = true,
+      ),
+    );
     try {
       final stdout = BytesBuilder(copy: false);
       final stderr = BytesBuilder(copy: false);
@@ -91,9 +102,13 @@ Future<IdeGitOutput> _runGit(
       try {
         exitCode = await process.exitCode.timeout(const Duration(seconds: 60));
       } on TimeoutException {
-        if (!(childJob?.terminateAndClose() ?? false)) {
-          killProcessTree(process.pid, ProcessSignal.sigkill);
-        }
+        _killGitProcess(
+          process,
+          ProcessSignal.sigkill,
+          childJob: childJob,
+          creationTime: creationTime,
+          exited: exited,
+        );
         unawaited(reading.catchError((Object _) => const <void>[]));
         rethrow;
       }
@@ -124,6 +139,23 @@ Future<IdeGitOutput> _runGit(
   }
 }
 
+void _killGitProcess(
+  Process process,
+  ProcessSignal signal, {
+  required WindowsChildJob? childJob,
+  required int? creationTime,
+  required bool exited,
+}) {
+  if (childJob?.terminateAndClose() ?? false) return;
+  if (exited) return;
+  if (Platform.isWindows && (creationTime == null || creationTime <= 0)) {
+    // Fail-closed: never kill a bare PID on Windows without a Job Object or a
+    // verified FILETIME creationTime.
+    return;
+  }
+  killProcessTree(process.pid, signal, null, creationTime);
+}
+
 String _decodeGitText(List<int> bytes) {
   if (bytes.isEmpty) return '';
   if (checkUtf8(bytes).valid) return utf8.decode(bytes);
@@ -145,9 +177,20 @@ Future<IdeGitOutput> _runWith(
     environment: {..._gitEnvironment, ...?environment},
   );
   final childJob = WindowsChildJob.attach(process.pid);
+  int? creationTime;
   if (childJob == null) {
+    creationTime = Platform.isWindows
+        ? windowsProcessIdentity(process.pid)?.creationTime
+        : null;
     trackManagedChildProcess(process.pid);
   }
+  var exited = false;
+  unawaited(
+    process.exitCode.then<void>(
+      (_) => exited = true,
+      onError: (Object _) => exited = true,
+    ),
+  );
   try {
     final stdout = process.stdout.transform(utf8.decoder).join();
     final stderr = process.stderr
@@ -162,9 +205,13 @@ Future<IdeGitOutput> _runWith(
       );
       return IdeGitOutput(exitCode, await stdout, await stderr);
     } on TimeoutException {
-      if (!(childJob?.terminateAndClose() ?? false)) {
-        killProcessTree(process.pid, ProcessSignal.sigkill);
-      }
+      _killGitProcess(
+        process,
+        ProcessSignal.sigkill,
+        childJob: childJob,
+        creationTime: creationTime,
+        exited: exited,
+      );
       unawaited(stdout.catchError((Object _) => ''));
       unawaited(stderr.catchError((Object _) => ''));
       rethrow;
@@ -188,9 +235,20 @@ Future<IdeGitOutput> _runLimited(
     environment: _gitEnvironment,
   );
   final childJob = WindowsChildJob.attach(process.pid);
+  int? creationTime;
   if (childJob == null) {
+    creationTime = Platform.isWindows
+        ? windowsProcessIdentity(process.pid)?.creationTime
+        : null;
     trackManagedChildProcess(process.pid);
   }
+  var exited = false;
+  unawaited(
+    process.exitCode.then<void>(
+      (_) => exited = true,
+      onError: (Object _) => exited = true,
+    ),
+  );
   try {
     unawaited(process.stdin.close().catchError((Object _) {}));
     final stdout = BytesBuilder(copy: false);
@@ -211,9 +269,13 @@ Future<IdeGitOutput> _runLimited(
           if (records > limit) {
             stdout.add(chunk);
             unawaited(reading.cancel());
-            if (!(childJob?.terminateAndClose() ?? false)) {
-              killProcessTree(process.pid);
-            }
+            _killGitProcess(
+              process,
+              ProcessSignal.sigterm,
+              childJob: childJob,
+              creationTime: creationTime,
+              exited: exited,
+            );
             more.complete(true);
             return;
           }
@@ -249,9 +311,13 @@ Future<IdeGitOutput> _runLimited(
         utf8.decode(stderr.takeBytes(), allowMalformed: true),
       );
     } on TimeoutException {
-      if (!(childJob?.terminateAndClose() ?? false)) {
-        killProcessTree(process.pid, ProcessSignal.sigkill);
-      }
+      _killGitProcess(
+        process,
+        ProcessSignal.sigkill,
+        childJob: childJob,
+        creationTime: creationTime,
+        exited: exited,
+      );
       unawaited(reading.cancel());
       unawaited(errors.catchError((Object _) {}));
       rethrow;

@@ -3691,5 +3691,334 @@ void main() {
       expect(kernel.health.status, KernelHealthStatus.ready);
       expect(disposeInstanceIds, isNot(contains('inst-1#4')));
     });
+
+    test('PluginKernel.release(force: false) falls through to session/dispose '
+        'after session/release and resumes on the next send', () async {
+      late _MockChannel channel;
+      final calls = <(String, String)>[];
+      final createParams = <Map<String, Object?>>[];
+      final proc = makeProcess((ch, msg) {
+        channel = ch;
+        final id = msg['id'];
+        if (id == null) return;
+        final method = msg['method'] as String;
+        final params =
+            (msg['params'] as Map?)?.cast<String, Object?>() ?? const {};
+        if (params['instanceId'] case final String instId) {
+          calls.add((method, instId));
+        }
+        switch (method) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            createParams.add(params);
+            ch.sendResult(id, {'ok': true, 'sessionId': 'agy-sess-1'});
+          case 'session/release':
+            // Simulate a plugin without a `release()` hook (no-op on host).
+            ch.sendResult(id, {'ok': true});
+          case 'session/dispose':
+            ch.sendResult(id, {'ok': true});
+          case 'session/send':
+            ch.sendResult(id, {'ok': true});
+          case 'shutdown':
+            ch.sendResult(id, {'ok': true});
+          default:
+            ch.sendResult(id, {'ok': true});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final kernel = makeKernel(KernelContext(cwd: cwd), proc);
+      addTearDown(kernel.dispose);
+
+      kernel.send(const KernelTurn(id: 't1', text: 'first'));
+      for (var i = 0; i < 100 && kernel.sessionId == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(kernel.sessionId, 'agy-sess-1');
+      // Finish the active turn before calling graceful idle release.
+      channel.sendNotification('session/event', {
+        'instanceId': 'inst-1',
+        'event': {'type': 'turnEnded', 'turnId': 't1', 'interrupted': false},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      calls.clear();
+
+      // Graceful idle release must invoke `session/release` followed by
+      // `session/dispose` so plugins without `release()` reclaim subprocesses.
+      kernel.release(force: false);
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(calls, [
+        ('session/release', 'inst-1'),
+        ('session/dispose', 'inst-1'),
+      ]);
+
+      // Next send transparently re-creates the host session with resume id.
+      calls.clear();
+      kernel.send(const KernelTurn(id: 't2', text: 'second'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(calls.map((c) => c.$1), ['session/create', 'session/send']);
+      expect((createParams.last['resume'] as Map?)?['id'], 'agy-sess-1');
+      expect(
+        (createParams.last['settings'] as Map?)?['historyAlreadyShown'],
+        'true',
+      );
+    });
+
+    test('PluginKernel.release(force: false) sets idle immediately, isolates '
+        'late events, defers during active turn/create, preserves resume.path, '
+        'and drops ACP replay history on recreate', () async {
+      late _MockChannel channel;
+      final calls = <(String, String)>[];
+      final createParams = <Map<String, Object?>>[];
+      Completer<void>? createGate;
+      Completer<void>? releaseGate;
+      final proc = makeProcess((ch, msg) {
+        channel = ch;
+        final id = msg['id'];
+        if (id == null) return;
+        final method = msg['method'] as String;
+        final params =
+            (msg['params'] as Map?)?.cast<String, Object?>() ?? const {};
+        if (params['instanceId'] case final String instId) {
+          calls.add((method, instId));
+        }
+        switch (method) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            createParams.add(params);
+            final gate = createGate;
+            if (gate != null) {
+              unawaited(
+                gate.future.then((_) {
+                  ch.sendResult(id, {'ok': true, 'sessionId': 'p-sess-1'});
+                }),
+              );
+            } else {
+              ch.sendResult(id, {'ok': true, 'sessionId': 'p-sess-1'});
+            }
+          case 'session/release':
+            final gate = releaseGate;
+            if (gate != null) {
+              unawaited(
+                gate.future.then((_) => ch.sendResult(id, {'ok': true})),
+              );
+            } else {
+              ch.sendResult(id, {'ok': true});
+            }
+          case 'session/dispose':
+          case 'session/send':
+          case 'shutdown':
+            ch.sendResult(id, {'ok': true});
+          default:
+            ch.sendResult(id, {'ok': true});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final kernel = makeKernel(
+        KernelContext(
+          cwd: cwd,
+          resume: SessionRecord(
+            id: 'p-sess-1',
+            title: 'orig',
+            updatedAt: DateTime.utc(2026, 1, 1),
+            cwd: cwd,
+            path: '/store/p-sess-1.jsonl',
+          ),
+        ),
+        proc,
+      );
+      addTearDown(kernel.dispose);
+      final events = <KernelEvent>[];
+      final sub = kernel.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      // 1. Defer release while `session/create` is in flight.
+      createGate = Completer<void>();
+      kernel.prepare();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      kernel.release(force: false);
+      expect(calls.where((c) => c.$1 == 'session/release'), isEmpty);
+      expect(calls.where((c) => c.$1 == 'session/dispose'), isEmpty);
+
+      createGate.complete();
+      createGate = null;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(
+        calls.map((c) => c.$1),
+        containsAll(['session/release', 'session/dispose']),
+      );
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      expect(events.whereType<KernelInfoChanged>(), isNotEmpty);
+
+      // 2. Active turn defers release until TurnEnded, and late state events
+      //    during the release window cannot flip health back to ready.
+      calls.clear();
+      kernel.send(const KernelTurn(id: 't-active', text: 'busy'));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(
+        (createParams.last['resume'] as Map?)?['path'],
+        '/store/p-sess-1.jsonl',
+      );
+
+      releaseGate = Completer<void>();
+      kernel.release(force: false);
+      expect(calls.where((c) => c.$1 == 'session/release'), isEmpty);
+      expect(kernel.health.status, KernelHealthStatus.ready);
+
+      channel.sendNotification('session/event', {
+        'instanceId': kernel.instanceId,
+        'event': {
+          'type': 'turnEnded',
+          'turnId': 't-active',
+          'interrupted': false,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      expect(calls.where((c) => c.$1 == 'session/release'), hasLength(1));
+
+      // Late health=ready from detached releasing instance must be ignored.
+      final releasedInst = calls
+          .firstWhere((c) => c.$1 == 'session/release')
+          .$2;
+      channel.sendNotification('session/state', {
+        'instanceId': releasedInst,
+        'state': {
+          'health': {'status': 'ready'},
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      releaseGate.complete();
+      releaseGate = null;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(calls.where((c) => c.$1 == 'session/dispose'), hasLength(1));
+
+      // 3. ACP send()-wake ordering: TurnStarted + new UserMessage arrive
+      //    BEFORE `session/load` replays old history (`replay:user:*` and
+      //    `${turnId}:msg:*`). Old replay items must be dropped while the new
+      //    user message and final reply stay intact.
+      events.clear();
+      kernel.send(const KernelTurn(id: 't-fresh', text: 'fresh-prompt'));
+      for (
+        var i = 0;
+        i < 100 && kernel.health.status != KernelHealthStatus.ready;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final newInst = kernel.instanceId;
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {'type': 'turnStarted', 'turnId': 't-fresh'},
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'itemUpserted',
+          'id': 't-fresh',
+          'item': {'type': 'user', 'text': 'fresh-prompt'},
+        },
+      });
+      channel.sendNotification('session/state', {
+        'instanceId': newInst,
+        'state': {'loadingHistory': true},
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'itemUpserted',
+          'id': 'replay:user:1',
+          'item': {'type': 'user', 'text': 'old-msg'},
+        },
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'itemCompleted',
+          'id': 't-fresh:msg:1',
+          'item': {'type': 'text', 'text': 'old-reply'},
+        },
+      });
+      channel.sendNotification('session/state', {
+        'instanceId': newInst,
+        'state': {'loadingHistory': false},
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'itemCompleted',
+          'id': 'fresh-asst-1',
+          'item': {'type': 'text', 'text': 'fresh-reply'},
+        },
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'turnEnded',
+          'turnId': 't-fresh',
+          'interrupted': false,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      final userTexts = events
+          .whereType<ItemUpserted>()
+          .map((e) => e.id)
+          .toList();
+      final replyTexts = events
+          .whereType<ItemCompleted>()
+          .map((e) => e.item)
+          .whereType<AssistantTextItem>()
+          .map((i) => i.text)
+          .toList();
+      expect(userTexts, ['t-fresh']);
+      expect(replyTexts, ['fresh-reply']);
+      expect(kernel.loadingHistory, isFalse);
+
+      // 4. Rapid prepare() + release(force: false) must not dispatch
+      //    `session/prepare` to the newly incremented, uncreated generation.
+      final createdIds = <String>{};
+      final badPrepares = <String>[];
+      final raceProc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        final method = msg['method'] as String;
+        final params =
+            (msg['params'] as Map?)?.cast<String, Object?>() ?? const {};
+        final instId = params['instanceId'] as String?;
+        switch (method) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            if (instId != null) createdIds.add(instId);
+            ch.sendResult(id, {'ok': true, 'sessionId': 'race-sess'});
+          case 'session/prepare':
+            if (instId == null || !createdIds.contains(instId)) {
+              if (instId != null) badPrepares.add(instId);
+              ch.sendError(id, -32000, 'unknown instance $instId');
+            } else {
+              ch.sendResult(id, {'ok': true});
+            }
+          case 'session/release':
+          case 'session/dispose':
+            if (instId != null) createdIds.remove(instId);
+            ch.sendResult(id, {'ok': true});
+          default:
+            ch.sendResult(id, {'ok': true});
+        }
+      });
+      addTearDown(raceProc.stop);
+      final raceKernel = makeKernel(KernelContext(cwd: cwd), raceProc);
+      addTearDown(raceKernel.dispose);
+      raceKernel.prepare();
+      raceKernel.release(force: false);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(badPrepares, isEmpty);
+      expect(raceKernel.health.status, KernelHealthStatus.idle);
+    });
   });
 }
