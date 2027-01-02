@@ -36,6 +36,32 @@
   <h1>更新日志</h1>
   <p class="subtitle">BaoCode 每个版本的变化。</p>
 
+  <section class="release" id="v3.4.0">
+    <h2 class="plain"><a href="#v3.4.0">3.4.0</a></h2>
+    <p>新功能</p>
+    <ul>
+    <li>Linux 上有了系统托盘图标：关闭窗口后应用留在托盘里，智能体继续工作，需要你回答的对话可以从托盘菜单打开。不想要的话，在「设置 → 通知」里关闭。</li>
+    <li>Linux 上可以用 Nix 安装和升级，方法见 GitHub 上的 README。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>没有打开的对话和 Swarm 的 worker 空闲一段时间后会释放内存，再收到消息时自动继续。正在看的对话和后台还有命令在跑的对话不受影响。</li>
+    <li>在 Windows 上停止智能体和它启动的命令，几乎不用再等。</li>
+    <li>打开 Claude Code 对话时，不再为统计上下文用量发出几十个请求。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>在 Windows 上结束进程时，极少数情况下会误伤系统进程，导致蓝屏。</li>
+    <li>新对话有时会在侧边栏里出现两次。</li>
+    <li>恢复 Antigravity 等插件的对话时，历史记录有时会整段消失。</li>
+    <li>SSH 断线重连后，界面有时会卡死。</li>
+    <li>在 SSH 项目里使用 Swarm 时，worker 会在服务器上的工作树里工作，合并后自动清理，也会遵守文件分工。</li>
+    <li>智能体工作时切到别的对话，如果后台命令在这期间结束，它有时收不到通知。</li>
+    <li>在 Linux 上再次启动 BaoCode，会打开已经在运行的窗口，不再多开一份。</li>
+    <li>通过 Responses 接口使用的模型被限流时，会正确提示限流。</li>
+    </ul>
+  </section>
+
   <section class="release" id="v3.3.1">
     <h2 class="plain"><a href="#v3.3.1">3.3.1</a></h2>
     <p>修复</p>

@@ -36,6 +36,32 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v3.4.0">
+    <h2 class="plain"><a href="#v3.4.0">3.4.0</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Linux has a system tray icon. Close the window and BaoCode stays in the tray while your agents go on; its menu opens the chats that need an answer. Turn it off in Settings → Notifications.</li>
+    <li>On Linux, BaoCode can be installed and upgraded with Nix. See the README on GitHub.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Chats you don't have open, and Swarm workers, free their memory after they have been idle for a while, and pick up where they were at the next message. The chat you are viewing, and chats with a command still running in the background, are left alone.</li>
+    <li>On Windows, stopping an agent and the commands it started is almost instant.</li>
+    <li>Opening a Claude Code chat no longer sends dozens of requests to measure its context.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>On Windows, ending a process could, very rarely, hit a system process and cause a blue screen.</li>
+    <li>A new chat could show twice in the sidebar.</li>
+    <li>Resuming a chat of a plugin such as Antigravity could show its history as empty.</li>
+    <li>The app could freeze after an SSH connection dropped and came back.</li>
+    <li>In SSH projects, Swarm workers now work in their worktrees on the server, which are cleaned up after merging, and keep to the files they were given.</li>
+    <li>When you switched to another chat while an agent was working, it could miss that its background command had ended.</li>
+    <li>Starting BaoCode again on Linux opens the window already running instead of a second copy.</li>
+    <li>A model used over the Responses API now says so when it is rate limited.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v3.3.1">
     <h2 class="plain"><a href="#v3.3.1">3.3.1</a></h2>
     <p>Fixed</p>
